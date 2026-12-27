@@ -397,6 +397,10 @@ BUG FIXES:
 
 * tls: After a reload of the TLS configuration, no connection to a server goes on with the old certificate, or without TLS, because it was being made at that moment.
 
+* tls: A reload of the configuration (`SIGHUP`) applies a change of `verify_server_hostname`, `verify_https_client`, `tls_min_version`, `tls_cipher_suites` and `rpc_upgrade_mode`. Before, it was dropped without a word when nothing else in the `tls` block had changed, and the old setting stayed in force until a restart. The HTTP listener accepts connections all the time during the reload; a change of its settings closes the open HTTP connections, so running event streams and blocking queries end.
+
+* agent: A reload whose configuration can not be used, such as one with a certificate that does not match its key, changes nothing, and the error says why. Before, the certificate and the log level could already be the new ones.
+
 * jobs: `count = 0` in a group of a `system` job gets a warning, in the answers of the API too: it counts as 1, as before, and the job runs on every suitable node. Before, nothing said so.
 
 * rpc: A connection between two servers is free again when a streaming request that went through it has ended, such as logs, `alloc exec`, `monitor`, events or a snapshot. Before, it counted as in use for good: it was not closed when it was idle, and could stay open until the server stopped. When the connection was broken, streaming requests failed on it until another request replaced it; now the next one gets a new connection.

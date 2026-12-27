@@ -1049,6 +1049,27 @@ func TestConfig_ShouldReloadRPCConnections(t *testing.T) {
 		},
 	}
 
+	// Each setting of the RPC connections counts, and those of HTTP do not.
+	with := func(change func(*config.TLSConfig)) *config.TLSConfig {
+		conf := &config.TLSConfig{EnableRPC: true, CAFile: cacert, CertFile: badcert, KeyFile: badkey}
+		change(conf)
+		return conf
+	}
+	for name, change := range map[string]func(*config.TLSConfig){
+		"verify_server_hostname": func(c *config.TLSConfig) { c.VerifyServerHostname = true },
+		"tls_min_version":        func(c *config.TLSConfig) { c.TLSMinVersion = "tls11" },
+		"tls_cipher_suites":      func(c *config.TLSConfig) { c.TLSCipherSuites = "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256" },
+		"rpc_upgrade_mode":       func(c *config.TLSConfig) { c.RPCUpgradeMode = true },
+		"verify_https_client":    func(c *config.TLSConfig) { c.VerifyHTTPSClient = true },
+	} {
+		testInput = append(testInput, &shouldReloadTestInput{
+			old:          with(func(*config.TLSConfig) {}),
+			new:          with(change),
+			shouldReload: name != "verify_https_client",
+			errorStr:     name,
+		})
+	}
+
 	for _, testCase := range testInput {
 		shouldReload, err := ShouldReloadRPCConnections(testCase.old, testCase.new)
 		require.NoError(err)

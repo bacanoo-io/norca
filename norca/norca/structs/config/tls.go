@@ -162,6 +162,10 @@ func (k *KeyLoader) GetOutgoingCertificate(*tls.ClientHelloInfo) (*tls.Certifica
 func (k *KeyLoader) GetClientCertificate(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
 	k.cacheLock.Lock()
 	defer k.cacheLock.Unlock()
+	if k.certificate == nil {
+		// crypto/tls takes an empty certificate for none, and panics on nil.
+		return &tls.Certificate{}, nil
+	}
 	return k.certificate, nil
 }
 
@@ -300,6 +304,37 @@ func (t *TLSConfig) CertificateInfoIsEqual(newConfig *TLSConfig) (bool, error) {
 	}
 
 	return t.Checksum == newConfig.Checksum, nil
+}
+
+// HTTPIsEqual reports whether the settings of the HTTP listeners are equal,
+// apart from the files of the certificates (see CertificateInfoIsEqual).
+func (t *TLSConfig) HTTPIsEqual(o *TLSConfig) bool {
+	if t == nil || o == nil {
+		return t == o
+	}
+	if !t.EnableHTTP && !o.EnableHTTP {
+		return true
+	}
+	return t.EnableHTTP == o.EnableHTTP &&
+		t.VerifyHTTPSClient == o.VerifyHTTPSClient &&
+		t.TLSMinVersion == o.TLSMinVersion &&
+		t.TLSCipherSuites == o.TLSCipherSuites
+}
+
+// RPCIsEqual reports whether the settings of the RPC connections are equal,
+// apart from the files of the certificates (see CertificateInfoIsEqual).
+func (t *TLSConfig) RPCIsEqual(o *TLSConfig) bool {
+	if t == nil || o == nil {
+		return t == o
+	}
+	if !t.EnableRPC && !o.EnableRPC {
+		return true
+	}
+	return t.EnableRPC == o.EnableRPC &&
+		t.RPCUpgradeMode == o.RPCUpgradeMode &&
+		t.VerifyServerHostname == o.VerifyServerHostname &&
+		t.TLSMinVersion == o.TLSMinVersion &&
+		t.TLSCipherSuites == o.TLSCipherSuites
 }
 
 // SetChecksum generates and sets the checksum for a TLS configuration

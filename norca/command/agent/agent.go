@@ -1470,13 +1470,13 @@ func (a *Agent) ShouldReload(newConfig *Config) (agent, http bool) {
 	}
 
 	// Allow the ability to only reload HTTP connections
-	if a.config.TLSConfig.EnableHTTP != newConfig.TLSConfig.EnableHTTP {
+	if !a.config.TLSConfig.HTTPIsEqual(newConfig.TLSConfig) {
 		http = true
 		agent = true
 	}
 
-	// Allow the ability to only reload HTTP connections
-	if a.config.TLSConfig.EnableRPC != newConfig.TLSConfig.EnableRPC {
+	// Allow the ability to only reload RPC connections
+	if !a.config.TLSConfig.RPCIsEqual(newConfig.TLSConfig) {
 		agent = true
 	}
 

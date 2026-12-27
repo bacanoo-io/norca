@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -103,6 +104,16 @@ type HTTPServer struct {
 	logger     log.Logger
 	Addr       string
 
+	// The http.Server that accepts from the listener now, which a reload of
+	// the TLS configuration replaces, with what it needs for that (see
+	// serve). Not used by the server of the task API.
+	httpServer       *http.Server
+	accepting        *lentListener
+	tlsSettings      *config.TLSConfig
+	handler          http.Handler
+	handshakeTimeout time.Duration
+	maxConns         int
+
 	wsUpgrader *websocket.Upgrader
 
 	// rateLimiter limits the requests per ACL token on a server (limits
@@ -169,9 +180,9 @@ func NewHTTPServers(agent *Agent, config *Config) ([]*HTTPServer, error) {
 		}
 	}
 
-	tlsConf, err := tlsutil.NewTLSConfiguration(config.TLSConfig, config.TLSConfig.VerifyHTTPSClient, true)
-	if err != nil && config.TLSConfig.EnableHTTP {
-		return srvs, fmt.Errorf("failed to initialize HTTP server TLS configuration: %s", err)
+	tlsConfig, err := httpTLSConfig(config.TLSConfig)
+	if err != nil {
+		return srvs, fmt.Errorf("failed to initialize HTTP server TLS configuration: %w", err)
 	}
 
 	wsUpgrader := &websocket.Upgrader{
@@ -192,29 +203,6 @@ func NewHTTPServers(agent *Agent, config *Config) ([]*HTTPServer, error) {
 			continue
 		}
 
-		// If TLS is enabled, wrap the listener with a TLS listener
-		var listenerTLS *tls.Config
-		if config.TLSConfig.EnableHTTP {
-			tlsConfig, err := tlsConf.IncomingTLSConfig()
-			if err != nil {
-				serverInitializationErrors = multierror.Append(serverInitializationErrors, err)
-				continue
-			}
-			listenerTLS = tlsConfig
-			// HTTP/2: the requests of a client share one connection. A
-			// browser opens at most six HTTP/1.1 connections to a host,
-			// and the blocking queries and event streams of the web UI
-			// hold them for minutes, so the requests behind them waited.
-			// WebSocket upgrades (exec) still come over HTTP/1.1: extended
-			// CONNECT is not offered.
-			if http2CipherSuites(tlsConfig.CipherSuites) {
-				tlsConfig.NextProtos = []string{"h2", "http/1.1"}
-			}
-			ln = tls.NewListener(trackHijacked(tcpKeepAliveListener{ln.(*net.TCPListener)}, maxConns), tlsConfig)
-		} else {
-			ln = trackHijacked(ln, maxConns)
-		}
-
 		// Create the server
 		srv := &HTTPServer{
 			agent:       agent,
@@ -228,21 +216,13 @@ func NewHTTPServers(agent *Agent, config *Config) ([]*HTTPServer, error) {
 
 			execMaxFrameBytes: execMaxFrameBytes,
 			specs:             specs,
+
+			handshakeTimeout: handshakeTimeout,
+			maxConns:         maxConns,
 		}
 		srv.registerHandlers(config.EnableDebug)
-
-		// Create HTTP server with timeouts
-		httpServer := http.Server{
-			Addr:      srv.Addr,
-			Handler:   handlers.CompressHandler(agent.tracing.HTTPHandler(srv.mux)),
-			ConnState: makeConnState(config.TLSConfig.EnableHTTP, handshakeTimeout, maxConns, listenerTLS, srv.logger),
-			ErrorLog:  newHTTPServerLogger(srv.logger),
-		}
-
-		go func() {
-			defer close(srv.listenerCh)
-			httpServer.Serve(ln)
-		}()
+		srv.handler = handlers.CompressHandler(agent.tracing.HTTPHandler(srv.mux))
+		srv.serve(config.TLSConfig, tlsConfig)
 
 		srvs = append(srvs, srv)
 	}
@@ -293,6 +273,32 @@ func NewHTTPServers(agent *Agent, config *Config) ([]*HTTPServer, error) {
 	}
 
 	return srvs, nil
+}
+
+// httpTLSConfig returns the TLS configuration of the HTTP listeners, nil when
+// they are without TLS.
+func httpTLSConfig(conf *config.TLSConfig) (*tls.Config, error) {
+	if !conf.EnableHTTP {
+		return nil, nil
+	}
+	tlsConf, err := tlsutil.NewTLSConfiguration(conf, conf.VerifyHTTPSClient, true)
+	if err != nil {
+		return nil, err
+	}
+	tlsConfig, err := tlsConf.IncomingTLSConfig()
+	if err != nil {
+		return nil, err
+	}
+	// HTTP/2: the requests of a client share one connection. A
+	// browser opens at most six HTTP/1.1 connections to a host,
+	// and the blocking queries and event streams of the web UI
+	// hold them for minutes, so the requests behind them waited.
+	// WebSocket upgrades (exec) still come over HTTP/1.1: extended
+	// CONNECT is not offered.
+	if http2CipherSuites(tlsConfig.CipherSuites) {
+		tlsConfig.NextProtos = []string{"h2", "http/1.1"}
+	}
+	return tlsConfig, nil
 }
 
 // http2CipherSuites reports whether HTTP/2 may be offered with the configured
@@ -453,6 +459,81 @@ func (ln tcpKeepAliveListener) Accept() (c net.Conn, err error) {
 	tc.SetKeepAlive(true)
 	tc.SetKeepAlivePeriod(30 * time.Second)
 	return tc, nil
+}
+
+// lentListener lends the listener of an HTTPServer to an http.Server: when the
+// http.Server closes it, it accepts no more connections, and the listener
+// stays open for the next one.
+type lentListener struct {
+	net.Listener
+	setDeadline func(time.Time) error
+	closed      atomic.Bool
+}
+
+func (l *lentListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil && l.closed.Load() {
+		// The deadline of Close, which an http.Server takes for a reason to
+		// try again.
+		return nil, net.ErrClosed
+	}
+	return conn, err
+}
+
+func (l *lentListener) Close() error {
+	l.closed.Store(true)
+	return l.setDeadline(time.Unix(1, 0)) // ends an Accept
+}
+
+// serve starts to serve the connections of the listener. tlsConfig is the TLS
+// configuration that httpTLSConfig made of settings.
+func (s *HTTPServer) serve(settings *config.TLSConfig, tlsConfig *tls.Config) {
+	socket := s.listener.(*net.TCPListener)
+	s.accepting = &lentListener{Listener: socket, setDeadline: socket.SetDeadline}
+	ln := net.Listener(s.accepting)
+	if tlsConfig != nil {
+		s.accepting.Listener = tcpKeepAliveListener{socket}
+		ln = tls.NewListener(trackHijacked(ln, s.maxConns), tlsConfig)
+	} else {
+		ln = trackHijacked(ln, s.maxConns)
+	}
+
+	httpServer := &http.Server{
+		Addr:      s.Addr,
+		Handler:   s.handler,
+		ConnState: makeConnState(tlsConfig != nil, s.handshakeTimeout, s.maxConns, tlsConfig, s.logger),
+		ErrorLog:  newHTTPServerLogger(s.logger),
+	}
+	listenerCh := make(chan struct{})
+	go func() {
+		defer close(listenerCh)
+		_ = httpServer.Serve(ln) // the listener was closed
+	}()
+	s.httpServer, s.listenerCh, s.tlsSettings = httpServer, listenerCh, settings
+}
+
+// reload serves the next connections with a changed TLS configuration (see
+// serve). The listener stays open: connections that come meanwhile wait, and
+// none is served with something between the old and the new configuration.
+//
+// Connections that are open go on when only the certificates have changed.
+// Otherwise they are closed, because they might not be accepted now, such as
+// one without a client certificate; websockets (exec sessions) go on.
+func (s *HTTPServer) reload(settings *config.TLSConfig, tlsConfig *tls.Config) error {
+	old, oldSettings := s.httpServer, s.tlsSettings
+	if err := s.accepting.Close(); err != nil {
+		return fmt.Errorf("HTTP listener %s: %w", s.Addr, err)
+	}
+	<-s.listenerCh
+	if err := s.accepting.setDeadline(time.Time{}); err != nil {
+		return fmt.Errorf("HTTP listener %s: %w", s.Addr, err)
+	}
+	s.serve(settings, tlsConfig)
+
+	if !settings.HTTPIsEqual(oldSettings) {
+		_ = old.Close() // errors of connections that are gone
+	}
+	return nil
 }
 
 // Shutdown is used to shutdown the HTTP server

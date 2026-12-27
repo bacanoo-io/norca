@@ -6,6 +6,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -29,7 +30,9 @@ import (
 	gatedwriter "github.com/bacanoo-io/norca/norca/helper/gated-writer"
 	"github.com/bacanoo-io/norca/norca/helper/logging"
 	"github.com/bacanoo-io/norca/norca/helper/telemetry"
+	"github.com/bacanoo-io/norca/norca/helper/tlsutil"
 	"github.com/bacanoo-io/norca/norca/helper/winsvc"
+	"github.com/bacanoo-io/norca/norca/norca"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/norca/structs/config"
 	"github.com/bacanoo-io/norca/norca/version"
@@ -1079,22 +1082,21 @@ func waitForLeave(signalCh <-chan os.Signal, left <-chan struct{}, timeout time.
 	}
 }
 
-// reloadHTTPServer shuts down the existing HTTP server and restarts it. This
-// is helpful when reloading the agent configuration.
+// reloadHTTPServer makes the HTTP servers listen with the TLS configuration of
+// the agent, which has changed.
 func (c *Command) reloadHTTPServer() error {
 	c.agent.logger.Info("reloading HTTP server with new TLS configuration")
 
-	for _, srv := range c.httpServers {
-		srv.Shutdown()
-	}
-
-	httpServers, err := NewHTTPServers(c.agent, c.agent.config)
+	conf := c.agent.GetConfig().TLSConfig
+	tlsConfig, err := httpTLSConfig(conf)
 	if err != nil {
 		return err
 	}
-	c.httpServers = httpServers
-
-	return nil
+	var errs []error
+	for _, srv := range c.httpServers {
+		errs = append(errs, srv.reload(conf, tlsConfig))
+	}
+	return errors.Join(errs...)
 }
 
 // handleReload is invoked when we should reload our configs, e.g. SIGHUP
@@ -1103,6 +1105,13 @@ func (c *Command) handleReload() {
 	newConf := c.readConfig()
 	if newConf == nil {
 		c.Ui.Error("Failed to reload configs")
+		return
+	}
+
+	// Nothing changes before the whole configuration is found good.
+	serverConf, clientConf, err := c.prepareReload(newConf)
+	if err != nil {
+		c.agent.logger.Error("the configuration is not reloaded, all settings stay as they are", "error", err)
 		return
 	}
 
@@ -1133,17 +1142,7 @@ func (c *Command) handleReload() {
 
 	if s := c.agent.Server(); s != nil {
 		c.agent.logger.Debug("starting reload of server config")
-		sconf, err := convertServerConfig(newConf)
-		if err != nil {
-			c.agent.logger.Error("failed to convert server config", "error", err)
-			return
-		}
-
-		// Finalize the config to get the agent objects injected in
-		c.agent.finalizeServerConfig(sconf)
-
-		// Reload the config
-		if err := s.Reload(sconf); err != nil {
+		if err := s.Reload(serverConf); err != nil {
 			c.agent.logger.Error("reloading server config failed", "error", err)
 			return
 		}
@@ -1151,19 +1150,7 @@ func (c *Command) handleReload() {
 
 	if client := c.agent.Client(); client != nil {
 		c.agent.logger.Debug("starting reload of client config")
-		clientConfig, err := convertClientConfig(newConf)
-		if err != nil {
-			c.agent.logger.Error("failed to convert client config", "error", err)
-			return
-		}
-
-		// Finalize the config to get the agent objects injected in
-		if err := c.agent.finalizeClientConfig(clientConfig); err != nil {
-			c.agent.logger.Error("failed to finalize client config", "error", err)
-			return
-		}
-
-		if err := client.Reload(clientConfig); err != nil {
+		if err := client.Reload(clientConf); err != nil {
 			c.agent.logger.Error("reloading client config failed", "error", err)
 			return
 		}
@@ -1180,6 +1167,74 @@ func (c *Command) handleReload() {
 			return
 		}
 	}
+}
+
+// prepareReload returns the configurations of the server and of the client,
+// where the agent has them, for the reload of newConf. It changes nothing, and
+// returns an error when the agent can not run with newConf.
+func (c *Command) prepareReload(newConf *Config) (*norca.Config, *clientconfig.Config, error) {
+	if err := checkTLSConfig(newConf.TLSConfig); err != nil {
+		return nil, nil, err
+	}
+
+	var serverConf *norca.Config
+	if c.agent.Server() != nil {
+		var err error
+		if serverConf, err = convertServerConfig(newConf); err != nil {
+			return nil, nil, fmt.Errorf("server configuration: %w", err)
+		}
+		// Finalize the config to get the agent objects injected in
+		c.agent.finalizeServerConfig(serverConf)
+	}
+
+	var clientConf *clientconfig.Config
+	if c.agent.Client() != nil {
+		var err error
+		if clientConf, err = convertClientConfig(newConf); err != nil {
+			return nil, nil, fmt.Errorf("client configuration: %w", err)
+		}
+		// Finalize the config to get the agent objects injected in
+		if err := c.agent.finalizeClientConfig(clientConf); err != nil {
+			return nil, nil, fmt.Errorf("client configuration: %w", err)
+		}
+	}
+	return serverConf, clientConf, nil
+}
+
+// checkTLSConfig returns an error when the listeners and the connections of
+// the agent can not use conf.
+func checkTLSConfig(conf *config.TLSConfig) error {
+	if conf.IsEmpty() {
+		return nil
+	}
+	// The connections that are open take their certificate from the key
+	// loader of the running configuration, so the new pair is not loaded
+	// into that one here.
+	conf = conf.Copy()
+	conf.KeyLoader = &config.KeyLoader{}
+
+	if err := conf.SetChecksum(); err != nil {
+		return fmt.Errorf("TLS configuration: %w", err)
+	}
+	if _, err := conf.KeyLoader.LoadKeyPair(conf.CertFile, conf.KeyFile); err != nil {
+		return fmt.Errorf("TLS configuration: %w", err)
+	}
+	if _, err := httpTLSConfig(conf); err != nil {
+		return fmt.Errorf("TLS configuration of HTTP: %w", err)
+	}
+	rpc, err := tlsutil.NewTLSConfiguration(conf, true, true)
+	if err != nil {
+		return fmt.Errorf("TLS configuration: %w", err)
+	}
+	if conf.EnableRPC {
+		if _, err := rpc.IncomingTLSConfig(); err != nil {
+			return fmt.Errorf("TLS configuration of RPC: %w", err)
+		}
+		if _, err := rpc.OutgoingTLSConfig(); err != nil {
+			return fmt.Errorf("TLS configuration of RPC: %w", err)
+		}
+	}
+	return nil
 }
 
 // setupTelemetry is used ot setup the telemetry sub-systems. otelSink, when

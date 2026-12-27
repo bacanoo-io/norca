@@ -495,8 +495,8 @@ func ParseMinVersion(version string) (uint16, error) {
 
 // ShouldReloadRPCConnections compares two TLS Configurations and determines
 // whether they differ such that RPC connections should be reloaded: TLS is
-// added or removed, RPC TLS is turned on or off, or the certificates (the
-// files and their content) are not the same.
+// added or removed, a setting of the RPC connections has changed, or the
+// certificates (the files and their content) are not the same.
 func ShouldReloadRPCConnections(old, new *config.TLSConfig) (bool, error) {
 	if old == nil || new == nil {
 		return old != new, nil
@@ -505,5 +505,5 @@ func ShouldReloadRPCConnections(old, new *config.TLSConfig) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return new.EnableRPC != old.EnableRPC || !certificateInfoEqual, nil
+	return !new.RPCIsEqual(old) || !certificateInfoEqual, nil
 }

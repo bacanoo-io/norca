@@ -5,6 +5,7 @@
 package config
 
 import (
+	"crypto/tls"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
@@ -236,4 +237,14 @@ func TestTLS_SetChecksum(t *testing.T) {
 	a.SetChecksum()
 
 	require.NotEqual(oldChecksum, a.Checksum)
+}
+
+// Without a certificate the key loader returns an empty one: crypto/tls panics
+// on nil.
+func TestKeyLoader_GetClientCertificate_None(t *testing.T) {
+	ci.Parallel(t)
+	cert, err := (&KeyLoader{}).GetClientCertificate(&tls.CertificateRequestInfo{})
+	require.NoError(t, err)
+	require.NotNil(t, cert)
+	require.Empty(t, cert.Certificate)
 }
