@@ -258,6 +258,18 @@ BUG FIXES:
 
 * checks: A check that an update removed is not restored at the next start of the client, and a check whose stored result cannot be read runs again without costing the results of all others.
 
+* deployments: With `min_healthy_time = 0` in the `update` or `migrate` block, an allocation is healthy as soon as all its tasks run and each of its checks has passed once. Before, the client kept a processor busy while it waited.
+
+* deployments: An allocation that the servers stop before its health is known, because its job was changed or the allocation moved, is no longer reported as unhealthy when one of its tasks ends before the others. This could fail or revert a deployment that was fine.
+
+* deployments: A check of a Norca service that has no result yet, or whose result was lost, no longer counts as passed. An allocation could become healthy before its checks had run.
+
+* deployments: `min_healthy_time` is counted from the moment when all tasks run and all checks pass, whatever comes last, and begins again when a task starts again, also when the clock of the node was set back. An answer that Consul could not give no longer counts as a passing check, and Consul being slow no longer keeps the client from seeing a failed task.
+
+* deployments: The event of an allocation that did not become healthy names the checks that did not pass, with their service and the reason. Before, it said that the task had not run for long enough or that checks were not registered.
+
+* deployments: An update that the servers sent before they knew that a task runs no longer makes the client forget that it does, which could make a healthy allocation unhealthy at its `healthy_deadline`. The health of an allocation is stored together with its deployment, so a client that restarts in the middle of an update does not take over the health of the deployment before.
+
 * client: The tasks of an allocation whose state the client has lost, or cannot read, no longer run twice. Such a client stops what is left of the old processes first, and then starts the allocation again on the same node with its data, as after a restart of the machine. When the driver cannot be sure that nothing is left, the allocation is reported as failed, and an event of the task names the directory to look for. An allocation of which nobody saw the end is never reported as complete, also when its job was stopped in the meantime. Before, the client started a second process beside the first, which nobody stopped any more. The drivers `docker` and `exec2`, and `exec`, `java`, `raw_exec` and `qemu` on Linux with cgroups v2, can always tell. The last four can on Linux with cgroups v1 only while the process that runs the task, or its saved container, is there. Drivers in a plugin of their own cannot.
 
 * client: When a part of the stored state of an allocation cannot be read at a start of the client, the log names the allocation and the part, and the state stays as it is. Before, the client deleted the state of such an allocation, with what it needs to find its running tasks again, or kept goroutines that waited for ever.

@@ -46,18 +46,24 @@ func (a *allocHealthSetter) ClearHealth() {
 // deployment/migration health and emit task events.
 //
 // Only for use by health hook.
-func (a *allocHealthSetter) SetHealth(healthy, isDeploy bool, trackerTaskEvents map[string]*structs.TaskEvent) {
+func (a *allocHealthSetter) SetHealth(healthy bool, deploymentID string, trackerTaskEvents map[string]*structs.TaskEvent) {
+	// An allocation that was told to stop gets no health any more: that its
+	// tasks end says nothing about the deployment. And health is that of one
+	// deployment; the update to another one is on its way to the hook (Norca).
+	if alloc := a.ar.Alloc(); alloc.ServerTerminalStatus() || alloc.DeploymentID != deploymentID {
+		return
+	}
+
 	// Updating alloc deployment state is tricky because it may be nil, but
 	// if it's not then we need to maintain the values of Canary and
 	// ModifyIndex as they're only mutated by the server.
 	a.ar.stateLock.Lock()
 	a.ar.state.SetDeploymentStatus(time.Now(), healthy)
 	a.ar.persistDeploymentStatus(a.ar.state.DeploymentStatus)
-	terminalDesiredState := a.ar.Alloc().ServerTerminalStatus()
 	a.ar.stateLock.Unlock()
 
 	// If deployment is unhealthy emit task events explaining why
-	if !healthy && isDeploy && !terminalDesiredState {
+	if !healthy && deploymentID != "" {
 		for task, event := range trackerTaskEvents {
 			if tr, ok := a.ar.tasks[task]; ok {
 				// Append but don't emit event since the server
@@ -67,20 +73,23 @@ func (a *allocHealthSetter) SetHealth(healthy, isDeploy bool, trackerTaskEvents 
 		}
 	}
 
-	// Gather the state of the other tasks
-	states := make(map[string]*structs.TaskState, len(a.ar.tasks))
-	for name, tr := range a.ar.tasks {
-		states[name] = tr.TaskState()
-	}
-
 	// Build the client allocation
-	calloc := a.ar.clientAlloc(states)
+	calloc := a.ar.clientAlloc(a.TaskStates())
 
 	// Update the server
 	a.ar.stateUpdater.AllocStateUpdated(calloc)
 
 	// Broadcast client alloc to listeners
 	a.ar.allocBroadcaster.Send(calloc)
+}
+
+// TaskStates returns the present states of the tasks.
+func (a *allocHealthSetter) TaskStates() map[string]*structs.TaskState {
+	states := make(map[string]*structs.TaskState, len(a.ar.tasks))
+	for name, tr := range a.ar.tasks {
+		states[name] = tr.TaskState()
+	}
+	return states
 }
 
 // initRunnerHooks initializes the runners hooks.

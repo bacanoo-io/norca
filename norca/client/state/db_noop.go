@@ -34,11 +34,11 @@ func (n NoopDB) PutAllocation(alloc *structs.Allocation, opts ...WriteOption) er
 	return nil
 }
 
-func (n NoopDB) GetDeploymentStatus(allocID string) (*structs.AllocDeploymentStatus, error) {
+func (n NoopDB) GetDeploymentStatus(allocID, deploymentID string) (*structs.AllocDeploymentStatus, error) {
 	return nil, nil
 }
 
-func (n NoopDB) PutDeploymentStatus(allocID string, ds *structs.AllocDeploymentStatus) error {
+func (n NoopDB) PutDeploymentStatus(allocID, deploymentID string, ds *structs.AllocDeploymentStatus) error {
 	return nil
 }
 

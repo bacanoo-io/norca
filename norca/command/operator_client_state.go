@@ -75,7 +75,7 @@ func (c *OperatorClientStateCommand) Run(args []string) int {
 	data := map[string]*clientStateAlloc{}
 	for _, alloc := range allocs {
 		allocID := alloc.ID
-		deployState, err := db.GetDeploymentStatus(allocID)
+		deployState, err := db.GetDeploymentStatus(allocID, alloc.DeploymentID)
 		if err != nil {
 			c.Ui.Error(fmt.Sprintf("failed to get deployment status for %s: %v", allocID, err))
 			return 1

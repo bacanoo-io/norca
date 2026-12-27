@@ -26,7 +26,7 @@ type MemDB struct {
 	allocs map[string]*structs.Allocation
 
 	// alloc_id -> value
-	deployStatus map[string]*structs.AllocDeploymentStatus
+	deployStatus map[string]deployStatusEntry
 
 	// alloc_id -> value
 	networkStatus map[string]*structs.AllocNetworkStatus
@@ -72,7 +72,7 @@ func NewMemDB(logger hclog.Logger) *MemDB {
 	logger = logger.Named("memdb")
 	return &MemDB{
 		allocs:            make(map[string]*structs.Allocation),
-		deployStatus:      make(map[string]*structs.AllocDeploymentStatus),
+		deployStatus:      make(map[string]deployStatusEntry),
 		networkStatus:     make(map[string]*structs.AllocNetworkStatus),
 		acknowledgedState: make(map[string]*arstate.State),
 		allocVolumeStates: make(map[string]*arstate.AllocVolumes),
@@ -110,15 +110,15 @@ func (m *MemDB) PutAllocation(alloc *structs.Allocation, _ ...WriteOption) error
 	return nil
 }
 
-func (m *MemDB) GetDeploymentStatus(allocID string) (*structs.AllocDeploymentStatus, error) {
+func (m *MemDB) GetDeploymentStatus(allocID, deploymentID string) (*structs.AllocDeploymentStatus, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.deployStatus[allocID], nil
+	return m.deployStatus[allocID].of(deploymentID), nil
 }
 
-func (m *MemDB) PutDeploymentStatus(allocID string, ds *structs.AllocDeploymentStatus) error {
+func (m *MemDB) PutDeploymentStatus(allocID, deploymentID string, ds *structs.AllocDeploymentStatus) error {
 	m.mu.Lock()
-	m.deployStatus[allocID] = ds
+	m.deployStatus[allocID] = deployStatusEntry{DeploymentStatus: ds, DeploymentID: deploymentID}
 	defer m.mu.Unlock()
 	return nil
 }
@@ -400,7 +400,7 @@ func (m *MemDB) DeleteAllAllocations() error {
 	defer m.mu.Unlock()
 
 	m.allocs = make(map[string]*structs.Allocation)
-	m.deployStatus = make(map[string]*structs.AllocDeploymentStatus)
+	m.deployStatus = make(map[string]deployStatusEntry)
 	m.networkStatus = make(map[string]*structs.AllocNetworkStatus)
 	m.acknowledgedState = make(map[string]*arstate.State)
 	m.allocVolumeStates = make(map[string]*arstate.AllocVolumes)

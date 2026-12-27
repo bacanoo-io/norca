@@ -15,6 +15,7 @@ import (
 	regMock "github.com/bacanoo-io/norca/norca/client/serviceregistration/mock"
 	cstructs "github.com/bacanoo-io/norca/norca/client/structs"
 	"github.com/bacanoo-io/norca/norca/client/taskenv"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
@@ -43,6 +44,7 @@ type mockHealthSetter struct {
 	healthy    *bool
 	isDeploy   *bool
 	taskEvents map[string]*structs.TaskEvent
+	taskStates map[string]*structs.TaskState // those of the runner, nil for those of the alloc
 	mu         sync.Mutex
 
 	healthCh chan allocHealth
@@ -57,19 +59,21 @@ func newMockHealthSetter() *mockHealthSetter {
 	}
 }
 
-func (m *mockHealthSetter) SetHealth(healthy, isDeploy bool, taskEvents map[string]*structs.TaskEvent) {
+func (m *mockHealthSetter) SetHealth(healthy bool, deploymentID string, taskEvents map[string]*structs.TaskEvent) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	m.setCalls++
 	m.healthy = &healthy
-	m.isDeploy = &isDeploy
+	m.isDeploy = pointer.Of(deploymentID != "")
 	m.taskEvents = taskEvents
 
 	if m.healthCh != nil {
 		m.healthCh <- allocHealth{healthy, taskEvents}
 	}
 }
+
+func (m *mockHealthSetter) TaskStates() map[string]*structs.TaskState { return m.taskStates }
 
 func (m *mockHealthSetter) ClearHealth() {
 	m.mu.Lock()

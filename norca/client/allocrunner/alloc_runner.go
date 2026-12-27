@@ -555,7 +555,7 @@ func (ar *allocRunner) restore() error {
 	// Retrieve deployment status to avoid reseting it across agent
 	// restarts. Once a deployment status is set Nomad no longer monitors
 	// alloc health, so we must persist deployment state across restarts.
-	ds, err := ar.stateDB.GetDeploymentStatus(ar.id)
+	ds, err := ar.stateDB.GetDeploymentStatus(ar.id, ar.Alloc().DeploymentID)
 	if err != nil {
 		return fmt.Errorf("failed to read the deployment status: %w", err)
 	}
@@ -601,7 +601,7 @@ func (ar *allocRunner) restore() error {
 
 // persistDeploymentStatus stores AllocDeploymentStatus.
 func (ar *allocRunner) persistDeploymentStatus(ds *structs.AllocDeploymentStatus) {
-	if err := ar.stateDB.PutDeploymentStatus(ar.id, ds); err != nil {
+	if err := ar.stateDB.PutDeploymentStatus(ar.id, ar.Alloc().DeploymentID, ds); err != nil {
 		// While any persistence errors are very bad, the worst case
 		// scenario for failing to persist deployment status is that if
 		// the agent is restarted it will monitor the deployment status
@@ -921,8 +921,10 @@ func (ar *allocRunner) clientAlloc(taskStates map[string]*structs.TaskState) *st
 // When st is ar.state the caller must hold ar.stateLock; AllocState passes its
 // own copy.
 func (ar *allocRunner) clientAllocFrom(st *state.State, taskStates map[string]*structs.TaskState) *structs.Allocation {
+	alloc := ar.Alloc()
 	a := &structs.Allocation{
 		ID:               ar.id,
+		DesiredStatus:    alloc.DesiredStatus, // for the listeners; the servers do not get it
 		TaskStates:       taskStates,
 		AllocModifyIndex: ar.hasUpdate.Load(),
 	}
@@ -946,13 +948,12 @@ func (ar *allocRunner) clientAllocFrom(st *state.State, taskStates map[string]*s
 	// If the allocation is terminal, make sure all required fields are properly
 	// set.
 	if a.ClientTerminalStatus() {
-		alloc := ar.Alloc()
-
 		// If we are part of a deployment and the alloc has failed, mark the
 		// alloc as unhealthy. This guards against the watcher not be started.
-		// If the health status is already set then terminal allocations should not
+		// If the health status is already set then terminal allocations should not.
+		// An alloc that the servers stop says nothing about its deployment (Norca).
 		if a.ClientStatus == structs.AllocClientStatusFailed &&
-			alloc.DeploymentID != "" && !a.DeploymentStatus.HasHealth() {
+			alloc.DeploymentID != "" && !alloc.ServerTerminalStatus() && !a.DeploymentStatus.HasHealth() {
 			a.DeploymentStatus = &structs.AllocDeploymentStatus{
 				Healthy: pointer.Of(false),
 			}

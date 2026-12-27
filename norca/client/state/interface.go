@@ -35,11 +35,12 @@ type StateDB interface {
 	// not be stored.
 	PutAllocation(*structs.Allocation, ...WriteOption) error
 
-	// GetDeploymentStatus gets the allocation's deployment status. It may be nil.
-	GetDeploymentStatus(allocID string) (*structs.AllocDeploymentStatus, error)
+	// GetDeploymentStatus gets the allocation's deployment status. It may be
+	// nil, and is when it was stored for another deployment (Norca).
+	GetDeploymentStatus(allocID, deploymentID string) (*structs.AllocDeploymentStatus, error)
 
 	// PutDeploymentStatus sets the allocation's deployment status. It may be nil.
-	PutDeploymentStatus(allocID string, ds *structs.AllocDeploymentStatus) error
+	PutDeploymentStatus(allocID, deploymentID string, ds *structs.AllocDeploymentStatus) error
 
 	// GetNetworkStatus gets the allocation's network status. It may be nil.
 	GetNetworkStatus(allocID string) (*structs.AllocNetworkStatus, error)

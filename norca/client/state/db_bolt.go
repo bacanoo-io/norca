@@ -295,27 +295,19 @@ func (s *BoltStateDB) PutAllocation(alloc *structs.Allocation, opts ...WriteOpti
 
 // PutDeploymentStatus stores an allocation's DeploymentStatus or returns an
 // error.
-func (s *BoltStateDB) PutDeploymentStatus(allocID string, ds *structs.AllocDeploymentStatus) error {
+func (s *BoltStateDB) PutDeploymentStatus(allocID, deploymentID string, ds *structs.AllocDeploymentStatus) error {
 	return s.db.Update(func(tx *boltdd.Tx) error {
-		return putDeploymentStatusImpl(tx, allocID, ds)
+		allocBkt, err := getAllocationBucket(tx, allocID)
+		if err != nil {
+			return err
+		}
+		return allocBkt.Put(allocDeployStatusKey, &deployStatusEntry{DeploymentStatus: ds, DeploymentID: deploymentID})
 	})
-}
-
-func putDeploymentStatusImpl(tx *boltdd.Tx, allocID string, ds *structs.AllocDeploymentStatus) error {
-	allocBkt, err := getAllocationBucket(tx, allocID)
-	if err != nil {
-		return err
-	}
-
-	entry := deployStatusEntry{
-		DeploymentStatus: ds,
-	}
-	return allocBkt.Put(allocDeployStatusKey, &entry)
 }
 
 // GetDeploymentStatus retrieves an allocation's DeploymentStatus or returns an
 // error.
-func (s *BoltStateDB) GetDeploymentStatus(allocID string) (*structs.AllocDeploymentStatus, error) {
+func (s *BoltStateDB) GetDeploymentStatus(allocID, deploymentID string) (*structs.AllocDeploymentStatus, error) {
 	var entry deployStatusEntry
 
 	err := s.db.View(func(tx *boltdd.Tx) error {
@@ -343,7 +335,7 @@ func (s *BoltStateDB) GetDeploymentStatus(allocID string) (*structs.AllocDeploym
 		return nil, err
 	}
 
-	return entry.DeploymentStatus, nil
+	return entry.of(deploymentID), nil
 }
 
 // PutNetworkStatus stores an allocation's DeploymentStatus or returns an

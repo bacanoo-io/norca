@@ -566,7 +566,7 @@ func TestStateDB_DeleteAllAllocations(t *testing.T) {
 		allocs := []*structs.Allocation{mock.Alloc(), mock.BatchAlloc()}
 		for i, alloc := range allocs {
 			must.NoError(t, db.PutAllocation(alloc))
-			must.NoError(t, db.PutDeploymentStatus(alloc.ID, &structs.AllocDeploymentStatus{Canary: true}))
+			must.NoError(t, db.PutDeploymentStatus(alloc.ID, alloc.DeploymentID, &structs.AllocDeploymentStatus{Canary: true}))
 			must.NoError(t, db.PutNetworkStatus(alloc.ID, mock.AllocNetworkStatus()))
 			must.NoError(t, db.PutAcknowledgedState(alloc.ID, &arstate.State{ClientStatus: "running"}))
 			must.NoError(t, db.PutAllocVolumes(alloc.ID, &arstate.AllocVolumes{}))
@@ -602,7 +602,7 @@ func TestStateDB_DeleteAllAllocations(t *testing.T) {
 		must.MapEmpty(t, results)
 
 		for _, alloc := range allocs {
-			ds, err := db.GetDeploymentStatus(alloc.ID)
+			ds, err := db.GetDeploymentStatus(alloc.ID, alloc.DeploymentID)
 			must.NoError(t, err)
 			must.Nil(t, ds)
 			ns, err := db.GetNetworkStatus(alloc.ID)

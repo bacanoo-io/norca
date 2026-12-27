@@ -336,6 +336,18 @@ type allocEntry struct {
 // deployStatusEntry wraps values for DeploymentStatus keys.
 type deployStatusEntry struct {
 	DeploymentStatus *structs.AllocDeploymentStatus
+
+	// DeploymentID is the deployment that the status is of. The allocation is
+	// another entry, and a client can end between the writes of the two (Norca).
+	DeploymentID string
+}
+
+// of returns the status if it is that of the given deployment.
+func (e deployStatusEntry) of(deploymentID string) *structs.AllocDeploymentStatus {
+	if e.DeploymentID != deploymentID {
+		return nil
+	}
+	return e.DeploymentStatus
 }
 
 // networkStatusEntry wraps values for NetworkStatus keys.
@@ -413,18 +425,18 @@ func (s *BadgerStateDB) PutAllocation(alloc *structs.Allocation, _ ...WriteOptio
 
 // PutDeploymentStatus stores an allocation's DeploymentStatus or returns an
 // error.
-func (s *BadgerStateDB) PutDeploymentStatus(allocID string, ds *structs.AllocDeploymentStatus) error {
-	return s.put(allocKeyOf(allocID, allocNameDeployStatus), &deployStatusEntry{DeploymentStatus: ds})
+func (s *BadgerStateDB) PutDeploymentStatus(allocID, deploymentID string, ds *structs.AllocDeploymentStatus) error {
+	return s.put(allocKeyOf(allocID, allocNameDeployStatus), &deployStatusEntry{DeploymentStatus: ds, DeploymentID: deploymentID})
 }
 
 // GetDeploymentStatus retrieves an allocation's DeploymentStatus or returns an
 // error.
-func (s *BadgerStateDB) GetDeploymentStatus(allocID string) (*structs.AllocDeploymentStatus, error) {
+func (s *BadgerStateDB) GetDeploymentStatus(allocID, deploymentID string) (*structs.AllocDeploymentStatus, error) {
 	var entry deployStatusEntry
 	if _, err := s.get(allocKeyOf(allocID, allocNameDeployStatus), &entry); err != nil {
 		return nil, err
 	}
-	return entry.DeploymentStatus, nil
+	return entry.of(deploymentID), nil
 }
 
 // PutNetworkStatus stores an allocation's NetworkStatus or returns an error.
