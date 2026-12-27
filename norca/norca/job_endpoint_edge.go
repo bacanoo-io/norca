@@ -64,7 +64,7 @@ func (j *Job) edgeValidateRegister(args *structs.JobRegisterRequest) error {
 
 	if _, err := (&jobValidate{srv: j.srv}).Validate(out.Copy()); err != nil {
 		j.logger.Debug("job rejected before the leader", "job_id", job.ID, "namespace", job.Namespace)
-		return multierror.Append(nil, err)
+		return refused(multierror.Append(nil, err))
 	}
 	return nil
 }
@@ -86,7 +86,7 @@ func (j *Job) capacityCheck(args *structs.JobRegisterRequest) *structs.JobCapaci
 	}
 	var reply structs.JobPlanResponse
 	if err := j.plan(planArgs, &reply); err != nil {
-		check.Error = err.Error()
+		check.Error = withoutStatus(err).Error()
 		return check
 	}
 	check.FailedTGAllocs = reply.FailedTGAllocs

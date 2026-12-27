@@ -256,6 +256,11 @@ func TestConsulCompat_Conformance(t *testing.T) {
 	_, _, err = c.consul.Health().Service("web", "", false, &consulapi.QueryOptions{Filter: `Service.Tags ==`})
 	must.ErrorContains(t, err, "400")
 
+	_, _, err = c.consul.Health().Service("web", "", false,
+		&consulapi.QueryOptions{Filter: `(((((((ServiceID == "a")))))))`})
+	must.ErrorContains(t, err, "400")
+	must.ErrorContains(t, err, "nested deeper than 6")
+
 	// registrations without health are healthy while ready
 	entries, _, err = c.consul.Health().Service("db", "", true, nil)
 	must.NoError(t, err)

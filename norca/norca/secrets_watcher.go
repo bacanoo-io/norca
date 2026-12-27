@@ -350,6 +350,7 @@ func (w *secretsWatcher) rotate(sec *structs.Secret, dueAt time.Time, st *secret
 		reply, err = w.srv.secretRotationDispatch(sec, job, token)
 	}
 	rec.Result = secretAccessResult(err)
+	err = withoutStatus(err)
 	if err != nil {
 		rec.Error = err.Error()
 	} else {

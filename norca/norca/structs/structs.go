@@ -1097,7 +1097,7 @@ func (r *JobScaleRequest) Validate() error {
 
 	jobID := r.Target[ScalingTargetJob]
 	if jobID != "" && jobID != r.JobID {
-		return fmt.Errorf("job ID in payload did not match URL")
+		return NewErrRPCCoded(400, "job ID in payload did not match URL")
 	}
 
 	groupName := r.Target[ScalingTargetGroup]
@@ -5163,6 +5163,11 @@ func JobPathAction(path string) string {
 
 // Validate is used to check a job for reasonable configuration
 func (j *Job) Validate() error {
+	// The rest of the validation parses them, each by itself.
+	if err := regexplimit.CheckRead(j.patterns()); err != nil {
+		return fmt.Errorf("Regular expressions of the job: %w", err)
+	}
+
 	var mErr multierror.Error
 
 	if j.Region == "" {
@@ -10546,22 +10551,19 @@ func (c *Constraint) Validate() error {
 	return mErr.ErrorOrNil()
 }
 
-// validatePatterns checks the size of all regular expressions of the job
-// together. One that is refused by itself is an error of its constraint or
-// affinity and does not count here.
-func (j *Job) validatePatterns() error {
-	var total int64
+// patterns returns the regular expressions of all constraints and affinities of
+// the job.
+func (j *Job) patterns() []string {
+	var patterns []string
 	add := func(constraints []*Constraint, affinities []*Affinity) {
 		for _, c := range constraints {
 			if c.Operand == ConstraintRegex {
-				size, _ := regexplimit.Size(c.RTarget)
-				total += size
+				patterns = append(patterns, c.RTarget)
 			}
 		}
 		for _, a := range affinities {
 			if a.Operand == ConstraintRegex {
-				size, _ := regexplimit.Size(a.RTarget)
-				total += size
+				patterns = append(patterns, a.RTarget)
 			}
 		}
 	}
@@ -10578,6 +10580,18 @@ func (j *Job) validatePatterns() error {
 				add(device.Constraints, device.Affinities)
 			}
 		}
+	}
+	return patterns
+}
+
+// validatePatterns checks the size of all regular expressions of the job
+// together. One that is refused by itself is an error of its constraint or
+// affinity and does not count here.
+func (j *Job) validatePatterns() error {
+	var total int64
+	for _, pattern := range j.patterns() {
+		size, _ := regexplimit.Size(pattern)
+		total += size
 	}
 	if err := regexplimit.CheckTotal(total); err != nil {
 		return fmt.Errorf("Regular expressions of the job: %w", err)

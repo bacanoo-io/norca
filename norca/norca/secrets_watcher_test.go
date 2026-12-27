@@ -313,6 +313,7 @@ func TestSecretsWatcher_RotationFailureBackoff(t *testing.T) {
 		f := failure()
 		must.NotNil(t, f, must.Sprint(want))
 		must.StrContains(t, f.Error, want)
+		must.StrNotContains(t, f.Error, "RPC Error")
 	}
 	step(nil, "not a parameterized job")
 	step(&structs.ParameterizedJobConfig{}, `declare the dispatch meta key "secret_path"`)

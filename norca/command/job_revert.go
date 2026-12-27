@@ -156,8 +156,13 @@ func (c *JobRevertCommand) Run(args []string) int {
 	q := &api.WriteOptions{Namespace: namespace}
 	resp, _, err := client.Jobs().Revert(jobID, revertVersion, nil, q, consulToken, vaultToken)
 	if err != nil {
-		c.Ui.Error(fmt.Sprintf("Error retrieving job versions: %s", err))
+		c.Ui.Error(fmt.Sprintf("Error reverting job: %s", err))
 		return 1
+	}
+
+	if resp.Warnings != "" {
+		c.Ui.Output(
+			c.Colorize().Color(fmt.Sprintf("[bold][yellow]Job Warnings:\n%s[reset]\n", resp.Warnings)))
 	}
 
 	// Nothing to do

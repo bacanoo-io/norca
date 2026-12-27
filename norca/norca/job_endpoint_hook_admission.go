@@ -207,7 +207,7 @@ func (s *Server) webhookFailure(w *admission.Webhook, err error) error {
 		return &admissionWarning{fmt.Errorf("admission webhook %q failed and was ignored: %v", w.Name(), err)}
 	}
 	s.admission.logger.Warn("admission webhook failed, rejecting job", "webhook", w.Name(), "error", err)
-	return fmt.Errorf("admission webhook %q failed: %v", w.Name(), err)
+	return asServerError(fmt.Errorf("admission webhook %q failed: %v", w.Name(), err))
 }
 
 // admissionWarning marks an error that is only a warning.
@@ -598,7 +598,7 @@ func (j *Job) admitScaledJob(args *structs.JobScaleRequest, job *structs.Job, gr
 			return nil, err
 		}
 		if err := quotaSubmitDemand(j.srv, spec, job); err != nil {
-			return nil, err
+			return nil, refused(err)
 		}
 	}
 	return j.enforceAdmission(structs.AdmissionOperationScale, job, admissionUser(args), keptCounts{}, scaledDown)

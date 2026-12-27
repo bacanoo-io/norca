@@ -476,6 +476,7 @@ func TestRelease_PlanOfAnInstall(t *testing.T) {
 	must.Eq(t, "", changes["install-ok"].Error)
 	must.Eq(t, structs.ReleaseChangeCreate, changes["install-broken"].Action)
 	must.NotEq(t, "", changes["install-broken"].Error)
+	must.StrNotContains(t, changes["install-broken"].Error, "RPC Error")
 
 	// A job in a namespace the same release creates.
 	inTeam := testReleaseJob("team-web")

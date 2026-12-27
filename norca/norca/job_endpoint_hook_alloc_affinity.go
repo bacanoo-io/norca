@@ -35,8 +35,8 @@ func (h jobAllocAffinityHook) Validate(job *structs.Job) ([]error, error) {
 
 	// Servers that do not know the rules would silently drop them.
 	if !ServersMeetMinimumNorcaVersion(h.srv.Members(), h.srv.Region(), false) {
-		return nil, fmt.Errorf("colocate and separate blocks require all servers to run Norca %s or later",
-			minNorcaFeaturesVersion)
+		return nil, asServerError(fmt.Errorf("colocate and separate blocks require all servers to run Norca %s or later",
+			minNorcaFeaturesVersion))
 	}
 
 	state := h.srv.State()
@@ -45,7 +45,7 @@ func (h jobAllocAffinityHook) Validate(job *structs.Job) ([]error, error) {
 	for _, ns := range job.AllocAffinityNamespaces() {
 		existing, err := state.NamespaceByName(nil, ns)
 		if err != nil {
-			return nil, err
+			return nil, asServerError(err)
 		}
 		if existing == nil {
 			warnings = append(warnings, fmt.Errorf(
@@ -77,7 +77,7 @@ func (h jobAllocAffinityHook) Validate(job *structs.Job) ([]error, error) {
 func (h jobAllocAffinityHook) countSelectedJobs(job *structs.Job, rule *structs.AllocAffinity) (int, error) {
 	iter, err := h.srv.State().JobsByNamespace(nil, rule.TargetNamespace(job.Namespace))
 	if err != nil {
-		return 0, err
+		return 0, asServerError(err)
 	}
 	n := 0
 	for raw := iter.Next(); raw != nil && n <= allocAffinityManyJobs; raw = iter.Next() {

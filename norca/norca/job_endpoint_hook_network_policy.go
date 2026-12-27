@@ -32,7 +32,7 @@ func (h jobNetworkPolicyHook) Validate(job *structs.Job) ([]error, error) {
 		}
 		policies, admin, err := store.NetworkPoliciesForGroup(nil, job.Namespace, structs.NetworkPolicyMeta(job, tg))
 		if err != nil {
-			return nil, err
+			return nil, asServerError(err)
 		}
 		var required, bestEffort []string
 		for _, p := range policies {

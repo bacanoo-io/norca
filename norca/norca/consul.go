@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -200,7 +201,7 @@ func (c *consulACLsAPI) readToken(ctx context.Context, secretID string) (*api.AC
 
 	// Ensure we are under our rate limit.
 	if err := c.limiter.Wait(ctx); err != nil {
-		return nil, fmt.Errorf("unable to read consul token: %w", err)
+		return nil, asServerError(fmt.Errorf("unable to read consul token: %w", err))
 	}
 
 	consulToken, _, err := c.aclClient.TokenReadSelf(&api.QueryOptions{
@@ -208,7 +209,12 @@ func (c *consulACLsAPI) readToken(ctx context.Context, secretID string) (*api.AC
 		Token:      secretID,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("unable to read consul token: %w", err)
+		err = fmt.Errorf("unable to read consul token: %w", err)
+		// Consul answers so for a token that it does not know.
+		if resp, ok := errors.AsType[api.StatusError](err); ok && resp.Code == http.StatusForbidden {
+			return nil, err
+		}
+		return nil, asServerError(err)
 	}
 
 	return consulToken, nil
@@ -241,7 +247,7 @@ func (c *consulACLsAPI) CheckPermissions(ctx context.Context, namespace string, 
 	if usage.KV {
 		allowable, err := c.canReadKeystore(namespace, token)
 		if err != nil {
-			return err
+			return asServerError(err)
 		} else if !allowable {
 			return errors.New("insufficient Consul ACL permissions to use template")
 		}
@@ -251,7 +257,7 @@ func (c *consulACLsAPI) CheckPermissions(ctx context.Context, namespace string, 
 	for _, service := range usage.Services {
 		allowable, err := c.canWriteService(namespace, service, token)
 		if err != nil {
-			return err
+			return asServerError(err)
 		} else if !allowable {
 			return fmt.Errorf("insufficient Consul ACL permissions to write service %q", service)
 		}

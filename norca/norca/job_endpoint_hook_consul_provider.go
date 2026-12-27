@@ -56,7 +56,7 @@ func (h jobConsulProviderHook) Validate(job *structs.Job) ([]error, error) {
 func (h jobConsulProviderHook) consulNodeExists() (bool, error) {
 	iter, err := h.srv.State().Nodes(nil)
 	if err != nil {
-		return false, err
+		return false, asServerError(err)
 	}
 	nodes := 0
 	for raw := iter.Next(); raw != nil; raw = iter.Next() {
