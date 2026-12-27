@@ -200,6 +200,8 @@ FEATURES:
 
 IMPROVEMENTS:
 
+* docker: The docker plugin has the new option `verify_image_access`, off by default. With it each start of a task asks the registry, with the credentials of the task or those that the plugin finds for it, whether it gives the image, also when the image is on the node already. The task runs the very image that the registry has for the name at that moment, so a tag that has moved brings the new image. Without access the task fails for good; when the registry is away or does not answer in 30 seconds, the restart policy applies. An image given by its ID is refused. The archive of a task with `load` is not asked about, and always used.
+
 * docker: The docker plugin has the new option `allow_log_drivers`, a list of the log drivers that a task may choose with `logging`, such as `allow_log_drivers = ["json-file", "local", "journald"]`. Without it every driver is allowed, as before. With it a task that names another one, or gives options without `type`, fails with an error that has the allowed names. The `logging` of the plugin itself, for tasks without one, needs no entry.
 
 * agent: An agent does not start when fewer than 256 MiB are free on the disk of its server or client state, and names the directory. While it runs it warns below 1 GiB, once and then every hour. The new gauge `norca.agent.state_disk.free_bytes` has the free bytes, with the label `part` (`server` or `client`). A dev agent does not check.

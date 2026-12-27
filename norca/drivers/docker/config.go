@@ -186,6 +186,7 @@ var (
 	//		allow_devices = ["/dev/ttyUSB0"]
 	//		allow_seccomp_profiles = ["/etc/norca/seccomp/web.json"]
 	//		allow_log_drivers = ["json-file", "local"]
+	//		verify_image_access = false
 	//		allow_caps = ["CHOWN", "NET_RAW" ... ]
 	//		nvidia_runtime = "nvidia"
 	//		}
@@ -270,6 +271,11 @@ var (
 		"allow_seccomp_profiles": hclspec.NewAttr("allow_seccomp_profiles", "list(string)", false),
 		// log drivers that a job may name, every one when the list is empty
 		"allow_log_drivers": hclspec.NewAttr("allow_log_drivers", "list(string)", false),
+		// ask the registry at each start whether the task may have its image
+		"verify_image_access": hclspec.NewDefault(
+			hclspec.NewAttr("verify_image_access", "bool", false),
+			hclspec.NewLiteral("false"),
+		),
 		"allow_caps": hclspec.NewDefault(
 			hclspec.NewAttr("allow_caps", "list(string)", false),
 			hclspec.NewLiteral(capabilities.HCLSpecLiteral),
@@ -658,6 +664,7 @@ type DriverConfig struct {
 	AllowDevices                  []string      `codec:"allow_devices"`
 	AllowSeccompProfiles          []string      `codec:"allow_seccomp_profiles"`
 	AllowLogDrivers               []string      `codec:"allow_log_drivers"`
+	VerifyImageAccess             bool          `codec:"verify_image_access"`
 	AllowCaps                     []string      `codec:"allow_caps"`
 	GPURuntimeName                string        `codec:"nvidia_runtime"`
 	InfraImage                    string        `codec:"infra_image"`
