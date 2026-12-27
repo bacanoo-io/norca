@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/bacanoo-io/norca/norca/helper/taskfs"
@@ -23,8 +24,9 @@ const maxSeccompProfile = 1 << 20
 
 // securityOpts returns the security options of the task as the Docker daemon takes them:
 // with the content of a seccomp profile in the place of its path, which the command line
-// of Docker does as well. An option that takes a protection of the container away, and a
-// profile that the operator does not list, need the permission for privileged containers.
+// of Docker does as well. Every option but those that keepsProtection knows, and the
+// profiles that the operator lists, needs the permission for privileged containers: also
+// one that a later Docker brings.
 func (c *DriverConfig) securityOpts(task *drivers.TaskConfig, opts []string) ([]string, error) {
 	var out []string
 	for _, opt := range opts {
@@ -35,21 +37,37 @@ func (c *DriverConfig) securityOpts(task *drivers.TaskConfig, opts []string) ([]
 		if !ok && opt != "no-new-privileges" {
 			return nil, fmt.Errorf("invalid security_opt: %q", opt)
 		}
-		off := strings.TrimSpace(value)
-		if (strings.EqualFold(off, "unconfined") || (key == "label" && strings.EqualFold(off, "disable"))) && !c.AllowPrivileged {
-			return nil, fmt.Errorf("security_opt %q takes a protection of the container away; the docker plugin allows it only with allow_privileged = true", opt)
-		}
-		// builtin is the profile that comes with Docker
-		if key == "seccomp" && value != "unconfined" && value != "builtin" {
+		switch {
+		case !ok || keepsProtection(key, value):
+		case key == "seccomp" && value != "unconfined":
 			profile, err := c.seccompProfile(task, value)
 			if err != nil {
 				return nil, err
 			}
 			opt = "seccomp=" + profile
+		case !c.AllowPrivileged:
+			return nil, fmt.Errorf("security_opt %q can take a protection of the container away; the docker plugin allows it only with allow_privileged = true", opt)
 		}
 		out = append(out, opt)
 	}
 	return out, nil
+}
+
+// keepsProtection tells whether the option leaves all protections of the container on:
+// it adds one, or names what Docker takes without it. Docker reads the keys and the
+// profiles in lower case only.
+func keepsProtection(key, value string) bool {
+	switch key {
+	case "no-new-privileges":
+		// Not false: the daemon can have it on for all containers
+		on, err := strconv.ParseBool(value)
+		return err == nil && on
+	case "apparmor":
+		return value == "docker-default"
+	case "seccomp":
+		return value == "builtin"
+	}
+	return false
 }
 
 // seccompProfile returns the profile that is given itself, or by its path: relative to
