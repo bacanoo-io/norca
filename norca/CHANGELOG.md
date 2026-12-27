@@ -1532,6 +1532,8 @@ BUG FIXES:
 
 * csi: A mount no longer waits its whole time limit for a plugin whose allocation was replaced before it had answered; it goes on with the new one.
 
+* client: A new list of servers that arrives while the client looks for a server that answers is no longer replaced with the old one.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.
