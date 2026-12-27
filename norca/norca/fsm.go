@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
+	"github.com/bacanoo-io/norca/norca/helper/regexplimit"
 	"github.com/bacanoo-io/norca/norca/helper/telemetry"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -2763,7 +2764,7 @@ func NewFSMFilter(expr string) (*FSMFilter, error) {
 	if expr == "" {
 		return nil, nil
 	}
-	evaluator, err := bexpr.CreateEvaluator(expr)
+	evaluator, err := regexplimit.NewFilter(expr)
 	if err != nil {
 		return nil, err
 	}

@@ -57,16 +57,17 @@ func TestNewFilter(t *testing.T) {
 	}
 	db := item{Name: "db-1", Tags: []string{"matches"}}
 	quote := func(size int) string { return fmt.Sprintf("%q", strings.Repeat("a", size)) }
+	large := `"(?:abcdefghi){1000}"` // as large as one may be
 
 	for expr, want := range map[string]bool{
 		`Name == "db-1"`:            true,
 		`"matches" in Tags`:         true,
 		`Name matches "^db-[0-9]$"`: true,
 		`Name not matches "^db"`:    false,
-		// More than 100000 letters, but no pattern.
-		`Name != ` + quote(MaxTotal+1) + ` and Name matches "db"`:                          true,
-		`Name matches ` + quote(MaxSize):                                                   false,
-		strings.TrimPrefix(strings.Repeat(" or Name matches "+quote(MaxSize), 10), " or "): false,
+		// More than 10000 letters, but no pattern.
+		`Name != ` + quote(MaxSize+1) + ` and Name matches "db"`:                  true,
+		`Name matches ` + quote(MaxSize):                                          false,
+		strings.TrimPrefix(strings.Repeat(" or Name matches "+large, 10), " or "): false,
 	} {
 		filter, err := NewFilter(expr)
 		must.NoError(t, err)
@@ -75,15 +76,15 @@ func TestNewFilter(t *testing.T) {
 		must.Eq(t, want, got)
 	}
 
-	large := quote(MaxSize + 1)
+	tooLarge := quote(MaxSize + 1)
 	for name, expr := range map[string]string{
-		"matches":     `Name matches ` + large,
-		"not matches": `Name not matches ` + large,
-		"not":         `not (Name matches ` + large + `)`,
-		"left":        `Name matches ` + large + ` and Name == "a"`,
-		"right":       `Name == "a" or Name matches ` + large,
-		"any":         `any Tags as t { t matches ` + large + ` }`,
-		"all":         `all Tags as t { t matches ` + large + ` }`,
+		"matches":     `Name matches ` + tooLarge,
+		"not matches": `Name not matches ` + tooLarge,
+		"not":         `not (Name matches ` + tooLarge + `)`,
+		"left":        `Name matches ` + tooLarge + ` and Name == "a"`,
+		"right":       `Name == "a" or Name matches ` + tooLarge,
+		"any":         `any Tags as t { t matches ` + tooLarge + ` }`,
+		"all":         `all Tags as t { t matches ` + tooLarge + ` }`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := NewFilter(expr)
@@ -93,7 +94,7 @@ func TestNewFilter(t *testing.T) {
 	}
 
 	t.Run("together", func(t *testing.T) {
-		_, err := NewFilter(strings.Repeat(`Name matches `+quote(MaxSize)+` or `, 10) + `Name matches "a"`)
+		_, err := NewFilter(strings.Repeat(`Name matches `+large+` or `, 10) + `Name matches "a"`)
 		must.ErrorContains(t, err, "100001")
 		must.ErrorContains(t, err, "100000")
 	})
@@ -105,6 +106,58 @@ func TestNewFilter(t *testing.T) {
 		_, err := NewFilter(`Name matches`)
 		must.ErrorContains(t, err, "no match found")
 	})
+}
+
+// ids is a filter for objects with one of n IDs.
+func ids(n int, term string) string {
+	terms := make([]string, n)
+	for i := range terms {
+		terms[i] = fmt.Sprintf(term, fmt.Sprintf("0f1e2d3c-1234-5678-9abc-%012d", i))
+	}
+	return strings.Join(terms, " or ")
+}
+
+func TestNewFilter_Complexity(t *testing.T) {
+	type item struct{ ID, Name string }
+	last := item{ID: "0f1e2d3c-1234-5678-9abc-000000000199", Name: "a"}
+	nested := func(n int, expr string) string {
+		return strings.Repeat("(", n) + expr + strings.Repeat(")", n)
+	}
+
+	for name, expr := range map[string]string{
+		"1000 IDs":              ids(1000, `ID == "%s"`),
+		"200 IDs in a group":    `Name == "a" and (` + ids(200, `ID == "%s"`) + `)`,
+		"200 groups":            ids(200, `(ID == "%s" and Name == "a")`),
+		"200 IDs in a pattern":  `ID matches "^(` + strings.ReplaceAll(ids(200, `%s`), " or ", "|") + `)$"`,
+		"groups in groups":      `((Name == "a" or Name == "b") and (ID != "" or not (Name == "c" and (ID == "d" or ID == "e")))) or Name == "f"`,
+		"6 pairs":               nested(6, `Name == "a"`),
+		"parentheses in a text": `Name != "` + strings.Repeat("(", 100) + `" and Name != ` + "`" + strings.Repeat(`(")`, 100) + "`",
+	} {
+		t.Run(name, func(t *testing.T) {
+			filter, err := NewFilter(expr)
+			must.NoError(t, err)
+			got, err := filter.Evaluate(last)
+			must.NoError(t, err)
+			must.True(t, got)
+		})
+	}
+
+	for name, tc := range map[string]struct{ expr, err string }{
+		"nested":              {nested(7, `Name == "a"`), "nested deeper than 6"},
+		"nested after a text": {`Name == "(" and ` + nested(7, `Name == "a"`), "nested deeper than 6"},
+		"deep":                {nested(MaxFilterLength/4, `Name == "a"`), "nested deeper than 6"},
+		"complex":             {nested(6, ids(3, `ID == "%s"`)), "too complex"},
+		"complex and matches": {nested(6, ids(3, `ID matches "%s"`)), "too complex"},
+		"too many terms":      {ids(1900, `ID == "%s"`), "too complex"},
+		"collections":         {strings.Repeat("any a as b{", 9000) + `Name == "a"`, "too complex"},
+		"long":                {`Name == "` + strings.Repeat("a", MaxFilterLength) + `"`, "too long"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := NewFilter(tc.expr)
+			must.ErrorContains(t, err, tc.err)
+			must.Less(t, 300, len(err.Error()))
+		})
+	}
 }
 
 func BenchmarkCompile(b *testing.B) {

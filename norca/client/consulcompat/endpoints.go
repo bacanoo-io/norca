@@ -9,10 +9,10 @@ import (
 	"slices"
 	"sort"
 
+	"github.com/bacanoo-io/norca/norca/helper/regexplimit"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/version"
 	consulapi "github.com/hashicorp/consul/api"
-	"github.com/hashicorp/go-bexpr"
 )
 
 // instance is a service registration with its node and Consul name.
@@ -229,7 +229,7 @@ func applyFilter[T any](r *request, items []T) ([]T, error) {
 	if r.filter == "" {
 		return items, nil
 	}
-	eval, err := bexpr.CreateEvaluator(r.filter)
+	eval, err := regexplimit.NewFilter(r.filter)
 	if err != nil {
 		return nil, badRequest("Failed to create boolean expression evaluator: %v", err)
 	}

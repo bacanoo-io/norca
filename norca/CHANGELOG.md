@@ -60,6 +60,8 @@ BREAKING CHANGES:
 
 SECURITY:
 
+* api, acl, client: The `filter` of a request and the selector of an ACL binding rule have limits: 100,000 bytes, 6 levels of nested parentheses, and a limit for the work of reading it, which a filter with a thousand IDs joined by `or` stays below. The `filter` of the Consul-compatible API of a client has them too, and those for regular expressions. More is refused with the status 400; an ACL binding rule that is stored already with such a selector matches no login.
+
 * jobs, api, acl: The regular expressions that the servers compile have a limit: those of the constraints and affinities of a job, also of its devices, of `matches` in the `filter` of a request, and in the selector of an ACL binding rule. The size of one may be 10,000, about its letters with all repeats written out, and that of all of a job, a filter or a selector together 100,000. A large one could take much time and memory of a server. What is larger is refused with an error that names the size and the limit; a list of 100 host names of 15 letters has a size below 2,000. A constraint whose expression comes from the node (`${meta...}`, `${attr...}`) matches no node when that is too large, and a binding rule that is stored with such a selector matches no login.
 
 * admission policies: An event of a refused variable, and the answer to its writer, no longer have the text of the error when a rule fails to evaluate: it could quote a value of the variable, also of the stored one. They say which rule failed and what kind of error it was, for example `no such key`. The submitter of a job still gets the whole error; the event of a refused job has the short form.
