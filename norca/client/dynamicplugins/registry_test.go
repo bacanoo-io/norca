@@ -19,11 +19,11 @@ func TestPluginEventBroadcaster_SendsMessagesToAllClients(t *testing.T) {
 	ci.Parallel(t)
 
 	b := newPluginEventBroadcaster()
-	defer close(b.stopCh)
+	defer b.shutdown()
 
 	var rcv1, rcv2 bool
-	ch1 := b.subscribe()
-	ch2 := b.subscribe()
+	ch1 := b.subscribe(context.Background())
+	ch2 := b.subscribe(context.Background())
 
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -56,31 +56,19 @@ func TestPluginEventBroadcaster_UnsubscribeWorks(t *testing.T) {
 	ci.Parallel(t)
 
 	b := newPluginEventBroadcaster()
-	defer close(b.stopCh)
+	defer b.shutdown()
 
-	ch1 := b.subscribe()
-
-	var wg sync.WaitGroup
-	wg.Add(1)
-	ctx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
-	defer cancel()
-
-	go func() {
-		defer wg.Done()
-		for {
-			select {
-			case <-ctx.Done():
-				t.Errorf("did not receive unsubscribe event on subscription before timeout")
-				return
-			case <-ch1:
-				return // done!
-			}
-		}
-	}()
-
-	b.unsubscribe(ch1)
+	ctx, cancel := context.WithCancel(context.Background())
+	ch1 := b.subscribe(ctx)
+	cancel()
+	select {
+	case _, ok := <-ch1:
+		require.False(t, ok, "an event after the end of the subscription")
+	case <-time.After(10 * time.Second):
+		t.Fatal("the channel of the subscription was not closed")
+	}
 	b.broadcast(&PluginUpdateEvent{})
-	wg.Wait()
+	require.Empty(t, b.subscriptions)
 }
 
 func TestDynamicRegistry_RegisterPlugin_SendsUpdateEvents(t *testing.T) {
@@ -158,6 +146,68 @@ func TestDynamicRegistry_DeregisterPlugin_SendsUpdateEvents(t *testing.T) {
 	err = r.DeregisterPlugin("csi", "my-plugin", "alloc-0")
 	require.NoError(t, err)
 	wg.Wait()
+}
+
+// The deregistration of an allocation that runs no instance of the plugin changes nothing.
+func TestDynamicRegistry_DeregisterPlugin_UnknownAlloc(t *testing.T) {
+	ci.Parallel(t)
+	r := NewRegistry(nil, nil)
+	defer r.Shutdown()
+	events := r.PluginsUpdatedCh(t.Context(), PluginTypeCSINode)
+	register := func(alloc string) {
+		require.NoError(t, r.RegisterPlugin(&PluginInfo{Name: "ebs", Type: PluginTypeCSINode, AllocID: alloc,
+			ConnectionInfo: &PluginConnectionInfo{}}))
+	}
+	register("first")
+	require.NoError(t, r.DeregisterPlugin(PluginTypeCSINode, "ebs", "unknown"))
+	register("second")
+	for _, alloc := range []string{"first", "second"} {
+		event := <-events
+		require.Equal(t, EventTypeRegistered, event.EventType)
+		require.Equal(t, alloc, event.Info.AllocID)
+	}
+}
+
+// Nothing waits for a subscriber that reads no events, and it gets all of them in order.
+func TestDynamicRegistry_PluginsUpdatedCh_SlowSubscriber(t *testing.T) {
+	ci.Parallel(t)
+	r := NewRegistry(nil, nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	_ = r.PluginsUpdatedCh(ctx, PluginTypeCSINode) // never read
+	events := r.PluginsUpdatedCh(ctx, PluginTypeCSINode)
+
+	const count = 20
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := range count {
+			_ = r.RegisterPlugin(&PluginInfo{Name: fmt.Sprint("plugin-", i), Type: PluginTypeCSINode, AllocID: "a",
+				ConnectionInfo: &PluginConnectionInfo{}})
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("a registration waits for a subscriber")
+	}
+	require.Len(t, r.ListPlugins(PluginTypeCSINode), count)
+	for i := range count {
+		select {
+		case event := <-events:
+			require.Equal(t, fmt.Sprint("plugin-", i), event.Info.Name)
+		case <-time.After(10 * time.Second):
+			t.Fatal("an event waits for another subscriber")
+		}
+	}
+
+	stopped := make(chan struct{})
+	go func() { defer close(stopped); r.Shutdown() }()
+	select {
+	case <-stopped:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the shutdown waits for a subscriber")
+	}
 }
 
 func TestDynamicRegistry_DispensePlugin_Works(t *testing.T) {

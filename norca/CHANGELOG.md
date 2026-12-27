@@ -1528,6 +1528,8 @@ BUG FIXES:
 
 * csi: The controller plugin gets the `secrets` of a volume also when the volume is detached from a node. With a plugin that needs them, no detach worked, and the volume could not move to another node.
 
+* csi: Many starts or stops of plugin tasks at the same time can no longer block the registration of plugins and all mounts of volumes on a client until it is restarted.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

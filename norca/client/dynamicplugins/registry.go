@@ -268,25 +268,21 @@ func (d *dynamicRegistry) DeregisterPlugin(ptype, name, allocID string) error {
 		return nil
 	}
 
-	var info *PluginInfo
 	for e := infos.Front(); e != nil; e = e.Next() {
-		info = e.Value.(*PluginInfo)
-		if info.AllocID == allocID {
-			infos.Remove(e)
-			break
+		info := e.Value.(*PluginInfo)
+		if info.AllocID != allocID {
+			continue
 		}
-	}
-
-	if info != nil {
-		broadcaster := d.broadcasterForPluginType(ptype)
-		event := &PluginUpdateEvent{
+		infos.Remove(e)
+		d.broadcasterForPluginType(ptype).broadcast(&PluginUpdateEvent{
 			EventType: EventTypeDeregistered,
 			Info:      info,
-		}
-		broadcaster.broadcast(event)
+		})
+		return d.sync()
 	}
 
-	return d.sync()
+	// the allocation runs no instance of the plugin
+	return nil
 }
 
 func (d *dynamicRegistry) ListPlugins(ptype string) []*PluginInfo {
@@ -432,23 +428,10 @@ func (d *dynamicRegistry) PluginForAlloc(ptype, name, allocID string) (*PluginIn
 
 // PluginsUpdatedCh returns a channel over which plugin events for the requested
 // plugin type will be emitted. These events are strongly ordered and will never
-// be dropped.
-//
-// The receiving channel _must not_ be closed before the provided context is
-// cancelled.
+// be dropped. The channel is closed when the context is cancelled or the registry
+// is shut down.
 func (d *dynamicRegistry) PluginsUpdatedCh(ctx context.Context, ptype string) <-chan *PluginUpdateEvent {
-	b := d.broadcasterForPluginType(ptype)
-	ch := b.subscribe()
-	go func() {
-		select {
-		case <-b.shutdownCh:
-			return
-		case <-ctx.Done():
-			b.unsubscribe(ch)
-		}
-	}()
-
-	return ch
+	return d.broadcasterForPluginType(ptype).subscribe(ctx)
 }
 
 func (d *dynamicRegistry) sync() error {
@@ -460,81 +443,97 @@ func (d *dynamicRegistry) sync() error {
 }
 
 func (d *dynamicRegistry) Shutdown() {
+	d.broadcastersLock.Lock()
+	defer d.broadcastersLock.Unlock()
 	for _, b := range d.broadcasters {
 		b.shutdown()
 	}
 }
 
+// pluginEventBroadcaster sends each event to all subscribers. The events of a subscriber
+// wait in a queue of its own: the registry sends them under its lock, and the subscriber
+// asks the registry between two events, so neither may wait for the other (Norca).
 type pluginEventBroadcaster struct {
-	stopCh     chan struct{}
-	shutdownCh chan struct{}
-	publishCh  chan *PluginUpdateEvent
+	stopCh chan struct{}
+	wg     sync.WaitGroup
 
-	subscriptions     map[chan *PluginUpdateEvent]struct{}
-	subscriptionsLock sync.RWMutex
+	lock          sync.Mutex
+	subscriptions map[*pluginSubscription]struct{}
+}
+
+type pluginSubscription struct {
+	ch     chan *PluginUpdateEvent
+	wakeCh chan struct{}        // has an element when there may be waiting events
+	events []*PluginUpdateEvent // waiting, under the lock of the broadcaster
 }
 
 func newPluginEventBroadcaster() *pluginEventBroadcaster {
-	b := &pluginEventBroadcaster{
+	return &pluginEventBroadcaster{
 		stopCh:        make(chan struct{}),
-		shutdownCh:    make(chan struct{}),
-		publishCh:     make(chan *PluginUpdateEvent, 1),
-		subscriptions: make(map[chan *PluginUpdateEvent]struct{}),
+		subscriptions: make(map[*pluginSubscription]struct{}),
 	}
-	go b.run()
-	return b
 }
 
-func (p *pluginEventBroadcaster) run() {
+// broadcast returns at once. The events come in the order of the calls.
+func (p *pluginEventBroadcaster) broadcast(e *PluginUpdateEvent) {
+	p.lock.Lock()
+	defer p.lock.Unlock()
+	for sub := range p.subscriptions {
+		sub.events = append(sub.events, e)
+		select {
+		case sub.wakeCh <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (p *pluginEventBroadcaster) subscribe(ctx context.Context) <-chan *PluginUpdateEvent {
+	sub := &pluginSubscription{
+		ch:     make(chan *PluginUpdateEvent),
+		wakeCh: make(chan struct{}, 1),
+	}
+	p.lock.Lock()
+	p.subscriptions[sub] = struct{}{}
+	p.lock.Unlock()
+	p.wg.Go(func() { p.send(ctx, sub) })
+	return sub.ch
+}
+
+// send passes the events of a subscription on until ctx or the broadcaster ends.
+func (p *pluginEventBroadcaster) send(ctx context.Context, sub *pluginSubscription) {
+	defer close(sub.ch)
+	defer func() {
+		p.lock.Lock()
+		defer p.lock.Unlock()
+		delete(p.subscriptions, sub)
+	}()
+
 	for {
 		select {
-		case <-p.stopCh:
-			close(p.shutdownCh)
+		case <-ctx.Done():
 			return
-		case msg := <-p.publishCh:
-			p.subscriptionsLock.RLock()
-			for msgCh := range p.subscriptions {
-				msgCh <- msg
+		case <-p.stopCh:
+			return
+		case <-sub.wakeCh:
+		}
+
+		p.lock.Lock()
+		events := sub.events
+		sub.events = nil
+		p.lock.Unlock()
+		for _, e := range events {
+			select {
+			case <-ctx.Done():
+				return
+			case <-p.stopCh:
+				return
+			case sub.ch <- e:
 			}
-			p.subscriptionsLock.RUnlock()
 		}
 	}
 }
 
 func (p *pluginEventBroadcaster) shutdown() {
 	close(p.stopCh)
-
-	// Wait for loop to exit before closing subscriptions
-	<-p.shutdownCh
-
-	p.subscriptionsLock.Lock()
-	for sub := range p.subscriptions {
-		delete(p.subscriptions, sub)
-		close(sub)
-	}
-	p.subscriptionsLock.Unlock()
-}
-
-func (p *pluginEventBroadcaster) broadcast(e *PluginUpdateEvent) {
-	p.publishCh <- e
-}
-
-func (p *pluginEventBroadcaster) subscribe() chan *PluginUpdateEvent {
-	p.subscriptionsLock.Lock()
-	defer p.subscriptionsLock.Unlock()
-
-	ch := make(chan *PluginUpdateEvent, 1)
-	p.subscriptions[ch] = struct{}{}
-	return ch
-}
-
-func (p *pluginEventBroadcaster) unsubscribe(ch chan *PluginUpdateEvent) {
-	p.subscriptionsLock.Lock()
-	defer p.subscriptionsLock.Unlock()
-
-	_, ok := p.subscriptions[ch]
-	if ok {
-		delete(p.subscriptions, ch)
-		close(ch)
-	}
+	p.wg.Wait()
 }
