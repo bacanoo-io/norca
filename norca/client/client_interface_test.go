@@ -106,6 +106,8 @@ func (ar *emptyAllocRunner) IsWaiting() bool   { return false }
 
 func (ar *emptyAllocRunner) WaitCh() <-chan struct{} { return make(chan struct{}) }
 
+func (ar *emptyAllocRunner) EndedCh() <-chan struct{} { return make(chan struct{}) }
+
 func (ar *emptyAllocRunner) DestroyCh() <-chan struct{} {
 	ch := make(chan struct{})
 	close(ch)

@@ -522,6 +522,8 @@ BUG FIXES:
 
 * client: After its start a client hands out dynamic users (tasks of the `exec2` driver without a `user`) from the one behind the highest that an allocation on its disk has, also one that has ended, and goes round at the end of the range. Before, it began with `dynamic_user_min` at each start, so a new task could have the user that files of an ended one belong to. Such a user is taken again only when no other is free. For an allocation whose saved state cannot be read, the owners of its files tell it.
 
+* client: An allocation that takes the data of its predecessor on the same node (`ephemeral_disk` with `sticky` or `migrate`) waits until all tasks of that have ended there, the poststop tasks too. Before, it looked at the status alone: an allocation that the servers had marked as lost, or that had failed while a poststop task still ran, lost its files to the new one while it still used them. The new allocation can be stopped while it waits; before, it stayed until the old one had ended.
+
 * client: Two running tasks no longer get the same dynamic user after restarts of the client. Before, a task that had ended took its user back at each restart of the client and then freed it, also when another task was running with it. A user is also kept while processes of its task may be left, because they could not be stopped.
 
 * exec2: A task has the `oom_score_adj` of its configuration from its start, 0 by default. Before, a task without one had the value of the agent, so it was protected from the end by the kernel when the agent was, and one with a value got it after its command had started.

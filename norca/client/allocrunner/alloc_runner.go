@@ -93,6 +93,9 @@ type allocRunner struct {
 	// waitCh is closed when the Run loop has exited
 	waitCh chan struct{}
 
+	// endedCh is closed when all tasks have ended
+	endedCh chan struct{}
+
 	// destroyed is true when the Run loop has exited, postrun hooks have
 	// run, and alloc runner has been destroyed. Must acquire destroyedLock
 	// to access.
@@ -267,6 +270,7 @@ func NewAllocRunner(config *config.AllocRunnerConfig) (interfaces.AllocRunner, e
 		vaultClient:              config.Vault,
 		tasks:                    make(map[string]*taskrunner.TaskRunner, len(tg.Tasks)),
 		waitCh:                   make(chan struct{}),
+		endedCh:                  make(chan struct{}),
 		destroyCh:                make(chan struct{}),
 		shutdownCh:               make(chan struct{}),
 		state:                    &state.State{},
@@ -393,6 +397,10 @@ func (ar *allocRunner) WaitCh() <-chan struct{} {
 	return ar.waitCh
 }
 
+func (ar *allocRunner) EndedCh() <-chan struct{} {
+	return ar.endedCh
+}
+
 // Run the AllocRunner. Starts tasks if the alloc is non-terminal and closes
 // WaitCh when it exits. Should be started in a goroutine.
 func (ar *allocRunner) Run() {
@@ -477,6 +485,7 @@ func (ar *allocRunner) Run() {
 	if ar.isShuttingDown() {
 		return
 	}
+	close(ar.endedCh)
 
 	// Run the postrun hooks
 	if err := ar.postrun(); err != nil {

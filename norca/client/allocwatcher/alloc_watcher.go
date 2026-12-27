@@ -112,6 +112,9 @@ type AllocRunnerMeta interface {
 	GetAllocDir() *allocdir.AllocDir
 	Listener() *cstructs.AllocListener
 	Alloc() *structs.Allocation
+
+	// EndedCh is closed when all tasks of the allocation have ended on this node.
+	EndedCh() <-chan struct{}
 }
 
 type Config struct {
@@ -167,6 +170,7 @@ func newMigratorForAlloc(c Config, tg *structs.TaskGroup, watchedAllocID string,
 			prevAllocDir: m.GetAllocDir(),
 			prevListener: m.Listener(),
 			prevStatus:   m.Alloc(),
+			prevEnded:    m.EndedCh(),
 			logger:       logger,
 		}
 	}
@@ -290,6 +294,10 @@ type localPrevAlloc struct {
 	// terminated (and therefore won't send updates to the listener)
 	prevStatus terminated
 
+	// prevEnded is closed when the tasks of the previous alloc have ended. With sticky the
+	// status is not enough: the servers may have set it, and a poststop task may still run.
+	prevEnded <-chan struct{}
+
 	// waiting and migrating are true when alloc runner is waiting on the
 	// prevAllocWatcher. Writers must acquire the waitingLock and readers
 	// should use the helper methods IsWaiting and IsMigrating.
@@ -316,7 +324,8 @@ func (p *localPrevAlloc) IsMigrating() bool {
 	return b
 }
 
-// Wait on a local alloc to become terminal, exit, or the context to be done.
+// Wait on a local alloc to become terminal, exit, or the context to be done. When its data is
+// moved, wait until its tasks have ended.
 func (p *localPrevAlloc) Wait(ctx context.Context) error {
 	p.waitingLock.Lock()
 	p.waiting = true
@@ -328,6 +337,16 @@ func (p *localPrevAlloc) Wait(ctx context.Context) error {
 	}()
 
 	defer p.prevListener.Close()
+
+	if p.sticky {
+		p.logger.Debug("waiting for the tasks of the previous alloc to end")
+		select {
+		case <-p.prevEnded:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 
 	// Don't bother blocking for updates from the previous alloc if it has
 	// already terminated.
