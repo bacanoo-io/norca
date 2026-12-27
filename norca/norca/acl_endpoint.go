@@ -1129,10 +1129,11 @@ func (a *ACL) ExchangeOneTimeToken(args *structs.OneTimeTokenExchangeRequest, re
 	}
 
 	// Expire token via raft; because this is the only write in the RPC the
-	// caller can safely retry with the same token if the raft write fails
+	// caller can safely retry with the same token if the raft write fails.
+	// It is denied if another exchange was faster.
 	_, index, err := a.srv.raftApply(structs.OneTimeTokenDeleteRequestType,
 		&structs.OneTimeTokenDeleteRequest{
-			AccessorIDs: []string{ott.AccessorID},
+			OneTimeSecretID: args.OneTimeSecretID,
 		})
 	if err != nil {
 		return err
@@ -1805,7 +1806,7 @@ func (a *ACL) UpsertAuthMethods(
 		return structs.NewErrRPCCoded(http.StatusBadRequest, "must specify as least one auth method")
 	}
 
-	// Snapshot the state so we can make lookups to verify default method
+	// Snapshot the state to look for the methods that are there
 	stateSnapshot, err := a.srv.State().Snapshot()
 	if err != nil {
 		return err
@@ -1825,17 +1826,6 @@ func (a *ACL) UpsertAuthMethods(
 			return structs.NewErrRPCCodedf(http.StatusBadRequest, "auth method %d invalid: %v", idx, err)
 		}
 
-		// Are we trying to upsert a default auth method? Check if there isn't
-		// a default one already.
-		if authMethod.Default {
-			existingMethodsDefaultMethod, _ := stateSnapshot.GetDefaultACLAuthMethod(nil)
-			if existingMethodsDefaultMethod != nil && existingMethodsDefaultMethod.Name != authMethod.Name {
-				return structs.NewErrRPCCodedf(
-					http.StatusBadRequest,
-					"default method already exists: %v", existingMethodsDefaultMethod.Name,
-				)
-			}
-		}
 		authMethod.Canonicalize()
 		authMethod.SetHash()
 	}

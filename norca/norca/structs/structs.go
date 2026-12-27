@@ -710,7 +710,7 @@ type WriteMeta struct {
 // NodeRegisterRequest is used for Node.Register endpoint
 // to register a node as being a schedulable entity.
 type NodeRegisterRequest struct {
-	Node      *Node
+	Node      *Node `norca:"required"`
 	NodeEvent *NodeEvent
 
 	// Origin (Norca) is the state origin the client reports.
@@ -873,7 +873,7 @@ type JobRegisterRequest struct {
 	Submission *JobSubmission
 
 	// Job is the parsed job, no matter what form the input was in.
-	Job *Job
+	Job *Job `norca:"required"`
 
 	// If EnforceIndex is set then the job will only be registered if the passed
 	// JobModifyIndex matches the current Jobs index. If the index is zero, the
@@ -1207,12 +1207,6 @@ type EvalReapRequest struct {
 	Evals  []string // slice of Evaluation IDs
 	Allocs []string // slice of Allocation IDs
 
-	// Filter specifies the go-bexpr filter expression to be used for
-	// filtering the data prior to returning a response
-	Filter    string
-	PerPage   int32
-	NextToken string
-
 	// UserInitiated tracks whether this reap request is the result of an
 	// operator request. If this is true, the FSM needs to ensure the eval
 	// broker is paused as the request can include non-terminal allocations.
@@ -1533,12 +1527,16 @@ type DeploymentStatusUpdateRequest struct {
 
 	// DeploymentUpdate is a status update to apply to the given
 	// deployment.
-	DeploymentUpdate *DeploymentStatusUpdate
+	DeploymentUpdate *DeploymentStatusUpdate `norca:"required"`
 
 	// Job is used to optionally upsert a job. This is used when setting the
 	// allocation health results in a deployment failure and the deployment
 	// auto-reverts to the latest stable job.
 	Job *Job
+
+	// Timestamp is the time of the request at the leader. The progress deadlines of
+	// a deployment that resumes count from it (Norca).
+	Timestamp time.Time
 }
 
 // DeploymentAllocHealthRequest is used to set the health of a set of
@@ -1594,6 +1592,10 @@ type ApplyDeploymentPromoteRequest struct {
 
 	// An optional evaluation to create after promoting the canaries
 	Eval *Evaluation
+
+	// Timestamp is the time of the request at the leader. The progress deadlines of
+	// the promoted groups count from it (Norca).
+	Timestamp time.Time
 }
 
 // DeploymentPauseRequest is used to pause a deployment
@@ -4158,7 +4160,7 @@ func (n *NodeReservedNetworkResources) ParseReservedHostPorts() ([]uint64, error
 type AllocatedResources struct {
 	// Tasks is a mapping of task name to the resources for the task.
 	Tasks          map[string]*AllocatedTaskResources
-	TaskLifecycles map[string]*TaskLifecycleConfig
+	TaskLifecycles map[string]*TaskLifecycleConfig `norca:"nil-entries"`
 
 	// Shared is the set of resource that are shared by all tasks in the group.
 	Shared AllocatedSharedResources
@@ -6603,7 +6605,7 @@ type ScalingEventRequest struct {
 	JobID     string
 	TaskGroup string
 
-	ScalingEvent *ScalingEvent
+	ScalingEvent *ScalingEvent `norca:"required"`
 }
 
 // ScalingPolicy specifies the scaling policy for a scaling target
@@ -11780,6 +11782,21 @@ func (a *Allocation) ClientTerminalStatus() bool {
 	}
 }
 
+// AcceptsClientStatus returns whether a report of the node of the allocation can give it
+// the status (Norca). The other statuses are for the servers to set. One that has ended
+// does not run again: a client that restarts can report it as pending until it has read
+// its state.
+func (a *Allocation) AcceptsClientStatus(status string) bool {
+	switch status {
+	case AllocClientStatusComplete, AllocClientStatusFailed:
+		return true
+	case AllocClientStatusPending, AllocClientStatusRunning:
+		return a.ClientStatus != AllocClientStatusComplete && a.ClientStatus != AllocClientStatusFailed
+	default:
+		return false
+	}
+}
+
 // ShouldReschedule returns if the allocation is eligible to be rescheduled according
 // to its status and ReschedulePolicy given its failure time
 func (a *Allocation) ShouldReschedule(reschedulePolicy *ReschedulePolicy, failTime time.Time) bool {
@@ -13512,6 +13529,15 @@ func (e *Evaluation) TerminalStatus() bool {
 	}
 }
 
+// ValidEvalStatus returns whether an evaluation can have the status (Norca).
+func ValidEvalStatus(status string) bool {
+	switch status {
+	case EvalStatusBlocked, EvalStatusPending, EvalStatusComplete, EvalStatusFailed, EvalStatusCancelled:
+		return true
+	}
+	return false
+}
+
 func (e *Evaluation) GoString() string {
 	return fmt.Sprintf("<Eval %q JobID: %q Namespace: %q>", e.ID, e.JobID, e.Namespace)
 }
@@ -14742,9 +14768,10 @@ type OneTimeTokenExchangeResponse struct {
 	WriteMeta
 }
 
-// OneTimeTokenDeleteRequest is a request to delete a group of one-time tokens
+// OneTimeTokenDeleteRequest is a request to delete a one-time token that was
+// exchanged for its ACL token
 type OneTimeTokenDeleteRequest struct {
-	AccessorIDs []string
+	OneTimeSecretID string
 	WriteRequest
 }
 

@@ -144,7 +144,7 @@ type matchDeploymentStatusUpdateConfig struct {
 // matchDeploymentStatusUpdateRequest is used to match an update request
 func matchDeploymentStatusUpdateRequest(c *matchDeploymentStatusUpdateConfig) func(args *structs.DeploymentStatusUpdateRequest) bool {
 	return func(args *structs.DeploymentStatusUpdateRequest) bool {
-		if args.DeploymentUpdate.DeploymentID != c.DeploymentID {
+		if args.DeploymentUpdate.DeploymentID != c.DeploymentID || args.Timestamp.IsZero() {
 			return false
 		}
 
@@ -189,7 +189,7 @@ type matchDeploymentPromoteRequestConfig struct {
 // matchDeploymentPromoteRequest is used to match a promote request
 func matchDeploymentPromoteRequest(c *matchDeploymentPromoteRequestConfig) func(args *structs.ApplyDeploymentPromoteRequest) bool {
 	return func(args *structs.ApplyDeploymentPromoteRequest) bool {
-		if !reflect.DeepEqual(*c.Promotion, args.DeploymentPromoteRequest) {
+		if !reflect.DeepEqual(*c.Promotion, args.DeploymentPromoteRequest) || args.Timestamp.IsZero() {
 			return false
 		}
 

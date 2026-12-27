@@ -7,6 +7,7 @@ package norca
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/scheduler"
 	"github.com/bacanoo-io/norca/norca/testutil"
@@ -898,13 +900,22 @@ func TestEvalEndpoint_Delete(t *testing.T) {
 
 		// Create a large set of pending evaluations
 
-		evals := []*structs.Evaluation{}
-		for i := 0; i < evalCount; i++ {
-			mockEval := mock.Eval()
-			evals = append(evals, mockEval)
+		// They are created one after the other, so the order of their IDs is not
+		// the order of the table. Each hundred belongs to a job that waits.
+		waiting := mock.Job()
+		for batch := range slices.Chunk(make([]*structs.Evaluation, evalCount), 100) {
+			job := waiting.Copy()
+			job.ID = uuid.Generate()
+			for i := range batch {
+				batch[i] = mock.Eval()
+				batch[i].JobID = job.ID
+			}
+			index++
+			must.NoError(t, store.UpsertJob(structs.MsgTypeTestSetup, index, nil, job))
+			index++
+			must.NoError(t, store.UpsertEvals(structs.MsgTypeTestSetup, index, batch))
+			waiting = job
 		}
-		must.NoError(t, store.UpsertEvals(
-			structs.MsgTypeTestSetup, index, evals))
 
 		// Create some evaluations we don't want to delete
 
@@ -955,6 +966,21 @@ func TestEvalEndpoint_Delete(t *testing.T) {
 		var resp structs.EvalDeleteResponse
 		must.NoError(t, msgpackrpc.CallWithCodec(codec, structs.EvalDeleteRPCMethod, get, &resp))
 		must.Eq(t, resp.Count, evalCount)
+
+		// What the answer says is so, and readers that wait learn of it
+		left := 0
+		iter, err := store.Evals(nil, state.SortDefault)
+		must.NoError(t, err)
+		for iter.Next() != nil {
+			left++
+		}
+		must.Eq(t, len(evalsToKeep)+len(evalsNotSafeToDelete), left)
+		tableIndex, err := store.Index("evals")
+		must.NoError(t, err)
+		must.Eq(t, resp.Index, tableIndex)
+		deleted, err := store.JobByID(nil, waiting.Namespace, waiting.ID)
+		must.NoError(t, err)
+		must.Eq(t, structs.JobStatusDead, deleted.Status)
 
 		// Assert we didn't delete the filtered evals
 		gotKeptEvals, err := store.EvalsByJob(nil, job.Namespace, "keepme")

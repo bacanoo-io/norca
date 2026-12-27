@@ -2939,6 +2939,23 @@ func TestFSM_SnapshotRestore_ACLTokens(t *testing.T) {
 	assert.Equal(t, tk2, out2)
 }
 
+// A server that restarts and becomes the leader can still exchange a one-time token.
+func TestFSM_SnapshotRestore_OneTimeTokens(t *testing.T) {
+	ci.Parallel(t)
+	fsm := testFSM(t)
+	token := &structs.OneTimeToken{OneTimeSecretID: uuid.Generate(), AccessorID: uuid.Generate(),
+		ExpiresAt: time.Now().Add(10 * time.Minute).UTC()}
+	must.NoError(t, fsm.State().UpsertOneTimeToken(structs.MsgTypeTestSetup, 1000, token))
+
+	restored := testSnapshotRestore(t, fsm).State()
+	out, err := restored.OneTimeTokenBySecret(nil, token.OneTimeSecretID)
+	must.NoError(t, err)
+	must.Eq(t, token, out)
+	index, err := restored.Index("one_time_token")
+	must.NoError(t, err)
+	must.Eq(t, 1000, index)
+}
+
 func TestFSM_SnapshotRestore_SchedulerConfiguration(t *testing.T) {
 	ci.Parallel(t)
 	// Add some state
@@ -3029,6 +3046,7 @@ func TestFSM_SnapshotRestore_ServiceRegistrations(t *testing.T) {
 
 	// Generate and upsert some service registrations.
 	serviceRegs := mock.ServiceRegistrations()
+	createPlatformNamespace(t, testState)
 	require.NoError(t, testState.UpsertServiceRegistrations(structs.MsgTypeTestSetup, 10, serviceRegs))
 
 	// Perform a snapshot restore.
@@ -3528,6 +3546,7 @@ func TestFSM_SnapshotRestore_Namespaces(t *testing.T) {
 func TestFSM_UpsertServiceRegistrations(t *testing.T) {
 	ci.Parallel(t)
 	fsm := testFSM(t)
+	createPlatformNamespace(t, fsm.State())
 
 	// Generate our test service registrations.
 	services := mock.ServiceRegistrations()
@@ -3557,6 +3576,7 @@ func TestFSM_DeleteServiceRegistrationsByID(t *testing.T) {
 	services := mock.ServiceRegistrations()
 
 	// Upsert the services.
+	createPlatformNamespace(t, fsm.State())
 	assert.NoError(t, fsm.State().UpsertServiceRegistrations(structs.MsgTypeTestSetup, uint64(10), services))
 
 	// Build and apply our message.
@@ -3589,6 +3609,7 @@ func TestFSM_UpsertServiceRegistrations_OwnerNode(t *testing.T) {
 	existing := mock.ServiceRegistrations()
 	existing[0].External = &structs.ServiceExternal{Kind: structs.ExternalServiceKindAddress}
 	existing[1].NodeID = "node-b"
+	createPlatformNamespace(t, fsm.State())
 	must.NoError(t, fsm.State().UpsertServiceRegistrations(structs.MsgTypeTestSetup, 10, existing))
 
 	apply := func(owner string, regs ...*structs.ServiceRegistration) any {
@@ -3645,6 +3666,7 @@ func TestFSM_DeleteServiceRegistrationsByID_RefuseExternal(t *testing.T) {
 
 	services := mock.ServiceRegistrations()
 	services[0].External = &structs.ServiceExternal{Kind: structs.ExternalServiceKindAddress}
+	createPlatformNamespace(t, fsm.State())
 	must.NoError(t, fsm.State().UpsertServiceRegistrations(structs.MsgTypeTestSetup, 10, services))
 
 	apply := func(reg *structs.ServiceRegistration, refuse bool) any {

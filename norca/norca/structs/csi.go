@@ -327,8 +327,8 @@ type CSIVolume struct {
 	SnapshotID            string
 
 	// Allocations, tracking claim status
-	ReadAllocs  map[string]*Allocation // AllocID -> Allocation
-	WriteAllocs map[string]*Allocation // AllocID -> Allocation
+	ReadAllocs  map[string]*Allocation `norca:"nil-entries"` // AllocID -> Allocation
+	WriteAllocs map[string]*Allocation `norca:"nil-entries"` // AllocID -> Allocation
 
 	ReadClaims  map[string]*CSIVolumeClaim `json:"-"` // AllocID -> claim
 	WriteClaims map[string]*CSIVolumeClaim `json:"-"` // AllocID -> claim

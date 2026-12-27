@@ -5,7 +5,6 @@ package norca
 
 import (
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/state"
@@ -24,8 +23,8 @@ const SecretStoreBlobSnapshot SnapshotType = 105
 func (n *nomadFSM) applySecretStoreBlobsUpsert(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_secret_store_blobs_upsert"}, time.Now())
 	var req structs.SecretStoreBlobsUpsertRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if req.Create {
@@ -48,8 +47,8 @@ func (n *nomadFSM) applySecretStoreBlobsUpsert(msgType structs.MessageType, buf 
 func (n *nomadFSM) applySecretStoreBlobsDelete(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_secret_store_blobs_delete"}, time.Now())
 	var req structs.SecretStoreBlobsDeleteRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.DeleteSecretStoreBlobs(msgType, index, req.Paths); err != nil {

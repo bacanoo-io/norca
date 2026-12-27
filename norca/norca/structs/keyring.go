@@ -244,7 +244,7 @@ type KeyringGetRootKeyResponse struct {
 // replication so that we have a request wrapper for writing the
 // metadata to the FSM without including the key material
 type KeyringUpdateRootKeyMetaRequest struct {
-	RootKeyMeta *RootKeyMeta
+	RootKeyMeta *RootKeyMeta `norca:"required"`
 	Rekey       bool
 	WriteRequest
 }

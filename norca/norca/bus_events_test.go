@@ -142,6 +142,49 @@ func TestBusEvents_Publish(t *testing.T) {
 	must.True(t, found)
 }
 
+// The garbage collection deletes thousands of objects with one entry of the log: each of
+// the events gets into the stream.
+func TestBusEvents_ManyDeletions(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, cleanup := TestServer(t, func(c *Config) {
+		enableBus(t)(c)
+		c.NumSchedulers = 0
+	})
+	defer cleanup()
+	testutil.WaitForLeader(t, s1.RPC)
+	js := busJS(t, s1)
+
+	evals := make([]*structs.Evaluation, structs.MaxUUIDsPerWriteRequest)
+	ids := make([]string, len(evals))
+	for i := range evals {
+		evals[i] = mock.Eval()
+		evals[i].Status = structs.EvalStatusComplete
+		ids[i] = evals[i].ID
+	}
+	must.NoError(t, s1.State().UpsertEvals(structs.MsgTypeTestSetup, 1000, evals))
+	start := time.Now()
+	_, _, err := s1.raftApply(structs.EvalDeleteRequestType, &structs.EvalReapRequest{Evals: ids})
+	must.NoError(t, err)
+
+	waitBus(t, func() (bool, error) {
+		stream, err := js.Stream(t.Context(), bus.EventStreamName("global"))
+		if err != nil {
+			return false, err
+		}
+		info, err := stream.Info(t.Context(), jetstream.WithSubjectFilter("norca.global.default.Evaluation"))
+		if err != nil {
+			return false, err
+		}
+		got := info.State.Subjects["norca.global.default.Evaluation"]
+		if got != uint64(len(ids)) {
+			return false, fmt.Errorf("%d of %d events", got, len(ids))
+		}
+		t.Logf("%d events, %d bytes in the stream after %s", got, info.State.Bytes, time.Since(start))
+		return true, nil
+	})
+}
+
 // TestBusEvents_Resume checks that a new publisher continues after the
 // newest event of the stream: nothing is lost or published twice.
 func TestBusEvents_Resume(t *testing.T) {

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"reflect"
 	"sort"
 	"strings"
@@ -19,7 +20,6 @@ import (
 	"github.com/bacanoo-io/norca/norca/lib/lang"
 	"github.com/bacanoo-io/norca/norca/norca/stream"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
-	"github.com/hashicorp/go-bexpr"
 	"github.com/hashicorp/go-hclog"
 	"github.com/hashicorp/go-memdb"
 	"github.com/hashicorp/go-multierror"
@@ -454,7 +454,8 @@ func (s *StateStore) UpsertPlanResults(msgType structs.MessageType, index uint64
 
 		nodeEvent := structs.NewNodeEvent().
 			SetSubsystem(structs.NodeEventSubsystemScheduler).
-			SetMessage(NodeEligibilityEventPlanRejectThreshold)
+			SetMessage(NodeEligibilityEventPlanRejectThreshold).
+			SetTimestamp(time.Unix(0, results.UpdatedAt))
 
 		err := s.updateNodeEligibilityImpl(index, nodeID,
 			structs.NodeSchedulingIneligible, results.UpdatedAt, nodeEvent, false, txn)
@@ -472,7 +473,9 @@ func (s *StateStore) UpsertPlanResults(msgType structs.MessageType, index uint64
 
 	// Update the status of deployments effected by the plan.
 	if len(results.DeploymentUpdates) != 0 {
-		s.upsertDeploymentUpdates(index, results.DeploymentUpdates, txn)
+		if err := s.upsertDeploymentUpdates(index, results.DeploymentUpdates, time.Unix(0, results.UpdatedAt), txn); err != nil {
+			return err
+		}
 	}
 
 	if results.EvalID != "" {
@@ -565,11 +568,22 @@ func addComputedAllocAttrs(allocs []*structs.Allocation, job *structs.Job) {
 	}
 }
 
-// upsertDeploymentUpdates updates the deployments given the passed status
+// upsertDeploymentUpdates updates the deployments of a plan given the passed status
 // updates.
-func (s *StateStore) upsertDeploymentUpdates(index uint64, updates []*structs.DeploymentStatusUpdate, txn *txn) error {
+func (s *StateStore) upsertDeploymentUpdates(index uint64, updates []*structs.DeploymentStatusUpdate, at time.Time, txn *txn) error {
 	for _, u := range updates {
-		if err := s.updateDeploymentStatusImpl(index, u, txn); err != nil {
+		// (Norca) A deployment that is gone or has ended since the plan was made needs
+		// no update. The rest of the plan is still right.
+		deployment, err := s.deploymentByIDImpl(nil, u.DeploymentID, txn)
+		if err != nil {
+			return err
+		}
+		if deployment == nil || !deployment.Active() {
+			s.logger.Debug("left out the update of a plan for a deployment that has ended",
+				"deployment_id", u.DeploymentID, "status", u.Status)
+			continue
+		}
+		if err := s.updateDeploymentStatusImpl(index, u, at, txn); err != nil {
 			return err
 		}
 	}
@@ -861,7 +875,7 @@ func (s *StateStore) LatestDeploymentByJobID(ws memdb.WatchSet, namespace, jobID
 
 // DeleteDeployment is used to delete a set of deployments by ID
 func (s *StateStore) DeleteDeployment(index uint64, deploymentIDs []string) error {
-	txn := s.db.WriteTxn(index)
+	txn := s.db.WriteTxnMsgT(structs.DeploymentDeleteRequestType, index)
 	defer txn.Abort()
 
 	if len(deploymentIDs) == 0 {
@@ -1705,10 +1719,6 @@ func deleteNodeCSIPlugins(txn *txn, node *structs.Node, index uint64) error {
 		}
 	}
 
-	if err := txn.Insert("index", &IndexEntry{"csi_plugins", index}); err != nil {
-		return fmt.Errorf("index update failed: %v", err)
-	}
-
 	return nil
 }
 
@@ -1725,6 +1735,9 @@ func updateOrGCPlugin(index uint64, txn Txn, plug *structs.CSIPlugin) error {
 		if err != nil {
 			return fmt.Errorf("csi_plugins update error %s: %v", plug.ID, err)
 		}
+	}
+	if err := txn.Insert("index", &IndexEntry{"csi_plugins", index}); err != nil {
+		return fmt.Errorf("index update failed: %v", err)
 	}
 	return nil
 }
@@ -1754,6 +1767,9 @@ func (s *StateStore) deleteJobFromPlugins(index uint64, txn Txn, job *structs.Jo
 	// Find plugins for allocs that belong to this job
 	for _, a := range allocs {
 		tg := a.Job.LookupTaskGroup(a.TaskGroup)
+		if tg == nil {
+			continue
+		}
 		found[tg.Name] = struct{}{}
 		for _, t := range tg.Tasks {
 			if t.CSIPluginConfig == nil {
@@ -1816,12 +1832,6 @@ func (s *StateStore) deleteJobFromPlugins(index uint64, txn Txn, job *structs.Jo
 		err = updateOrGCPlugin(index, txn, plug)
 		if err != nil {
 			return err
-		}
-	}
-
-	if len(plugins) > 0 {
-		if err = txn.Insert("index", &IndexEntry{"csi_plugins", index}); err != nil {
-			return fmt.Errorf("index update failed: %v", err)
 		}
 	}
 
@@ -1934,7 +1944,7 @@ func (s *StateStore) UpsertJobTxn(index uint64, sub *structs.JobSubmission, job 
 // does not tell, as a changed job that a client has read before has one too.
 func (s *StateStore) upsertJobImpl(index uint64, sub *structs.JobSubmission, job *structs.Job, keepVersion, rerun bool, txn *txn) error {
 	// Assert the namespace exists
-	if exists, err := s.namespaceExists(txn, job.Namespace); err != nil {
+	if exists, err := namespaceExistsTxn(txn, job.Namespace); err != nil {
 		return err
 	} else if !exists {
 		return fmt.Errorf("job %q is in nonexistent namespace %q", job.ID, job.Namespace)
@@ -2088,11 +2098,11 @@ func (s *StateStore) DeleteJobTxn(index uint64, namespace, jobID string, txn Txn
 				modified := false
 				switch job.Status {
 				case structs.JobStatusPending:
-					pSummary.Children.Pending--
+					pSummary.Children.Pending = max(0, pSummary.Children.Pending-1)
 					pSummary.Children.Dead++
 					modified = true
 				case structs.JobStatusRunning:
-					pSummary.Children.Running--
+					pSummary.Children.Running = max(0, pSummary.Children.Running-1)
 					pSummary.Children.Dead++
 					modified = true
 				case structs.JobStatusDead:
@@ -2661,7 +2671,7 @@ func (s *StateStore) UpsertCSIVolumeExpected(index uint64, volumes []*structs.CS
 	defer txn.Abort()
 
 	for _, v := range volumes {
-		if exists, err := s.namespaceExists(txn, v.Namespace); err != nil {
+		if exists, err := namespaceExistsTxn(txn, v.Namespace); err != nil {
 			return err
 		} else if !exists {
 			return fmt.Errorf("volume %s is in nonexistent namespace %s", v.ID, v.Namespace)
@@ -2771,14 +2781,13 @@ func (s *StateStore) CSIVolumesByPluginID(ws memdb.WatchSet, namespace, prefix, 
 	if err != nil {
 		return nil, fmt.Errorf("volume lookup failed: %v", err)
 	}
+	ws.Add(iter.WatchCh())
 
-	// Filter the iterator by namespace
+	// The filter returns true for what is left out
 	f := func(raw interface{}) bool {
-		v, ok := raw.(*structs.CSIVolume)
-		if !ok {
-			return false
-		}
-		return v.Namespace != namespace && strings.HasPrefix(v.ID, prefix)
+		v := raw.(*structs.CSIVolume)
+		return namespace != structs.AllNamespacesSentinel && v.Namespace != namespace ||
+			!strings.HasPrefix(v.ID, prefix)
 	}
 
 	wrap := memdb.NewFilterIterator(iter, f)
@@ -3353,9 +3362,8 @@ func (s *StateStore) DeleteCSIPlugin(index uint64, id string) error {
 		return fmt.Errorf("plugin in use")
 	}
 
-	err = txn.Delete("csi_plugins", plug)
-	if err != nil {
-		return fmt.Errorf("csi_plugins delete error: %v", err)
+	if err := updateOrGCPlugin(index, txn, plug); err != nil {
+		return err
 	}
 	return txn.Commit()
 }
@@ -3498,6 +3506,11 @@ func (s *StateStore) UpsertEvalsTxn(index uint64, evals []*structs.Evaluation, t
 
 // nestedUpsertEvaluation is used to nest an evaluation upsert within a transaction
 func (s *StateStore) nestedUpsertEval(txn *txn, index uint64, eval *structs.Evaluation) error {
+	// Who reads the evaluation next, such as the broker, knows no other status
+	if !structs.ValidEvalStatus(eval.Status) {
+		return fmt.Errorf("evaluation %q has the invalid status %q", eval.ID, eval.Status)
+	}
+
 	// Lookup the evaluation
 	existing, err := txn.First("evals", "id", eval.ID)
 	if err != nil {
@@ -3613,66 +3626,6 @@ func (s *StateStore) updateEvalModifyIndex(txn *txn, index uint64, evalID string
 	return nil
 }
 
-// DeleteEvalsByFilter is used to delete all evals that are both safe to delete
-// and match a filter.
-func (s *StateStore) DeleteEvalsByFilter(index uint64, filterExpr string, pageToken string, perPage int32) error {
-	txn := s.db.WriteTxn(index)
-	defer txn.Abort()
-
-	// These are always user-initiated, so ensure the eval broker is paused.
-	_, schedConfig, err := s.schedulerConfigTxn(txn)
-	if err != nil {
-		return err
-	}
-	if schedConfig == nil || !schedConfig.PauseEvalBroker {
-		return errors.New("eval broker is enabled; eval broker must be paused to delete evals")
-	}
-
-	filter, err := bexpr.CreateEvaluator(filterExpr)
-	if err != nil {
-		return err
-	}
-
-	iter, err := s.Evals(nil, SortDefault)
-	if err != nil {
-		return fmt.Errorf("failed to lookup evals: %v", err)
-	}
-
-	// Note: Paginator imports this package for testing so we can't just use
-	// Paginator
-	pageCount := int32(0)
-
-	for {
-		if pageCount >= perPage {
-			break
-		}
-		raw := iter.Next()
-		if raw == nil {
-			break
-		}
-		eval := raw.(*structs.Evaluation)
-		if eval.ID < pageToken {
-			continue
-		}
-
-		deleteOk, err := s.EvalIsUserDeleteSafe(nil, eval)
-		if !deleteOk || err != nil {
-			continue
-		}
-		match, err := filter.Evaluate(eval)
-		if !match || err != nil {
-			continue
-		}
-		if err := txn.Delete("evals", eval); err != nil {
-			return fmt.Errorf("eval delete failed: %v", err)
-		}
-		pageCount++
-	}
-
-	err = txn.Commit()
-	return err
-}
-
 // EvalIsUserDeleteSafe ensures an evaluation is safe to delete based on its
 // related allocation and job information. This follows similar, but different
 // rules to the eval reap checking, to ensure evaluations for running allocs or
@@ -3759,7 +3712,7 @@ func isEvalDeleteSafe(allocs []*structs.Allocation, job *structs.Job) bool {
 
 // DeleteEval is used to delete an evaluation
 func (s *StateStore) DeleteEval(index uint64, evals, allocs []string, userInitiated bool) error {
-	txn := s.db.WriteTxn(index)
+	txn := s.db.WriteTxnMsgT(structs.EvalDeleteRequestType, index)
 	defer txn.Abort()
 
 	// If this deletion has been initiated by an operator, ensure the eval
@@ -3788,6 +3741,14 @@ func (s *StateStore) DeleteEval(index uint64, evals, allocs []string, userInitia
 		}
 		if existing == nil {
 			continue
+		}
+		// What the operator chose can have changed since
+		if userInitiated {
+			if ok, err := s.EvalIsUserDeleteSafe(nil, existing.(*structs.Evaluation)); err != nil {
+				return err
+			} else if !ok {
+				continue
+			}
 		}
 		if err := txn.Delete("evals", existing); err != nil {
 			return fmt.Errorf("eval delete failed: %v", err)
@@ -4100,6 +4061,12 @@ func (s *StateStore) nestedUpdateAllocFromClient(txn *txn, index uint64, alloc *
 	}
 	exist := existing.(*structs.Allocation)
 
+	// (Norca) The endpoint looked in a snapshot, and a batch can have several reports of
+	// the same allocation.
+	if !exist.AcceptsClientStatus(alloc.ClientStatus) {
+		return nil
+	}
+
 	// Copy everything from the existing allocation
 	copyAlloc := exist.Copy()
 
@@ -4129,10 +4096,11 @@ func (s *StateStore) nestedUpdateAllocFromClient(txn *txn, index uint64, alloc *
 			copyAlloc.DeploymentStatus.ModifyIndex = index
 		}
 	} else if alloc.DeploymentStatus != nil {
-		// First time getting a deployment status so copy everything and just
-		// set the index
-		copyAlloc.DeploymentStatus = alloc.DeploymentStatus.Copy()
-		copyAlloc.DeploymentStatus.ModifyIndex = index
+		// First time getting a deployment status
+		status := alloc.DeploymentStatus.Copy()
+		copyAlloc.DeploymentStatus = &structs.AllocDeploymentStatus{
+			Healthy: status.Healthy, Timestamp: status.Timestamp, ModifyIndex: index,
+		}
 	}
 
 	// Update the modify index
@@ -5002,7 +4970,7 @@ func (s *StateStore) UpdateDeploymentStatusApplied(msgType structs.MessageType, 
 	txn := s.db.WriteTxnMsgT(msgType, index)
 	defer txn.Abort()
 
-	if err := s.updateDeploymentStatusImpl(index, req.DeploymentUpdate, txn); err != nil {
+	if err := s.updateDeploymentStatusImpl(index, req.DeploymentUpdate, req.Timestamp, txn); err != nil {
 		return false, err
 	}
 
@@ -5036,8 +5004,9 @@ func (s *StateStore) UpdateDeploymentStatusApplied(msgType structs.MessageType, 
 	return applyJob, txn.Commit()
 }
 
-// updateDeploymentStatusImpl is used to make deployment status updates
-func (s *StateStore) updateDeploymentStatusImpl(index uint64, u *structs.DeploymentStatusUpdate, txn *txn) error {
+// updateDeploymentStatusImpl is used to make deployment status updates. at is
+// the time of the request.
+func (s *StateStore) updateDeploymentStatusImpl(index uint64, u *structs.DeploymentStatusUpdate, at time.Time, txn *txn) error {
 	// Retrieve deployment
 	ws := memdb.NewWatchSet()
 	deployment, err := s.deploymentByIDImpl(ws, u.DeploymentID, txn)
@@ -5070,9 +5039,7 @@ func (s *StateStore) updateDeploymentStatusImpl(index uint64, u *structs.Deploym
 	// it the same way).
 	if deployment.Status == structs.DeploymentStatusPaused && u.Status == structs.DeploymentStatusRunning {
 		for _, status := range copy.TaskGroups {
-			if status.ProgressDeadline > 0 && !status.RequireProgressBy.IsZero() {
-				status.RequireProgressBy = time.Now().Add(status.ProgressDeadline)
-			}
+			resetProgressDeadline(status, at)
 		}
 	}
 
@@ -5103,6 +5070,16 @@ func (s *StateStore) updateDeploymentStatusImpl(index uint64, u *structs.Deploym
 	}
 
 	return nil
+}
+
+// resetProgressDeadline gives a task group its whole progress deadline again, from
+// the time of the request on. The clock of the server that applies the request must
+// not be used: each one would store another deadline, and another one again after a
+// restart (Norca).
+func resetProgressDeadline(status *structs.DeploymentState, at time.Time) {
+	if status.ProgressDeadline > 0 && !status.RequireProgressBy.IsZero() {
+		status.RequireProgressBy = at.Add(status.ProgressDeadline)
+	}
 }
 
 // jobAtDeploymentVersion reports whether the stored job is at the version
@@ -5298,9 +5275,7 @@ func (s *StateStore) UpdateDeploymentPromotion(msgType structs.MessageType, inde
 		}
 
 		// reset the progress deadline
-		if status.ProgressDeadline > 0 && !status.RequireProgressBy.IsZero() {
-			status.RequireProgressBy = time.Now().Add(status.ProgressDeadline)
-		}
+		resetProgressDeadline(status, req.Timestamp)
 		status.Promoted = true
 	}
 
@@ -5415,7 +5390,7 @@ func (s *StateStore) UpdateDeploymentAllocHealth(msgType structs.MessageType, in
 
 	// Update the deployment status as needed.
 	if req.DeploymentUpdate != nil {
-		if err := s.updateDeploymentStatusImpl(index, req.DeploymentUpdate, txn); err != nil {
+		if err := s.updateDeploymentStatusImpl(index, req.DeploymentUpdate, req.Timestamp, txn); err != nil {
 			return err
 		}
 	}
@@ -5510,7 +5485,7 @@ func (s *StateStore) ReconcileJobSummaries(index uint64, queued []*structs.JobQu
 	}
 	// COMPAT: Remove after 0.11
 	// Iterate over jobs to build a list of parent jobs and their children
-	parentMap := make(map[string][]*structs.Job)
+	parentMap := make(map[structs.NamespacedID][]*structs.Job)
 	for {
 		rawJob := iter.Next()
 		if rawJob == nil {
@@ -5518,9 +5493,8 @@ func (s *StateStore) ReconcileJobSummaries(index uint64, queued []*structs.JobQu
 		}
 		job := rawJob.(*structs.Job)
 		if job.ParentID != "" {
-			children := parentMap[job.ParentID]
-			children = append(children, job)
-			parentMap[job.ParentID] = children
+			parent := structs.NamespacedID{Namespace: job.Namespace, ID: job.ParentID}
+			parentMap[parent] = append(parentMap[parent], job)
 		}
 	}
 
@@ -5554,15 +5528,16 @@ func (s *StateStore) ReconcileJobSummaries(index uint64, queued []*structs.JobQu
 
 			// Create an empty summary
 			summary := &structs.JobSummary{
-				JobID:     job.ID,
-				Namespace: job.Namespace,
-				Summary:   make(map[string]structs.TaskGroupSummary),
-				Children:  &structs.JobChildrenSummary{},
+				JobID:       job.ID,
+				Namespace:   job.Namespace,
+				Summary:     make(map[string]structs.TaskGroupSummary),
+				Children:    &structs.JobChildrenSummary{},
+				CreateIndex: job.CreateIndex, // same as the job's
+				ModifyIndex: oldSummary.ModifyIndex,
 			}
 
 			// Iterate over children of this job if any to fix summary counts
-			children := parentMap[job.ID]
-			for _, childJob := range children {
+			for _, childJob := range parentMap[job.NamespacedID()] {
 				switch childJob.Status {
 				case structs.JobStatusPending:
 					summary.Children.Pending++
@@ -5575,9 +5550,6 @@ func (s *StateStore) ReconcileJobSummaries(index uint64, queued []*structs.JobQu
 
 			// Insert the job summary if its different
 			if !reflect.DeepEqual(summary, oldSummary) {
-				// Set the create index of the summary same as the job's create index
-				// and the modify index to the current index
-				summary.CreateIndex = job.CreateIndex
 				summary.ModifyIndex = index
 
 				if err := txn.Insert("job_summary", summary); err != nil {
@@ -5767,15 +5739,16 @@ func (s *StateStore) setJobSummary(txn *txn, updated *structs.Job, index uint64,
 		// Determine the transition and update the correct fields
 		children := pSummary.Children
 
-		// Decrement old status
+		// Decrement old status. (Norca) A parent that was purged and registered again
+		// has not counted the children from before: no number gets below 0.
 		if oldStatus != "" {
 			switch oldStatus {
 			case structs.JobStatusPending:
-				children.Pending--
+				children.Pending = max(0, children.Pending-1)
 			case structs.JobStatusRunning:
-				children.Running--
+				children.Running = max(0, children.Running-1)
 			case structs.JobStatusDead:
-				children.Dead--
+				children.Dead = max(0, children.Dead-1)
 			default:
 				return fmt.Errorf("unknown old job status %q", oldStatus)
 			}
@@ -6378,6 +6351,9 @@ func (s *StateStore) updatePluginForTerminalAlloc(index uint64, alloc *structs.A
 	}
 
 	tg := alloc.Job.LookupTaskGroup(alloc.TaskGroup)
+	if tg == nil {
+		return nil
+	}
 	for _, t := range tg.Tasks {
 		if t.CSIPluginConfig != nil {
 			pluginID := t.CSIPluginConfig.ID
@@ -6819,24 +6795,21 @@ func (s *StateStore) UpsertOneTimeToken(msgType structs.MessageType, index uint6
 	return txn.Commit()
 }
 
-// DeleteOneTimeTokens deletes the tokens with the given ACLToken Accessor IDs
-func (s *StateStore) DeleteOneTimeTokens(msgType structs.MessageType, index uint64, ids []string) error {
+// DeleteOneTimeToken deletes a one-time token that was exchanged. A token that is gone
+// was exchanged by somebody else: the caller must not get the ACL token for it.
+func (s *StateStore) DeleteOneTimeToken(msgType structs.MessageType, index uint64, secretID string) error {
 	txn := s.db.WriteTxnMsgT(msgType, index)
 	defer txn.Abort()
 
-	var deleted int
-	for _, id := range ids {
-		d, err := txn.DeleteAll("one_time_token", "id", id)
-		if err != nil {
-			return fmt.Errorf("deleting one-time token failed: %v", err)
-		}
-		deleted += d
+	deleted, err := txn.DeleteAll("one_time_token", "secret", secretID)
+	if err != nil {
+		return fmt.Errorf("deleting one-time token failed: %v", err)
 	}
-
-	if deleted > 0 {
-		if err := txn.Insert("index", &IndexEntry{"one_time_token", index}); err != nil {
-			return fmt.Errorf("index update failed: %v", err)
-		}
+	if deleted == 0 {
+		return structs.ErrPermissionDenied
+	}
+	if err := txn.Insert("index", &IndexEntry{"one_time_token", index}); err != nil {
+		return fmt.Errorf("index update failed: %v", err)
 	}
 	return txn.Commit()
 }
@@ -6906,6 +6879,16 @@ func (s *StateStore) OneTimeTokenBySecret(ws memdb.WatchSet, secret string) (*st
 		return existing.(*structs.OneTimeToken), nil
 	}
 	return nil, nil
+}
+
+// OneTimeTokens returns an iterator over the one-time tokens, also the expired ones.
+func (s *StateStore) OneTimeTokens(ws memdb.WatchSet) (memdb.ResultIterator, error) {
+	iter, err := s.db.ReadTxn().Get("one_time_token", "id")
+	if err != nil {
+		return nil, fmt.Errorf("one-time token lookup failed: %v", err)
+	}
+	ws.Add(iter.WatchCh())
+	return iter, nil
 }
 
 // expiredOneTimeTokenFilter returns a filter function that returns only
@@ -7167,8 +7150,8 @@ func (s *StateStore) namespaceByNameImpl(ws memdb.WatchSet, txn *txn, name strin
 	return nil, nil
 }
 
-// namespaceExists returns whether a namespace exists
-func (s *StateStore) namespaceExists(txn *txn, namespace string) (bool, error) {
+// namespaceExistsTxn returns whether a namespace exists
+func namespaceExistsTxn(txn ReadTxn, namespace string) (bool, error) {
 	if namespace == structs.DefaultNamespace {
 		return true, nil
 	}
@@ -7179,6 +7162,18 @@ func (s *StateStore) namespaceExists(txn *txn, namespace string) (bool, error) {
 	}
 
 	return existing != nil, nil
+}
+
+// requireNamespaceTxn returns an error if the namespace does not exist (Norca). Who
+// writes a new row into a namespace calls it: the endpoint looked in a snapshot, and
+// the namespace can be deleted since. The change of a row that is there does not need
+// it, so a controller can always take away its finalizer.
+func requireNamespaceTxn(txn ReadTxn, namespace string) error {
+	exists, err := namespaceExistsTxn(txn, namespace)
+	if err == nil && !exists {
+		err = structs.NewErrRPCCodedf(http.StatusBadRequest, "namespace %q does not exist", namespace)
+	}
+	return err
 }
 
 // NamespacesByNamePrefix is used to lookup namespaces by prefix

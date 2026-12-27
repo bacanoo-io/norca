@@ -246,29 +246,6 @@ func (s *Server) objectWatch(group, kindName string, q *structs.QueryOptions, ar
 	return s.objects.eco.acquireWatch(kind, objectIdentity(args))
 }
 
-// checkObjectCount enforces the per-namespace object limit of the kind on
-// the creation of an object.
-func checkObjectCount(snap *state.StateSnapshot, kind *structs.ObjectKind, namespace string) error {
-	if kind.Limits == nil || kind.Limits.MaxObjectsPerNamespace <= 0 {
-		return nil
-	}
-	iter, err := snap.CustomObjects(nil, kind.Group, kind.Kind, namespace, state.SortDefault)
-	if err != nil {
-		return err
-	}
-	n := 0
-	for raw := iter.Next(); raw != nil; raw = iter.Next() {
-		if n++; n >= kind.Limits.MaxObjectsPerNamespace {
-			where := fmt.Sprintf("namespace %q", namespace)
-			if !kind.Namespaced {
-				where = "the cluster"
-			}
-			return structs.NewObjectLimitError("%s has %d objects of %s, the limit", where, n, kind.KindRef())
-		}
-	}
-	return nil
-}
-
 // objectRuleRequest returns the request variable of CEL rules.
 func objectRuleRequest(operation, namespace string, dryRun bool, user *structs.AdmissionUser) map[string]any {
 	return map[string]any{

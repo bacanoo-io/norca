@@ -4,7 +4,6 @@
 package norca
 
 import (
-	"fmt"
 	"time"
 
 	"github.com/hashicorp/go-metrics"
@@ -50,8 +49,8 @@ func (n *nomadFSM) applyPeriodicLaunchSkip(msgType structs.MessageType, buf []by
 	defer metrics.MeasureSince([]string{"server", "fsm", "periodic_launch_skip"}, time.Now())
 
 	var req structs.PeriodicLaunchSkipRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 	if err := n.state.SkipPeriodicLaunch(msgType, index, &req); err != nil {
 		n.logger.Error("SkipPeriodicLaunch failed", "job_id", req.JobID, "namespace", req.Namespace, "error", err)

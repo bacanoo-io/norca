@@ -33,6 +33,7 @@ func TestHTTPServer_ServiceRegistrationListRequest(t *testing.T) {
 
 				// Generate service registrations and upsert.
 				serviceRegs := mock.ServiceRegistrations()
+				require.NoError(t, testState.UpsertNamespaces(5, []*structs.Namespace{{Name: serviceRegs[1].Namespace}}))
 				require.NoError(t, testState.UpsertServiceRegistrations(
 					structs.MsgTypeTestSetup, 10, serviceRegs))
 
@@ -70,6 +71,7 @@ func TestHTTPServer_ServiceRegistrationListRequest(t *testing.T) {
 
 				// Generate service registrations and upsert.
 				serviceRegs := mock.ServiceRegistrations()
+				require.NoError(t, testState.UpsertNamespaces(5, []*structs.Namespace{{Name: serviceRegs[1].Namespace}}))
 				require.NoError(t, testState.UpsertServiceRegistrations(
 					structs.MsgTypeTestSetup, 10, serviceRegs))
 
@@ -107,6 +109,7 @@ func TestHTTPServer_ServiceRegistrationListRequest(t *testing.T) {
 
 				// Generate service registrations and upsert.
 				serviceRegs := mock.ServiceRegistrations()
+				require.NoError(t, testState.UpsertNamespaces(5, []*structs.Namespace{{Name: serviceRegs[1].Namespace}}))
 				require.NoError(t, testState.UpsertServiceRegistrations(
 					structs.MsgTypeTestSetup, 10, serviceRegs))
 

@@ -4,7 +4,6 @@
 package norca
 
 import (
-	"fmt"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/state"
@@ -21,8 +20,8 @@ const CertificateAuthoritySnapshot SnapshotType = 117
 func (n *nomadFSM) applyCertificateAuthoritiesUpsert(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_certificate_authorities_upsert"}, time.Now())
 	var req structs.CertificateAuthoritiesUpsertRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.UpsertCertificateAuthorities(msgType, index, req.Authorities, req.DeleteIDs); err != nil {

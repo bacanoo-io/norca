@@ -1290,6 +1290,7 @@ func TestNode_UpdateStatus_ServiceRegistrations(t *testing.T) {
 	}
 
 	// Upsert the service registrations into state.
+	createPlatformNamespace(t, testServer.State())
 	require.NoError(t, testServer.State().UpsertServiceRegistrations(structs.MsgTypeTestSetup, 20, services))
 
 	// Check the service registrations are in state as we expect, so we can
@@ -3356,6 +3357,62 @@ func TestClientEndpoint_UpdateAlloc(t *testing.T) {
 
 }
 
+// A report that an allocation can't have is left out, without an error: the client would
+// send the whole request again and again. The other reports of the request are stored.
+func TestClientEndpoint_UpdateAlloc_LeavesOutWrongStatus(t *testing.T) {
+	ci.Parallel(t)
+	s1, cleanupS1 := TestServer(t, func(c *Config) { c.NumSchedulers = 0 })
+	defer cleanupS1()
+	codec := rpcClient(t, s1)
+	testutil.WaitForLeader(t, s1.RPC)
+	store := s1.fsm.State()
+
+	node := mock.Node()
+	must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, 100, node))
+	job := mock.Job()
+	must.NoError(t, store.UpsertJob(structs.MsgTypeTestSetup, 101, nil, job))
+	d := mock.Deployment()
+	d.JobID = job.ID
+	must.NoError(t, store.UpsertDeployment(102, d))
+	alloc := func(status string) *structs.Allocation {
+		a := mock.Alloc()
+		a.Job, a.JobID, a.NodeID, a.ClientStatus = job, job.ID, node.ID, status
+		return a
+	}
+	ended, running, starting := alloc(structs.AllocClientStatusFailed), alloc(structs.AllocClientStatusRunning), alloc(structs.AllocClientStatusPending)
+	starting.DeploymentID = d.ID
+	must.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, 103, []*structs.Allocation{ended, running, starting}))
+
+	update := func(reports ...*structs.Allocation) {
+		t.Helper()
+		var resp structs.GenericResponse
+		must.NoError(t, msgpackrpc.CallWithCodec(codec, "Node.UpdateAlloc", &structs.AllocUpdateRequest{
+			Alloc: reports, WriteRequest: structs.WriteRequest{Region: "global"}}, &resp))
+	}
+	report := func(a *structs.Allocation, status string) *structs.Allocation {
+		return &structs.Allocation{ID: a.ID, NodeID: node.ID, ClientStatus: status}
+	}
+	healthy := report(starting, structs.AllocClientStatusRunning)
+	healthy.DeploymentStatus = &structs.AllocDeploymentStatus{Healthy: pointer.Of(true), Timestamp: time.Now().AddDate(100, 0, 0)}
+	update(report(ended, structs.AllocClientStatusPending), report(running, "nonsense"), healthy)
+	update(report(ended, structs.AllocClientStatusRunning)) // nothing is left
+
+	for a, status := range map[*structs.Allocation]string{
+		ended: structs.AllocClientStatusFailed, running: structs.AllocClientStatusRunning, starting: structs.AllocClientStatusRunning,
+	} {
+		out, err := store.AllocByID(nil, a.ID)
+		must.NoError(t, err)
+		must.Eq(t, status, out.ClientStatus)
+	}
+
+	// The clock of a node can be wrong. A time in the future would move the
+	// progress deadline of the deployment as far.
+	out, err := store.AllocByID(nil, starting.ID)
+	must.NoError(t, err)
+	must.False(t, out.DeploymentStatus.Timestamp.After(time.Now()))
+	must.True(t, *out.DeploymentStatus.Healthy)
+}
+
 // TestClientEndpoint_UpdateAlloc_EndsMove tests that the health of a replacement outside
 // the deployment evaluates the job: the deployment waited for the end of the move.
 func TestClientEndpoint_UpdateAlloc_EndsMove(t *testing.T) {
@@ -5064,7 +5121,7 @@ func TestClientEndpoint_UpdateAlloc_Evals_ByTrigger(t *testing.T) {
 		},
 		{
 			name:               "invalid-task-group",
-			clientStatus:       structs.AllocClientStatusUnknown,
+			clientStatus:       structs.AllocClientStatusFailed,
 			serverClientStatus: structs.AllocClientStatusRunning,
 			triggerBy:          "",
 			missingJob:         false,

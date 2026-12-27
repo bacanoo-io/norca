@@ -3,6 +3,17 @@
  * SPDX-License-Identifier: MPL-2.0
  */
 
+// The garbage collection deletes thousands of these at once.
+const CLEANED_UP = [
+  'AllocationDeleted',
+  'DeploymentDeleted',
+  'EvaluationDeleted',
+];
+
+export function isCleanup(event) {
+  return CLEANED_UP.includes(event.Type);
+}
+
 // Turns raw event stream events into display items (title, text, tone,
 // icon, link). Used by the notifications menu and the dashboard timeline.
 
@@ -130,6 +141,18 @@ function scalingItem(event) {
   };
 }
 
+// The object is gone: its last status is no news, and it has no page.
+function cleanupItem(event) {
+  const object = event.Payload?.[event.Topic] || {};
+  return {
+    icon: 'trash',
+    tone: 'neutral',
+    title: `${event.Topic} ${shortId(event.Key)} deleted`,
+    text: object.JobID || '',
+    notable: false,
+  };
+}
+
 const BUILDERS = {
   Scaling: scalingItem,
   Deployment: deploymentItem,
@@ -140,7 +163,7 @@ const BUILDERS = {
 };
 
 export function summarizeEvent(event) {
-  const build = BUILDERS[event.Topic];
+  const build = isCleanup(event) ? cleanupItem : BUILDERS[event.Topic];
   const item = build
     ? build(event)
     : {

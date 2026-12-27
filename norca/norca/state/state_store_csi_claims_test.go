@@ -5,7 +5,9 @@ package state
 
 import (
 	"testing"
+	"time"
 
+	memdb "github.com/hashicorp/go-memdb"
 	"github.com/shoenig/test/must"
 
 	"github.com/bacanoo-io/norca/norca/ci"
@@ -141,7 +143,14 @@ func TestStateStore_CSIVolumeDenormalize_StoppingAlloc(t *testing.T) {
 			must.NoError(t, s.UpsertAllocs(structs.MsgTypeTestSetup, 203, []*structs.Allocation{a}))
 			a = a.Copy()
 			a.ClientStatus = tc.client
-			must.NoError(t, s.UpdateAllocsFromClient(structs.MsgTypeTestSetup, 203, []*structs.Allocation{a}))
+			if tc.client == structs.AllocClientStatusUnknown { // the servers say that
+				must.NoError(t, s.UpsertAllocs(structs.MsgTypeTestSetup, 203, []*structs.Allocation{a}))
+			} else {
+				must.NoError(t, s.UpdateAllocsFromClient(structs.MsgTypeTestSetup, 203, []*structs.Allocation{a}))
+			}
+			stored, err := s.AllocByID(nil, a.ID)
+			must.NoError(t, err)
+			must.Eq(t, tc.client, stored.ClientStatus)
 			must.NoError(t, s.UpdateNodeStatus(structs.MsgTypeTestSetup, 204, node.ID, tc.node, 0, nil))
 
 			past := csiVolumeAsRead(t, s).PastClaims[a.ID]
@@ -151,7 +160,7 @@ func TestStateStore_CSIVolumeDenormalize_StoppingAlloc(t *testing.T) {
 				want.State = structs.CSIVolumeClaimStateUnpublishing
 				must.Eq(t, &want, past)
 			}
-			err := s.CSIVolumeDeregister(205, "default", []string{"v"}, true)
+			err = s.CSIVolumeDeregister(205, "default", []string{"v"}, true)
 			if tc.past {
 				must.NoError(t, err)
 			} else {
@@ -171,4 +180,45 @@ func TestStateStore_CSIVolumeDenormalize_NodeGone(t *testing.T) {
 	must.NoError(t, s.UpsertAllocs(structs.MsgTypeTestSetup, 203, []*structs.Allocation{a}))
 	must.NoError(t, s.DeleteNode(structs.MsgTypeTestSetup, 204, []string{node.ID}))
 	must.MapContainsKey(t, csiVolumeAsRead(t, s).PastClaims, a.ID)
+}
+
+// The list of the volumes of a plugin wakes when one of them changes, and has only
+// the volumes of the namespace whose ID begins with the prefix.
+func TestStateStore_CSIVolumesByPluginID(t *testing.T) {
+	ci.Parallel(t)
+
+	s := testStateStore(t)
+	volume := func(namespace, id string) *structs.CSIVolume {
+		v := mock.CSIVolume(mock.CSIPlugin())
+		v.PluginID, v.Namespace, v.ID = "plugin", namespace, id
+		return v
+	}
+	must.NoError(t, s.UpsertNamespaces(5, []*structs.Namespace{{Name: "other"}}))
+	must.NoError(t, s.UpsertCSIVolume(10, []*structs.CSIVolume{
+		volume("default", "db"), volume("default", "web"), volume("other", "db"), volume("other", "web")}))
+
+	for _, tc := range []struct {
+		namespace, prefix string
+		want              []string
+	}{
+		{"default", "", []string{"default/db", "default/web"}},
+		{"default", "d", []string{"default/db"}},
+		{"*", "", []string{"default/db", "default/web", "other/db", "other/web"}},
+		{"*", "w", []string{"default/web", "other/web"}},
+	} {
+		iter, err := s.CSIVolumesByPluginID(nil, tc.namespace, tc.prefix, "plugin")
+		must.NoError(t, err)
+		var got []string
+		for raw := iter.Next(); raw != nil; raw = iter.Next() {
+			v := raw.(*structs.CSIVolume)
+			got = append(got, v.Namespace+"/"+v.ID)
+		}
+		must.Eq(t, tc.want, got, must.Sprintf("namespace %q, prefix %q", tc.namespace, tc.prefix))
+	}
+
+	ws := memdb.NewWatchSet()
+	_, err := s.CSIVolumesByPluginID(ws, "default", "", "plugin")
+	must.NoError(t, err)
+	must.NoError(t, s.UpsertCSIVolume(11, []*structs.CSIVolume{volume("default", "new")}))
+	must.False(t, ws.Watch(time.After(5*time.Second)), must.Sprint("the list does not wake"))
 }

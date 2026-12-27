@@ -231,25 +231,40 @@ func TestStateStore_GetACLAuthMethodByName(t *testing.T) {
 	must.Equal(t, mockedACLAuthMethods[1], authMethod)
 }
 
-func TestStateStore_GetDefaultACLAuthMethod(t *testing.T) {
+// There is one default method, however many methods one request writes.
+func TestStateStore_UpsertACLAuthMethods_OneDefault(t *testing.T) {
 	ci.Parallel(t)
-	testState := testStateStore(t)
 
-	// Generate 2 auth methods, make one of them default
-	am1 := mock.ACLOIDCAuthMethod()
-	am1.Default = true
-	am2 := mock.ACLOIDCAuthMethod()
-
-	// upsert
-	mockedACLAuthMethods := []*structs.ACLAuthMethod{am1, am2}
-	must.NoError(t, testState.UpsertACLAuthMethods(10, mockedACLAuthMethods))
-
-	// Get the default method
-	ws := memdb.NewWatchSet()
-	defaultACLAuthMethod, err := testState.GetDefaultACLAuthMethod(ws)
-	must.NoError(t, err)
-
-	must.True(t, defaultACLAuthMethod.Default)
-	must.Eq(t, am1, defaultACLAuthMethod)
-
+	method := func(name string, isDefault bool) *structs.ACLAuthMethod {
+		m := mock.ACLOIDCAuthMethod()
+		m.Name, m.Default = name, isDefault
+		m.SetHash()
+		return m
+	}
+	for _, tc := range []struct {
+		name    string
+		methods []*structs.ACLAuthMethod
+		refused bool
+	}{
+		{"a second one", []*structs.ACLAuthMethod{method("b", true)}, true},
+		{"two in one request", []*structs.ACLAuthMethod{method("a", false), method("b", true), method("c", true)}, true},
+		{"moved", []*structs.ACLAuthMethod{method("a", false), method("b", true)}, false},
+		{"moved, the new one first", []*structs.ACLAuthMethod{method("b", true), method("a", false)}, false},
+		{"the same again", []*structs.ACLAuthMethod{method("a", true)}, false},
+		{"one that is none", []*structs.ACLAuthMethod{method("b", false)}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := testStateStore(t)
+			must.NoError(t, s.UpsertACLAuthMethods(10, []*structs.ACLAuthMethod{method("a", true)}))
+			err := s.UpsertACLAuthMethods(11, tc.methods)
+			if tc.refused {
+				must.ErrorContains(t, err, "only one ACL auth method can be the default")
+				b, err := s.GetACLAuthMethodByName(nil, "b")
+				must.NoError(t, err)
+				must.Nil(t, b)
+				return
+			}
+			must.NoError(t, err)
+		})
+	}
 }

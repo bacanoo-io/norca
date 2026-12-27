@@ -4,7 +4,6 @@
 package norca
 
 import (
-	"fmt"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/state"
@@ -22,8 +21,8 @@ const RiggerStackRecordSnapshot SnapshotType = 121
 func (n *nomadFSM) applyRiggerOperationWrite(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_rigger_operation_write"}, time.Now())
 	var req structs.RiggerOperationWriteRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	// A check-and-set conflict is an expected outcome, not an FSM failure.

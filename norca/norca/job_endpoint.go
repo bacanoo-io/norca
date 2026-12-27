@@ -168,6 +168,7 @@ func clearServerOwnedFields(args *structs.JobRegisterRequest, gate bool) {
 	}
 	args.Job.Gated = false
 	args.Job.WorkVersions = nil
+	args.Job.Version = 0 // the state store counts on from the stored version
 	if gate {
 		args.Job.Stable = false
 	}

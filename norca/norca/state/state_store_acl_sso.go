@@ -7,6 +7,9 @@ package state
 import (
 	"errors"
 	"fmt"
+	"net/http"
+	"slices"
+	"strings"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/hashicorp/go-memdb"
@@ -37,6 +40,11 @@ func (s *StateStore) UpsertACLAuthMethods(index uint64, aclAuthMethods []*struct
 		// Ensure we track whether any inserts have been made.
 		updated = updated || methodUpdated
 	}
+	if slices.ContainsFunc(aclAuthMethods, func(m *structs.ACLAuthMethod) bool { return m.Default }) {
+		if err := checkOneDefaultACLAuthMethod(txn); err != nil {
+			return err
+		}
+	}
 
 	// If we did not perform any inserts, exit early.
 	if !updated {
@@ -63,19 +71,6 @@ func (s *StateStore) upsertACLAuthMethodTxn(index uint64, txn *txn, method *stru
 		method.SetHash()
 	}
 
-	// This validation also happens within the RPC handler, but Raft latency
-	// could mean that by the time the state call is invoked, another Raft
-	// update has already written a method with the same name or default
-	// setting. We therefore need to check we are not trying to create a method
-	// with an existing name or a duplicate default for the same type.
-	if method.Default {
-		existingMethodsDefaultMethod, _ := s.GetDefaultACLAuthMethod(nil)
-		if existingMethodsDefaultMethod != nil && existingMethodsDefaultMethod.Name != method.Name {
-			return false, fmt.Errorf(
-				"default ACL auth method already exists: %v", existingMethodsDefaultMethod.Name,
-			)
-		}
-	}
 	existingRaw, err := txn.First(TableACLAuthMethods, indexID, method.Name)
 	if err != nil {
 		return false, fmt.Errorf("ACL auth method lookup failed: %v", err)
@@ -189,32 +184,23 @@ func (s *StateStore) GetACLAuthMethodByName(ws memdb.WatchSet, authMethod string
 	return nil, nil
 }
 
-// GetDefaultACLAuthMethod returns a default ACL Auth Method. This function is
-// used during upserts to facilitate a check that there's only 1 default Auth Method.
-func (s *StateStore) GetDefaultACLAuthMethod(ws memdb.WatchSet) (*structs.ACLAuthMethod, error) {
-	txn := s.db.ReadTxn()
-
-	// Walk the entire table to get all ACL auth methods.
+// checkOneDefaultACLAuthMethod returns an error if more than one method is the default.
+// It counts what the transaction has written: one request can take the default from a
+// method and give it to another.
+func checkOneDefaultACLAuthMethod(txn ReadTxn) error {
 	iter, err := txn.Get(TableACLAuthMethods, indexID)
 	if err != nil {
-		return nil, fmt.Errorf("ACL auth method lookup failed: %v", err)
+		return fmt.Errorf("ACL auth method lookup failed: %v", err)
 	}
-	ws.Add(iter.WatchCh())
-
-	// Filter out non-default methods
-	filter := memdb.NewFilterIterator(iter, func(raw interface{}) bool {
-		method, ok := raw.(*structs.ACLAuthMethod)
-		if !ok {
-			return true
+	var defaults []string
+	for raw := iter.Next(); raw != nil; raw = iter.Next() {
+		if method := raw.(*structs.ACLAuthMethod); method.Default {
+			defaults = append(defaults, method.Name)
 		}
-		// any non-default method gets filtered-out
-		return !method.Default
-	})
-
-	for raw := filter.Next(); raw != nil; raw = filter.Next() {
-		method := raw.(*structs.ACLAuthMethod)
-		return method, nil
 	}
-
-	return nil, nil
+	if len(defaults) > 1 {
+		return structs.NewErrRPCCodedf(http.StatusBadRequest,
+			"only one ACL auth method can be the default, not all of: %s", strings.Join(defaults, ", "))
+	}
+	return nil
 }

@@ -25,6 +25,7 @@ func testSecretRow(ns, path string) *structs.Secret {
 func TestStateStore_Secrets(t *testing.T) {
 	ci.Parallel(t)
 	s := testStateStore(t)
+	testNamespaces(t, s, "other")
 
 	// Create a row with its blobs.
 	ws := memdb.NewWatchSet()

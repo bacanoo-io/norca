@@ -5,7 +5,6 @@ package norca
 
 import (
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/state"
@@ -23,8 +22,8 @@ const SealConfigSnapshot SnapshotType = 107
 func (n *nomadFSM) applySealConfigUpsert(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_seal_config_upsert"}, time.Now())
 	var req structs.SealConfigUpsertRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if req.Check {
@@ -48,8 +47,8 @@ func (n *nomadFSM) applySealConfigUpsert(msgType structs.MessageType, buf []byte
 func (n *nomadFSM) applySealRewrapDone(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_seal_rewrap_done"}, time.Now())
 	var req structs.SealRewrapDoneRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.SealRewrapReport(msgType, index, req.RewrapID, req.ServerID, req.Sealed); err != nil {

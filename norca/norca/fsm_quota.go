@@ -28,8 +28,8 @@ const (
 func (n *nomadFSM) applyQuotaSpecUpsert(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_quota_spec_upsert"}, time.Now())
 	var req structs.QuotaSpecUpsertRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.UpsertQuotaSpecsExpected(msgType, index, req.Quotas, req.ExpectedModifyIndex); err != nil {
@@ -54,8 +54,8 @@ func (n *nomadFSM) applyQuotaSpecUpsert(msgType structs.MessageType, buf []byte,
 func (n *nomadFSM) applyQuotaSpecDelete(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_quota_spec_delete"}, time.Now())
 	var req structs.QuotaSpecDeleteRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.DeleteQuotaSpecs(msgType, index, req.Names); err != nil {

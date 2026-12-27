@@ -60,6 +60,12 @@ BREAKING CHANGES:
 
 SECURITY:
 
+* clients: The servers check what a node reports about its allocations. It can report an allocation as pending, running, complete or failed, and one that is complete or failed does not run again. A report that does not fit is left out, and the others of the same request are stored. Of the health in a deployment only the health and its time are taken over, and a time in the future is replaced by the time of the servers: it could move the progress deadline of a deployment as far as the clock of the node was wrong.
+
+* acl: A one-time token can be exchanged once, also when two requests for it come at the same time. Both got the ACL token before.
+
+* server: A request with an empty entry in a list, or without a part that it needs, is refused before it is written to the Raft log, and the error names the entry. The same holds for an evaluation whose status does not exist. An entry of this kind that is in the log already is answered with an error when it is applied. Before, some requests that only a caller of the RPC port can make were not checked, and one of them could end the servers of the region.
+
 * api: The Go client and the CLI do not follow a redirect to another host, or from `https` to `http`, with a request that has a token or another secret in its headers. The error names the target, which is the address to use then.
 
 * acl: A policy with a key that its block does not have, with a value given twice in one block, or with a block without its label is refused when it is written, with the name of the key and the block. A block in JSON that has nothing but blocks inside is refused too, because it can't be read as it is written: add `"capabilities": []` to it, or write the policy in HCL. Before, a misspelled key was passed over, and the policy granted something other than what it says. Policies that are stored already keep working; a policy of this kind is refused when it is written again, also when it is restored from a backup.
@@ -217,6 +223,40 @@ IMPROVEMENTS:
 * audit: The record of a refused `norca alloc move` or `norca operator rebalancer move` has the kind of the refusal as `refused`, such as `refused=not_opted_in`. Its `result` stays `success`: the request was answered.
 
 BUG FIXES:
+
+* event stream: The deletion of evaluations, allocations and deployments has events, `EvaluationDeleted`, `AllocationDeleted` and `DeploymentDeleted`, also when the garbage collection deletes them. A consumer that keeps a copy of them never learned that they are gone. The payload of the first two has only the fields that tell which object it was, since the garbage collection deletes thousands at once. The web UI does not show these events among the latest events and the notifications.
+
+* acl: A one-time token can be exchanged after the servers restarted. The tokens were missing in the snapshots, so a server that started from one and became the leader refused them.
+
+* scheduler: A plan that updates several deployments updates all that are still active. When the first of them had ended or was deleted since the plan was made, the others were left as they were, without a word in the log.
+
+* jobs: The numbers of the children of a periodic or parameterized job do not get below 0. A job that was purged and registered again while a child ran counted the end of a child that it did not have.
+
+* event stream: The bootstrap of the ACL system publishes the event `ACLTokenUpserted` for the first management token, and for a new one after a reset of the bootstrap. The secret of the token is not in the event.
+
+* jobs: The version of a job is counted by the servers only. A client of the RPC interface could send one with a registration, and a very high one was followed by version 0. The HTTP API never passed it on.
+
+* acl: One request can take the default from an auth method and give it to another one. Before, it was refused, because the old default was still there when the request was checked. A request with two new default methods is refused: both were stored, and which of them a login took depended on their names.
+
+* objects: `max_objects_per_namespace` of an object kind holds for objects that are created at the same time. Each create counted the objects before the others were stored, so several could go past the limit together. The limit also no longer costs more time with the number of the objects that are there.
+
+* namespaces: Nothing new is written into a namespace that is deleted at the same moment. A custom object, a stack of Rigger, a secret, a secret engine, a network policy, an intention, a variable or an external service that was checked before the deletion and written after it was left in the namespace that was gone, and appeared again when a namespace of that name was created. Such a write is refused now, and the services of an allocation in a deleted namespace are left out. An object that is there can always be changed, so a controller can take away its finalizer.
+
+* event stream: When an external service loses the node that runs its checks, because the node is down or marked for a resync, the event has the type `ServiceRegistration`, since the service is still there. Before, it had `ServiceDeregistration` or `NodeResyncRequired`, and a consumer that keeps a catalog could drop an endpoint that works.
+
+* jobs: Rebuilding the summaries of the jobs (`PUT /v1/system/reconcile/summaries`) counts for a periodic or parameterized job only its own children. Before, it counted those of a job with the same ID in another namespace too.
+
+* csi: The list of the volumes of a plugin (`GET /v1/volumes?type=csi&plugin_id=<id>`) wakes a reader that waits for a change, has only the volumes whose ID begins with the `prefix`, and works for all namespaces (`namespace=*`). Before, the reader waited until its time was over, volumes with another prefix were in the list, and the list of all namespaces was empty.
+
+* csi: A reader that waits for a change of CSI plugins (`GET /v1/plugins` and `/v1/plugin/csi/<id>` with an `index`) learns that a plugin lost a node because an allocation ended, and that a plugin was deleted. Before, it slept on until its time was over.
+
+* jobs: Two jobs of a namespace whose IDs differ only in upper and lower case, such as `Web` and `web`, have versions, sources and evaluations of their own. Before, one overwrote the versions of the other, so a revert could take the wrong specification, and a finished evaluation of one cancelled the blocked evaluation of the other. In the same way, the variables of the namespaces `Dev` and `dev` are counted apart for their quotas.
+
+* evaluations: `norca eval delete -filter`, and `DELETE /v1/evaluations` with a filter, delete all evaluations that match and say how many are gone. Before, more than 728 of them were deleted in part, while the answer had the number of all. A reader that waits for a change of the evaluations learns of the deletion, and the jobs get their new status with it.
+
+* api: A list over all namespaces that is read in pages (`per_page`) has each element once and comes to an end, also when the name of one namespace is the name of another with `-` and more behind it, such as `dev` and `dev-eu`. Before, it could give the same pages again and again and leave out a namespace. Lists of jobs, volumes, variables, secrets, secret engines and network policies were affected.
+
+* deployments: All servers store the same progress deadline for a deployment that is promoted or goes on after a pause: it counts from the time of the request. Before, each server counted from its own clock when it applied the change, again after a restart, so a new leader could let a deployment without progress run much longer than its `progress_deadline`. The event of a node that is marked as ineligible after rejected plans has the time of the plan now, for the same reason.
 
 * api: Reading a network policy whose name ends in `/status` through the HTTP API answers that there is none; before, it answered with the status of the policy named by the rest.
 

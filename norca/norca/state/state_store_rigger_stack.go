@@ -151,6 +151,8 @@ func writeRiggerStackRecordTxn(txn *txn, index uint64, rec *structs.RiggerStackR
 	rec.CreateIndex, rec.ModifyIndex = index, index
 	if existing != nil {
 		rec.CreateIndex = existing.CreateIndex
+	} else if err := requireNamespaceTxn(txn, rec.Namespace); err != nil {
+		return err
 	}
 
 	if err := txn.Insert(TableRiggerStackRecords, rec); err != nil {

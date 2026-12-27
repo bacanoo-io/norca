@@ -33,8 +33,8 @@ const (
 func (n *nomadFSM) applyMTLSLinkCAUpsert(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_mtls_link_ca_upsert"}, time.Now())
 	var req structs.MTLSLinkCAUpsertRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.UpsertMTLSLinkCA(msgType, index, req.LinkCA, req.CheckIndex); err != nil {
@@ -54,8 +54,8 @@ func (n *nomadFSM) applyMTLSLinkCAUpsert(msgType structs.MessageType, buf []byte
 func (n *nomadFSM) applyMTLSRootsUpsert(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_mtls_roots_upsert"}, time.Now())
 	var req structs.MTLSRootsUpsertRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.UpsertMTLSRoots(msgType, index, req.Roots, req.DeleteIDs); err != nil {
@@ -68,8 +68,8 @@ func (n *nomadFSM) applyMTLSRootsUpsert(msgType structs.MessageType, buf []byte,
 func (n *nomadFSM) applyServiceIntentionUpsert(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_service_intention_upsert"}, time.Now())
 	var req structs.ServiceIntentionUpsertRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.UpsertServiceIntentions(msgType, index, req.Intentions); err != nil {
@@ -82,8 +82,8 @@ func (n *nomadFSM) applyServiceIntentionUpsert(msgType structs.MessageType, buf 
 func (n *nomadFSM) applyServiceIntentionDelete(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_service_intention_delete"}, time.Now())
 	var req structs.ServiceIntentionDeleteRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.DeleteServiceIntentions(msgType, index, req.Intentions); err != nil {

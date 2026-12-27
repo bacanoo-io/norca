@@ -15,7 +15,6 @@ import (
 	"github.com/hashicorp/go-memdb"
 	"github.com/hashicorp/go-metrics"
 	"github.com/hashicorp/go-multierror"
-	"github.com/hashicorp/go-version"
 
 	"github.com/bacanoo-io/norca/norca/acl"
 	"github.com/bacanoo-io/norca/norca/norca/state"
@@ -28,8 +27,6 @@ const (
 	// DefaultDequeueTimeout is used if no dequeue timeout is provided
 	DefaultDequeueTimeout = time.Second
 )
-
-var minVersionEvalDeleteByFilter = version.Must(version.NewVersion("1.4.3"))
 
 // Eval endpoint is used for eval interactions
 type Eval struct {
@@ -505,12 +502,6 @@ func (e *Eval) Delete(
 		return structs.ErrPermissionDenied
 	}
 
-	if args.Filter != "" && !ServersMeetMinimumVersion(
-		e.srv.Members(), e.srv.Region(), minVersionEvalDeleteByFilter, true) {
-		return fmt.Errorf(
-			"all servers must be running version %v or later to delete evals by filter",
-			minVersionEvalDeleteByFilter)
-	}
 	if args.Filter != "" && len(args.EvalIDs) > 0 {
 		return fmt.Errorf("evals cannot be deleted by both ID and filter")
 	}
@@ -543,8 +534,6 @@ func (e *Eval) Delete(
 	}
 	ws := memdb.NewWatchSet()
 
-	count := 0
-
 	// Iterate the evaluations and ensure they are safe to delete. It is
 	// possible passed evals are not safe to delete and would make Nomads state
 	// a little wonky. The nature of the RPC return error, means a single
@@ -565,20 +554,9 @@ func (e *Eval) Delete(
 		if !ok {
 			return fmt.Errorf("eval %s is not safe to delete", evalInfo.ID)
 		}
-		count++
 	}
 
-	// Generate the Raft request object using the reap request object. This
-	// avoids adding new Raft messages types and follows the existing reap
-	// flow.
-	raftReq := structs.EvalReapRequest{
-		Evals:         args.EvalIDs,
-		UserInitiated: true,
-		WriteRequest:  args.WriteRequest,
-	}
-
-	// Update via Raft.
-	_, index, err := e.srv.raftApply(structs.EvalDeleteRequestType, &raftReq)
+	index, count, err := e.deleteEvals(args.EvalIDs, args.WriteRequest)
 	if err != nil {
 		return err
 	}
@@ -589,8 +567,33 @@ func (e *Eval) Delete(
 	return nil
 }
 
+// deleteEvals deletes the evaluations in one Raft request, the one that the garbage
+// collection uses, and returns how many are gone. The state store leaves those that
+// are no longer safe to delete.
+func (e *Eval) deleteEvals(ids []string, write structs.WriteRequest) (index uint64, deleted int, err error) {
+	_, index, err = e.srv.raftApply(structs.EvalDeleteRequestType, &structs.EvalReapRequest{
+		Evals:         ids,
+		UserInitiated: true,
+		WriteRequest:  write,
+	})
+	if err != nil {
+		return index, 0, err
+	}
+	for _, id := range ids {
+		eval, err := e.srv.State().EvalByID(nil, id)
+		if err != nil {
+			return index, deleted, err
+		}
+		if eval == nil {
+			deleted++
+		}
+	}
+	return index, deleted, nil
+}
+
 // deleteEvalsByFilter deletes evaluations in batches based on the filter. It
-// returns a count, the index, and any error
+// returns a count, the index, and any error. Evaluations that are made while it
+// runs stay.
 func (e *Eval) deleteEvalsByFilter(args *structs.EvalDeleteRequest) (int, uint64, error) {
 	count := 0
 	index := uint64(0)
@@ -600,11 +603,6 @@ func (e *Eval) deleteEvalsByFilter(args *structs.EvalDeleteRequest) (int, uint64
 		return count, index, err
 	}
 
-	// Note that deleting evals by filter is imprecise: For sets of evals larger
-	// than a single batch eval inserts may occur behind the cursor and therefore
-	// be missed. This imprecision is not considered to hurt this endpoint's
-	// purpose of reducing pressure on servers during periods of heavy scheduling
-	// activity.
 	snap, err := e.srv.State().Snapshot()
 	if err != nil {
 		return count, index, fmt.Errorf("failed to lookup state snapshot: %v", err)
@@ -620,24 +618,14 @@ func (e *Eval) deleteEvalsByFilter(args *structs.EvalDeleteRequest) (int, uint64
 	// time we block the FSM apply for other operations
 	perPage := structs.MaxUUIDsPerWriteRequest / 10
 
-	raftReq := structs.EvalReapRequest{
-		Filter:        args.Filter,
-		PerPage:       int32(perPage),
-		UserInitiated: true,
-		WriteRequest:  args.WriteRequest,
+	ids := make([]string, 0, perPage)
+	deletePage := func() error {
+		pageIndex, deleted, err := e.deleteEvals(ids, args.WriteRequest)
+		index, count, ids = pageIndex, count+deleted, ids[:0]
+		return err
 	}
 
-	// Note: Paginator is designed around fetching a single page for a single
-	// RPC call and finalizes its state after that page. So we're doing our own
-	// pagination here.
-	pageCount := 0
-	lastToken := ""
-
-	for {
-		raw := iter.Next()
-		if raw == nil {
-			break
-		}
+	for raw := iter.Next(); raw != nil; raw = iter.Next() {
 		eval := raw.(*structs.Evaluation)
 		deleteOk, err := snap.EvalIsUserDeleteSafe(nil, eval)
 		if !deleteOk || err != nil {
@@ -647,30 +635,18 @@ func (e *Eval) deleteEvalsByFilter(args *structs.EvalDeleteRequest) (int, uint64
 		if !match || err != nil {
 			continue
 		}
-		pageCount++
-		lastToken = eval.ID
-
-		if pageCount >= perPage {
-			raftReq.PerPage = int32(pageCount)
-			_, index, err = e.srv.raftApply(structs.EvalDeleteRequestType, &raftReq)
-			if err != nil {
+		if ids = append(ids, eval.ID); len(ids) == perPage {
+			if err := deletePage(); err != nil {
 				return count, index, err
 			}
-			count += pageCount
-
-			pageCount = 0
-			raftReq.NextToken = lastToken
 		}
 	}
 
 	// send last batch if it's partial
-	if pageCount > 0 {
-		raftReq.PerPage = int32(pageCount)
-		_, index, err = e.srv.raftApply(structs.EvalDeleteRequestType, &raftReq)
-		if err != nil {
+	if len(ids) > 0 {
+		if err := deletePage(); err != nil {
 			return count, index, err
 		}
-		count += pageCount
 	}
 
 	return count, index, nil

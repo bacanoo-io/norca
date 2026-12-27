@@ -371,6 +371,9 @@ func (s *StateStore) UpsertServiceIntentions(msgType structs.MessageType, index 
 		if existing != nil {
 			intention.CreateIndex = existing.(*structs.ServiceIntention).CreateIndex
 		} else {
+			if err := requireNamespaceTxn(txn, intention.Namespace); err != nil {
+				return err
+			}
 			intention.CreateIndex = index
 		}
 		intention.ModifyIndex = index

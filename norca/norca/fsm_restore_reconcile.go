@@ -4,7 +4,6 @@
 package norca
 
 import (
-	"fmt"
 	"slices"
 	"time"
 
@@ -52,8 +51,8 @@ func (n *nomadFSM) applyRestorePending(buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "restore_pending"}, time.Now())
 
 	var req structs.RestorePendingRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	n.pendingRestoreLock.Lock()
@@ -174,8 +173,8 @@ func (n *nomadFSM) applyRestoreReconcile(msgType structs.MessageType, buf []byte
 	defer metrics.MeasureSince([]string{"server", "fsm", "restore_reconcile"}, time.Now())
 
 	var req structs.RestoreReconcileRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	// The mark goes whatever the outcome: the reconcile was decided, and a

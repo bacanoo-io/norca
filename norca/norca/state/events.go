@@ -16,6 +16,7 @@ var MsgTypeEvents = map[structs.MessageType]string{
 	structs.NodePoolUpsertRequestType:                    structs.TypeNodePoolUpserted,
 	structs.NodePoolDeleteRequestType:                    structs.TypeNodePoolDeleted,
 	structs.EvalUpdateRequestType:                        structs.TypeEvalUpdated,
+	structs.EvalDeleteRequestType:                        structs.TypeEvalUpdated, // of the job; what is deleted has its own type
 	structs.AllocClientUpdateRequestType:                 structs.TypeAllocationUpdated,
 	structs.JobRegisterRequestType:                       structs.TypeJobRegistered,
 	structs.NodeUpdateStatusRequestType:                  structs.TypeNodeEvent,
@@ -28,9 +29,11 @@ var MsgTypeEvents = map[structs.MessageType]string{
 	structs.DeploymentStatusUpdateRequestType:            structs.TypeDeploymentUpdate,
 	structs.DeploymentPromoteRequestType:                 structs.TypeDeploymentPromotion,
 	structs.DeploymentAllocHealthRequestType:             structs.TypeDeploymentAllocHealth,
+	structs.DeploymentDeleteRequestType:                  structs.TypeDeploymentDeleted,
 	structs.ApplyPlanResultsRequestType:                  structs.TypePlanResult,
 	structs.ACLTokenDeleteRequestType:                    structs.TypeACLTokenDeleted,
 	structs.ACLTokenUpsertRequestType:                    structs.TypeACLTokenUpserted,
+	structs.ACLTokenBootstrapRequestType:                 structs.TypeACLTokenUpserted,
 	structs.ACLPolicyDeleteRequestType:                   structs.TypeACLPolicyDeleted,
 	structs.ACLPolicyUpsertRequestType:                   structs.TypeACLPolicyUpserted,
 	structs.ACLRolesDeleteByIDRequestType:                structs.TypeACLRoleDeleted,
@@ -92,23 +95,15 @@ func eventsFromChanges(tx ReadTxn, changes Changes) *structs.Events {
 			// several kinds of modification (e.g. variable set and delete).
 			if event.Type == "" {
 				event.Type = eventType
-				// Norca: the restore reconcile deletes the service
-				// registrations of the allocations that no longer run.
-				if changes.MsgType == structs.RestoreReconcileRequestType && change.Deleted() &&
-					change.Table == TableServiceRegistrations {
-					event.Type = structs.TypeServiceDeregistration
-				}
 				// Norca: the node resync mark writes the node (the default
-				// type), the allocations marked lost, the evaluations of
-				// their jobs and the deleted service registrations of the node.
+				// type), the allocations marked lost and the evaluations of
+				// their jobs.
 				if changes.MsgType == structs.NodeResyncRequestType {
 					switch {
 					case change.Table == TableAllocs:
 						event.Type = structs.TypeAllocationUpdated
 					case change.Table == "evals":
 						event.Type = structs.TypeEvalUpdated
-					case change.Table == TableServiceRegistrations && change.Deleted():
-						event.Type = structs.TypeServiceDeregistration
 					}
 				}
 			}
@@ -208,6 +203,8 @@ func eventFromChange(change memdb.Change) (structs.Event, bool) {
 					ACLBindingRule: before,
 				},
 			}, true
+		case "evals", "allocs", "deployment":
+			return deletionEventFromChange(change)
 		case "jobs":
 			// A purged (or garbage collected) job: the event carries the
 			// last known version of the job.
@@ -258,6 +255,7 @@ func eventFromChange(change memdb.Change) (structs.Event, bool) {
 			before = before.Sanitize()
 			return structs.Event{
 				Topic: structs.TopicService,
+				Type:  structs.TypeServiceDeregistration,
 				Key:   before.ID,
 				FilterKeys: []string{
 					before.JobID,
@@ -456,8 +454,11 @@ func eventFromChange(change memdb.Change) (structs.Event, bool) {
 		}
 		// without the credentials of external checks
 		after = after.Sanitize()
+		// Norca: not the type of the request. An external service stays when it
+		// loses the node that runs its checks.
 		return structs.Event{
 			Topic: structs.TopicService,
+			Type:  structs.TypeServiceRegistration,
 			Key:   after.ID,
 			FilterKeys: []string{
 				after.JobID,

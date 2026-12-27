@@ -70,6 +70,19 @@ func (s *StateStore) upsertServiceRegistrationTxn(
 		service.CreateIndex = exist.CreateIndex
 		service.ModifyIndex = index
 	} else {
+		exists, err := namespaceExistsTxn(txn, service.Namespace)
+		if err != nil {
+			return false, err
+		}
+		if !exists && service.IsExternal() {
+			return false, requireNamespaceTxn(txn, service.Namespace)
+		}
+		// (Norca) An allocation can still stop after its job was purged and its
+		// namespace deleted. Its service is left out, not refused: the request
+		// can have the services of all allocations of the node.
+		if !exists {
+			return false, nil
+		}
 		service.CreateIndex = index
 		service.ModifyIndex = index
 	}

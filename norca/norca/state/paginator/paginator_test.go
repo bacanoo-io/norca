@@ -8,9 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/require"
@@ -201,4 +204,38 @@ func TestPaginator_CreateIndexTokens(t *testing.T) {
 		}
 	}
 	must.Eq(t, []string{"id-7", "id-8", "id-9", "id-10", "id-11", "id-12"}, seen)
+}
+
+// The name of one namespace can be another one with "-" and more behind it, which
+// sorts before the separator of the token. Whoever follows the tokens gets each job
+// once, and the pages end.
+func TestPaginator_NamespaceTokens(t *testing.T) {
+	ci.Parallel(t)
+
+	store := state.TestStateStore(t)
+	require.NoError(t, store.UpsertNamespaces(5, []*structs.Namespace{{Name: "dev"}, {Name: "dev-eu"}}))
+	want := []string{"dev/a", "dev/a.b", "dev/b", "dev-eu/a", "dev-eu/b"}
+	for i, id := range want {
+		job := mock.Job()
+		job.Namespace, job.ID, _ = strings.Cut(id, "/")
+		require.NoError(t, store.UpsertJob(structs.MsgTypeTestSetup, uint64(10+i), nil, job))
+	}
+
+	var got []string
+	opts := structs.QueryOptions{PerPage: 1}
+	for range want {
+		iter, err := store.Jobs(nil)
+		require.NoError(t, err)
+		pages, err := NewPaginator(iter, NewStructsTokenizer(iter, StructsTokenizerOptions{WithNamespace: true, WithID: true}), nil, opts,
+			func(raw any) error {
+				job := raw.(*structs.Job)
+				got = append(got, job.Namespace+"/"+job.ID)
+				return nil
+			})
+		require.NoError(t, err)
+		opts.NextToken, err = pages.Page()
+		require.NoError(t, err)
+	}
+	require.Equal(t, want, got)
+	require.Empty(t, opts.NextToken)
 }

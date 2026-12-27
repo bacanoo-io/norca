@@ -697,15 +697,6 @@ func (c *CustomObject) writeObject(w *objectWrite, reply *structs.CustomObjectWr
 		if !aclObj.AllowObjectOperation(objectACLNamespace(kind, namespace), kindRef, w.capability) {
 			return structs.ErrPermissionDenied
 		}
-		if kind.Namespaced {
-			ns, err := snap.NamespaceByName(nil, namespace)
-			if err != nil {
-				return err
-			}
-			if ns == nil {
-				return structs.NewErrRPCCodedf(http.StatusBadRequest, "namespace %q not found", namespace)
-			}
-		}
 
 		if attempt == 1 {
 			if err := c.srv.checkObjectWriteLimits(kind, w.args); err != nil {
@@ -716,6 +707,15 @@ func (c *CustomObject) writeObject(w *objectWrite, reply *structs.CustomObjectWr
 		stored, err := snap.CustomObjectByName(nil, w.group, w.kind, namespace, w.name)
 		if err != nil {
 			return err
+		}
+		if stored == nil && kind.Namespaced {
+			ns, err := snap.NamespaceByName(nil, namespace)
+			if err != nil {
+				return err
+			}
+			if ns == nil {
+				return structs.NewErrRPCCodedf(http.StatusBadRequest, "namespace %q not found", namespace)
+			}
 		}
 		existing := stored
 		if w.cas != nil {
@@ -743,7 +743,7 @@ func (c *CustomObject) writeObject(w *objectWrite, reply *structs.CustomObjectWr
 			return err
 		}
 		if existing == nil && !w.dryRun {
-			if err := checkObjectCount(snap, kind, namespace); err != nil {
+			if err := snap.CheckObjectLimit(kind, namespace); err != nil {
 				return err
 			}
 		}

@@ -36,6 +36,10 @@ func TestCheckNilEntries(t *testing.T) {
 		{"volume of a map", job(func(_ *Job, tg *TaskGroup, _ *Task) { tg.Volumes = map[string]*VolumeRequest{"data": nil} }), `TaskGroups[0].Volumes["data"]`},
 		{"device", job(func(_ *Job, _ *TaskGroup, task *Task) { task.Resources.Devices = ResourceDevices{nil} }), "TaskGroups[0].Tasks[0].Resources.Devices[0]"},
 		{"scaling policy", job(func(_ *Job, _ *TaskGroup, task *Task) { task.ScalingPolicies = []*ScalingPolicy{nil} }), "TaskGroups[0].Tasks[0].ScalingPolicies[0]"},
+		{"part that is required", NodeRegisterRequest{NodeEvent: &NodeEvent{}}, "Node"},
+		{"part that is there", &NodeRegisterRequest{Node: &Node{}}, ""},
+		{"task without a lifecycle", &AllocatedResources{TaskLifecycles: map[string]*TaskLifecycleConfig{"web": nil}}, ""},
+		{"claims of a stored volume", &CSIVolume{ReadAllocs: map[string]*Allocation{"a": nil}, WriteAllocs: map[string]*Allocation{"b": nil}}, ""},
 		{"list in a map", map[string][]*NodeEvent{"a": {{}, nil}}, `["a"][1]`},
 	}
 	for _, tc := range cases {
@@ -48,4 +52,38 @@ func TestCheckNilEntries(t *testing.T) {
 			must.EqError(t, err, "empty entry: "+tc.want)
 		})
 	}
+}
+
+// The check runs for each request that is written to the Raft log, and again when
+// it is applied: it has to be cheap beside the encoding.
+func BenchmarkCheckNilEntries(b *testing.B) {
+	alloc := func() *Allocation {
+		return &Allocation{ID: "a", Job: &Job{ID: "web", TaskGroups: []*TaskGroup{{Name: "web", Tasks: []*Task{{Name: "web",
+			Resources: &Resources{CPU: 500, MemoryMB: 256}, Services: []*Service{{Name: "web", Tags: []string{"a", "b"}}}}}}}},
+			AllocatedResources: &AllocatedResources{Tasks: map[string]*AllocatedTaskResources{"web": {}}},
+			TaskStates:         map[string]*TaskState{"web": {Events: []*TaskEvent{{Type: "Started"}, {Type: "Received"}}}},
+			Metrics:            &AllocMetric{NodesEvaluated: 1, ScoreMetaData: []*NodeScoreMeta{{NodeID: "n"}}}}
+	}
+	req := &AllocUpdateRequest{}
+	for range 1000 {
+		req.Alloc = append(req.Alloc, alloc())
+	}
+	buf, err := Encode(AllocClientUpdateRequestType, req)
+	must.NoError(b, err)
+	b.Run("check", func(b *testing.B) {
+		for b.Loop() {
+			must.NoError(b, CheckNilEntries(req))
+		}
+	})
+	b.Run("encode", func(b *testing.B) {
+		for b.Loop() {
+			_, err := Encode(AllocClientUpdateRequestType, req)
+			must.NoError(b, err)
+		}
+	})
+	b.Run("decode", func(b *testing.B) {
+		for b.Loop() {
+			must.NoError(b, Decode(buf[1:], &AllocUpdateRequest{}))
+		}
+	})
 }

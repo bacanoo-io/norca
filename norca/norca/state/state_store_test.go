@@ -5654,67 +5654,20 @@ func TestStateStore_DeleteEval_UserInitiated(t *testing.T) {
 	mockEval2Lookup, err := testState.EvalByID(ws, mockEval1.ID)
 	require.NoError(t, err)
 	require.Nil(t, mockEval2Lookup)
-}
 
-// TestStateStore_DeleteEvalsByFilter_Pagination tests the pagination logic for
-// deleting evals by filter; the business logic is tested more fully in the eval
-// endpoint tests.
-func TestStateStore_DeleteEvalsByFilter_Pagination(t *testing.T) {
-
-	evalCount := 100
-	index := uint64(100)
-
-	store := testStateStore(t)
-
-	// Create a set of pending evaluations
-
-	schedulerConfig := &structs.SchedulerConfiguration{
-		PauseEvalBroker: true,
-		CreateIndex:     index,
-		ModifyIndex:     index,
-	}
-	must.NoError(t, store.SchedulerSetConfig(index, schedulerConfig))
-
-	evals := []*structs.Evaluation{}
-	for i := 0; i < evalCount; i++ {
-		mockEval := mock.Eval()
-		evals = append(evals, mockEval)
-	}
-	index++
-	must.NoError(t, store.UpsertEvals(
-		structs.MsgTypeTestSetup, index, evals))
-
-	// Delete one page
-	index++
-	must.NoError(t, store.DeleteEvalsByFilter(index, "JobID != \"\"", "", 10))
-
-	countRemaining := func() (string, int) {
-		lastSeen := ""
-		remaining := 0
-
-		iter, err := store.Evals(nil, SortDefault)
-		must.NoError(t, err)
-		for {
-			raw := iter.Next()
-			if raw == nil {
-				break
-			}
-			eval := raw.(*structs.Evaluation)
-			lastSeen = eval.ID
-			remaining++
-		}
-		return lastSeen, remaining
-	}
-
-	lastSeen, remaining := countRemaining()
-	must.Eq(t, 90, remaining)
-
-	// Delete starting from lastSeen, which should only delete 1
-	index++
-	must.NoError(t, store.DeleteEvalsByFilter(index, "JobID != \"\"", lastSeen, 10))
-
-	_, remaining = countRemaining()
-	must.Eq(t, 89, remaining)
+	// An evaluation whose allocation runs stays, also when it was safe to
+	// delete at the time of the request.
+	alloc := mock.Alloc()
+	alloc.ClientStatus = structs.AllocClientStatusRunning
+	eval := mock.Eval()
+	eval.JobID, alloc.EvalID = alloc.JobID, eval.ID
+	require.NoError(t, testState.UpsertJob(structs.MsgTypeTestSetup, 50, nil, alloc.Job))
+	require.NoError(t, testState.UpsertEvals(structs.MsgTypeTestSetup, 51, []*structs.Evaluation{eval}))
+	require.NoError(t, testState.UpsertAllocs(structs.MsgTypeTestSetup, 52, []*structs.Allocation{alloc}))
+	require.NoError(t, testState.DeleteEval(53, []string{eval.ID}, nil, true))
+	kept, err := testState.EvalByID(ws, eval.ID)
+	require.NoError(t, err)
+	require.NotNil(t, kept)
 }
 
 func TestStateStore_EvalIsUserDeleteSafe(t *testing.T) {
@@ -7387,7 +7340,9 @@ func TestStateStore_ReconcileJobSummary(t *testing.T) {
 
 	state.UpsertAllocs(structs.MsgTypeTestSetup, 130, []*structs.Allocation{alloc4, alloc6, alloc8, alloc10, alloc12})
 
-	state.UpdateAllocsFromClient(structs.MsgTypeTestSetup, 150, []*structs.Allocation{alloc5, alloc7, alloc9, alloc11})
+	state.UpdateAllocsFromClient(structs.MsgTypeTestSetup, 150, []*structs.Allocation{alloc5, alloc7, alloc9})
+	// The servers, not the client, say that an allocation is lost.
+	state.UpsertAllocs(structs.MsgTypeTestSetup, 150, []*structs.Allocation{alloc11})
 
 	// DeleteJobSummary is a helper method and doesn't modify the indexes table
 	state.DeleteJobSummary(130, alloc.Namespace, alloc.Job.ID)
@@ -11793,19 +11748,20 @@ func TestStateStore_UpsertDeploymentStatusUpdate_ResumeResetsDeadline(t *testing
 	}
 	must.NoError(t, state.UpsertDeployment(1, d))
 
-	before := time.Now()
+	resumed := time.Now().Add(-time.Minute) // applied later, as after a restart
 	must.NoError(t, state.UpdateDeploymentStatus(structs.MsgTypeTestSetup, 2, &structs.DeploymentStatusUpdateRequest{
 		DeploymentUpdate: &structs.DeploymentStatusUpdate{
 			DeploymentID:      d.ID,
 			Status:            structs.DeploymentStatusRunning,
 			StatusDescription: structs.DeploymentStatusDescriptionRunning,
 		},
+		Timestamp: resumed,
 	}))
 
 	out, err := state.DeploymentByID(nil, d.ID)
 	must.NoError(t, err)
 	for name, tg := range out.TaskGroups {
-		must.True(t, !tg.RequireProgressBy.Before(before.Add(10*time.Minute)),
+		must.True(t, tg.RequireProgressBy.Equal(resumed.Add(10*time.Minute)),
 			must.Sprintf("group %s: progress deadline %v not reset", name, tg.RequireProgressBy))
 	}
 }
@@ -11839,4 +11795,123 @@ func TestStateStore_UpsertAllocs_LinkStaysWithTheLastReplacement(t *testing.T) {
 	lost.DesiredStatus, lost.ClientStatus = structs.AllocDesiredStatusStop, structs.AllocClientStatusLost
 	upsert(1003, lost)
 	must.Eq(t, c.ID, link(a.ID))
+}
+
+// Periodic jobs of two namespaces can have the same ID: each summary has the
+// children of its own job.
+func TestStateStore_ReconcileJobSummaries_ParentsOfTwoNamespaces(t *testing.T) {
+	ci.Parallel(t)
+
+	state := testStateStore(t)
+	must.NoError(t, state.UpsertNamespaces(5, []*structs.Namespace{{Name: "one"}, {Name: "two"}}))
+	for i, namespace := range []string{"one", "two"} {
+		parent := mock.PeriodicJob()
+		parent.ID, parent.Namespace = "backup", namespace
+		must.NoError(t, state.UpsertJob(structs.MsgTypeTestSetup, uint64(10+i), nil, parent))
+	}
+	child := mock.Job()
+	child.ID, child.Namespace, child.ParentID = "backup/periodic-1", "one", "backup"
+	must.NoError(t, state.UpsertJob(structs.MsgTypeTestSetup, 12, nil, child))
+	must.NoError(t, state.ReconcileJobSummaries(13, nil))
+
+	for namespace, pending := range map[string]int64{"one": 1, "two": 0} {
+		summary, err := state.JobSummaryByID(nil, namespace, "backup")
+		must.NoError(t, err)
+		must.Eq(t, pending, summary.Children.Pending, must.Sprintf("namespace %s", namespace))
+	}
+
+	// What is right already is not written again
+	must.NoError(t, state.ReconcileJobSummaries(14, nil))
+	summary, err := state.JobSummaryByID(nil, "one", "backup")
+	must.NoError(t, err)
+	must.Eq(t, 13, summary.ModifyIndex)
+}
+
+// A parent that was purged and registered again counts its children from 0. The end of
+// a child from before must not make a number negative.
+func TestStateStore_JobSummary_ChildrenOfReplacedParent(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tc := range []struct {
+		name string
+		end  func(s *StateStore, index uint64, child *structs.Job, alloc *structs.Allocation) error
+	}{
+		{"child ends", func(s *StateStore, index uint64, _ *structs.Job, alloc *structs.Allocation) error {
+			done := alloc.Copy()
+			done.ClientStatus = structs.AllocClientStatusComplete
+			return s.UpdateAllocsFromClient(structs.MsgTypeTestSetup, index, []*structs.Allocation{done})
+		}},
+		{"child is purged", func(s *StateStore, index uint64, child *structs.Job, _ *structs.Allocation) error {
+			return s.DeleteJob(index, child.Namespace, child.ID)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := testStateStore(t)
+			parent := mock.PeriodicJob()
+			must.NoError(t, s.UpsertJob(structs.MsgTypeTestSetup, 10, nil, parent.Copy()))
+			child := mock.Job()
+			child.ParentID = parent.ID
+			must.NoError(t, s.UpsertJob(structs.MsgTypeTestSetup, 11, nil, child))
+			alloc := mock.Alloc()
+			alloc.Job, alloc.JobID, alloc.Namespace = child, child.ID, child.Namespace
+			must.NoError(t, s.UpsertAllocs(structs.MsgTypeTestSetup, 12, []*structs.Allocation{alloc}))
+			must.NoError(t, s.DeleteJob(13, parent.Namespace, parent.ID))
+			must.NoError(t, s.UpsertJob(structs.MsgTypeTestSetup, 14, nil, parent.Copy()))
+
+			must.NoError(t, tc.end(s, 15, child, alloc))
+			summary, err := s.JobSummaryByID(nil, parent.Namespace, parent.ID)
+			must.NoError(t, err)
+			must.Eq(t, &structs.JobChildrenSummary{Dead: 1}, summary.Children)
+		})
+	}
+}
+
+// An update of a plan whose deployment ended meanwhile does not take the others with it.
+func TestStateStore_UpsertPlanResults_DeploymentUpdateOfEndedDeployment(t *testing.T) {
+	ci.Parallel(t)
+
+	s := testStateStore(t)
+	job := mock.Job()
+	must.NoError(t, s.UpsertJob(structs.MsgTypeTestSetup, 10, nil, job))
+	ended, active := mock.Deployment(), mock.Deployment()
+	ended.JobID, active.JobID = job.ID, job.ID
+	ended.Status = structs.DeploymentStatusFailed
+	must.NoError(t, s.UpsertDeployment(11, ended))
+	must.NoError(t, s.UpsertDeployment(12, active))
+
+	update := func(id string) *structs.DeploymentStatusUpdate {
+		return &structs.DeploymentStatusUpdate{DeploymentID: id, Status: structs.DeploymentStatusCancelled}
+	}
+	must.NoError(t, s.UpsertPlanResults(structs.MsgTypeTestSetup, 13, &structs.ApplyPlanResultsRequest{
+		AllocUpdateRequest: structs.AllocUpdateRequest{Job: job},
+		DeploymentUpdates:  []*structs.DeploymentStatusUpdate{update(uuid.Generate()), update(ended.ID), update(active.ID)},
+	}))
+
+	out, err := s.DeploymentByID(nil, active.ID)
+	must.NoError(t, err)
+	must.Eq(t, structs.DeploymentStatusCancelled, out.Status)
+	out, err = s.DeploymentByID(nil, ended.ID)
+	must.NoError(t, err)
+	must.Eq(t, structs.DeploymentStatusFailed, out.Status)
+}
+
+// Of two exchanges of a one-time token that ran at the same time, the second deletes
+// nothing and has to be refused. It must not delete a newer token of the same ACL token.
+func TestStateStore_DeleteOneTimeToken_Twice(t *testing.T) {
+	ci.Parallel(t)
+
+	s := testStateStore(t)
+	accessor := uuid.Generate()
+	token := func() *structs.OneTimeToken {
+		return &structs.OneTimeToken{OneTimeSecretID: uuid.Generate(), AccessorID: accessor, ExpiresAt: time.Now().Add(time.Minute)}
+	}
+	first, newer := token(), token()
+	must.NoError(t, s.UpsertOneTimeToken(structs.MsgTypeTestSetup, 10, first))
+	must.NoError(t, s.DeleteOneTimeToken(structs.MsgTypeTestSetup, 11, first.OneTimeSecretID))
+	must.NoError(t, s.UpsertOneTimeToken(structs.MsgTypeTestSetup, 12, newer))
+	must.ErrorIs(t, s.DeleteOneTimeToken(structs.MsgTypeTestSetup, 13, first.OneTimeSecretID), structs.ErrPermissionDenied)
+
+	out, err := s.OneTimeTokenBySecret(nil, newer.OneTimeSecretID)
+	must.NoError(t, err)
+	must.NotNil(t, out)
 }

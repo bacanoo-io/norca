@@ -153,3 +153,41 @@ func TestStateStore_JobVersions_LimitOfOne(t *testing.T) {
 	must.NoError(t, err)
 	must.NotNil(t, current)
 }
+
+// The IDs of jobs keep their case, so "Web" and "web" are two jobs, whose versions,
+// sources and evaluations are apart.
+func TestStateStore_JobIDsThatDifferInCase(t *testing.T) {
+	ci.Parallel(t)
+
+	s := testStateStore(t)
+	upper, lower := mock.Job(), mock.Job()
+	upper.ID, lower.ID = "Web", "web"
+	must.NoError(t, s.UpsertJob(structs.MsgTypeTestSetup, 10, &structs.JobSubmission{Source: "upper"}, upper))
+	must.NoError(t, s.UpsertJob(structs.MsgTypeTestSetup, 11, &structs.JobSubmission{Source: "lower"}, lower))
+
+	blocked, done := mock.Eval(), mock.Eval()
+	blocked.JobID, blocked.Status = lower.ID, structs.EvalStatusBlocked
+	done.JobID, done.Status = upper.ID, structs.EvalStatusComplete
+	must.NoError(t, s.UpsertEvals(structs.MsgTypeTestSetup, 12, []*structs.Evaluation{blocked}))
+	must.NoError(t, s.UpsertEvals(structs.MsgTypeTestSetup, 13, []*structs.Evaluation{done}))
+	stored, err := s.EvalByID(nil, blocked.ID)
+	must.NoError(t, err)
+	must.Eq(t, structs.EvalStatusBlocked, stored.Status)
+
+	check := func(id, source string) {
+		t.Helper()
+		version, err := s.JobByIDAndVersion(nil, upper.Namespace, id, 0)
+		must.NoError(t, err)
+		must.NotNil(t, version)
+		must.Eq(t, id, version.ID)
+		submission, err := s.JobSubmission(nil, upper.Namespace, id, 0)
+		must.NoError(t, err)
+		must.NotNil(t, submission)
+		must.Eq(t, source, submission.Source)
+	}
+	check("Web", "upper")
+	check("web", "lower")
+
+	must.NoError(t, s.DeleteJob(14, upper.Namespace, upper.ID))
+	check("web", "lower")
+}

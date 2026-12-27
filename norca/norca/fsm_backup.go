@@ -25,8 +25,8 @@ const (
 func (n *nomadFSM) applyBackupUpsert(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_backup_upsert"}, time.Now())
 	var req structs.BackupUpsertRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.UpsertBackups(msgType, index, req.Backups); err != nil {
@@ -39,8 +39,8 @@ func (n *nomadFSM) applyBackupUpsert(msgType structs.MessageType, buf []byte, in
 func (n *nomadFSM) applyBackupDelete(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_backup_delete"}, time.Now())
 	var req structs.BackupDeleteRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.DeleteBackups(msgType, index, req.IDs); err != nil {
@@ -53,8 +53,8 @@ func (n *nomadFSM) applyBackupDelete(msgType structs.MessageType, buf []byte, in
 func (n *nomadFSM) applyBackupRestoreUpsert(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_backup_restore_upsert"}, time.Now())
 	var req structs.BackupRestoreUpsertRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.UpsertBackupRestores(msgType, index, req.Restores); err != nil {

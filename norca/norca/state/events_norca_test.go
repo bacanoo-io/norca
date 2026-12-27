@@ -284,3 +284,59 @@ func TestEventsFromChanges_NodeBatchDeregister(t *testing.T) {
 	must.True(t, ok)
 	must.Eq(t, "", payload.Node.SecretID)
 }
+
+// An external service stays when the node that runs its checks goes down or is
+// marked for a resync: whoever keeps a catalog from the events must not drop it.
+func TestEventsFromChanges_ExternalServiceWithoutItsNode(t *testing.T) {
+	ci.Parallel(t)
+
+	node := mock.Node()
+	for name, write := range map[string]func(*StateStore) error{
+		"node down": func(s *StateStore) error {
+			return s.DeleteServiceRegistrationByNodeID(structs.ServiceRegistrationDeleteByNodeIDRequestType, 20, node.ID)
+		},
+		"resync": func(s *StateStore) error {
+			return s.NodeResync(structs.NodeResyncRequestType, 20, &structs.NodeResyncRequest{NodeID: node.ID})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := TestStateStoreCfg(t, TestStateStorePublisher(t))
+			defer s.StopEventBroker()
+			must.NoError(t, s.UpsertNode(structs.MsgTypeTestSetup, 9, node.Copy()))
+			external := &structs.ServiceRegistration{ID: "external", ServiceName: "db", Namespace: "default",
+				NodeID: node.ID, Datacenter: "dc1", Address: "10.0.0.1", Port: 5432, Ready: true,
+				External: &structs.ServiceExternal{CheckedBy: &structs.ExternalCheckedBy{}}}
+			own := mock.ServiceRegistrations()[0]
+			own.NodeID = node.ID
+			must.NoError(t, s.UpsertServiceRegistrations(structs.MsgTypeTestSetup, 10, []*structs.ServiceRegistration{external, own}))
+			must.NoError(t, write(s))
+
+			types := map[string]string{}
+			for _, event := range WaitForEvents(t, s, 20, 2, time.Second) {
+				if event.Topic == structs.TopicService {
+					types[event.Key] = event.Type
+				}
+			}
+			must.Eq(t, map[string]string{
+				external.ID: structs.TypeServiceRegistration,
+				own.ID:      structs.TypeServiceDeregistration,
+			}, types)
+		})
+	}
+}
+
+// The first management token is an event like each other token.
+func TestEvents_BootstrapToken(t *testing.T) {
+	ci.Parallel(t)
+
+	s := TestStateStoreCfg(t, TestStateStorePublisher(t))
+	t.Cleanup(s.StopEventBroker)
+	token := mock.ACLManagementToken()
+	must.NoError(t, s.BootstrapACLTokens(structs.ACLTokenBootstrapRequestType, 10, 0, token))
+
+	events := eventsFrom(t, s, "", 10, 1)
+	must.Len(t, 1, events)
+	must.Eq(t, structs.TypeACLTokenUpserted, events[0].Type)
+	must.Eq(t, token.AccessorID, events[0].Key)
+	must.Eq(t, "", events[0].Payload.(*structs.ACLTokenEvent).ACLToken.SecretID)
+}

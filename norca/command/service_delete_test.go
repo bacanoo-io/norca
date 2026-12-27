@@ -64,6 +64,8 @@ func TestServiceDeleteCommand_Run(t *testing.T) {
 	// Create an upsert some service registrations.
 	serviceRegs := mock.ServiceRegistrations()
 	assert.NoError(t,
+		srv.Agent.Server().State().UpsertNamespaces(5, []*structs.Namespace{{Name: serviceRegs[1].Namespace}}))
+	assert.NoError(t,
 		srv.Agent.Server().State().UpsertServiceRegistrations(structs.MsgTypeTestSetup, 10, serviceRegs))
 
 	// Detail the service within the default namespace as we need the ID.
