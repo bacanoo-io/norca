@@ -387,6 +387,13 @@ func (d *Driver) buildFingerprint() *drivers.Fingerprint {
 	}
 
 	fp.Attributes["driver.exec"] = pstructs.NewBoolAttribute(true)
+	// The servers place a job that asks for such a namespace only where these are.
+	if executor.HostModeAllowed(d.config.DefaultModePID, d.config.AllowHostModePID) {
+		fp.Attributes["driver.exec.host_pid_mode.enabled"] = pstructs.NewBoolAttribute(true)
+	}
+	if executor.HostModeAllowed(d.config.DefaultModeIPC, d.config.AllowHostModeIPC) {
+		fp.Attributes["driver.exec.host_ipc_mode.enabled"] = pstructs.NewBoolAttribute(true)
+	}
 	d.setFingerprintSuccess()
 	return fp
 }

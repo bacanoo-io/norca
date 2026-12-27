@@ -10,6 +10,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/norca/testutil"
 	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/require"
 )
@@ -722,6 +723,92 @@ func Test_jobImpliedConstraints_Mutate(t *testing.T) {
 			require.Equal(t, tc.expectedOutputError, actualError)
 		})
 	}
+}
+
+// A task that asks for a namespace of the host goes to nodes that allow it.
+func Test_jobImpliedConstraints_HostNamespaces(t *testing.T) {
+	ci.Parallel(t)
+	constraint := func(attr string) *structs.Constraint {
+		return &structs.Constraint{LTarget: "${attr." + attr + "}", RTarget: "true", Operand: "="}
+	}
+	pid, ipc := constraint("driver.exec.host_pid_mode.enabled"), constraint("driver.exec.host_ipc_mode.enabled")
+	javaPID := constraint("driver.java.host_pid_mode.enabled")
+	type tasks []*structs.Task
+
+	for _, tc := range []struct {
+		name  string
+		tasks tasks
+		own   []*structs.Constraint
+		want  []*structs.Constraint
+	}{
+		{name: "nothing asked for", tasks: tasks{{Driver: "exec"}, {Driver: "java", Config: map[string]any{"class": "x"}}}},
+		{name: "private", tasks: tasks{{Driver: "exec", Config: map[string]any{"pid_mode": "private", "ipc_mode": ""}}}},
+		{
+			name: "pid", tasks: tasks{{Driver: "exec", Config: map[string]any{"pid_mode": "host"}}},
+			want: []*structs.Constraint{pid},
+		},
+		{
+			name: "both", tasks: tasks{{Driver: "exec", Config: map[string]any{"ipc_mode": "host", "pid_mode": "host"}}},
+			want: []*structs.Constraint{pid, ipc},
+		},
+		{
+			name: "two tasks and two drivers",
+			tasks: tasks{
+				{Driver: "exec", Config: map[string]any{"pid_mode": "host"}},
+				{Driver: "java", Config: map[string]any{"pid_mode": "host"}},
+				{Driver: "exec", Config: map[string]any{"pid_mode": "host"}},
+			},
+			want: []*structs.Constraint{pid, javaPID},
+		},
+		{
+			name: "the job has it", tasks: tasks{{Driver: "exec", Config: map[string]any{"pid_mode": "host"}}},
+			own: []*structs.Constraint{pid}, want: []*structs.Constraint{pid},
+		},
+		{name: "known on the node only", tasks: tasks{{Driver: "exec", Config: map[string]any{"pid_mode": "${meta.mode}"}}}},
+		{name: "another driver", tasks: tasks{{Driver: "docker", Config: map[string]any{"pid_mode": "host"}}}},
+		{name: "no text", tasks: tasks{{Driver: "exec", Config: map[string]any{"pid_mode": 1}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			other := &structs.TaskGroup{Name: "other", Tasks: tasks{{Driver: "exec"}}}
+			job := &structs.Job{TaskGroups: []*structs.TaskGroup{{Name: "web", Tasks: tc.tasks, Constraints: tc.own}, other}}
+			job, warnings, err := jobImpliedConstraints{}.Mutate(job)
+			must.NoError(t, err)
+			must.SliceEmpty(t, warnings)
+			must.Eq(t, tc.want, job.TaskGroups[0].Constraints)
+			must.SliceEmpty(t, other.Constraints)
+		})
+	}
+}
+
+// The plan says why no node takes the task.
+func TestJobEndpoint_Plan_HostNamespaces(t *testing.T) {
+	ci.Parallel(t)
+	s, cleanup := TestServer(t, nil)
+	t.Cleanup(cleanup)
+	testutil.WaitForLeader(t, s.RPC)
+	node := mock.Node()
+	must.NoError(t, s.State().UpsertNode(structs.MsgTypeTestSetup, 100, node))
+
+	job := mock.Job()
+	job.TaskGroups[0].Count = 1
+	job.TaskGroups[0].Tasks[0].Config["pid_mode"] = "host"
+	plan := func() *structs.AllocMetric {
+		t.Helper()
+		req := &structs.JobPlanRequest{Job: job.Copy(), WriteRequest: structs.WriteRequest{Region: "global", Namespace: job.Namespace}}
+		var resp structs.JobPlanResponse
+		must.NoError(t, s.RPC("Job.Plan", req, &resp))
+		return resp.FailedTGAllocs[job.TaskGroups[0].Name]
+	}
+
+	failed := plan()
+	must.NotNil(t, failed)
+	must.Eq(t, map[string]int{"${attr.driver.exec.host_pid_mode.enabled} = true": 1}, failed.ConstraintFiltered)
+
+	allowed := mock.Node()
+	allowed.Attributes["driver.exec.host_pid_mode.enabled"] = "true"
+	must.NoError(t, allowed.ComputeClass())
+	must.NoError(t, s.State().UpsertNode(structs.MsgTypeTestSetup, 101, allowed))
+	must.Nil(t, plan())
 }
 
 func Test_jobCanonicalizer_Mutate(t *testing.T) {

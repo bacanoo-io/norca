@@ -60,6 +60,32 @@ func TestJavaDriver_Fingerprint(t *testing.T) {
 	}
 }
 
+// The servers place a task that asks for a namespace of the host only where the fingerprint says
+// that the operator allows it.
+func TestDriver_Fingerprint_HostModes(t *testing.T) {
+	ci.Parallel(t)
+	javaCompatible(t)
+	for name, tc := range map[string]struct {
+		conf     Config
+		pid, ipc bool
+	}{
+		"not allowed":     {conf: Config{DefaultModePID: "private", DefaultModeIPC: "private"}},
+		"pid":             {conf: Config{DefaultModePID: "private", DefaultModeIPC: "private", AllowHostModePID: true}, pid: true},
+		"ipc":             {conf: Config{DefaultModePID: "private", DefaultModeIPC: "private", AllowHostModeIPC: true}, ipc: true},
+		"default for pid": {conf: Config{DefaultModePID: "host", DefaultModeIPC: "private"}, pid: true},
+		"default for ipc": {conf: Config{DefaultModePID: "private", DefaultModeIPC: "host"}, ipc: true},
+	} {
+		d := NewDriver(context.Background(), testlog.HCLogger(t)).(*Driver)
+		d.config = tc.conf
+		fp := d.buildFingerprint()
+		require.Equal(t, drivers.HealthStateHealthy, fp.Health, name)
+		_, pid := fp.Attributes["driver.java.host_pid_mode.enabled"]
+		require.Equal(t, tc.pid, pid, name)
+		_, ipc := fp.Attributes["driver.java.host_ipc_mode.enabled"]
+		require.Equal(t, tc.ipc, ipc, name)
+	}
+}
+
 func TestJavaDriver_Jar_Start_Wait(t *testing.T) {
 	ci.Parallel(t)
 	javaCompatible(t)

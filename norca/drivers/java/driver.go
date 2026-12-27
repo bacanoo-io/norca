@@ -391,6 +391,13 @@ func (d *Driver) buildFingerprint() *drivers.Fingerprint {
 	fp.Attributes[driverVersionAttr] = pstructs.NewStringAttribute(version)
 	fp.Attributes["driver.java.runtime"] = pstructs.NewStringAttribute(jdkJRE)
 	fp.Attributes["driver.java.vm"] = pstructs.NewStringAttribute(vm)
+	// The servers place a job that asks for such a namespace only where these are.
+	if executor.HostModeAllowed(d.config.DefaultModePID, d.config.AllowHostModePID) {
+		fp.Attributes["driver.java.host_pid_mode.enabled"] = pstructs.NewBoolAttribute(true)
+	}
+	if executor.HostModeAllowed(d.config.DefaultModeIPC, d.config.AllowHostModeIPC) {
+		fp.Attributes["driver.java.host_ipc_mode.enabled"] = pstructs.NewBoolAttribute(true)
+	}
 
 	return fp
 }

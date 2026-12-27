@@ -159,11 +159,16 @@ func CgroupResources(cfg *drivers.TaskConfig) *drivers.Resources {
 	return &drivers.Resources{LinuxResources: &drivers.LinuxResources{CpusetCgroupPath: path}}
 }
 
+// HostModeAllowed returns whether a job may ask for a namespace of the host: the operator allows
+// it, or has set the default of the plugin to it.
+func HostModeAllowed(plugin string, allowed bool) bool {
+	return allowed || plugin == IsolationModeHost
+}
+
 // CheckIsolationMode returns an error when a job asks for a namespace of the host, by the
-// option "pid_mode" or "ipc_mode", and the operator did not allow it. A default of the plugin
-// that is the host allows it too.
+// option "pid_mode" or "ipc_mode", and the operator did not allow it.
 func CheckIsolationMode(option, plugin, task string, allowed bool) error {
-	if task != IsolationModeHost || plugin == IsolationModeHost || allowed {
+	if task != IsolationModeHost || HostModeAllowed(plugin, allowed) {
 		return nil
 	}
 	return fmt.Errorf("%s = %q shares a namespace of the host; the driver plugin allows it only with allow_host_%s = true",
