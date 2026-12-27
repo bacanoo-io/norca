@@ -123,7 +123,10 @@ func (r *runner) isBuiltinPolicy(p *structs.ScalingPolicy) bool {
 }
 
 // policyStillActive re-reads the policy from the state store right before a
-// scaling action.
+// scaling action: it still is one of the built-in autoscaler, and the one that
+// was evaluated. The queries of its checks can take long, and an operator can
+// have changed its bounds meanwhile. A node group is not compared: its object
+// has a new index with each change of its status too.
 func (r *runner) policyStillActive(c *compiledPolicy) bool {
 	if c.key.kind == targetKindNodeGroup {
 		obj, err := r.deps.State().CustomObjectByName(nil, structs.NodeScalingGroup, structs.NodeGroupKind, "", c.key.job)
@@ -137,7 +140,7 @@ func (r *runner) policyStillActive(c *compiledPolicy) bool {
 	if err != nil {
 		return false
 	}
-	return r.isBuiltinPolicy(p)
+	return r.isBuiltinPolicy(p) && p.ModifyIndex == c.modifyIndex
 }
 
 // reconcile updates the tracked policies from the latest list.
@@ -158,6 +161,11 @@ func (r *runner) reconcile(list *policyList, now time.Time) {
 			if h != nil && h.compiled != nil {
 				r.logger.Warn("latest version for policy is invalid, old one will keep running",
 					"policy_id", p.ID, "validation_error", err)
+				// The old one now stands for this version. An evaluation
+				// that runs has the copy from before.
+				old := *h.compiled
+				old.modifyIndex = p.ModifyIndex
+				h.compiled = &old
 			} else {
 				r.logger.Warn("policy is invalid and will not be evaluated",
 					"policy_id", p.ID, "validation_error", err)

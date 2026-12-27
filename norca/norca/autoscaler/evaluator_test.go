@@ -1617,3 +1617,33 @@ func TestRunner_Evaluate_Simulation_Threshold(t *testing.T) {
 		})
 	}
 }
+
+// A policy that changes while its source answers does not scale by the old
+// version: here the new one has a lower maximum. A new version that is not
+// valid leaves the old one in place, which goes on.
+func TestRunner_Evaluate_PolicyChangesMeanwhile(t *testing.T) {
+	ci.Parallel(t)
+	h := newHarness(t, structs.ScalingPolicyEngineBuiltin, targetValuePolicy(nil), nil)
+	change := func(fn func(p *structs.ScalingPolicy)) {
+		job := h.job.Copy()
+		fn(job.TaskGroups[0].Scaling)
+		h.index++
+		must.NoError(t, h.store.UpsertJob(structs.MsgTypeTestSetup, h.index, nil, job))
+	}
+	h.apm.valueFn = func() float64 {
+		change(func(p *structs.ScalingPolicy) { p.Max = 3 })
+		return 100
+	}
+	must.NoError(t, h.evaluate())
+	must.SliceEmpty(t, h.scaler.requests())
+	must.Eq(t, HoldPolicy, h.runner.status.get(h.policyID()).HoldReason)
+
+	h.apm.valueFn = nil
+	h.sync()
+	change(func(p *structs.ScalingPolicy) { p.Policy = targetValuePolicy(map[string]any{"cooldown": "-1m"}) })
+	h.sync()
+	must.NoError(t, h.evaluate())
+	reqs := h.scaler.requests()
+	must.Len(t, 1, reqs)
+	must.Eq(t, 3, *reqs[0].Count)
+}
