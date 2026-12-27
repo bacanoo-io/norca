@@ -106,6 +106,14 @@ func (v *Validator) validate(ctx context.Context, token string, method *structs.
 		return nil, fmt.Errorf("unable to read the claims of the token: %v", err)
 	}
 
+	// The library does not look at the audience without expected ones.
+	if len(methodConf.BoundAudiences) == 0 {
+		if audience := tokenAudience(claims); len(audience) > 0 {
+			return nil, fmt.Errorf("the token is for the audience %q, and the auth method does not say which audiences it accepts: "+
+				"set BoundAudiences in its config", audience)
+		}
+	}
+
 	// validate issuer manually, because we allow users to specify an array
 	if len(methodConf.BoundIssuer) > 0 {
 		if _, ok := claims["iss"]; !ok {
@@ -133,4 +141,20 @@ func usingStaticKeys(keys []string) (jwt.KeySet, error) {
 		}
 	}
 	return jwt.NewStaticKeySet(parsedKeys)
+}
+
+// tokenAudience returns the audiences that a token names: whom it was made
+// for. The claim may be one text or a list.
+func tokenAudience(claims auth.Claims) []string {
+	values, ok := claims["aud"].([]any)
+	if !ok {
+		values = []any{claims["aud"]}
+	}
+	var audience []string
+	for _, v := range values {
+		if s, ok := v.(string); ok && s != "" {
+			audience = append(audience, s)
+		}
+	}
+	return audience
 }

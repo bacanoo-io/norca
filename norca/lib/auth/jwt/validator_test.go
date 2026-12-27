@@ -17,6 +17,7 @@ import (
 	"github.com/hashicorp/cap/oidc"
 	"github.com/shoenig/test/must"
 
+	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
@@ -144,6 +145,51 @@ func TestValidate(t *testing.T) {
 				must.Nil(t, err, must.Sprint(err))
 			}
 			must.Eq(t, got, tt.want)
+		})
+	}
+}
+
+// A token that was made for an application is no login here unless the auth
+// method names that application.
+func TestValidator_Audience(t *testing.T) {
+	ci.Parallel(t)
+	key := testKey(t)
+	_, pubKey, err := mock.SampleJWTokenWithKeys(nil, key)
+	must.NoError(t, err)
+	v := NewValidator()
+	defer v.Shutdown()
+
+	const missing = "set BoundAudiences"
+	for _, tc := range []struct {
+		name  string
+		aud   any
+		bound []string
+		err   string
+	}{
+		{name: "none", aud: nil},
+		{name: "none and bound", aud: nil, bound: []string{"norca"}, err: "audience claim does not match"},
+		{name: "empty", aud: ""},
+		{name: "empty list", aud: []string{}},
+		{name: "one", aud: "other-app", err: missing},
+		{name: "a list", aud: []string{"other-app", "norca"}, err: missing},
+		{name: "one and bound", aud: "norca", bound: []string{"norca"}},
+		{name: "a list and bound", aud: []string{"other-app", "norca"}, bound: []string{"norca"}},
+		{name: "another and bound", aud: "other-app", bound: []string{"norca"}, err: "audience claim does not match"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			claims := jwt.MapClaims{}
+			if tc.aud != nil {
+				claims["aud"] = tc.aud
+			}
+			_, err := v.Validate(context.Background(), testToken(t, key, claims), &structs.ACLAuthMethod{
+				Name:   "jwt",
+				Config: &structs.ACLAuthMethodConfig{JWTValidationPubKeys: []string{pubKey}, BoundAudiences: tc.bound},
+			})
+			if tc.err == "" {
+				must.NoError(t, err)
+			} else {
+				must.ErrorContains(t, err, tc.err)
+			}
 		})
 	}
 }
