@@ -56,6 +56,10 @@ type segment struct {
 	size int64
 	// buf holds the records that are not in the file yet.
 	buf []byte
+	// synced is how much of the file a power loss leaves for sure, and named
+	// tells whether it leaves the name of the file (see storage.syncLog).
+	synced int64
+	named  bool
 	// numbers is how many numbers of series were given.
 	numbers uint64
 }

@@ -430,6 +430,90 @@ func TestStorage_FlushIsTriedAgain(t *testing.T) {
 	})
 }
 
+// The log reaches the disk within a minute, without a new row and without a
+// stop. A sync that fails is counted, and the next one writes all of it.
+func TestStorage_LogIsSyncedEveryMinute(t *testing.T) {
+	for _, wal := range []int{0, 4096} {
+		synctest.Test(t, func(t *testing.T) {
+			files := newMemFiles()
+			counts := map[ErrorKind]int{}
+			s := openIn(t, files, WithWALBufferedSize(wal), WithErrorCount(func(k ErrorKind) { counts[k]++ }))
+			s.wg.Go(s.run)
+			left := func() []int64 { return times(t, openIn(t, files.afterPowerLoss(false)), "m") }
+			put(t, s, "m", 5, 1)
+			put(t, s, "m", 15, 1)
+			must.SliceEmpty(t, left())
+			time.Sleep(time.Minute)
+			synctest.Wait()
+			must.Eq(t, []int64{5, 15}, left())
+
+			// Nothing new, nothing to do.
+			step := files.step
+			time.Sleep(5 * time.Minute)
+			synctest.Wait()
+			must.Eq(t, step, files.step)
+
+			put(t, s, "m", 16, 1)
+			files.mu.Lock()
+			files.failSync = true
+			files.mu.Unlock()
+			time.Sleep(time.Minute)
+			synctest.Wait()
+			must.Eq(t, 1, counts[ErrorWAL])
+			must.Eq(t, []int64{5, 15}, left())
+			files.mu.Lock()
+			files.failSync = false
+			files.mu.Unlock()
+			time.Sleep(time.Minute)
+			synctest.Wait()
+			must.Eq(t, []int64{5, 15, 16}, left())
+
+			// The system may have dropped what a failed sync did not write: a
+			// stop writes the points from memory.
+			must.NoError(t, s.Close())
+			must.Eq(t, []string{"10_20.window"}, namesOf(t, files, "d", pointsSuffix))
+			must.Eq(t, []int64{5, 15, 16}, left())
+		})
+	}
+}
+
+// The log of the last start is synced as well, and an error is counted there.
+func TestStorage_SyncOfARecoveredLog(t *testing.T) {
+	files := newMemFiles()
+	put(t, openIn(t, files), "m", 5, 1)
+	files = files.after() // a crash
+	counts := map[ErrorKind]int{}
+	s := openIn(t, files, WithErrorCount(func(k ErrorKind) { counts[k]++ }))
+	files.failAt = files.step + 1
+	must.Error(t, s.syncLog())
+	must.Eq(t, 1, counts[ErrorWAL])
+	must.NoError(t, s.syncLog())
+	must.Eq(t, 1, counts[ErrorWAL])
+	must.NoError(t, s.Close())
+	must.Eq(t, []int64{5}, times(t, openIn(t, files.afterPowerLoss(false)), "m"))
+}
+
+// The sync of a slow disk does not hold up the inserts and the reads.
+func TestStorage_InsertWhileTheLogIsSynced(t *testing.T) {
+	files := newMemFiles()
+	s := openIn(t, files)
+	put(t, s, "m", 5, 1)
+	syncing, goOn := make(chan struct{}), make(chan struct{})
+	files.onSync = func() { close(syncing); <-goOn }
+	done := make(chan error)
+	go func() { done <- s.syncLog() }()
+	<-syncing
+	put(t, s, "m", 6, 1)
+	must.Eq(t, []int64{5, 6}, times(t, s, "m"))
+	files.onSync = nil
+	close(goOn)
+	must.NoError(t, <-done)
+	must.Eq(t, []int64{5}, times(t, openIn(t, files.afterPowerLoss(false)), "m"))
+	must.NoError(t, s.syncLog())
+	must.Eq(t, []int64{5, 6}, times(t, openIn(t, files.afterPowerLoss(false)), "m"))
+	must.NoError(t, s.Close())
+}
+
 func TestStorage_Close(t *testing.T) {
 	for _, dir := range []string{"", t.TempDir()} {
 		s := openTest(t, dir)

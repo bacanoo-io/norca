@@ -192,7 +192,7 @@ BUG FIXES:
 
 * servers: A snapshot that did not fit on the disk gives its space back at once.
 
-* metrics: The metrics store loses no points when a server is killed or stopped, whatever it was writing. Before, points were lost after two crashes in a row and when a recovered partition was written to disk, and a crash between two steps of a write stored them twice. A power loss costs at most the points since the last stop that were not in a file of a partition yet.
+* metrics: The metrics store loses no points when a server is killed or stopped, whatever it was writing. Before, points were lost after two crashes in a row and when a recovered partition was written to disk, and a crash between two steps of a write stored them twice. A power loss costs about the points of the last minute: the write-ahead log is synced to the disk once a minute.
 
 * metrics: The metrics store goes on when its disk is full or cannot be written: the points stay in memory and are written once there is room again. Before, it wrote nothing until the server was started again. At most two partitions wait in memory beside the two that take points.
 

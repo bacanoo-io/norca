@@ -35,8 +35,8 @@ const (
 	// any more and cannot be written to disk.
 	maxWaitingWindows = 2
 
-	// maintenanceInterval is how often a flush that failed is tried again
-	// and the retention is looked at.
+	// maintenanceInterval is how often a flush that failed is tried again,
+	// the retention is looked at and the write-ahead log is synced.
 	maintenanceInterval = time.Minute
 
 	// warnInterval is the least time between two warnings of one kind.
@@ -359,24 +359,103 @@ func (s *storage) recoverSegment(w span, f *windowFile) (*window, error) {
 	return out, nil
 }
 
-// run writes the windows to disk that take no rows any more, and removes the
-// files past the retention.
+// run writes the windows to disk that take no rows any more, removes the
+// files past the retention and syncs the write-ahead log.
 func (s *storage) run() {
 	tick := time.NewTicker(maintenanceInterval)
 	defer tick.Stop()
 	for {
+		sync := false
 		select {
 		case <-s.doneCh:
 			return
 		case <-s.flushCh:
 		case <-tick.C:
+			sync = true
 		}
-		// The error is in the log.
+		// The errors are in the log.
 		_ = s.flush()
 		s.filesMu.Lock()
 		s.removeExpired()
 		s.filesMu.Unlock()
+		if sync {
+			_ = s.syncLog()
+		}
 	}
+}
+
+// syncLog writes the write-ahead log and makes it durable: a power loss costs
+// the rows since the last call. The inserts go on while the disk works. After
+// an error the next call tries again.
+func (s *storage) syncLog() error {
+	if s.walBufferedSize < 0 {
+		return nil
+	}
+	// It keeps the segments: only a flush removes them.
+	s.filesMu.Lock()
+	defer s.filesMu.Unlock()
+
+	type written struct {
+		window *window
+		file   file
+		size   int64
+	}
+	var errs []error
+	var all []written
+	names := false // whether the directory has to be synced
+	s.insertMu.Lock()
+	s.mu.RLock()
+	windows := slices.Clone(s.windows)
+	s.mu.RUnlock()
+	for _, w := range windows {
+		seg := w.segment
+		if len(seg.buf) == 0 && seg.synced == seg.size && seg.named {
+			continue
+		}
+		if err := s.writeSegment(w); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if err := seg.open(); err != nil { // that of the last start may not be open
+			s.warnLog(seg, err)
+			errs = append(errs, err)
+			continue
+		}
+		names = names || !seg.named
+		all = append(all, written{w, seg.file, seg.size})
+	}
+	s.insertMu.Unlock()
+
+	for _, l := range all {
+		err := l.file.Sync()
+		errs = append(errs, err)
+		s.insertMu.Lock()
+		switch {
+		case err == nil:
+			l.window.segment.synced = l.size
+		case l.window.segment.file == l.file:
+			// The system may have dropped what it could not write, and tell
+			// so only once: the stop writes the points from memory.
+			l.window.unlogged = true
+			s.warnLog(l.window.segment, err)
+		default:
+			// A write that failed closed the file, with a warning.
+		}
+		s.insertMu.Unlock()
+	}
+	if !names {
+		return errors.Join(errs...)
+	}
+	if err := s.fs.SyncDir(s.dir); err != nil {
+		s.errors.warn(ErrorWAL, s.dir, "metrics storage: a new file of the write-ahead log may be lost in a power loss", "path", s.dir, "error", err)
+		return errors.Join(append(errs, err)...)
+	}
+	s.insertMu.Lock()
+	for _, l := range all {
+		l.window.segment.named = true
+	}
+	s.insertMu.Unlock()
+	return errors.Join(errs...)
 }
 
 func (s *storage) signalFlush() {
@@ -401,7 +480,7 @@ func (s *storage) InsertRows(rows []Row) error {
 	}
 	pending, waiting := s.insert(rows)
 	for _, w := range pending {
-		s.writeSegment(w)
+		_ = s.writeSegment(w) // the rows are in memory, the error is in the log
 	}
 	if waiting {
 		s.signalFlush()
@@ -519,21 +598,26 @@ func (s *storage) insertBatchLocked(w *window, ts int64, rows []Row) {
 
 // writeSegment writes the records of a window to the write-ahead log. After an
 // error they wait in memory for the next insert. s.insertMu is held.
-func (s *storage) writeSegment(w *window) {
+func (s *storage) writeSegment(w *window) error {
 	err := w.segment.write()
 	if err == nil {
-		return
+		return nil
 	}
-	s.errors.warn(ErrorWAL, w.segment.path, "metrics storage: writing the write-ahead log failed; the metrics are in memory, and a crash would lose them",
-		"path", w.segment.path, "error", err)
+	s.warnLog(w.segment, err)
 	if len(w.segment.buf) <= maxUnwritten {
-		return
+		return err
 	}
 	w.segment.drop()
 	w.unlogged = true
 	for _, sr := range w.series { // only inserts add series
 		sr.number = 0
 	}
+	return err
+}
+
+func (s *storage) warnLog(seg *segment, err error) {
+	s.errors.warn(ErrorWAL, seg.path, "metrics storage: writing the write-ahead log failed; the metrics are in memory, and a crash would lose them",
+		"path", seg.path, "error", err)
 }
 
 func (s *storage) Select(metric string, labels []Label, start, end int64) ([]DataPoint, error) {

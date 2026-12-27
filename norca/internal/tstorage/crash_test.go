@@ -85,8 +85,9 @@ type history struct {
 	files *memFiles
 	s     *storage
 	// surely holds the rows whose insert returned while the files worked,
-	// maybe every row; stopped is surely at the last clean stop.
-	surely, maybe, stopped model
+	// maybe every row; durable is surely at the last clean stop or sync of
+	// the log: what a power loss has to leave.
+	surely, maybe, durable model
 }
 
 func (h *history) open() bool {
@@ -122,6 +123,12 @@ func (h *history) insert(from, to int64) {
 			h.surely.add(rows)
 		}
 		_ = h.s.flush()
+		if ts%7 == 0 {
+			err := h.s.syncLog()
+			if err == nil && h.wal >= 0 && !h.files.ended() {
+				h.durable = h.surely.clone()
+			}
+		}
 	}
 }
 
@@ -130,16 +137,16 @@ func (h *history) close() {
 	must.Zero(h.t, h.files.open, must.Sprint("files stay open after the stop"))
 	if err != nil && h.wal < 0 {
 		// Without a log the stop is the only time that the rows are written.
-		h.surely = h.stopped.clone()
+		h.surely = h.durable.clone()
 	}
 	if !h.files.ended() {
-		h.stopped = h.surely.clone()
+		h.durable = h.surely.clone()
 	}
 }
 
 // run returns false when the process ended on the way.
 func (h *history) run() bool {
-	h.surely, h.maybe, h.stopped = model{}, model{}, model{}
+	h.surely, h.maybe, h.durable = model{}, model{}, model{}
 	if !h.open() {
 		return false
 	}
@@ -196,7 +203,7 @@ func TestStorage_EndAtEveryStep(t *testing.T) {
 			}
 			least := h.surely
 			if wal != 0 {
-				least = h.stopped
+				least = h.durable
 			}
 			for again := 1; ; again++ {
 				files := h.files.after()
@@ -237,8 +244,8 @@ func TestStorage_FailAtEveryStep(t *testing.T) {
 	})
 }
 
-// The power goes at each step. What a stop had written is there, what came
-// later may be, and the storage opens.
+// The power goes at each step. What a stop or a sync of the log had written is
+// there, what came later may be, and the storage opens.
 func TestStorage_PowerLossAtEveryStep(t *testing.T) {
 	forEachLog(t, func(t *testing.T, wal int) {
 		for _, zeros := range []bool{false, true} {
@@ -250,7 +257,7 @@ func TestStorage_PowerLossAtEveryStep(t *testing.T) {
 				}
 				h.files = h.files.afterPowerLoss(zeros)
 				must.True(t, h.open())
-				checkContents(t, h.s, h.stopped, h.maybe)
+				checkContents(t, h.s, h.durable, h.maybe)
 				h.close()
 			}
 		}

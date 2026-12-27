@@ -117,7 +117,7 @@ Each partition in memory has one segment of the write-ahead log, a file named af
 
 A record that is cut or damaged ends the reading of that segment, with a warning in the log. A write that fails does not stop the storage: the rows are in memory, and the next batch cuts the file to its last whole record and writes what is missing.
 
-The log is synced to the disk by `Close` only: a process that is killed loses at most what is in the buffer (`WithWALBufferedSize`), a power loss may lose more.
+The log is synced to the disk once a minute, and by `Close`: a process that is killed loses at most what is in the buffer (`WithWALBufferedSize`), a power loss at most the rows of the last minute. Inserts go on during a sync.
 
 ### Disk partitions
 A partition that takes no rows any more is written to a file, and then its segment is removed:

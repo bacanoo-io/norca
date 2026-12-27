@@ -34,6 +34,9 @@ type memFiles struct {
 	endAt  int  // this step and all after it fail: the process ended
 	full   bool // no write succeeds
 	open   int  // the open files
+
+	failSync bool   // no Sync succeeds
+	onSync   func() // called by a Sync, which writes what the file had before
 }
 
 type memFile struct {
@@ -252,7 +255,16 @@ func (h *memHandle) Sync() error {
 	if err := h.m.next(); err != nil {
 		return err
 	}
-	h.f.synced = slices.Clone(h.f.data)
+	if h.m.failSync {
+		return errFail
+	}
+	data := slices.Clone(h.f.data)
+	if h.m.onSync != nil {
+		h.m.mu.Unlock()
+		h.m.onSync()
+		h.m.mu.Lock()
+	}
+	h.f.synced = data
 	return nil
 }
 
