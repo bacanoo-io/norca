@@ -848,6 +848,8 @@ func (s *Service) validateConsulService(mErr *multierror.Error) {
 		mErr.Errors = append(mErr.Errors, fmt.Errorf("Service %s invalid: mtls may only be set on services with provider nomad", s.Name))
 	}
 
+	mErr.Errors = append(mErr.Errors, s.validateConsulRegistration()...)
+
 	// check checks
 	for _, c := range s.Checks {
 		// validat ethe check port
