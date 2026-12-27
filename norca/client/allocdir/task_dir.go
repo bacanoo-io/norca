@@ -260,6 +260,9 @@ func (t *TaskDir) embedDirs(entries map[string]string) error {
 		if os.IsNotExist(err) {
 			continue
 		}
+		if err != nil {
+			return fmt.Errorf("Couldn't read %v for the chroot: %w", source, err)
+		}
 
 		// Embedding a single file
 		if !s.IsDir() {

@@ -1514,6 +1514,8 @@ BUG FIXES:
 
 * client: A file that was cut while it was copied into the chroot of a task, by a full disk or the end of the client, is copied again at the next start of the task. Before, the task ran with the part of the library or program that was there.
 
+* client: A source of `chroot_env` that the client cannot read, such as one on a network file system that is away, fails the start of the task with the reason. Before, it ended the client.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

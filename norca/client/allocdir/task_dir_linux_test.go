@@ -51,3 +51,15 @@ func TestTaskDir_Chroot_InterruptedCopy(t *testing.T) {
 	must.NoError(t, err)
 	must.Len(t, 1, entries)
 }
+
+// A source of the chroot that can't be looked at is an error of the task.
+func TestTaskDir_Chroot_UnreadableSource(t *testing.T) {
+	ci.Parallel(t)
+	d := NewAllocDir(testlog.HCLogger(t), t.TempDir(), "test")
+	must.NoError(t, d.Build())
+	defer d.Destroy()
+	td := d.NewTaskDir(t1.Name)
+	loop := filepath.Join(t.TempDir(), "loop")
+	must.NoError(t, os.Symlink("loop", loop))
+	must.ErrorIs(t, td.buildChroot(map[string]string{loop: "/x"}), unix.ELOOP)
+}
