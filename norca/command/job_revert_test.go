@@ -11,6 +11,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/command/agent"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	structs "github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/mitchellh/cli"
@@ -45,6 +46,42 @@ func TestJobRevertCommand_Fails(t *testing.T) {
 		t.Fatalf("expected failed query error, got: %s", out)
 	}
 	ui.ErrorWriter.Reset()
+}
+
+// TestJobRevertCommand_Answer: the warnings of the servers are printed, and the
+// text of a refused revert says what was refused.
+func TestJobRevertCommand_Answer(t *testing.T) {
+	ci.Parallel(t)
+
+	srv, client, url := testServer(t, false, nil)
+	defer srv.Shutdown()
+
+	// A job whose first version gives a warning.
+	job := testJob("reverted")
+	job.TaskGroups[0].Tasks[0].Resources.MemoryMaxMB = pointer.Of(600)
+	registered, _, err := client.Jobs().Register(job, nil)
+	must.NoError(t, err)
+	must.NotEq(t, "", registered.Warnings)
+	job.TaskGroups[0].Tasks[0].Resources.MemoryMaxMB = nil
+	job.Priority = pointer.Of(60)
+	_, _, err = client.Jobs().Register(job, nil)
+	must.NoError(t, err)
+
+	run := func(version string) (int, *cli.MockUi) {
+		ui := cli.NewMockUi()
+		cmd := &JobRevertCommand{Meta: Meta{Ui: ui}}
+		return cmd.Run([]string{"-address=" + url, "-detach", "reverted", version}), ui
+	}
+
+	code, ui := run("9")
+	must.One(t, code)
+	must.StrHasPrefix(t, "Error reverting job: ", ui.ErrorWriter.String())
+	must.StrContains(t, ui.ErrorWriter.String(), "at version 9 not found")
+
+	code, ui = run("0")
+	must.Zero(t, code, must.Sprint(ui.ErrorWriter))
+	must.StrContains(t, ui.OutputWriter.String(), "Job Warnings:\n"+registered.Warnings)
+	must.StrContains(t, ui.OutputWriter.String(), "Evaluation ID: ")
 }
 
 func TestJobRevertCommand_AutocompleteArgs(t *testing.T) {

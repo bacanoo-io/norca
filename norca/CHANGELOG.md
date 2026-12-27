@@ -234,6 +234,8 @@ BUG FIXES:
 
 * api: A job that is refused gets the status 400 instead of 500 when it is registered, planned or reverted: by the validation, by the checks of its node pool, namespace, quota, Vault or Consul token, or by a step that completes it. So do requests for a dispatch, a scaling, a forced launch or an evaluation that can't be done for that job. A job or a version that does not exist gives 404, and a check-and-set (`-check-index`, `EnforcePriorVersion`) that fails 409. A mutating webhook that denies a job gives 403, as a validating one does. The status is the same whichever server receives the request. Errors of the servers, of a webhook or Vault that can't be reached among them, stay 500.
 
+* cli: `norca job revert` prints the warnings that the servers give for the job, as `norca job run` does. A revert that is refused is no longer reported as an error of reading the versions of the job.
+
 * jobs: The forced launch of a periodic job that is stopped, or whose `periodic` block is not enabled, says so.
 
 * api: A filter that is not valid gives the status 400 instead of 500 when evaluations are counted or deleted. A `matches` in a filter or in the selector of an ACL binding rule whose regular expression does not compile is refused at once; before, a list without elements passed over it, and such a rule was stored.
