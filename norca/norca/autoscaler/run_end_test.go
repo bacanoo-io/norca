@@ -4,6 +4,7 @@
 package autoscaler
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"testing/synctest"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/plugins"
 	"github.com/bacanoo-io/norca/norca/norca/state"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
 	hclog "github.com/hashicorp/go-hclog"
 	"github.com/shoenig/test/must"
 )
@@ -114,4 +116,20 @@ func TestAutoscaler_RunsDoNotOverlap(t *testing.T) {
 		close(loaders()[1].release)
 		a.Stop()
 	})
+}
+
+// An evaluation whose run ends right before it would scale does not scale.
+func TestRunner_Evaluate_RunEnds(t *testing.T) {
+	h := newHarness(t, structs.ScalingPolicyEngineBuiltin, targetValuePolicy(nil), nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	reads := 0
+	h.deps.State = func() *state.StateStore {
+		if reads++; reads == 2 { // the last look at the policy
+			cancel()
+		}
+		return h.store
+	}
+	must.ErrorIs(t, h.runner.evaluate(ctx, h.runner.handles[h.policyID()].compiled), context.Canceled)
+	must.Error(t, ctx.Err())
+	must.SliceEmpty(t, h.scaler.requests())
 }

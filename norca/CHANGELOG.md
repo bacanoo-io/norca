@@ -224,6 +224,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* autoscaler: An evaluation does not scale any more after its run has ended, with the leadership or by a new configuration.
+
 * autoscaler: A scaling policy that is changed while its sources are asked does not scale by the version from before, for example above a new maximum. It is evaluated again with the new version.
 
 * autoscaler: The CPU and memory usage of a task group in the report of a client counts with at most what the node of the client has. Before, one node with a wrong value could raise every group that it ran an allocation of to the maximum of its policy.

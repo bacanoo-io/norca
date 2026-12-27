@@ -658,6 +658,12 @@ func (r *runner) evaluatePolicy(ctx context.Context, c *compiledPolicy, eval *Ev
 		return nil
 	}
 
+	// The run may have ended meanwhile, with the leadership or by a new
+	// configuration: the next run decides then.
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
 	hold, err = r.exec.execute(c, t, action, check, r.now())
 	switch {
 	case err != nil:
