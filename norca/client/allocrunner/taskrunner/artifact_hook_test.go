@@ -5,6 +5,8 @@
 package taskrunner
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"fmt"
 	"net/http"
@@ -68,6 +70,51 @@ func TestTaskRunner_ArtifactHook_Recoverable(t *testing.T) {
 	require.True(t, structs.IsRecoverable(err))
 	require.Len(t, me.events, 1)
 	require.Equal(t, structs.TaskDownloadingArtifacts, me.events[0].Type)
+}
+
+// TestTaskRunner_ArtifactHook_ArchiveLimit asserts that an archive above a limit of the
+// client fails the hook, and that the event of the task says why.
+func TestTaskRunner_ArtifactHook_ArchiveLimit(t *testing.T) {
+	ci.Parallel(t)
+
+	// The sandbox of the tests allows 10 files.
+	var archive bytes.Buffer
+	w := zip.NewWriter(&archive)
+	for i := range 11 {
+		_, err := w.Create(fmt.Sprintf("file%d", i))
+		require.NoError(t, err)
+	}
+	require.NoError(t, w.Close())
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(archive.Bytes())
+	}))
+	defer ts.Close()
+
+	artifactHook := newArtifactHook(&mockEmitter{}, getter.TestSandbox(t), testlog.HCLogger(t))
+	_, destdir := getter.SetupDir(t)
+	require.NoError(t, os.Mkdir(filepath.Join(destdir, allocdir.TmpDirName), 0o755))
+	req := &interfaces.TaskPrestartRequest{
+		TaskEnv: taskenv.NewTaskEnv(nil, nil, nil, nil, destdir, ""),
+		TaskDir: &allocdir.TaskDir{Dir: destdir},
+		Task: &structs.Task{
+			Artifacts: []*structs.TaskArtifact{{
+				GetterSource: ts.URL + "/many.zip",
+				GetterMode:   structs.GetterModeAny,
+				RelativeDest: "downloads",
+			}},
+		},
+	}
+
+	resp := interfaces.TaskPrestartResponse{}
+	err := artifactHook.Prestart(context.Background(), req, &resp)
+
+	var hookErr *hookError
+	require.ErrorAs(t, err, &hookErr)
+	require.False(t, resp.Done)
+	require.Empty(t, resp.State, "the archive counts as downloaded")
+	require.Equal(t, structs.TaskArtifactDownloadFailed, hookErr.taskEvent.Type)
+	hookErr.taskEvent.PopulateEventDisplayMessage()
+	require.Contains(t, hookErr.taskEvent.DisplayMessage, "zip archive contains too many files: 11 > 10")
 }
 
 // TestTaskRunnerArtifactHook_PartialDone asserts that the artifact hook skips
