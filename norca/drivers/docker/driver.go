@@ -686,7 +686,7 @@ func (d *Driver) pullImage(task *drivers.TaskConfig, driverConfig *TaskConfig, c
 		if driverConfig.AuthSoftFail {
 			d.logger.Warn("failed to find docker repo auth", "repo", repo, "error", err)
 		} else {
-			return "", fmt.Errorf("Failed to find docker auth for repo %q: %v", repo, err)
+			return "", nstructs.WrapRecoverable(fmt.Sprintf("Failed to find docker auth for repo %q: %v", repo, err), err)
 		}
 	}
 

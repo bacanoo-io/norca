@@ -7,7 +7,10 @@ package docker
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +19,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/testutil"
 	docker "github.com/fsouza/go-dockerclient"
+	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/require"
 )
 
@@ -325,4 +329,25 @@ func TestDockerCoordinator_Cleanup_HonorsCtx(t *testing.T) {
 	mock.lock.Lock()
 	defer mock.lock.Unlock()
 	require.Equal(t, map[string]int{id1: 1}, mock.removed, "removed images")
+}
+
+// An image with a tag and a digest is that of the digest: the tag can have moved.
+func TestCoordinator_PullTagAndDigest(t *testing.T) {
+	ci.Parallel(t)
+	digest := "@sha256:" + strings.Repeat("ab", 32)
+	var pulled atomic.Value
+	daemon := newFakeDaemon(t, func(w http.ResponseWriter, r *http.Request, call string) {
+		switch call {
+		case "POST /images/create":
+			pulled.Store(r.URL.Query().Get("fromImage") + "|" + r.URL.Query().Get("tag"))
+		case "GET /images/reg.example/app" + digest + "/json":
+			fmt.Fprint(w, `{"Id":"i1"}`)
+		default:
+			http.Error(w, `{"message":"no such image"}`, http.StatusNotFound)
+		}
+	})
+	id, err := daemon.driver(t).coordinator.PullImage("reg.example/app:1.2"+digest, nil, "t1", noopLogEventFn, time.Minute, time.Minute)
+	must.NoError(t, err)
+	must.Eq(t, "i1", id)
+	must.Eq(t, any("reg.example/app|"+digest[1:]), pulled.Load())
 }

@@ -5,6 +5,7 @@
 package docker
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -13,7 +14,9 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"time"
 
+	nstructs "github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/distribution/reference"
 	"github.com/docker/cli/cli/config/configfile"
 	"github.com/docker/cli/cli/config/types"
@@ -23,15 +26,15 @@ import (
 )
 
 func parseDockerImage(image string) (repo, tag string) {
-	repo, tag = docker.ParseRepositoryTag(image)
-	if tag != "" {
-		return repo, tag
-	}
-	if i := strings.IndexRune(image, '@'); i > -1 { // Has digest (@sha256:...)
+	if name, digest, ok := strings.Cut(image, "@"); ok { // Has digest (@sha256:...)
 		// when pulling images with a digest, the repository contains the sha hash, and the tag is empty
 		// see: https://github.com/fsouza/go-dockerclient/blob/master/image_test.go#L471
-		repo = image
-	} else {
+		// A tag beside the digest says nothing: it can have moved since (Norca).
+		name, _ = docker.ParseRepositoryTag(name)
+		return name + "@" + digest, ""
+	}
+	repo, tag = docker.ParseRepositoryTag(image)
+	if tag == "" {
 		tag = "latest"
 	}
 	return repo, tag
@@ -157,15 +160,12 @@ func authFromHelper(helperName string) authBackend {
 			return nil, nil
 		}
 		helper := dockerAuthHelperPrefix + helperName
-		cmd := exec.Command(helper, "get")
-
 		repoInfo, err := parseRepositoryInfo(repo)
 		if err != nil {
 			return nil, err
 		}
 
-		cmd.Stdin = strings.NewReader(repoInfo.Index.Name)
-		output, err := cmd.Output()
+		output, err := runAuthHelper(helper, repoInfo.Index.Name, authHelperTimeout)
 		if err != nil {
 			// clean room bugfix: like the docker CLI, a helper with no credentials for this registry means anonymous access, not a pull failure.
 			if strings.TrimSpace(string(output)) == credentialsNotFoundMessage {
@@ -189,11 +189,34 @@ func authFromHelper(helperName string) authBackend {
 			Password: response["Secret"],
 		}
 
+		// What the helpers of Docker say when the secret is an identity token
+		if auth.Username == "<token>" {
+			auth = &docker.AuthConfiguration{IdentityToken: auth.Password}
+		}
+
 		if authIsEmpty(auth) {
 			return nil, nil
 		}
 		return auth, nil
 	}
+}
+
+// authHelperTimeout is how long a credential helper may take. A task that waits for it
+// can't be stopped.
+const authHelperTimeout = time.Minute
+
+// runAuthHelper asks a credential helper for the credentials of a registry.
+func runAuthHelper(helper, registry string, limit time.Duration) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, helper, "get")
+	cmd.Stdin = strings.NewReader(registry)
+	cmd.WaitDelay = time.Second // for a child of the helper that has its output open
+	output, err := cmd.Output()
+	if ctx.Err() != nil {
+		return nil, nstructs.NewRecoverableError(fmt.Errorf("%s did not answer in %v", helper, limit), true)
+	}
+	return output, err
 }
 
 // authIsEmpty returns if auth is nil or an empty structure

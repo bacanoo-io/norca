@@ -1544,6 +1544,10 @@ BUG FIXES:
 
 * docker: On a node with cgroups v1, a task with `cpuset_cpus` runs on these CPUs. When the container of a task cannot be put on its CPUs, it is removed.
 
+* docker: An image that is given with a tag and a digest, such as `app:1.2@sha256:...`, is pulled by its digest. Before, it was pulled by its tag, and the task did not start once the tag had moved.
+
+* docker: A credential helper has one minute to answer. After that the start of the task fails and is tried again; before, a task waited for ever and could not be stopped. The user name `<token>` in the answer of a helper marks an identity token, as for the command line of Docker.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.
