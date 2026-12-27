@@ -240,6 +240,24 @@ func Test_GetAddress(t *testing.T) {
 			expPort: 6379,
 		},
 		{
+			name:      "AutoDriver_withAllocatedPorts no to value",
+			mode:      structs.AddressModeAuto,
+			portLabel: "db",
+			ports: []structs.AllocatedPortMapping{
+				{
+					Label:  "db",
+					Value:  12345,
+					HostIP: HostIP,
+				},
+			},
+			driver: &drivers.DriverNetwork{
+				IP:            "10.1.2.3",
+				AutoAdvertise: true,
+			},
+			expIP:   "10.1.2.3",
+			expPort: 12345,
+		},
+		{
 			name:      "DriverCustomPort_withAllocatedPorts",
 			mode:      structs.AddressModeDriver,
 			portLabel: "7890",

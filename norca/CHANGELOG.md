@@ -254,6 +254,8 @@ BUG FIXES:
 
 * jobs: Constraints and affinities on attributes of devices compare numbers with units exactly, also very large ones and those of different units. A value that is not a number (`NaN`) is compared as a text, and a device plugin that reports one gets an error.
 
+* client: A service with `address_mode = "driver"`, or `auto` where the driver advertises its address, is registered with the port number of a port that has no `to`. Before, it was registered with port 0.
+
 * client: After an update of a job in place exactly the checks of its new version can restart a task. Before, a check whose interval, timeout or path had changed was looked for on and on, with a warning each second in the log of the client, and a check whose `check_restart` block was removed went on restarting the task.
 
 * client: A Norca service whose registration or removal the servers did not answer is sent again until they have it. Before, a task that started or restarted while the servers were away ran on without its services in the catalog, and an allocation with services of its group failed; that hit running allocations when their client restarted in this time. An old removal that was tried again could also take the new registration of a restarted task away. The start and the stop of a task no longer wait for the registration of another one, and a registration that the servers refuse holds up no others.

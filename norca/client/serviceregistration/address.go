@@ -113,7 +113,12 @@ func GetAddress(
 
 		// If the port is a label, use the driver's port (not the host's)
 		if port, ok := ports.Get(portLabel); ok {
-			return driverNet.IP, port.To, nil
+			// Without a "to" the port has the same number in the network of
+			// the driver.
+			if port.To > 0 {
+				return driverNet.IP, port.To, nil
+			}
+			return driverNet.IP, port.Value, nil
 		}
 
 		// Check if old style driver portmap is used
