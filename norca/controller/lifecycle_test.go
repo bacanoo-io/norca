@@ -131,6 +131,79 @@ func TestLifecycle_OwnersAndAdoption(t *testing.T) {
 	must.False(t, controller.IsOwnedBy(b.GetJob("default", "unrelated").Meta, owner))
 }
 
+// racingJobs changes a job between the read of it and its registration.
+type racingJobs struct {
+	*fake.Backend
+	race func()
+}
+
+func (r *racingJobs) ReadJob(ctx context.Context, namespace, id string) (*api.Job, error) {
+	job, err := r.Backend.ReadJob(ctx, namespace, id)
+	if race := r.race; race != nil {
+		r.race = nil
+		race()
+	}
+	return job, err
+}
+
+// A change of a job while it is adopted is kept: the job is read again, and
+// adopted only if it still may be.
+func TestAdoptJobs_JobChangesMeanwhile(t *testing.T) {
+	ctx := context.Background()
+	owner := &controller.Object{Kind: widgetKind, Key: controller.ObjectKey{Namespace: "default", Name: "a"}}
+	other := &controller.Object{Kind: widgetKind, Key: controller.ObjectKey{Namespace: "default", Name: "b"}}
+	id, group := "j", "g"
+	job := func(count int, meta map[string]string) *api.Job {
+		return &api.Job{ID: &id, Meta: meta, TaskGroups: []*api.TaskGroup{{Name: &group, Count: &count}}}
+	}
+
+	for name, tc := range map[string]struct {
+		race    func(b *fake.Backend)
+		adopted bool
+		check   func(t *testing.T, j *api.Job)
+	}{
+		"scaled": {
+			race:    func(b *fake.Backend) { b.PutJob(job(5, map[string]string{"app": "x"})) },
+			adopted: true,
+			check: func(t *testing.T, j *api.Job) {
+				must.Eq(t, 5, *j.TaskGroups[0].Count)
+				must.True(t, controller.IsOwnedBy(j.Meta, owner))
+			},
+		},
+		"taken by another object": {
+			race: func(b *fake.Backend) {
+				j := job(1, map[string]string{"app": "x"})
+				controller.SetOwner(j, other)
+				b.PutJob(j)
+			},
+			check: func(t *testing.T, j *api.Job) { must.True(t, controller.IsOwnedBy(j.Meta, other)) },
+		},
+		"selected no more": {
+			race:  func(b *fake.Backend) { b.PutJob(job(1, map[string]string{"app": "y"})) },
+			check: func(t *testing.T, j *api.Job) { must.MapNotContainsKey(t, j.Meta, controller.OwnerMetaKey) },
+		},
+		"purged": {
+			race:  func(b *fake.Backend) { b.RemoveJob("default", id, true) },
+			check: func(t *testing.T, j *api.Job) { must.Nil(t, j) },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := fake.New()
+			b.PutJob(job(1, map[string]string{"app": "x"}))
+			r := &racingJobs{Backend: b, race: func() { tc.race(b) }}
+			adopted, err := controller.AdoptJobs(ctx, r, "default", owner, map[string]string{"app": "x"})
+			must.NoError(t, err)
+			if tc.adopted {
+				must.Len(t, 1, adopted)
+				must.True(t, controller.IsOwnedBy(adopted[0].Meta, owner))
+			} else {
+				must.SliceEmpty(t, adopted)
+			}
+			tc.check(t, b.GetJob("default", id))
+		})
+	}
+}
+
 // The objects of kinds whose groups differ only in dots and dashes are
 // stored in distinct Variables and don't overwrite each other.
 func TestObjects_GroupPathsDoNotCollide(t *testing.T) {

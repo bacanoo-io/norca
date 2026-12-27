@@ -234,13 +234,17 @@ func SetManagedBy(job *api.Job, identity string) {
 	job.Meta[api.JobMetaManagedBy] = identity
 }
 
+// maxAdoptRetries bounds how often a job that changes meanwhile is read again.
+const maxAdoptRetries = 5
+
 // AdoptJobs returns the jobs of the namespace that belong to obj: those
 // whose owner reference names it, and, for adoption, jobs without an owner
 // reference whose meta contains all the selector pairs, which are
 // registered again with the owner reference of obj. Use it after a restore
 // (or a deletion in the orphan mode followed by a re-creation of the
 // object) so the controller takes over existing jobs instead of creating
-// duplicates. Jobs owned by another object are left alone.
+// duplicates. Jobs owned by another object are left alone, and a change of a
+// job that is made at the same time is kept.
 func AdoptJobs(ctx context.Context, jobs JobsAPI, namespace string, obj *Object, selector map[string]string) ([]*api.JobListStub, error) {
 	stubs, _, err := jobs.ListJobs(ctx, namespace, 0)
 	if err != nil {
@@ -252,23 +256,57 @@ func AdoptJobs(ctx context.Context, jobs JobsAPI, namespace string, obj *Object,
 			out = append(out, stub)
 			continue
 		}
-		if _, owned := stub.Meta[OwnerMetaKey]; owned || len(selector) == 0 || !metaMatches(stub.Meta, selector) {
+		if !adoptable(stub.Meta, selector) {
 			continue
 		}
-		job, err := jobs.ReadJob(ctx, stub.Namespace, stub.ID)
-		if errors.Is(err, ErrNotFound) {
-			continue
-		} else if err != nil {
-			return nil, err
-		}
-		SetOwner(job, obj)
-		if err := jobs.RegisterJob(ctx, job); err != nil {
+		meta, err := adoptJob(ctx, jobs, stub.Namespace, stub.ID, obj, selector)
+		if err != nil {
 			return nil, fmt.Errorf("adopting job %q: %w", stub.ID, err)
 		}
-		stub.Meta = job.Meta
-		out = append(out, stub)
+		if meta != nil {
+			stub.Meta = meta
+			out = append(out, stub)
+		}
 	}
 	return out, nil
+}
+
+// adoptJob registers the job again with the owner reference of obj, unless it
+// changed so that it is not to be adopted any more. It returns the meta of the
+// job if obj owns it then, and nil if not.
+func adoptJob(ctx context.Context, jobs JobsAPI, namespace, id string, obj *Object, selector map[string]string) (map[string]string, error) {
+	for attempt := 1; ; attempt++ {
+		job, err := jobs.ReadJob(ctx, namespace, id)
+		switch {
+		case errors.Is(err, ErrNotFound):
+			return nil, nil
+		case err != nil:
+			return nil, err
+		case IsOwnedBy(job.Meta, obj):
+			return job.Meta, nil
+		case !adoptable(job.Meta, selector):
+			return nil, nil
+		}
+		var index uint64
+		if job.JobModifyIndex != nil {
+			index = *job.JobModifyIndex
+		}
+		SetOwner(job, obj)
+		err = jobs.EnforceRegisterJob(ctx, job, index)
+		if err == nil {
+			return job.Meta, nil
+		}
+		if !errors.Is(err, ErrConflict) || attempt >= maxAdoptRetries {
+			return nil, err
+		}
+	}
+}
+
+// adoptable reports whether a job with the meta may be adopted: it has no
+// owner, and all the selector pairs.
+func adoptable(meta, selector map[string]string) bool {
+	_, owned := meta[OwnerMetaKey]
+	return !owned && len(selector) > 0 && metaMatches(meta, selector)
 }
 
 func metaMatches(meta, selector map[string]string) bool {
