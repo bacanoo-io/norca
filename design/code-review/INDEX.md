@@ -30,7 +30,12 @@ The state of each stage of [scheduler-review-plan.md](../scheduler-review-plan.m
 | [B05](B05.md) build tools and generators | 1 | reviewed | Claude Opus 5.6, high effort | 1 | 0 | 0 | 8 | 11 | 19 | 2026-12-26 |
 | [B06](B06.md) spec parsers and controller SDK | 2 | reviewed | Claude Opus 5.6, high effort | 1 | 2 | 1 | 16 | 11 | 27 | 2026-12-27 |
 | [B07](B07.md) core model in `norca/structs` | 2 | reviewed | Claude Opus 5.6, high effort | 1 | 2 | 2 | 3 | 11 | 14 | 2026-12-27 |
+| [B08](B08.md) CSI, ACL, services and the job diff in `norca/structs` | 2 | reviewed | Claude Opus 5.6, high effort | 1 | 2 | 4 | 9 | 14 | 14 | 2026-12-27 |
+| [B09](B09.md) platform types in `norca/structs` | 2 | reviewed | Claude Opus 5.6, high effort | 1 | 0 | 0 | 2 | 9 | 11 | 2026-12-27 |
+| B10 shared config, TLS, RPC pool, telemetry, auth | 3 | in review | Claude Opus 5.6, high effort | 1 | | | | | | 2026-12-27 |
+| B12 system bus, event stream and metrics store | 3 | in review | Claude Opus 5.6, high effort | 1 | | | | | | 2026-12-27 |
+| B13 plugin SDK: base, device, CSI, logmon | 3 | in review | Claude Opus 5.6, high effort | 1 | | | | | | 2026-12-27 |
 
 The numbers count the findings in the files; notes are not counted. The fixes of both rounds are merged since 2026-12-24; "Open" is the number when the file of the stage was written. The state of each finding after the fixes, and what is still open of the fixes themselves, is in [FIXES.md](FIXES.md); the files of the stages describe the code before them. SR0-008 and SR5-019 are the same defect and are counted in both.
 
-For the blocks B01 to B07 "Open" is the number after the fixes that were merged until 2026-12-27; what was fixed is in the file of the block.
+For the blocks B01 to B09 "Open" is the number after the fixes that were merged until 2026-12-27; what was fixed is in the file of the block.
