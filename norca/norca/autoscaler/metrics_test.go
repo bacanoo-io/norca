@@ -999,3 +999,40 @@ func TestUsageCollector_ResourceSumOverflowAndSamplesCap(t *testing.T) {
 	must.NoError(t, err)
 	must.Eq(t, 50.0, agg.avg)
 }
+
+// What was reported while the clock of the leader was ahead does not shut out
+// what is reported after it was set back.
+func TestUsageCollector_ClockSetBack(t *testing.T) {
+	ci.Parallel(t)
+	c := newUsageCollector()
+	start := time.Unix(1_700_000_000, 0)
+	c.setActive(true, 5*time.Minute, start.Add(-10*time.Minute))
+	report := func(now time.Time, value float64) {
+		r := usageReport("job", "web", 1, 50, 100)
+		r.Groups[0].App = map[string]structs.AppUsageValue{"inflight": {Avg: value, Max: value, Samples: 1}}
+		c.record(now, r)
+		c.recordReported(now, &structs.ReportedMetrics{
+			Namespace: structs.DefaultNamespace, At: now, TTL: time.Minute,
+			Target: structs.MetricsTarget{Job: "job", Group: "web"}, Values: map[string]float64{"queue": value},
+		})
+	}
+	for d := time.Duration(0); d < 5*time.Minute; d += 10 * time.Second {
+		report(start.Add(time.Hour+d), 100)
+	}
+	for d := time.Duration(0); d <= 2*time.Hour; d += 10 * time.Second {
+		now := start.Add(d)
+		report(now, 7)
+		from := now.Add(-time.Minute)
+		_, err := c.query(now, webKey("job"), usageCPUPercent, from, now)
+		must.NoError(t, err)
+		allocs, _, ok := c.reporting(now, webKey("job"), from, now)
+		must.True(t, ok)
+		must.Eq(t, 1, allocs)
+		app, err := c.queryApp(now, webKey("job"), "inflight", from, now)
+		must.NoError(t, err)
+		must.Eq(t, 7.0, app.max)
+		reported, err := c.queryReported(now, webKey("job"), "queue", 10*time.Second, time.Hour, from, now)
+		must.NoError(t, err)
+		must.Eq(t, 7.0, reported.max)
+	}
+}

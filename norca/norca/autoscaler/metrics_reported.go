@@ -143,6 +143,7 @@ func (c *usageCollector) recordReported(now time.Time, msg *structs.ReportedMetr
 		gu = &groupUsage{}
 	}
 
+	c.clockLocked(now)
 	// The values go to the bucket of the time the report was taken: a message
 	// that comes late (a replay of the bus) is not averaged with the fresh
 	// values.

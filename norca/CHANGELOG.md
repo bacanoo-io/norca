@@ -224,6 +224,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* autoscaler: Application values and reported values are taken again as soon as a clock of the leader that was ahead is set back. Before, they were left out until the wrong time had come, and scale downs were held for as long.
+
 * autoscaler: An evaluation does not scale any more after its run has ended, with the leadership or by a new configuration.
 
 * autoscaler: A scaling policy that is changed while its sources are asked does not scale by the version from before, for example above a new maximum. It is evaluated again with the new version.
