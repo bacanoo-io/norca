@@ -9,6 +9,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -140,7 +141,7 @@ func TestSecurityOpts(t *testing.T) {
 		done := make(chan struct{})
 		var out []string
 		var err error
-		go func() { defer close(done); out, err = d.securityOpts(task, in) }()
+		go func() { defer close(done); out, err = d.securityOpts(runtime.GOOS, task, in) }()
 		select {
 		case <-done:
 		case <-time.After(20 * time.Second):
@@ -230,7 +231,7 @@ func TestSecurityOpts_AllowSeccompProfiles(t *testing.T) {
 				c.opt = c.allow
 			}
 			d := &DriverConfig{AllowSeccompProfiles: []string{c.allow}}
-			out, err := d.securityOpts(task, []string{"seccomp=" + c.opt})
+			out, err := d.securityOpts(runtime.GOOS, task, []string{"seccomp=" + c.opt})
 			if c.err != "" {
 				must.ErrorContains(t, err, c.err)
 				return

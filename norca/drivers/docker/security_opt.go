@@ -12,7 +12,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 
@@ -26,11 +25,19 @@ const maxSeccompProfile = 1 << 20
 // securityOpts returns the security options of the task as the Docker daemon takes them:
 // with the content of a seccomp profile in the place of its path, which the command line
 // of Docker does as well. Every option but those that keepsProtection knows, and the
-// profiles that the operator lists, needs the permission for privileged containers: also
-// one that a later Docker brings.
-func (c *DriverConfig) securityOpts(task *drivers.TaskConfig, opts []string) ([]string, error) {
+// profiles and the credential specs that the operator lists, needs the permission for
+// privileged containers: also one that a later Docker brings.
+func (c *DriverConfig) securityOpts(goos string, task *drivers.TaskConfig, opts []string) ([]string, error) {
 	var out []string
 	for _, opt := range opts {
+		if spec, ok := cutCredentialSpec(opt); ok {
+			spec, err := c.credentialSpec(goos, spec)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, "credentialspec="+spec)
+			continue
+		}
 		key, value, ok := strings.Cut(opt, "=")
 		if !ok {
 			key, value, ok = strings.Cut(opt, ":")
@@ -55,8 +62,8 @@ func (c *DriverConfig) securityOpts(task *drivers.TaskConfig, opts []string) ([]
 }
 
 // keepsProtection tells whether the option leaves all protections of the container on:
-// it adds one, or names what Docker takes without it. Docker for Linux reads the keys and
-// the profiles in lower case only.
+// it adds one, or names what Docker takes without it. Docker reads the keys and the
+// profiles in lower case only.
 func keepsProtection(key, value string) bool {
 	switch key {
 	case "no-new-privileges":
@@ -67,23 +74,6 @@ func keepsProtection(key, value string) bool {
 		return value == "docker-default"
 	case "seccomp":
 		return value == "builtin"
-	}
-	return runtime.GOOS == "windows" && isCredentialSpec(key, value)
-}
-
-// isCredentialSpec tells whether the option gives a Windows container the domain account
-// that it uses, in one of the forms of Docker. It takes no protection away. The path of a
-// file is below the directory that Docker has for them.
-func isCredentialSpec(key, value string) bool {
-	form, spec, _ := strings.Cut(value, "://")
-	if !strings.EqualFold(key, "credentialspec") || spec == "" {
-		return false
-	}
-	switch strings.ToLower(form) {
-	case "file":
-		return filepath.IsLocal(spec)
-	case "registry", "raw":
-		return true
 	}
 	return false
 }
