@@ -6,6 +6,7 @@ package csimanager
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"sort"
 	"sync"
 	"time"
@@ -25,70 +26,23 @@ import (
 // volumeStatsTimeout bounds one NodeGetVolumeStats call.
 const volumeStatsTimeout = 10 * time.Second
 
-// volumeRef is what the stats of a published volume need besides its ID.
-type volumeRef struct {
-	namespace string
-	remoteID  string
-}
-
-// publishedVolume is a volume published on the node under one usage, with an
-// allocation that uses it (its target path is under the allocation).
-type publishedVolume struct {
-	key     volumeUsageKey
-	ref     volumeRef
-	allocID string
-}
-
-// published returns the volumes the tracker has claims for, in a stable order.
-func (v *volumeUsageTracker) published() []publishedVolume {
-	v.stateMu.Lock()
-	defer v.stateMu.Unlock()
-	out := make([]publishedVolume, 0, len(v.state))
-	for key, allocs := range v.state {
-		if len(allocs) == 0 {
-			continue
-		}
-		out = append(out, publishedVolume{key: key, ref: v.refs[key], allocID: allocs[0]})
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].key.ns != out[j].key.ns {
-			return out[i].key.ns < out[j].key.ns
-		}
-		if out[i].key.id != out[j].key.id {
-			return out[i].key.id < out[j].key.id
-		}
-		return out[i].key.usageOpts.ToFS() < out[j].key.usageOpts.ToFS()
-	})
-	return out
-}
-
-// setRef records the namespace and the external ID of a claimed volume.
-func (v *volumeUsageTracker) setRef(vol VolumeID, usage *UsageOptions, ref volumeRef) {
-	v.stateMu.Lock()
-	defer v.stateMu.Unlock()
-	key := newVolumeUsageKey(vol, usage)
-	if _, ok := v.state[key]; ok {
-		v.refs[key] = ref
-	}
-}
-
 // collectStats asks the plugin for the usage of every volume published on the
 // node. A volume published under more than one usage is reported once: an
 // abnormal answer wins over a normal one, an answer over an error.
 func (v *volumeManager) collectStats(ctx context.Context, pluginID string, now time.Time) []*structs.CSIVolumeNodeUsage {
-	byVol := map[[2]string]*structs.CSIVolumeNodeUsage{}
-	var order [][2]string
-	for _, pv := range v.usageTracker.published() {
-		usage := pv.key.usageOpts
+	byVol := map[VolumeID]*structs.CSIVolumeNodeUsage{}
+	var order []VolumeID
+	claims, err := v.claims.list()
+	if err != nil {
+		v.logger.Warn("not all volumes in use are known, their statistics are missing", "error", err)
+	}
+	for _, claim := range claims {
 		req := &csi.NodeGetVolumeStatsRequest{
-			ExternalVolumeID: pv.ref.remoteID,
-			VolumePath:       v.targetForVolume(v.containerMountPoint, pv.key.volume(), pv.allocID, &usage),
-		}
-		if req.ExternalVolumeID == "" {
-			req.ExternalVolumeID = pv.key.id
+			ExternalVolumeID: claim.remoteID,
+			VolumePath:       filepath.Join(v.allocDirForVolume(v.containerMountPoint, claim.vol, claim.allocID), claim.usage),
 		}
 		if v.requiresStaging {
-			req.StagingPath = v.stagingDirForVolume(v.containerMountPoint, pv.key.volume(), &usage)
+			req.StagingPath = filepath.Join(v.containerMountPoint, StagingDirName, claim.vol.pathSegments(), claim.usage)
 		}
 
 		callCtx, cancel := context.WithTimeout(ctx, volumeStatsTimeout)
@@ -100,12 +54,12 @@ func (v *volumeManager) collectStats(ctx context.Context, pluginID string, now t
 		}
 
 		u := volumeUsageFromStats(resp, err)
-		u.Namespace = pv.ref.namespace
-		u.VolumeID = pv.key.id
+		u.Namespace = claim.vol.Namespace
+		u.VolumeID = claim.vol.ID
 		u.PluginID = pluginID
 		u.At = now
 
-		id := [2]string{u.Namespace, u.VolumeID}
+		id := claim.vol
 		prev, ok := byVol[id]
 		if !ok {
 			byVol[id] = u

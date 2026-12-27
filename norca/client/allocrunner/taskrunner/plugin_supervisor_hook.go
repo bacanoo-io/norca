@@ -99,6 +99,10 @@ var _ interfaces.TaskStopHook = &csiPluginSupervisorHook{}
 //          Mount point bound from the staging directory into tasks that use
 //          the mounted volumes
 //
+//    claims/
+//       {namespace}/{volume-id}/{usage-mode}/{alloc-id}
+//          A file of the client for each allocation that uses the volume
+//
 // The IDs are chosen by users. Each is one directory, see escapingfs.PathElement.
 
 // csiPluginRoot returns the directory of a plugin on the host.

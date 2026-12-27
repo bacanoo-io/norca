@@ -1508,6 +1508,8 @@ BUG FIXES:
 
 * csi: A plugin that needs more than a second to say its name is no longer killed. It has the `health_timeout` of its task for that, as for its health check, and is asked again after an error.
 
+* csi: A volume is unstaged on a client only when no allocation there uses it any more. Before, the stop of one allocation could unstage it under another one, after a restart of the client, after an update of the node plugin, or when the allocations had `mount_options`. The statistics of a volume also go on after a restart of the client or an update of the plugin.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.
