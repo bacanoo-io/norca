@@ -181,6 +181,7 @@ func (d *Driver) createSandboxContainerConfig(allocID string, createSpec *driver
 			Hostname: createSpec.Hostname,
 			Labels: map[string]string{
 				dockerLabelAllocID: allocID,
+				dockerLabelNodeID:  d.nodeID(),
 			},
 		},
 		HostConfig: &docker.HostConfig{

@@ -5,9 +5,10 @@
 package docker
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
-	"os"
+	"net/http"
 	"regexp"
 	"testing"
 	"time"
@@ -19,46 +20,49 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/client/testutil"
+	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
+	"github.com/bacanoo-io/norca/norca/plugins/base"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
 )
 
-func fakeContainerList(t *testing.T) (nomadContainer, nonNomadContainer docker.APIContainers) {
-	path := "./test-resources/docker/reconciler_containers_list.json"
-
-	f, err := os.Open(path)
-	must.NoError(t, err, must.Sprintf("failed to open %s", path))
-
-	var sampleContainerList []docker.APIContainers
-	err = json.NewDecoder(f).Decode(&sampleContainerList)
-	must.NoError(t, err, must.Sprint("failed to decode container list"))
-
-	return sampleContainerList[0], sampleContainerList[1]
+// Only the containers of this node are removed: another client can use the same Docker
+// daemon.
+func TestReconciler_OwnNodeOnly(t *testing.T) {
+	ci.Parallel(t)
+	own, other := uuid.Generate(), uuid.Generate()
+	daemon := newFakeDaemon(t, func(w http.ResponseWriter, _ *http.Request, call string) {
+		if call != "GET /containers/json" {
+			return
+		}
+		mounts := []docker.APIMount{{Destination: "/alloc"}, {Destination: "/local"}, {Destination: "/secrets"}}
+		_ = json.NewEncoder(w).Encode([]docker.APIContainers{
+			{ID: "own", Labels: map[string]string{dockerLabelAllocID: "a1", dockerLabelNodeID: own}},
+			{ID: "other", Labels: map[string]string{dockerLabelAllocID: "a2", dockerLabelNodeID: other}},
+			{ID: "unknown", Labels: map[string]string{dockerLabelAllocID: "a3"}},
+			{ID: "alike", Names: []string{"/redis-" + uuid.Generate()}, Mounts: mounts},
+		})
+	})
+	d := daemon.driver(t)
+	d.clientConfig = &base.ClientDriverConfig{NodeID: own}
+	must.NoError(t, newReconciler(d).removeDanglingContainersIteration())
+	must.Eq(t, 1, daemon.count("DELETE /containers/own"))
+	must.Eq(t, 1, daemon.count("DELETE "))
 }
 
-func Test_HasMount(t *testing.T) {
+// Both kinds of containers carry the ID of the node, whatever the job says.
+func TestDriver_NodeLabel(t *testing.T) {
 	ci.Parallel(t)
-
-	nomadContainer, nonNomadContainer := fakeContainerList(t)
-
-	must.True(t, hasMount(nomadContainer, "/alloc"))
-	must.True(t, hasMount(nomadContainer, "/data"))
-	must.True(t, hasMount(nomadContainer, "/secrets"))
-	must.False(t, hasMount(nomadContainer, "/random"))
-
-	must.False(t, hasMount(nonNomadContainer, "/alloc"))
-	must.False(t, hasMount(nonNomadContainer, "/data"))
-	must.False(t, hasMount(nonNomadContainer, "/secrets"))
-	must.False(t, hasMount(nonNomadContainer, "/random"))
-}
-
-func Test_HasNomadName(t *testing.T) {
-	ci.Parallel(t)
-
-	nomadContainer, nonNomadContainer := fakeContainerList(t)
-
-	must.True(t, hasNomadName(nomadContainer))
-	must.False(t, hasNomadName(nonNomadContainer))
+	d := NewDockerDriver(context.Background(), testlog.HCLogger(t)).(*Driver)
+	d.config = &DriverConfig{}
+	d.clientConfig = &base.ClientDriverConfig{NodeID: "n1"}
+	task := &drivers.TaskConfig{Name: "web", AllocID: "a1", AllocDir: t.TempDir(), Resources: basicResources, Env: map[string]string{}}
+	c, err := d.createContainerConfig(task, &TaskConfig{CapDrop: []string{"all"}, Labels: map[string]string{dockerLabelNodeID: "x"}}, "i")
+	must.NoError(t, err)
+	must.Eq(t, "n1", c.Config.Labels[dockerLabelNodeID])
+	pause, err := d.createSandboxContainerConfig("a1", &drivers.NetworkCreateRequest{})
+	must.NoError(t, err)
+	must.Eq(t, "n1", pause.Config.Labels[dockerLabelNodeID])
 }
 
 // TestDanglingContainerRemoval_normal asserts containers without corresponding tasks
@@ -103,6 +107,7 @@ func TestDanglingContainerRemoval_normal(t *testing.T) {
 			Cmd:   append([]string{cfg.Command}, cfg.Args...),
 			Labels: map[string]string{
 				dockerLabelAllocID: uuid.Generate(),
+				dockerLabelNodeID:  "",
 			},
 		},
 	})
@@ -224,6 +229,7 @@ func TestDanglingContainerRemoval_Stopped(t *testing.T) {
 			Cmd:   append([]string{cfg.Command}, cfg.Args...),
 			Labels: map[string]string{
 				dockerLabelAllocID: uuid.Generate(),
+				dockerLabelNodeID:  "",
 			},
 		},
 	})

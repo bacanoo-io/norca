@@ -798,8 +798,8 @@ func TestDockerDriver_Labels(t *testing.T) {
 		t.Fatalf("err: %v", err)
 	}
 
-	// expect to see 1 additional standard labels (allocID)
-	require.Equal(t, len(cfg.Labels)+1, len(container.Config.Labels))
+	// expect to see 2 additional standard labels (allocID, nodeID)
+	require.Equal(t, len(cfg.Labels)+2, len(container.Config.Labels))
 	for k, v := range cfg.Labels {
 		require.Equal(t, v, container.Config.Labels[k])
 	}
@@ -827,13 +827,14 @@ func TestDockerDriver_ExtraLabels(t *testing.T) {
 
 	expectedLabels := map[string]string{
 		"com.hashicorp.nomad.alloc_id":        task.AllocID,
+		"com.hashicorp.nomad.node_id":         d.Impl().(*Driver).nodeID(),
 		"com.hashicorp.nomad.task_name":       task.Name,
 		"com.hashicorp.nomad.task_group_name": task.TaskGroupName,
 		"com.hashicorp.nomad.job_name":        task.JobName,
 	}
 
-	// expect to see 4 labels (allocID by default, task_name and task_group_name due to task*, and job_name)
-	require.Equal(t, 4, len(container.Config.Labels))
+	// expect to see 5 labels (allocID and nodeID by default, task_name and task_group_name due to task*, and job_name)
+	require.Equal(t, 5, len(container.Config.Labels))
 	for k, v := range expectedLabels {
 		require.Equal(t, v, container.Config.Labels[k])
 	}
@@ -1166,6 +1167,7 @@ func TestDockerDriver_CreateContainerConfig_Labels(t *testing.T) {
 		"user_label": "user_value",
 		// default label
 		"com.hashicorp.nomad.alloc_id": task.AllocID,
+		"com.hashicorp.nomad.node_id":  "",
 	}
 
 	require.Equal(t, expectedLabels, c.Config.Labels)

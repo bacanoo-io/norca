@@ -36,6 +36,7 @@ func TestDriver_createSandboxContainerConfig(t *testing.T) {
 					Image: "gcr.io/google_containers/pause-amd64:3.1",
 					Labels: map[string]string{
 						dockerLabelAllocID: "768b5e8c-a52e-825c-d564-51100230eb62",
+						dockerLabelNodeID:  "",
 					},
 				},
 				HostConfig: &docker.HostConfig{
@@ -57,6 +58,7 @@ func TestDriver_createSandboxContainerConfig(t *testing.T) {
 					Hostname: "linux",
 					Labels: map[string]string{
 						dockerLabelAllocID: "768b5e8c-a52e-825c-d564-51100230eb62",
+						dockerLabelNodeID:  "",
 					},
 				},
 				HostConfig: &docker.HostConfig{
@@ -155,7 +157,7 @@ func TestDriver_RecoverPauseContainers_DaemonLate(t *testing.T) {
 			hangUp(w)
 		case call == "GET /containers/json":
 			fmt.Fprint(w, `[{"Id":"p1","Names":["/nomad_init_a1"],"Labels":{"com.hashicorp.nomad.alloc_id":"a1"}},
-				{"Id":"t1","Names":["/nomad_init_x-a1"],"Labels":{"com.hashicorp.nomad.alloc_id":"a1"}}]`)
+				{"Id":"t1","Names":["/nomad_init_x-a1"],"Labels":{"com.hashicorp.nomad.alloc_id":"a1","com.hashicorp.nomad.node_id":""}}]`)
 		}
 	})
 	d := daemon.driver(t)

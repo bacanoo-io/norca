@@ -1387,6 +1387,7 @@ func (d *Driver) createContainerConfig(task *drivers.TaskConfig, driverConfig *T
 	}
 	// main mandatory label
 	labels[dockerLabelAllocID] = task.AllocID
+	labels[dockerLabelNodeID] = d.nodeID()
 
 	//optional labels, as configured in plugin configuration
 	for _, configurationExtraLabel := range d.config.ExtraLabels {
@@ -1410,9 +1411,6 @@ func (d *Driver) createContainerConfig(task *drivers.TaskConfig, driverConfig *T
 		}
 		if glob.Glob(configurationExtraLabel, "node_name") {
 			labels[dockerLabelNodeName] = task.NodeName
-		}
-		if glob.Glob(configurationExtraLabel, "node_id") {
-			labels[dockerLabelNodeID] = task.NodeID
 		}
 	}
 
@@ -1545,6 +1543,15 @@ func (d *Driver) detectIP(c *docker.Container, driverConfig *TaskConfig) (string
 	}
 
 	return ip, auto
+}
+
+// nodeID returns the ID of the node, which each container carries: the removal of
+// dangling containers leaves those of another client on the same Docker daemon alone.
+func (d *Driver) nodeID() string {
+	if d.clientConfig == nil {
+		return ""
+	}
+	return d.clientConfig.NodeID
 }
 
 // containerByName finds a running container by name, and returns an error

@@ -10,6 +10,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/hashicorp/consul-template/config"
 	"github.com/stretchr/testify/require"
 )
@@ -690,4 +691,10 @@ func TestRetryConfig_ToConsulTemplate(t *testing.T) {
 	require.Equal(t, *expected.Attempts, *actual.Attempts)
 	require.Equal(t, *expected.Backoff, *actual.Backoff)
 	require.Equal(t, *expected.MaxBackoff, *actual.MaxBackoff)
+}
+
+func TestConfig_NomadPluginConfig_NodeID(t *testing.T) {
+	ci.Parallel(t)
+	require.Equal(t, "n1", (&Config{Node: &structs.Node{ID: "n1"}}).NomadPluginConfig().Driver.NodeID)
+	require.Equal(t, "", (&Config{}).NomadPluginConfig().Driver.NodeID)
 }

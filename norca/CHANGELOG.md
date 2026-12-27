@@ -1536,6 +1536,8 @@ BUG FIXES:
 
 * docker: The pause container of an allocation is not taken for a dangling one, and removed after some minutes with the network of the allocation, when the Docker daemon starts after the client. One that does not start is removed at once.
 
+* docker: Each container of a task and each pause container carries the ID of the node in the label `com.hashicorp.nomad.node_id`, also without `extra_labels`. The removal of dangling containers only removes containers with the ID of its own node. Before, it removed those of another client that used the same Docker daemon, and any container that looked like one of a task.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.
