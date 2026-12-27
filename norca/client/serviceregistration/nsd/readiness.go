@@ -73,9 +73,12 @@ type readyEntry struct {
 	// make up its Health
 	checks []healthCheck
 
-	// started latches once the startup check has passed; it is reset when the
-	// workload is removed (e.g. the task restarts).
-	started bool
+	// started latches once the startup check has passed: it is the ID of that
+	// check, empty until then. It is reset when the workload is removed, and
+	// when the result of this check is pending again, as its task has a new
+	// process. An update of a running workload keeps it, also when it changes
+	// the check: the pending result is that of another check then (Norca).
+	started structs.CheckID
 }
 
 // healthCheck is a check counting toward the health of a registration.
@@ -176,10 +179,15 @@ func (e *readyEntry) apply(reg *structs.ServiceRegistration, results map[structs
 		return exists && result.Status == structs.CheckSuccess
 	}
 
-	if e.startup != "" && !e.started && passing(e.startup) {
-		e.started = true
+	if result, exists := results[e.startup]; exists {
+		switch {
+		case result.Status == structs.CheckSuccess:
+			e.started = e.startup
+		case result.Status == structs.CheckPending && e.started == e.startup:
+			e.started = ""
+		}
 	}
-	started := e.startup == "" || e.started
+	started := e.startup == "" || e.started != ""
 
 	ready := started
 	for _, id := range e.readiness {

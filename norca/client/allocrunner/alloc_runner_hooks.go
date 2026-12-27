@@ -122,6 +122,7 @@ func (ar *allocRunner) initRunnerHooks(config *clientconfig.Config) error {
 	netHook := newNetworkHook(hookLogger, ns, alloc, nm, nc, ar, builtTaskEnv)
 	netHook.namespaceCreated = ar.noteNamespaceCreated
 	netHook.stateLost = ar.stateLost
+	ar.checks = newChecksHook(hookLogger, alloc, ar.checkStore, ar, newEnvBuilder)
 	ar.runnerHooks = []interfaces.RunnerHook{
 		newAllocDirHook(hookLogger, ar.allocDir),
 		newCgroupHook(ar.Alloc(), ar.cpusetManager),
@@ -143,7 +144,7 @@ func (ar *allocRunner) initRunnerHooks(config *clientconfig.Config) error {
 		newConsulGRPCSocketHook(hookLogger, alloc, ar.allocDir, config.ConsulConfig, config.Node.Attributes),
 		newConsulHTTPSocketHook(hookLogger, alloc, ar.allocDir, config.ConsulConfig),
 		newCSIHook(ar.prerunCtx, alloc, hookLogger, ar.csiManager, ar.rpcClient, ar, ar.hookResources, ar.clientConfig.Node.SecretID),
-		newChecksHook(hookLogger, alloc, ar.checkStore, ar, newEnvBuilder),
+		ar.checks,
 	}
 	if config.ExtraAllocHooks != nil {
 		ar.runnerHooks = append(ar.runnerHooks, config.ExtraAllocHooks...)

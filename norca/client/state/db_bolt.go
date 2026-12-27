@@ -864,14 +864,17 @@ func (s *BoltStateDB) GetCheckResults() (checks.ClientResults, error) {
 			return nil // nothing set yet
 		}
 
-		if err := boltdd.Iterate(bkt, nil, func(key []byte, qr structs.CheckQueryResult) {
-			parts := bytes.SplitN(key, []byte("_"), 2)
-			allocID, _ := parts[0], parts[1]
+		return bkt.BoltBucket().ForEach(func(key, _ []byte) error {
+			allocID, _, _ := bytes.Cut(key, []byte("_"))
+			var qr structs.CheckQueryResult
+			if err := bkt.Get(key, &qr); err != nil {
+				// its check runs again, and those of others are of no less use (Norca)
+				s.logger.Error("a check result does not read and is left out", "alloc_id", string(allocID), "error", err)
+				return nil
+			}
 			m.Insert(string(allocID), &qr)
-		}); err != nil {
-			return err
-		}
-		return nil
+			return nil
+		})
 	})
 	return m, err
 }

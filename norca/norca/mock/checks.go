@@ -17,6 +17,14 @@ func (s *CheckShim) Set(allocID string, result *structs.CheckQueryResult) error 
 	return nil
 }
 
+func (s *CheckShim) Get(allocID string, id structs.CheckID) *structs.CheckQueryResult {
+	return nil
+}
+
+func (s *CheckShim) Replace(allocID string, before, result *structs.CheckQueryResult) bool {
+	return false
+}
+
 func (s *CheckShim) List(allocID string) map[structs.CheckID]*structs.CheckQueryResult {
 	return nil
 }

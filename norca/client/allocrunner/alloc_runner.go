@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -235,6 +236,9 @@ type allocRunner struct {
 	// to perform service and check registration and deregistration.
 	serviceRegWrapper *wrapper.HandlerWrapper
 
+	// checks is the hook that runs the checks (Norca)
+	checks *checksHook
+
 	// checkStore contains check status information
 	checkStore checkstore.Shim
 
@@ -363,6 +367,7 @@ func (ar *allocRunner) initTaskRunners(tasks []*structs.Task) error {
 			AllocHookResources:  ar.hookResources,
 			RPCClient:           ar.taskRPCClient,
 			ServersGoneCh:       ar.serversGone.gone,
+			Starts:              func() { ar.checks.taskStarts(task.Name) },
 		}
 
 		if ar.cpusetManager != nil {
@@ -580,6 +585,16 @@ func (ar *allocRunner) restore() error {
 	}
 
 	ar.taskCoordinator.Restore(states)
+
+	// After a restart of the machine no process is left that the stored check
+	// results are of. The services of the group are registered long before its
+	// tasks start again, and must not look healthy until then (Norca).
+	if !slices.ContainsFunc(maps.Values(ar.tasks), (*taskrunner.TaskRunner).IsRunning) {
+		ids := maps.Keys(ar.checkStore.List(ar.id))
+		if err := ar.checkStore.Reset(ar.id, ids); err != nil {
+			ar.logger.Warn("failed to save that the checks begin again", "error", err)
+		}
+	}
 
 	return nil
 }

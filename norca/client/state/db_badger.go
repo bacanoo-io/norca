@@ -603,7 +603,9 @@ func (s *BadgerStateDB) GetCheckResults() (checks.ClientResults, error) {
 			allocID, _, _ := bytes.Cut(key, []byte("_"))
 			var qr structs.CheckQueryResult
 			if err := it.Item().Value(func(v []byte) error { return decodeValue(v, &qr) }); err != nil {
-				return err
+				// its check runs again, and those of others are of no less use (Norca)
+				s.logger.Error("a check result does not read and is left out", "alloc_id", string(allocID), "error", err)
+				continue
 			}
 			m.Insert(string(allocID), &qr)
 		}

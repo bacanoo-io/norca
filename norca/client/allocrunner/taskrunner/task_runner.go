@@ -216,6 +216,9 @@ type TaskRunner struct {
 	serversGoneCh <-chan struct{}
 	endedCh       chan struct{}
 
+	// starts is Config.Starts
+	starts func()
+
 	// rpcClient is used by hooks that talk to the servers
 	rpcClient config.RPCer
 
@@ -416,6 +419,10 @@ type Config struct {
 	// hooks (Norca).
 	ServersGoneCh <-chan struct{}
 
+	// Starts is called before the driver starts a process of the task, unless it
+	// is nil; not when the client attaches to one that runs (Norca).
+	Starts func()
+
 	// SecretProviders and SecretAuditor override the secret providers and
 	// the audit recorder of the secret hook (Norca); by default they are
 	// built from the client configuration and RPCClient.
@@ -482,6 +489,7 @@ func NewTaskRunner(config *Config) (*TaskRunner, error) {
 		waitCh:                 make(chan struct{}),
 		endedCh:                make(chan struct{}),
 		serversGoneCh:          config.ServersGoneCh,
+		starts:                 config.Starts,
 		csiManager:             config.CSIManager,
 		cpusetCgroupPathGetter: config.CpusetCgroupPathGetter,
 		devicemanager:          config.DeviceManager,
@@ -1095,6 +1103,10 @@ func (tr *TaskRunner) runDriver() error {
 			tr.clearPendingStart()
 		}
 	}()
+
+	if tr.starts != nil {
+		tr.starts()
+	}
 
 	// Start the job if there's no existing handle (or if RecoverTask failed)
 	handle, net, err := tr.startDriverTask(taskConfig)

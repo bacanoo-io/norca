@@ -5,6 +5,7 @@
 package checkstore
 
 import (
+	"errors"
 	"sync"
 	"time"
 
@@ -19,8 +20,18 @@ import (
 // A Shim is used to track the latest check status information, one layer above
 // the client persistent store so we can do efficient indexing, etc.
 type Shim interface {
-	// Set the latest result for a specific check.
+	// Set the latest result for a specific check. A pending result is only
+	// set for a check that has none yet.
 	Set(allocID string, result *structs.CheckQueryResult) error
+
+	// Get returns the latest result of a check, nil if it has none (Norca).
+	Get(allocID string, id structs.CheckID) *structs.CheckQueryResult
+
+	// Replace sets the latest result of a check if the one it has is still
+	// before, as Get returned it, and returns whether it is. A run of the check
+	// that began before its results were reset or removed says nothing about
+	// what runs now (Norca).
+	Replace(allocID string, before, result *structs.CheckQueryResult) bool
 
 	// List the latest results for a specific allocation.
 	List(allocID string) map[structs.CheckID]*structs.CheckQueryResult
@@ -35,7 +46,8 @@ type Shim interface {
 	Purge(allocID string) error
 
 	// Reset marks the existing results of ids as pending, discarding results
-	// that no longer describe the workload (e.g. after a task restart).
+	// that no longer describe the workload (e.g. after a task restart). It is
+	// done for all of ids, also when one cannot be saved (Norca).
 	Reset(allocID string, ids []structs.CheckID) error
 
 	// Snapshot returns a copy of the current status of every check indexed by
@@ -43,6 +55,8 @@ type Shim interface {
 	Snapshot() map[string]string
 }
 
+// shim holds the latest result of each check in the memory. The persistent store has its status: a
+// result with the status of the one before is not written, unless that one could not be (Norca).
 type shim struct {
 	log hclog.Logger
 
@@ -50,6 +64,10 @@ type shim struct {
 
 	lock    sync.RWMutex
 	current checks.ClientResults
+
+	// unsaved has the checks whose latest status the persistent store did not
+	// take. Their next result is written, whatever its status.
+	unsaved map[string]map[structs.CheckID]struct{}
 }
 
 // NewStore creates a new store.
@@ -58,6 +76,7 @@ func NewStore(log hclog.Logger, db state.StateDB) Shim {
 		log:     log.Named("check_store"),
 		db:      db,
 		current: make(checks.ClientResults),
+		unsaved: make(map[string]map[structs.CheckID]struct{}),
 	}
 	s.restore()
 	return s
@@ -84,17 +103,36 @@ func (s *shim) Set(allocID string, qr *structs.CheckQueryResult) error {
 	s.lock.Lock()
 	defer s.lock.Unlock()
 
+	// only insert a stub if no result exists yet
+	if _, exists := s.current[allocID][qr.ID]; exists && qr.Status == structs.CheckPending {
+		return nil
+	}
+	return s.set(allocID, qr)
+}
+
+func (s *shim) Get(allocID string, id structs.CheckID) *structs.CheckQueryResult {
+	s.lock.RLock()
+	defer s.lock.RUnlock()
+	return s.current[allocID][id]
+}
+
+func (s *shim) Replace(allocID string, before, result *structs.CheckQueryResult) bool {
+	s.lock.Lock()
+	defer s.lock.Unlock()
+
+	if before == nil || s.current[allocID][result.ID] != before {
+		return false
+	}
+	_ = s.set(allocID, result) // logged, and written with the next result
+	return true
+}
+
+// set makes qr the latest result of its check. The lock is held.
+func (s *shim) set(allocID string, qr *structs.CheckQueryResult) error {
 	if _, exists := s.current[allocID]; !exists {
 		s.current[allocID] = make(map[structs.CheckID]*structs.CheckQueryResult)
 	}
-
-	// lookup existing result
 	previous, exists := s.current[allocID][qr.ID]
-
-	// only insert a stub if no result exists yet
-	if qr.Status == structs.CheckPending && exists {
-		return nil
-	}
 
 	s.log.Trace("setting check status", "alloc_id", allocID, "check_id", qr.ID, "status", qr.Status)
 
@@ -104,13 +142,19 @@ func (s *shim) Set(allocID string, qr *structs.CheckQueryResult) error {
 	// only update persistent store if status changes (optimization)
 	// on Client restart restored check results may be outdated but the status
 	// is the same as the most recent result
-	if !exists || previous.Status != qr.Status {
-		if err := s.db.PutCheckResult(allocID, qr); err != nil {
-			s.log.Error("failed to set check status", "alloc_id", allocID, "check_id", qr.ID, "error", err)
-			return err
-		}
+	if _, unsaved := s.unsaved[allocID][qr.ID]; exists && previous.Status == qr.Status && !unsaved {
+		return nil
 	}
-
+	if err := s.db.PutCheckResult(allocID, qr); err != nil {
+		if s.unsaved[allocID] == nil {
+			s.unsaved[allocID] = make(map[structs.CheckID]struct{})
+		}
+		s.unsaved[allocID][qr.ID] = struct{}{}
+		s.log.Error("failed to save check status; it is saved with the next result",
+			"alloc_id", allocID, "check_id", qr.ID, "error", err)
+		return err
+	}
+	delete(s.unsaved[allocID], qr.ID)
 	return nil
 }
 
@@ -132,6 +176,7 @@ func (s *shim) Purge(allocID string) error {
 
 	// remove from our map
 	delete(s.current, allocID)
+	delete(s.unsaved, allocID)
 
 	// remove from persistent store
 	return s.db.PurgeCheckResults(allocID)
@@ -144,6 +189,7 @@ func (s *shim) Remove(allocID string, ids []structs.CheckID) error {
 	// remove from cache
 	for _, id := range ids {
 		delete(s.current[allocID], id)
+		delete(s.unsaved[allocID], id)
 	}
 
 	// remove from persistent store
@@ -154,10 +200,11 @@ func (s *shim) Reset(allocID string, ids []structs.CheckID) error {
 	s.lock.Lock()
 	defer s.lock.Unlock()
 
+	var errs []error
 	now := time.Now().UTC().Unix()
 	for _, id := range ids {
 		previous, exists := s.current[allocID][id]
-		if !exists || previous.Status == structs.CheckPending {
+		if !exists {
 			continue
 		}
 
@@ -166,15 +213,14 @@ func (s *shim) Reset(allocID string, ids []structs.CheckID) error {
 		qr.StatusCode = 0
 		qr.Output = "nomad: waiting to run"
 		qr.Timestamp = now
-		s.current[allocID][id] = &qr
-
-		if err := s.db.PutCheckResult(allocID, &qr); err != nil {
-			s.log.Error("failed to reset check status", "alloc_id", allocID, "check_id", id, "error", err)
-			return err
+		// also a new one for a pending result: a run that began before ends
+		// without effect
+		if err := s.set(allocID, &qr); err != nil {
+			errs = append(errs, err)
 		}
 	}
 
-	return nil
+	return errors.Join(errs...)
 }
 
 func (s *shim) Difference(allocID string, ids []structs.CheckID) []structs.CheckID {
