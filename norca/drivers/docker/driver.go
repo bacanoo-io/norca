@@ -1114,20 +1114,8 @@ func (d *Driver) createContainerConfig(task *drivers.TaskConfig, driverConfig *T
 
 	}
 
-	loggingDriver := driverConfig.Logging.Type
-	if loggingDriver == "" {
-		loggingDriver = driverConfig.Logging.Driver
-	}
-
-	hostConfig.LogConfig = docker.LogConfig{
-		Type:   loggingDriver,
-		Config: driverConfig.Logging.Config,
-	}
-
-	if hostConfig.LogConfig.Type == "" && hostConfig.LogConfig.Config == nil {
-		logger.Trace("no docker log driver provided, defaulting to plugin config")
-		hostConfig.LogConfig.Type = d.config.Logging.Type
-		hostConfig.LogConfig.Config = d.config.Logging.Config
+	if hostConfig.LogConfig, err = d.config.logConfig(driverConfig.Logging); err != nil {
+		return c, err
 	}
 
 	logger.Debug("configured resources",

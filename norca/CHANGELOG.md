@@ -198,6 +198,8 @@ FEATURES:
 
 IMPROVEMENTS:
 
+* docker: The docker plugin has the new option `allow_log_drivers`, a list of the log drivers that a task may choose with `logging`, such as `allow_log_drivers = ["json-file", "local", "journald"]`. Without it every driver is allowed, as before. With it a task that names another one, or gives options without `type`, fails with an error that has the allowed names. The `logging` of the plugin itself, for tasks without one, needs no entry.
+
 * agent: An agent does not start when fewer than 256 MiB are free on the disk of its server or client state, and names the directory. While it runs it warns below 1 GiB, once and then every hour. The new gauge `norca.agent.state_disk.free_bytes` has the free bytes, with the label `part` (`server` or `client`). A dev agent does not check.
 
 * servers: The Raft store frees the space of deleted entries that are larger than 4 KB soon after a snapshot. Before, almost all of it stayed on the disk. With entries of 20 KB the disk use at its peak is half of what it was. Appends wait for a moment meanwhile, at most 41 ms in our measurement; the new summary `norca.badger.raft.reclaim_blocked` has these times.

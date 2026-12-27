@@ -185,6 +185,7 @@ var (
 	//		allow_privileged = false
 	//		allow_devices = ["/dev/ttyUSB0"]
 	//		allow_seccomp_profiles = ["/etc/norca/seccomp/web.json"]
+	//		allow_log_drivers = ["json-file", "local"]
 	//		allow_caps = ["CHOWN", "NET_RAW" ... ]
 	//		nvidia_runtime = "nvidia"
 	//		}
@@ -267,6 +268,8 @@ var (
 		"allow_devices": hclspec.NewAttr("allow_devices", "list(string)", false),
 		// host paths of the seccomp profiles that such a job may name
 		"allow_seccomp_profiles": hclspec.NewAttr("allow_seccomp_profiles", "list(string)", false),
+		// log drivers that a job may name, every one when the list is empty
+		"allow_log_drivers": hclspec.NewAttr("allow_log_drivers", "list(string)", false),
 		"allow_caps": hclspec.NewDefault(
 			hclspec.NewAttr("allow_caps", "list(string)", false),
 			hclspec.NewLiteral(capabilities.HCLSpecLiteral),
@@ -654,6 +657,7 @@ type DriverConfig struct {
 	AllowPrivileged               bool          `codec:"allow_privileged"`
 	AllowDevices                  []string      `codec:"allow_devices"`
 	AllowSeccompProfiles          []string      `codec:"allow_seccomp_profiles"`
+	AllowLogDrivers               []string      `codec:"allow_log_drivers"`
 	AllowCaps                     []string      `codec:"allow_caps"`
 	GPURuntimeName                string        `codec:"nvidia_runtime"`
 	InfraImage                    string        `codec:"infra_image"`
@@ -773,6 +777,10 @@ func (d *Driver) SetConfig(c *base.Config) error {
 	}
 
 	if err := validateAllowSeccompProfiles(d.config.AllowSeccompProfiles); err != nil {
+		return err
+	}
+
+	if err := validateAllowLogDrivers(d.config.AllowLogDrivers); err != nil {
 		return err
 	}
 
