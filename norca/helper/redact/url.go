@@ -25,6 +25,9 @@ const (
 
 	// valuePlaceholder replaces any other credential.
 	valuePlaceholder = "<redacted>"
+
+	// invalidURL is all that is said about a URL that can't be parsed.
+	invalidURL = "a configured URL is not valid (its text may hold credentials and is not shown)"
 )
 
 // URLError returns the reason of a failed HTTP call without the URL of the
@@ -45,9 +48,10 @@ func URLError(err error) error {
 // URLSecrets returns text without the credentials of the given URLs, in
 // whatever form a library wrote them into it: the user information (also
 // as Go prints it, with the password hidden) is replaced by "xxxxx", the
-// values of the query parameters and the fragment by "<redacted>". A URL
-// that can't be parsed is replaced as a whole. The scheme, host and path
-// stay, they say which call failed.
+// values of the query parameters and the fragment by "<redacted>". The scheme,
+// host and path stay, they say which call failed. When one of the URLs can't be
+// parsed the whole text is replaced: which part of the URL is a credential is
+// not known then, and the error of the parser quotes parts of it.
 func URLSecrets(text string, rawURLs ...string) string {
 	if text == "" {
 		return text
@@ -60,14 +64,15 @@ func URLSecrets(text string, rawURLs ...string) string {
 		}
 	}
 
+	var userNames []string // of the URLs with a password
+
 	for _, raw := range rawURLs {
 		if raw == "" {
 			continue
 		}
 		u, err := url.Parse(raw)
 		if err != nil {
-			add(raw, valuePlaceholder)
-			continue
+			return invalidURL
 		}
 
 		if u.User != nil {
@@ -79,16 +84,16 @@ func URLSecrets(text string, rawURLs ...string) string {
 			}
 			if hasPassword {
 				forms = append(forms, name+":"+password)
-				// With the password hidden, whatever stands for it:
-				// (*url.URL).Redacted writes "xxxxx", the errors of
-				// net/http "***".
-				text = hiddenPasswordForms(text, name)
-				text = hiddenPasswordForms(text, url.User(name).String())
+				userNames = append(userNames, name, url.User(name).String())
 			}
-			// As written in the URL, whatever its escaping is.
-			if rest, ok := strings.CutPrefix(raw, u.Scheme+"://"); ok {
-				if userinfo, _, ok := strings.Cut(rest, "@"); ok && !strings.ContainsAny(userinfo, "/?#") {
-					forms = append(forms, userinfo)
+			// As written in the URL, whatever its escaping is. A password may
+			// have an "@", the last one before the host ends it.
+			if _, rest, ok := strings.Cut(raw, "://"); ok {
+				if end := strings.IndexAny(rest, "/?#"); end >= 0 {
+					rest = rest[:end]
+				}
+				if at := strings.LastIndexByte(rest, '@'); at >= 0 {
+					forms = append(forms, rest[:at])
 				}
 			}
 			for _, form := range forms {
@@ -127,6 +132,14 @@ func URLSecrets(text string, rawURLs ...string) string {
 	sort.SliceStable(reps, func(i, j int) bool { return len(reps[i].old) > len(reps[j].old) })
 	for _, r := range reps {
 		text = strings.ReplaceAll(text, r.old, r.new)
+	}
+
+	// With the password hidden, whatever stands for it: (*url.URL).Redacted
+	// writes "xxxxx", the errors of net/http "***". This comes after the exact
+	// forms: a mask is taken to end at the first "@", and a password may have
+	// one.
+	for _, name := range userNames {
+		text = hiddenPasswordForms(text, name)
 	}
 	return text
 }

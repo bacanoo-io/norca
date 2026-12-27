@@ -34,7 +34,7 @@ func TestAPMPlugin_SetConfig(t *testing.T) {
 		},
 		{
 			inputConfig:  map[string]string{"address": "\n\n"},
-			expectOutput: errors.New(`failed to initialize Prometheus client: net/url: invalid control character in URL`),
+			expectOutput: errors.New(`failed to initialize Prometheus client: a configured URL is not valid (its text may hold credentials and is not shown)`),
 			name:         "required config parameters set but value malformed",
 		},
 		{

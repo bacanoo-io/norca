@@ -78,8 +78,20 @@ func TestURLSecrets(t *testing.T) {
 		{
 			name: "a URL that can't be parsed",
 			text: "parse \"https://TOKEN:pa ss@hooks.example.com/x\x7f\": invalid",
-			want: `parse "<redacted>": invalid`,
+			want: invalidURL,
 			urls: []string{"https://TOKEN:pa ss@hooks.example.com/x\x7f"},
+		},
+		{
+			name: "password with a plain at sign",
+			text: `Get "https://user:SEC@RET@h.example.com/x": EOF, "https://user:***@h.example.com/x", user:SEC%40RET@h`,
+			want: `Get "https://xxxxx@h.example.com/x": EOF, "https://xxxxx@h.example.com/x", xxxxx@h`,
+			urls: []string{"https://user:SEC@RET@h.example.com/x"},
+		},
+		{
+			name: "scheme in capitals, password with escapes that Go writes in another way",
+			text: `Get "HTTPS://user:SEC%2dRET@h.example.com/x": EOF`,
+			want: `Get "HTTPS://xxxxx@h.example.com/x": EOF`,
+			urls: []string{"HTTPS://user:SEC%2dRET@h.example.com/x"},
 		},
 		{
 			name: "password only",
@@ -132,6 +144,19 @@ func TestCallError(t *testing.T) {
 	// a library that formatted the URL into its own text
 	err = CallError(fmt.Errorf(`fetching keys: Get "https://TOK@h.example.com/x?k=SECRET": EOF`), "https://TOK@h.example.com/x?k=SECRET")
 	must.EqError(t, err, `fetching keys: Get "https://xxxxx@h.example.com/x?k=<redacted>": EOF`)
+
+	// a URL that can't be parsed: the error quotes a part of the password
+	for _, raw := range []string{
+		"https://user:SECRET/PASS@h.example.com/x",
+		"https://user:SEC%zzRET@h.example.com/x",
+		"https://user:SEC RET@h.example.com/x",
+		"https://user:SECRET@h.example.com/x\x7f",
+	} {
+		_, err := url.Parse(raw)
+		must.Error(t, err, must.Sprint(raw))
+		must.EqError(t, CallError(err, raw), invalidURL)
+		must.EqError(t, CallError(fmt.Errorf("fetching keys: %v", err), "https://h", raw), invalidURL)
+	}
 
 	// a real failed call with a URL nobody listens on
 	const raw = "http://SECRETTOKEN:SECRETPASS@127.0.0.1:1/hook?key=SECRETVALUE"

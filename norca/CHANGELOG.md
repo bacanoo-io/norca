@@ -65,6 +65,8 @@ SECURITY:
 
 * agent: The host data of an agent (`GET /v1/agent/host`, and the `agent-host.json` of `norca operator debug`) has the names of all environment variables, and the values of a few that are harmless and useful only: `GODEBUG`, `GOGC`, `GOMAXPROCS`, `GOMEMLIMIT`, `HOME`, `LANG`, `PATH`, `TZ`, `SSL_CERT_DIR` and `SSL_CERT_FILE`. The others are `<redacted>`. Before, only variables with some known names were redacted, so a secret in another one was shown.
 
+* logs: The user and the password of the URLs of the configuration are removed from error texts also when the password has an `@` that is not escaped. When a configured URL can't be parsed, the whole text is replaced by a short one.
+
 * csi: The capability `csi-write-volume` is needed in the namespace of each volume that is registered or created. Before, it was checked for the namespace of the request only, and a volume could name another one.
 
 * csi: A client node claims a volume only for an allocation of its own whose job asks for that volume in those modes, and releases only its own claims. It cannot read a volume with its node secret ID otherwise. Before, the servers took such requests for every allocation and volume, and the answer to a claim has the secrets of the volume.
