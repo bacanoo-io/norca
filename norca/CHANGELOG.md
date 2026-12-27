@@ -60,6 +60,8 @@ BREAKING CHANGES:
 
 SECURITY:
 
+* admission webhooks: The copy operations in the patch of a mutating or defaulting webhook may copy at most 16 MiB together, the size limit of an answer. A short patch that copied a value into itself several times could use all memory of the leader.
+
 * admission policies: The limits of a CEL rule also hold for one single call, in admission policies and in the rules and migrations of object kinds. Functions such as `distinct`, `sort`, `replace`, `join`, `format`, `matches`, `lists.range` and `sets.contains`, and comparisons of whole lists and maps, could take any time and memory for large lists or strings, although a rule has a limit for its cost and 2 seconds. A call that is too much is now refused before it is made, with an error that names the function. No function was taken away, and rules on jobs of ordinary size work as before. `merge` and `omit` of migrations are fast for large maps, and the result of a migration may not be larger than an object.
 
 * object kinds, releases, variables: The work of checking something against a JSON Schema has a limit: for a schema of an object kind when it is written, and for each object, release and `crd/` variable that is checked. Before, a small schema that refers to itself often could keep the leader busy without an end, or take all its memory. A schema that needs too much work is refused with `the schema is too complex`, and one nested deeper than 128 levels is refused too; ordinary schemas are far from both. An object kind that is stored with such a schema can still be read and replaced, and its objects can be read and deleted. Texts of errors that quote a schema or a document are cut.

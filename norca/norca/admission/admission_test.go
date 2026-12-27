@@ -13,6 +13,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -78,6 +80,32 @@ func TestApplyJSONPatch(t *testing.T) {
 			must.EqJSON(t, tc.want, string(out))
 		})
 	}
+}
+
+// A patch can copy a value into itself, so a few operations can ask for more
+// than all memory.
+func TestApplyJSONPatch_CopyLimit(t *testing.T) {
+	ci.Parallel(t)
+
+	patch := func(n int, from, path string) []byte {
+		ops := make([]patchOperation, n)
+		for i := range ops {
+			ops[i] = patchOperation{Op: "copy", From: from, Path: strings.ReplaceAll(path, "N", strconv.Itoa(i))}
+		}
+		raw, err := json.Marshal(ops)
+		must.NoError(t, err)
+		return raw
+	}
+
+	_, err := ApplyJSONPatch([]byte(`{"a":{"x":"0123456789"}}`), patch(24, "/a", "/a/N"))
+	must.ErrorContains(t, err, "copies more than")
+	large := `{"a":{"x":"` + strings.Repeat("0", 1<<20) + `"}}`
+	_, err = ApplyJSONPatch([]byte(large), patch(1000, "/a", "/b"))
+	must.ErrorContains(t, err, "copies more than")
+
+	out, err := ApplyJSONPatch([]byte(large), patch(10, "/a", "/bN"))
+	must.NoError(t, err)
+	must.Greater(t, 11<<20, len(out))
 }
 
 func TestEncodeDecodeJob(t *testing.T) {
