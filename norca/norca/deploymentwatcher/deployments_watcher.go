@@ -15,6 +15,7 @@ import (
 	log "github.com/hashicorp/go-hclog"
 	memdb "github.com/hashicorp/go-memdb"
 
+	"github.com/bacanoo-io/norca/norca/helper"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
@@ -23,6 +24,15 @@ const (
 	// LimitStateQueriesPerSecond is the number of state queries allowed per
 	// second
 	LimitStateQueriesPerSecond = 100.0
+
+	// getDeploysRetryInterval is the wait after the query of the deployments
+	// failed (Norca).
+	getDeploysRetryInterval = time.Second
+
+	// retryMin and retryMax bound the pause before a deployment is looked at again
+	// after a query or a write failed (Norca).
+	retryMin = time.Second
+	retryMax = 30 * time.Second
 
 	// CrossDeploymentUpdateBatchDuration is the duration in which allocation
 	// desired transition and evaluation creation updates are batched across
@@ -102,9 +112,19 @@ type Watcher struct {
 	// allocation desired transition updates
 	allocUpdateBatcher *AllocUpdateBatcher
 
+	// queryDeploys is the blocking query of the deployments (getDeploys), and
+	// retryInterval the wait after it failed; tests replace them (Norca).
+	queryDeploys  func(ctx context.Context, minIndex uint64) ([]*structs.Deployment, uint64, error)
+	retryInterval time.Duration
+
 	// ctx and exitFn are used to cancel the watcher
 	ctx    context.Context
 	exitFn context.CancelFunc
+
+	// work has every goroutine of the term of the leader: the next term starts when all
+	// of them have ended (Norca). enableLock is held while a term ends and the next starts.
+	work       sync.WaitGroup
+	enableLock sync.Mutex
 
 	l sync.RWMutex
 }
@@ -117,12 +137,15 @@ func NewDeploymentsWatcher(logger log.Logger,
 	updateBatchDuration time.Duration,
 ) *Watcher {
 
-	return &Watcher{
+	w := &Watcher{
 		raft:                raft,
 		queryLimiter:        rate.NewLimiter(rate.Limit(stateQueriesPerSecond), 100),
 		updateBatchDuration: updateBatchDuration,
 		logger:              logger.Named("deployments_watcher"),
+		retryInterval:       getDeploysRetryInterval,
 	}
+	w.queryDeploys = w.getDeploys
+	return w
 }
 
 // SetAutoRevertAnyStable sets whether an automatic revert of a job with
@@ -147,46 +170,49 @@ func (w *Watcher) SetNodeIsComing(isComing func(namespace, job, group string) bo
 // SetEnabled is used to control if the watcher is enabled. The watcher
 // should only be enabled on the active leader. When being enabled the state is
 // passed in as it is no longer valid once a leader election has taken place.
+//
+// (Norca) Disabling cancels the work of the term and does not wait for it. Enabling
+// waits for the end of what is left of the term before, so that this one does not write
+// into the new term.
 func (w *Watcher) SetEnabled(enabled bool, state *state.StateStore) {
+	w.enableLock.Lock()
+	defer w.enableLock.Unlock()
+
+	w.disable()
+	if !enabled {
+		return
+	}
+	w.work.Wait()
+
 	w.l.Lock()
 	defer w.l.Unlock()
-
-	wasEnabled := w.enabled
-	w.enabled = enabled
-
 	if state != nil {
 		w.state = state
 	}
+	w.enabled = true
+	w.ctx, w.exitFn = context.WithCancel(context.Background())
+	w.watchers = make(map[string]*deploymentWatcher, 32)
+	w.allocUpdateBatcher = NewAllocUpdateBatcher(w.ctx, w.updateBatchDuration, w.raft)
+	w.work.Go(w.allocUpdateBatcher.batcher)
 
-	// Flush the state to create the necessary objects
-	w.flush(enabled)
-
-	// If we are starting now, launch the watch daemon
-	if enabled && !wasEnabled {
-		go w.watchDeployments(w.ctx)
-	}
+	ctx := w.ctx
+	w.work.Go(func() { w.watchDeployments(ctx) })
 }
 
-// flush is used to clear the state of the watcher
-func (w *Watcher) flush(enabled bool) {
-	// Stop all the watchers and clear it
+// disable stops all the watchers and everything else of the term.
+func (w *Watcher) disable() {
+	w.l.Lock()
+	defer w.l.Unlock()
+
+	w.enabled = false
 	for _, watcher := range w.watchers {
 		watcher.StopWatch()
 	}
-
-	// Kill everything associated with the watcher
 	if w.exitFn != nil {
 		w.exitFn()
 	}
-
 	w.watchers = make(map[string]*deploymentWatcher, 32)
-	w.ctx, w.exitFn = context.WithCancel(context.Background())
-
-	if enabled {
-		w.allocUpdateBatcher = NewAllocUpdateBatcher(w.ctx, w.updateBatchDuration, w.raft)
-	} else {
-		w.allocUpdateBatcher = nil
-	}
+	w.allocUpdateBatcher = nil
 }
 
 // watchDeployments is the long lived go-routine that watches for deployments to
@@ -195,13 +221,18 @@ func (w *Watcher) watchDeployments(ctx context.Context) {
 	dindex := uint64(1)
 	for {
 		// Block getting all deployments using the last deployment index.
-		deployments, idx, err := w.getDeploys(ctx, dindex)
+		deployments, idx, err := w.queryDeploys(ctx, dindex)
+		if ctx.Err() != nil {
+			return
+		}
 		if err != nil {
-			if err == context.Canceled {
+			// (Norca) The index stays: without one, the next query does not wait, and an
+			// error that stays kept the server busy.
+			w.logger.Error("failed to retrieve deployments", "error", err)
+			if !pause(ctx, w.retryInterval) {
 				return
 			}
-
-			w.logger.Error("failed to retrieve deployments", "error", err)
+			continue
 		}
 
 		// Update the latest index
@@ -218,6 +249,18 @@ func (w *Watcher) watchDeployments(ctx context.Context) {
 				w.remove(d)
 			}
 		}
+	}
+}
+
+// pause waits for the duration, and returns false when the context ends first (Norca).
+func pause(ctx context.Context, d time.Duration) bool {
+	timer, stop := helper.NewSafeTimer(d)
+	defer stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
 	}
 }
 
@@ -308,7 +351,7 @@ func (w *Watcher) addLocked(d *structs.Deployment) (*deploymentWatcher, error) {
 		return nil, fmt.Errorf("deployment %q references unknown job %q", d.ID, d.JobID)
 	}
 
-	watcher := newDeploymentWatcher(w.ctx, w.queryLimiter, w.logger, w.state, d, job,
+	watcher := newDeploymentWatcher(w.ctx, &w.work, w.queryLimiter, w.logger, w.state, d, job,
 		w, w.autoRevertAnyStable, w.nodeIsComing)
 	w.watchers[d.ID] = watcher
 	return watcher, nil
@@ -431,7 +474,9 @@ func (w *Watcher) RunDeployment(req *structs.DeploymentRunRequest, decidedBy str
 // createUpdate commits the given allocation desired transition and evaluation
 // to Raft but batches the commit with other calls.
 func (w *Watcher) createUpdate(allocs map[string]*structs.DesiredTransition, eval *structs.Evaluation) (uint64, error) {
+	w.l.RLock()
 	b := w.allocUpdateBatcher
+	w.l.RUnlock()
 	if b == nil {
 		return 0, notEnabled
 	}

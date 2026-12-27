@@ -7,10 +7,12 @@ package deploymentwatcher
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/helper"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/state"
@@ -109,6 +111,9 @@ type deploymentWatcher struct {
 	exitFn context.CancelFunc
 	l      sync.RWMutex
 
+	// work is the wait group of the term, see Watcher.work (Norca).
+	work *sync.WaitGroup
+
 	// now is the clock of the progress deadline, for the tests (Norca).
 	now func() time.Time
 
@@ -130,7 +135,7 @@ const (
 
 // newDeploymentWatcher returns a deployment watcher that is used to watch
 // deployments and trigger the scheduler as needed.
-func newDeploymentWatcher(parent context.Context, queryLimiter *rate.Limiter,
+func newDeploymentWatcher(parent context.Context, work *sync.WaitGroup, queryLimiter *rate.Limiter,
 	logger log.Logger, state *state.StateStore, d *structs.Deployment,
 	j *structs.Job, triggers deploymentTriggers,
 	autoRevertAnyStable bool, nodeIsComing func(namespace, job, group string) bool) *deploymentWatcher {
@@ -147,6 +152,7 @@ func newDeploymentWatcher(parent context.Context, queryLimiter *rate.Limiter,
 		logger:             logger.With("deployment_id", d.ID, "job_id", j.ID, "namespace", j.Namespace),
 		ctx:                ctx,
 		exitFn:             exitFn,
+		work:               work,
 
 		autoRevertAnyStable: autoRevertAnyStable,
 		now:                 time.Now,
@@ -155,7 +161,7 @@ func newDeploymentWatcher(parent context.Context, queryLimiter *rate.Limiter,
 	}
 
 	// Start the long lived watcher that scans for allocation updates
-	go w.watch()
+	work.Go(w.watch)
 
 	return w
 }
@@ -589,7 +595,40 @@ func (w *deploymentWatcher) StopWatch() {
 // scheduler when more progress can be made, to fail the deployment if it has
 // failed and potentially rolling back the job. Progress can be made when an
 // allocation transitions to healthy, so we create an eval.
+//
+// (Norca) When a query or a write fails, it begins anew after a pause that grows: nothing
+// else may come that would start it again, and the deployment would stay as it is.
 func (w *deploymentWatcher) watch() {
+	for failed := uint64(0); ; failed++ {
+		started := time.Now()
+		err := w.run()
+		if err == nil || w.ctx.Err() != nil {
+			return
+		}
+		if time.Since(started) > retryMax {
+			failed = 0
+		}
+		wait := helper.Backoff(retryMin, retryMax, failed)
+		w.logger.Error("failed to watch the deployment, trying again", "error", err, "wait", wait)
+		if !pause(w.ctx, wait) {
+			return
+		}
+	}
+}
+
+// run watches the deployment until it has written its failure, or until the context ends.
+// It returns an error when a query or a write failed (Norca).
+func (w *deploymentWatcher) run() error {
+	ctx, cancel := context.WithCancel(w.ctx)
+	defer cancel()
+
+	// The deployment may have ended, or be gone, since a run before failed
+	if d, err := w.state.DeploymentByID(nil, w.deploymentID); err != nil {
+		return err
+	} else if d == nil || !d.Active() {
+		return nil
+	}
+
 	// Get the deadline. This is likely a zero time to begin with but we need to
 	// handle the case that the deployment has already progressed and we are now
 	// just starting to watch it. This must likely would occur if there was a
@@ -636,7 +675,7 @@ func (w *deploymentWatcher) watch() {
 	}
 
 	allocIndex := uint64(1)
-	allocsCh := w.getAllocsCh(allocIndex)
+	allocsCh := w.getAllocsCh(ctx, allocIndex)
 	var updates *allocUpdates
 
 	rollback, deadlineHit := false, false
@@ -646,7 +685,7 @@ FAIL:
 		select {
 		case <-w.ctx.Done():
 			// This is the successful case, and we stop the loop
-			return
+			return nil
 		case <-deadlineTimer.C:
 			// (Norca) The timer does not follow the clock of the deadline: it can
 			// end a moment early, or longer when the clock was set back.
@@ -676,7 +715,7 @@ FAIL:
 			}
 			res, err := w.checkDeadline()
 			if err != nil {
-				w.logger.Error("failed to determine whether to rollback job", "error", err)
+				return fmt.Errorf("failed to determine whether to rollback job: %w", err)
 			}
 			// (Norca) The missing allocations wait for a node that is on its way.
 			if res.waits && !res.fail {
@@ -703,12 +742,7 @@ FAIL:
 
 		case updates = <-allocsCh:
 			if err := updates.err; err != nil {
-				if err == context.Canceled || w.ctx.Err() == context.Canceled {
-					return
-				}
-
-				w.logger.Error("failed to retrieve allocations", "error", err)
-				return
+				return fmt.Errorf("failed to retrieve allocations: %w", err)
 			}
 			allocIndex = updates.index
 
@@ -716,12 +750,7 @@ FAIL:
 			// steps to take.
 			res, err := w.handleAllocUpdate(updates.allocs)
 			if err != nil {
-				if err == context.Canceled || w.ctx.Err() == context.Canceled {
-					return
-				}
-
-				w.logger.Error("failed handling allocation updates", "error", err)
-				return
+				return fmt.Errorf("failed handling allocation updates: %w", err)
 			}
 
 			// The deployment has failed, so break out of the watch loop and
@@ -732,10 +761,7 @@ FAIL:
 			}
 
 			// If permitted, automatically promote this canary deployment
-			err = w.autoPromoteDeployment(updates.allocs)
-			if err != nil {
-				w.logger.Error("failed to auto promote deployment", "error", err)
-			}
+			promoteErr := w.autoPromoteDeployment(updates.allocs)
 
 			// (Norca) A healthy allocation may be gone: that does not write
 			// the deployment, and the group has a deadline again.
@@ -745,9 +771,12 @@ FAIL:
 			if res.createEval || len(res.allowReplacements) != 0 {
 				w.createBatchedUpdate(res.allowReplacements, allocIndex)
 			}
+			if promoteErr != nil {
+				return fmt.Errorf("failed to auto promote deployment: %w", promoteErr)
+			}
 
 			// only start a new blocking query if we haven't returned early
-			allocsCh = w.getAllocsCh(allocIndex)
+			allocsCh = w.getAllocsCh(ctx, allocIndex)
 		}
 	}
 
@@ -764,7 +793,7 @@ FAIL:
 		var predates *uint64
 		j, predates, err = w.latestStableJob()
 		if err != nil {
-			w.logger.Error("failed to lookup latest stable job", "error", err)
+			return fmt.Errorf("failed to lookup latest stable job: %w", err)
 		}
 
 		// Description should include that the job is being rolled back to
@@ -783,8 +812,9 @@ FAIL:
 	e := w.getEval()
 	u := w.getDeploymentStatusUpdate(structs.DeploymentStatusFailed, desc)
 	if _, err := w.upsertDeploymentStatusUpdate(u, e, j); err != nil {
-		w.logger.Error("failed to update deployment status", "error", err)
+		return fmt.Errorf("failed to update deployment status: %w", err)
 	}
+	return nil
 }
 
 // allocUpdateResult is used to return the desired actions given the newest set
@@ -1185,16 +1215,14 @@ func (w *deploymentWatcher) createBatchedUpdate(allowReplacements []string, forI
 	}
 
 	w.outstandingBatch = true
+	w.work.Go(w.sendBatch)
+}
 
-	time.AfterFunc(perJobEvalBatchPeriod, func() {
-		// If the timer has been created and then we shutdown, we need to no-op
-		// the evaluation creation.
-		select {
-		case <-w.ctx.Done():
-			return
-		default:
-		}
-
+// sendBatch creates the evaluation of the batch, and tries again when that fails (Norca):
+// the allocations that got healthy or may be replaced do not report again.
+func (w *deploymentWatcher) sendBatch() {
+	wait := perJobEvalBatchPeriod
+	for failed := uint64(0); pause(w.ctx, wait); failed++ {
 		w.l.Lock()
 		replacements := w.outstandingAllowReplacements
 		w.outstandingAllowReplacements = nil
@@ -1202,10 +1230,27 @@ func (w *deploymentWatcher) createBatchedUpdate(allowReplacements []string, forI
 		w.l.Unlock()
 
 		// Create the eval
-		if _, err := w.createUpdate(replacements, w.getEval()); err != nil {
-			w.logger.Error("failed to create evaluation for deployment", "deployment_id", w.deploymentID, "error", err)
+		_, err := w.createUpdate(replacements, w.getEval())
+		if err == nil || w.ctx.Err() != nil {
+			return
 		}
-	})
+		wait = helper.Backoff(retryMin, retryMax, failed)
+		w.logger.Error("failed to create evaluation for deployment, trying again", "error", err, "wait", wait)
+
+		// A batch that began since then takes the allocations of this one with it
+		w.l.Lock()
+		if w.outstandingAllowReplacements == nil {
+			w.outstandingAllowReplacements = replacements
+		} else {
+			maps.Copy(w.outstandingAllowReplacements, replacements)
+		}
+		goOn := !w.outstandingBatch
+		w.outstandingBatch = true
+		w.l.Unlock()
+		if !goOn {
+			return
+		}
+	}
 }
 
 // getEval returns an evaluation suitable for the deployment
@@ -1263,28 +1308,28 @@ type allocUpdates struct {
 // 1. parks a blocking query for allocations on the state
 // 2. reads those and drops them on the channel
 // This query runs once here, but watch calls it in a loop
-func (w *deploymentWatcher) getAllocsCh(index uint64) <-chan *allocUpdates {
+func (w *deploymentWatcher) getAllocsCh(ctx context.Context, index uint64) <-chan *allocUpdates {
 	out := make(chan *allocUpdates, 1)
-	go func() {
-		allocs, index, err := w.getAllocs(index)
+	w.work.Go(func() {
+		allocs, index, err := w.getAllocs(ctx, index)
 		out <- &allocUpdates{
 			allocs: allocs,
 			index:  index,
 			err:    err,
 		}
-	}()
+	})
 
 	return out
 }
 
 // getAllocs retrieves the allocations that are part of the deployment blocking
 // at the given index.
-func (w *deploymentWatcher) getAllocs(index uint64) ([]*structs.AllocListStub, uint64, error) {
-	resp, index, err := w.state.BlockingQuery(w.getAllocsImpl, index, w.ctx)
+func (w *deploymentWatcher) getAllocs(ctx context.Context, index uint64) ([]*structs.AllocListStub, uint64, error) {
+	resp, index, err := w.state.BlockingQuery(w.getAllocsImpl, index, ctx)
 	if err != nil {
 		return nil, 0, err
 	}
-	if err := w.ctx.Err(); err != nil {
+	if err := ctx.Err(); err != nil {
 		return nil, 0, err
 	}
 

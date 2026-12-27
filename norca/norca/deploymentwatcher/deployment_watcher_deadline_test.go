@@ -274,6 +274,7 @@ func (c *deadlineCase) watcher(first *deploymentWatcher) *deploymentWatcher {
 	return &deploymentWatcher{
 		queryLimiter: first.queryLimiter, deploymentID: c.d.ID, deploymentUpdateCh: make(chan struct{}, 1), d: c.stored(), j: c.j,
 		deploymentTriggers: c.w, state: first.state, logger: first.logger, ctx: c.w.ctx, exitFn: func() {}, now: time.Now,
+		work: &c.w.work,
 	}
 }
 
