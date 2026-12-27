@@ -141,7 +141,8 @@ func (d *AllocDir) NewTaskDir(name string) *TaskDir {
 }
 
 // Snapshot creates an archive of the files and directories in the data dir of
-// the allocation and the task local directories
+// the allocation and the task local directories. As for Move, a directory that is not
+// there is left out, such as that of a task that never started.
 //
 // Since a valid tar may have been written even when an error occurs, a special
 // file "NOMAD-${ALLOC_ID}-ERROR.log" will be appended to the tar with the
@@ -172,7 +173,7 @@ func (d *AllocDir) Snapshot(w io.Writer) error {
 				// anyway.
 				d.logger.Warn("snapshotting failed and unable to write error marker", "error", writeErr)
 			}
-			return fmt.Errorf("failed to snapshot %s: %v", path, err)
+			return fmt.Errorf("failed to snapshot %s: %w", path, err)
 		}
 	}
 
@@ -184,6 +185,14 @@ func (d *AllocDir) Snapshot(w io.Writer) error {
 // and nothing that takes the place of a file or a directory in the meantime is
 // followed (Norca).
 func (d *AllocDir) snapshotPath(tw *tar.Writer, path string) error {
+	// Without its own directory the allocation is gone, with all its data.
+	if _, err := os.Stat(d.AllocDir); err != nil {
+		return err
+	}
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		d.logger.Debug("a missing directory is not in the snapshot", "path", path)
+		return nil
+	}
 	parent, err := taskfs.OpenDir(d.AllocDir, filepath.Dir(path))
 	if err != nil {
 		return err
@@ -195,13 +204,18 @@ func (d *AllocDir) snapshotPath(tw *tar.Writer, path string) error {
 	if err != nil {
 		return err
 	}
-	return snapshotEntry(tw, parent, filepath.Base(path), relPath)
+	return d.snapshotEntry(tw, parent, filepath.Base(path), relPath)
 }
 
-func snapshotEntry(tw *tar.Writer, parent *taskfs.Dir, name, relPath string) error {
+func (d *AllocDir) snapshotEntry(tw *tar.Writer, parent *taskfs.Dir, name, relPath string) error {
 	fileInfo, err := parent.Lstat(name)
 	if err != nil {
 		return err
+	}
+	if mode := fileInfo.Mode(); !mode.IsRegular() && !mode.IsDir() && mode&os.ModeSymlink == 0 {
+		// a socket, a fifo or a device has no content that could be moved
+		d.logger.Info("a special file is not in the snapshot", "path", relPath, "mode", mode)
+		return nil
 	}
 	link := ""
 	if fileInfo.Mode()&os.ModeSymlink != 0 {
@@ -235,7 +249,7 @@ func snapshotEntry(tw *tar.Writer, parent *taskfs.Dir, name, relPath string) err
 			return err
 		}
 		for _, entry := range entries {
-			if err := snapshotEntry(tw, dir, entry.Name(), filepath.Join(relPath, entry.Name())); err != nil {
+			if err := d.snapshotEntry(tw, dir, entry.Name(), filepath.Join(relPath, entry.Name())); err != nil {
 				return err
 			}
 		}

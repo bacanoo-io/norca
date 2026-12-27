@@ -1516,6 +1516,8 @@ BUG FIXES:
 
 * client: A source of `chroot_env` that the client cannot read, such as one on a network file system that is away, fails the start of the task with the reason. Before, it ended the client.
 
+* client: The data of a previous allocation on another node (`ephemeral_disk { migrate = true }`) is moved also when it holds a Unix socket, a fifo or a device, which are left out, and when a task of the group never started. Before, the new allocation started without any of its data.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.
