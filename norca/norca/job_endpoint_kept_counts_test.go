@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -87,16 +88,19 @@ func (k *keptCountTest) goes(job *structs.Job, count int, texts ...string) {
 	must.Eq(k.t, job.TaskGroups[0].Tasks[0].Config["image"], k.stored(job).TaskGroups[0].Tasks[0].Config["image"])
 }
 
-// refused submits a version that must be refused with the texts, by the plan too,
-// and returns the error.
-func (k *keptCountTest) refused(job *structs.Job, texts ...string) string {
+// refused submits a version that must be refused with the status and the texts, by
+// the plan too, and returns the error.
+func (k *keptCountTest) refused(status int, job *structs.Job, texts ...string) string {
 	k.t.Helper()
 	version := k.stored(job).Version
 	_, planErr := k.plan(job)
 	_, err := k.register(job)
-	for _, text := range append(texts, "RPC Error:: 403,") {
-		must.ErrorContains(k.t, planErr, text)
-		must.ErrorContains(k.t, err, text)
+	for _, refusal := range []error{planErr, err} {
+		code, _, _ := structs.CodeFromRPCCodedErr(refusal)
+		must.Eq(k.t, status, code, must.Sprint(refusal))
+		for _, text := range texts {
+			must.ErrorContains(k.t, refusal, text)
+		}
 	}
 	must.Eq(k.t, version, k.stored(job).Version)
 	return err.Error()
@@ -171,7 +175,7 @@ func TestJobEndpoint_KeptCounts_Policy(t *testing.T) {
 
 			// More memory with the kept count is refused, with the ways out.
 			more := withMemory(job, 512)
-			msg := k.refused(more, `admission policy "few"`, "few violated", `"web"`, "40", "the job file says 2", tc.origin,
+			msg := k.refused(http.StatusForbidden, more, `admission policy "few"`, "few violated", `"web"`, "40", "the job file says 2", tc.origin,
 				"memory 512 MB instead of 256 MB", tc.wayOf, "change the policy")
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
@@ -190,7 +194,7 @@ func TestJobEndpoint_KeptCounts_Policy(t *testing.T) {
 
 			// A rule that the job breaks by itself refuses it in every case, and
 			// the message names no other.
-			msg = k.refused(withImage(job, "evil:1"), "images violated")
+			msg = k.refused(http.StatusForbidden, withImage(job, "evil:1"), "images violated")
 			must.StrNotContains(t, msg, "few violated")
 			must.StrNotContains(t, msg, "Ways out")
 
@@ -219,7 +223,7 @@ func TestJobEndpoint_KeptCounts_FailedRule(t *testing.T) {
 	must.NoError(t, err)
 	upsertAdmissionPolicies(t, s, testAdmissionPolicy("broken", nil, "deny",
 		`job.TaskGroups.all(g, g.Count <= 30 || g.Missing == 1)`))
-	k.refused(withImage(job, "app:2"), "failed to evaluate", "40", "the job file says 2", "without -preserve-counts")
+	k.refused(http.StatusForbidden, withImage(job, "app:2"), "failed to evaluate", "40", "the job file says 2", "without -preserve-counts")
 }
 
 // Scaling down helps to meet a policy, so none refuses it, also not when the new
@@ -289,7 +293,7 @@ func TestJobEndpoint_KeptCounts_Webhook(t *testing.T) {
 	big.TaskGroups[0].Count = 40
 	must.NoError(t, store.UpsertJob(structs.MsgTypeTestSetup, index+1, nil, big))
 
-	k.refused(withImage(job, "app:2"), "more than 30 is too many", "40", "the job file says 2", "-preserve-counts")
+	k.refused(http.StatusForbidden, withImage(job, "app:2"), "more than 30 is too many", "40", "the job file says 2", "-preserve-counts")
 }
 
 // A count that the policy of the new version raises is asked for by the new
@@ -309,7 +313,7 @@ func TestJobEndpoint_KeptCounts_NotRunning(t *testing.T) {
 	raised := withImage(job, "app:2")
 	raised.TaskGroups[0].Scaling.Min = 20
 	raised.TaskGroups[0].Count = 20
-	k.refused(raised, "few violated")
+	k.refused(http.StatusForbidden, raised, "few violated")
 	raised.TaskGroups[0].Count = 2 // not valid by itself, so the plan and the registration refuse it
 	_, err = k.register(raised)
 	must.Error(t, err)
@@ -318,7 +322,7 @@ func TestJobEndpoint_KeptCounts_NotRunning(t *testing.T) {
 	must.NoError(t, msgpackrpc.CallWithCodec(rpcClient(t, s), "Job.Deregister", &structs.JobDeregisterRequest{
 		JobID: job.ID, WriteRequest: structs.WriteRequest{Region: "global", Namespace: job.Namespace},
 	}, &resp))
-	k.refused(withImage(job, "app:3"), "few violated", "the job is stopped", "with -reset-counts")
+	k.refused(http.StatusForbidden, withImage(job, "app:3"), "few violated", "the job is stopped", "with -reset-counts")
 }
 
 // submitQuota gives the default namespace a quota for memory that is enforced at
@@ -353,7 +357,7 @@ func TestJobEndpoint_KeptCounts_Quota(t *testing.T) {
 	submitQuota(t, s, 30*256)
 
 	k.goes(withImage(job, "app:2"), 40, `exceeds quota "small"`, "the job file says 2", "asks for no more")
-	k.refused(withMemory(job, 512), `exceeds quota "small"`, "memory 512 MB instead of 256 MB",
+	k.refused(http.StatusBadRequest, withMemory(job, 512), `exceeds quota "small"`, "memory 512 MB instead of 256 MB",
 		"without -preserve-counts", "change the quota")
 	(&keptCountTest{t: t, s: s}).goes(withMemory(job, 512), 2)
 }
@@ -395,7 +399,7 @@ func TestJobEndpoint_KeptCounts_BrokenByUpdate(t *testing.T) {
 		k.scaledUp(job, 10)
 
 		k.goes(withImage(job, "trusted/app:2"), 10)
-		msg := k.refused(withImage(job, "app:3"), "trusted violated", "the job file says 2",
+		msg := k.refused(http.StatusForbidden, withImage(job, "app:3"), "trusted violated", "the job file says 2",
 			`the running version meets policy "trusted" and the new version does not`,
 			"keep what the policy asks for", "without -preserve-counts", "change the policy")
 		must.StrNotContains(t, msg, "ask for no more")
@@ -423,7 +427,7 @@ func TestJobEndpoint_KeptCounts_BrokenByUpdate(t *testing.T) {
 
 		job = withImage(job, "app:2")
 		job.TaskGroups[0].Tasks[0].Config["signed"] = "no"
-		k.refused(job, "signed violated", `policy "signed" could not be evaluated for the running version`)
+		k.refused(http.StatusForbidden, job, "signed violated", `policy "signed" could not be evaluated for the running version`)
 	})
 }
 
@@ -433,13 +437,14 @@ func TestJobEndpoint_KeptCounts_OtherGroups(t *testing.T) {
 	ci.Parallel(t)
 	limits := []struct {
 		name, limit string
+		status      int
 		set         func(t *testing.T, s *Server, allocs int)
 	}{
-		{"policy", `policy "total"`, func(t *testing.T, s *Server, allocs int) {
+		{"policy", `policy "total"`, http.StatusForbidden, func(t *testing.T, s *Server, allocs int) {
 			upsertAdmissionPolicies(t, s, testAdmissionPolicy("total", nil, "deny",
 				fmt.Sprintf(`job.TaskGroups.map(g, lists.range(g.Count)).flatten().size() <= %d`, allocs)))
 		}},
-		{"quota", "the quota", func(t *testing.T, s *Server, allocs int) { submitQuota(t, s, allocs*256) }},
+		{"quota", "the quota", http.StatusBadRequest, func(t *testing.T, s *Server, allocs int) { submitQuota(t, s, allocs*256) }},
 	}
 	for _, tc := range limits {
 		t.Run(tc.name, func(t *testing.T) {
@@ -453,8 +458,8 @@ func TestJobEndpoint_KeptCounts_OtherGroups(t *testing.T) {
 			// The running version is within the limit.
 			meets := "the running version meets " + tc.limit + " and the new version does not"
 			k.goes(withImage(job, "app:2"), 10)
-			k.refused(withGroup(job, "new", 1, 256), meets, `group "new" is new, with a count of 1`, "keep what the "+tc.name)
-			k.refused(withGroup(job, "api", 3, 256), meets, `group "api" has a count of 3 instead of 2`)
+			k.refused(tc.status, withGroup(job, "new", 1, 256), meets, `group "new" is new, with a count of 1`, "keep what the "+tc.name)
+			k.refused(tc.status, withGroup(job, "api", 3, 256), meets, `group "api" has a count of 3 instead of 2`)
 
 			// It is over the limit already.
 			tc.set(t, s, 11)
@@ -467,7 +472,7 @@ func TestJobEndpoint_KeptCounts_OtherGroups(t *testing.T) {
 				{withGroup(job, "api", 3, 256), `group "api" has a count of 3 instead of 2`},
 				{withGroup(job, "api", 2, 300), `each allocation of group "api" asks for more than in the running version: memory 300 MB instead of 256 MB`},
 			} {
-				msg := k.refused(more.job, more.text, "ask for no more than the running version", "with -reset-counts")
+				msg := k.refused(tc.status, more.job, more.text, "ask for no more than the running version", "with -reset-counts")
 				must.StrNotContains(t, msg, "the running version meets")
 			}
 
@@ -495,7 +500,7 @@ func TestJobEndpoint_KeptCounts_QuotaLifecycle(t *testing.T) {
 	k.goes(withImage(job, "app:2"), 10, "asks for no more than the running version")
 	beside := withImage(job, "app:3")
 	beside.TaskGroups[0].Tasks[1].Lifecycle = nil
-	k.refused(beside, `exceeds quota "small"`, "the job as a whole asks for more of the quota than the running version")
+	k.refused(http.StatusBadRequest, beside, `exceeds quota "small"`, "the job as a whole asks for more of the quota than the running version")
 }
 
 // A revert keeps the count of a scaled group too. Its texts speak of the version
@@ -569,7 +574,7 @@ func TestJobEndpoint_KeptCounts_Revert(t *testing.T) {
 		k := start(t, older, withMemory(older, 128))
 		submitQuota(t, k.s, 5*256)
 		_, err := revert(k, older)
-		must.ErrorContains(t, err, `exceeds quota "small"`)
+		must.StrHasPrefix(t, `RPC Error:: 400,job demand exceeds quota "small"`, err.Error())
 		check(t, err.Error(), `Ways out: lower the count first with "norca job scale", or change the quota`)
 	})
 	t.Run("warning", func(t *testing.T) {
@@ -588,6 +593,38 @@ func TestJobEndpoint_KeptCounts_Revert(t *testing.T) {
 		must.ErrorContains(t, err, "not now")
 		check(t, err.Error())
 	})
+}
+
+// A follower gives the status of the leader: 400 for the quota, as for one that the
+// counts of the job file exceed, and 403 for a policy.
+func TestJobEndpoint_KeptCounts_Forwarded(t *testing.T) {
+	ci.Parallel(t)
+	leader, follower := edgeTestCluster(t)
+	older := keptCountJob(true)
+	k := &keptCountTest{t: t, s: leader}
+	_, err := k.register(older)
+	must.NoError(t, err)
+	k.scaledUp(withMemory(older, 128), 10)
+
+	k = &keptCountTest{t: t, s: follower}
+	check := func(status int, text string) {
+		t.Helper()
+		_, registerErr := k.register(older)
+		_, planErr := k.plan(older)
+		revertErr := msgpackrpc.CallWithCodec(rpcClient(t, follower), "Job.Revert", &structs.JobRevertRequest{
+			JobID: older.ID, JobVersion: 0,
+			WriteRequest: structs.WriteRequest{Region: "global", Namespace: older.Namespace},
+		}, &structs.JobRegisterResponse{})
+		for name, err := range map[string]error{"register": registerErr, "plan": planErr, "revert": revertErr} {
+			code, msg, _ := structs.CodeFromRPCCodedErr(err)
+			must.Eq(t, status, code, must.Sprintf("%s: %v", name, err))
+			must.StrContains(t, msg, text)
+		}
+	}
+	upsertAdmissionPolicies(t, leader, testAdmissionPolicy("few", nil, "deny", `job.TaskGroups.all(g, g.Count <= 5)`))
+	check(http.StatusForbidden, "few violated")
+	submitQuota(t, leader, 5*256)
+	check(http.StatusBadRequest, `job demand exceeds quota "small"`)
 }
 
 func TestKeepScaledCounts_AsksForMore(t *testing.T) {
