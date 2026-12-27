@@ -123,7 +123,9 @@ func interfaceFromCtyValue(val cty.Value) (interface{}, error) {
 			if err != nil {
 				return nil, err
 			}
-			result = append(result, evi.(map[string]interface{}))
+			// A null object stays null, as any other null in a list.
+			m, _ := evi.(map[string]interface{})
+			result = append(result, m)
 		}
 		return result, nil
 	case t.IsListType(), t.IsSetType(), t.IsTupleType():

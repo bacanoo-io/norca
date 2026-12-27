@@ -2025,10 +2025,54 @@ job "web" {
 	require.Contains(t, err.Error(), "multiregion")
 }
 
-// TestPortParsing validates that the removal of the mapstructure tags on the
-// Port struct don't cause issues with HCL 1 parsing.
-//
-// TODO: in the future, see if we need `mapstructure` tags on any of the API
+// A weight or a percentage that does not fit is an error: cut to fit, it would
+// be a valid one that means something else.
+func TestParse_WeightsThatDoNotFit(t *testing.T) {
+	ci.Parallel(t)
+
+	parse := func(source string) error {
+		_, err := Parse(strings.NewReader("job \"j\" {\n" + source + "\n}"))
+		return err
+	}
+	for weight, ok := range map[string]bool{
+		"-100": true, "100": true, "50.0": true, `"7"`: true,
+		"200": false, "300": false, "-200": false, "1.9": false, `"300"`: false,
+	} {
+		for _, block := range []string{"affinity", "spread"} {
+			err := parse(block + " {\n attribute = \"a\"\n weight = " + weight + "\n}")
+			require.Equal(t, ok, err == nil, "%s %s: %v", block, weight, err)
+		}
+	}
+	for percent, ok := range map[string]bool{"0": true, "100": true, "300": false, "-1": false, "33.3": false} {
+		err := parse("spread {\n attribute = \"a\"\n target \"x\" {\n percent = " + percent + "\n }\n}")
+		require.Equal(t, ok, err == nil, "percent %s: %v", percent, err)
+	}
+	require.ErrorContains(t, parse("affinity {\n weight = 300\n}"), "300 is not a whole number from -128 to 127")
+}
+
+// A mistake in one volume block of a group is an error, and does not drop all
+// the volumes of the group.
+func TestParse_VolumeWithAMistake(t *testing.T) {
+	ci.Parallel(t)
+
+	job := func(blocks string) string {
+		return "job \"j\" {\n group \"g\" {\n" + blocks + "\n}\n}"
+	}
+	good := "volume \"b\" {\n type = \"host\"\n source = \"b\"\n read_only = true\n}\n"
+
+	j, err := Parse(strings.NewReader(job(good)))
+	require.NoError(t, err)
+	require.Len(t, j.TaskGroups[0].Volumes, 1)
+
+	for _, bad := range []string{
+		"volume \"a\" {\n type = \"host\"\n source = \"a\"\n read_only = \"maybe\"\n}\n",
+		"volume = \"a\"\n",
+	} {
+		_, err := Parse(strings.NewReader(job(good + bad)))
+		require.Error(t, err, bad)
+	}
+}
+
 func TestPortParsing(t *testing.T) {
 	ci.Parallel(t)
 

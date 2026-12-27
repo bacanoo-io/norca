@@ -241,6 +241,14 @@ BUG FIXES:
 * secrets: A read of a secret while it is written returns one of its versions. Before, it could fail with a version that is not found.
 
 * releases: The resources of a release have at most 8 MiB before they are compressed. An apply with more is refused with the size and the limit, before anything is written. Before, a release above 64 MiB was applied, but no server could read its revision, so it could not be changed or removed. `norca release uninstall` removes a release with a revision that can't be read by the list of its resources, without its hooks, and warns of what may be left.
+* jobspec: A mistake in the `vault` block of a task group, and a second one, is an error. Before, an argument with a typing mistake was dropped, and the group ran without what it asked for.
+
+* jobspec: The `weight` of an `affinity` must be a whole number from -100 to 100, and in HCL 1 the `weight` and `percent` of a `spread` must be whole numbers that fit too. Before, another number was cut to fit: a weight of 200 was stored as -56, so the job avoided the nodes that it should prefer.
+
+* jobspec: A mistake in one `volume` block of an HCL 1 job file is an error. Before, the group lost all its volumes without a word.
+
+* jobspec: A null among the objects of a list in the `config` of a task no longer panics while an HCL 2 job file is parsed.
+
 * jobspec: The text around a reference that is resolved on the node, such as `${attr.kernel.name}`, stays as it is in the job file. A `}` after such a reference, as in `{"port": ${NOMAD_PORT_http}}`, was doubled, and in the JSON form of HCL 2 a reference after an escaped character came out as other text.
 
 * controllers: `webhook.ListenAndServeTLS` reads the files of its certificate again every minute, so a renewed certificate is used without a restart of the webhook. Before, the servers could not call the webhook any more once the certificate of its start had expired.

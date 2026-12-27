@@ -293,7 +293,7 @@ func parseAffinities(result *[]*api.Affinity, list *ast.ObjectList) error {
 
 		// Build the affinity
 		var a api.Affinity
-		if err := mapstructure.WeakDecode(m, &a); err != nil {
+		if err := decodeExact(m, &a); err != nil {
 			return err
 		}
 		if a.Operand == "" {
@@ -333,7 +333,7 @@ func parseSpread(result *[]*api.Spread, list *ast.ObjectList) error {
 		delete(m, "target")
 		// Build spread
 		var s api.Spread
-		if err := mapstructure.WeakDecode(m, &s); err != nil {
+		if err := decodeExact(m, &s); err != nil {
 			return err
 		}
 
@@ -389,7 +389,7 @@ func parseSpreadTarget(result *[]*api.SpreadTarget, list *ast.ObjectList) error 
 		// Decode spread target
 		var g api.SpreadTarget
 		g.Value = n
-		if err := mapstructure.WeakDecode(m, &g); err != nil {
+		if err := decodeExact(m, &g); err != nil {
 			return err
 		}
 		*result = append(*result, &g)

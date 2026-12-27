@@ -352,7 +352,9 @@ func parseRestartPolicy(final **api.RestartPolicy, list *ast.ObjectList) error {
 }
 
 func parseVolumes(out *map[string]*api.VolumeRequest, list *ast.ObjectList) error {
-	hcl.DecodeObject(out, list)
+	if err := hcl.DecodeObject(out, list); err != nil {
+		return err
+	}
 
 	for k, v := range *out {
 		err := unusedKeys(v)

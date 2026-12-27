@@ -9,12 +9,14 @@ package jobspec
 
 import (
 	"fmt"
+	"math"
 	"reflect"
 	"strings"
 	"time"
 
 	multierror "github.com/hashicorp/go-multierror"
 	"github.com/hashicorp/hcl/hcl/ast"
+	"github.com/mitchellh/mapstructure"
 )
 
 // stringToPtr returns the pointer to a string
@@ -58,6 +60,47 @@ func checkHCLKeys(node ast.Node, valid []string) error {
 	}
 
 	return result
+}
+
+// decodeExact decodes m into result like mapstructure.WeakDecode, and refuses a
+// number that does not fit into a small integer field: cut to fit, it would be
+// a valid value that means something else.
+func decodeExact(m map[string]interface{}, result interface{}) error {
+	dec, err := mapstructure.NewDecoder(&mapstructure.DecoderConfig{
+		DecodeHook:       refuseCutNumbers,
+		WeaklyTypedInput: true,
+		Result:           result,
+	})
+	if err != nil {
+		return err
+	}
+	return dec.Decode(m)
+}
+
+func refuseCutNumbers(_, to reflect.Type, data interface{}) (interface{}, error) {
+	var low, high float64
+	switch to.Kind() {
+	case reflect.Int8:
+		low, high = math.MinInt8, math.MaxInt8
+	case reflect.Uint8:
+		low, high = 0, math.MaxUint8
+	default:
+		return data, nil
+	}
+
+	var n float64
+	switch v := data.(type) {
+	case int:
+		n = float64(v)
+	case float64:
+		n = v
+	default:
+		return data, nil
+	}
+	if n < low || n > high || n != math.Trunc(n) {
+		return nil, fmt.Errorf("%v is not a whole number from %v to %v", data, low, high)
+	}
+	return data, nil
 }
 
 // refuseHCLKeys returns the errors of the keys of node that refused names:

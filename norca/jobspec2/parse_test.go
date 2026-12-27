@@ -5,6 +5,7 @@
 package jobspec2
 
 import (
+	"encoding/json"
 	"os"
 	"strings"
 	"testing"
@@ -1008,6 +1009,81 @@ func TestParse_RuntimeReferenceInJSON(t *testing.T) {
 		_, err := parseText(body)
 		require.ErrorContains(t, err, "Invalid legacy index syntax")
 	}
+}
+
+// A mistake in the vault block of a group is an error, as in the one of a job
+// or a task.
+func TestParse_GroupVault(t *testing.T) {
+	t.Parallel()
+
+	group := func(blocks string) string {
+		return "job \"j\" {\n  group \"g\" {\n" + blocks + "\n    task \"t\" {\n      driver = \"docker\"\n    }\n  }\n}"
+	}
+
+	job, err := parseText(group(`    vault { policies = ["a"] }`))
+	require.NoError(t, err)
+	require.Equal(t, []string{"a"}, job.TaskGroups[0].Tasks[0].Vault.Policies)
+
+	for name, tc := range map[string]struct{ blocks, message string }{
+		"unknown argument": {`    vault { polcies = ["a"] }`, "polcies"},
+		"wrong type":       {`    vault { policies = 5 }`, "list of string required"},
+		"two blocks": {"    vault { policies = [\"a\"] }\n    vault { policies = [\"b\"] }",
+			`Only one block of type "vault" is allowed`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := parseText(group(tc.blocks))
+			require.ErrorContains(t, err, tc.message)
+		})
+	}
+}
+
+// The weight of an affinity is a small whole number. Another one is an error:
+// cut to fit, it would be a valid weight that means something else.
+func TestParse_AffinityWeight(t *testing.T) {
+	t.Parallel()
+
+	job := func(weight string) string {
+		return "job \"j\" {\n  affinity {\n    attribute = \"${node.class}\"\n    value = \"a\"\n    weight = " + weight + "\n  }\n}"
+	}
+	for weight, expected := range map[string]int8{"-100": -100, "100": 100, "50.0": 50, `"7"`: 7} {
+		j, err := parseText(job(weight))
+		require.NoError(t, err, weight)
+		require.Equal(t, expected, *j.Affinities[0].Weight, weight)
+	}
+	for _, weight := range []string{"101", "-101", "200", "300", "1.9", "-0.5", "1e30", "1/0"} {
+		_, err := parseText(job(weight))
+		require.Error(t, err, weight)
+	}
+	_, err := parseText(job("300"))
+	require.ErrorContains(t, err, "input.hcl:5")
+	require.ErrorContains(t, err, "whole number from -100 to 100")
+}
+
+// A null object in a list of a driver config stays null, like a null string.
+func TestParse_NullInDriverConfig(t *testing.T) {
+	t.Parallel()
+
+	job, err := parseText(`
+variable "x" {
+  type    = object({ a = string })
+  default = null
+}
+job "j" {
+  group "g" {
+    task "t" {
+      driver = "docker"
+      config {
+        list = [var.x, { a = "b" }]
+        text = [var.x == null ? null : "a"]
+      }
+    }
+  }
+}`)
+	require.NoError(t, err)
+	config := job.TaskGroups[0].Tasks[0].Config
+	b, err := json.Marshal(config)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"list": [null, {"a": "b"}], "text": [null]}`, string(b))
 }
 
 func TestParseServiceCheck(t *testing.T) {

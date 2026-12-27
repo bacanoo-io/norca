@@ -7,6 +7,7 @@ package jobspec2
 import (
 	"fmt"
 	"maps"
+	"math/big"
 	"reflect"
 	"slices"
 	"strings"
@@ -177,7 +178,15 @@ func decodeAffinity(body hcl.Body, ctx *hcl.EvalContext, val interface{}) hcl.Di
 	a.Operand = attr("operator")
 	weight := v.GetAttr("weight")
 	if !weight.IsNull() {
-		w, _ := weight.AsBigFloat().Int64()
+		w, accuracy := weight.AsBigFloat().Int64()
+		if accuracy != big.Exact || w < -100 || w > 100 {
+			return append(diags, &hcl.Diagnostic{
+				Severity: hcl.DiagError,
+				Summary:  "Invalid affinity weight",
+				Detail:   "The weight of an affinity must be a whole number from -100 to 100.",
+				Subject:  hcldec.SourceRange(body, affinitySpec["weight"]).Ptr(),
+			})
+		}
 		a.Weight = pointerOf(int8(w))
 	}
 
@@ -330,17 +339,25 @@ func decodeTaskGroup(body hcl.Body, ctx *hcl.EvalContext, val interface{}) hcl.D
 		return diags
 	}
 
+	var foundVault *hcl.Block
 	for _, b := range content.Blocks {
-		if b.Type == "vault" {
-			v := &api.Vault{}
-			diags = append(diags, hclDecoder.DecodeBody(b.Body, ctx, v)...)
-			tgExtra.Vault = v
+		if b.Type != vaultLabel {
+			continue
 		}
+		if foundVault != nil {
+			diags = append(diags, duplicateBlock(b, foundVault))
+			continue
+		}
+		foundVault = b
+
+		v := &api.Vault{}
+		diags = append(diags, hclDecoder.DecodeBody(b.Body, ctx, v)...)
+		tgExtra.Vault = v
 	}
 
 	d := newHCLDecoder()
 	d.RegisterBlockDecoder(reflect.TypeOf(api.Task{}), decodeTask)
-	diags = d.DecodeBody(tgBody, ctx, tg)
+	diags = append(diags, d.DecodeBody(tgBody, ctx, tg)...)
 
 	if metaAttr != nil {
 		tg.Meta = metaAttr
