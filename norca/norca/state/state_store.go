@@ -2647,6 +2647,10 @@ func (s *StateStore) UpsertCSIVolume(index uint64, volumes []*structs.CSIVolume)
 // stored. If a check fails nothing is written and the error is a conflict
 // (structs.IsCSIVolumeConflictError). The outcome depends on the arguments
 // and the state alone.
+//
+// The claims of a volume that is stored stay as they are, with the
+// allocations and the modes that go with them: only CSIVolumeClaim changes
+// them. The writer read the volume a while ago, and claims came and went.
 func (s *StateStore) UpsertCSIVolumeExpected(index uint64, volumes []*structs.CSIVolume, expected map[string]uint64) error {
 	// Norca: with its message type, so that the registrations are published.
 	txn := s.db.WriteTxnMsgT(structs.CSIVolumeRegisterRequestType, index)
@@ -2682,6 +2686,11 @@ func (s *StateStore) UpsertCSIVolumeExpected(index uint64, volumes []*structs.CS
 				old.Provider != v.Provider {
 				return fmt.Errorf("volume identity cannot be updated: %s", v.ID)
 			}
+			old = old.Copy()
+			v.CreateIndex = old.CreateIndex
+			v.AccessMode, v.AttachmentMode = old.AccessMode, old.AttachmentMode
+			v.ReadAllocs, v.WriteAllocs = old.ReadAllocs, old.WriteAllocs
+			v.ReadClaims, v.WriteClaims, v.PastClaims = old.ReadClaims, old.WriteClaims, old.PastClaims
 		} else {
 			v.CreateIndex = index
 		}
@@ -3011,8 +3020,8 @@ func (s *StateStore) CSIVolumeDeregister(index uint64, namespace string, ids []s
 	return txn.Commit()
 }
 
-// volSafeToForce checks if the any of the remaining allocations
-// are in a non-terminal state.
+// volSafeToForce checks that none of the remaining allocations uses the
+// volume any more.
 func (s *StateStore) volSafeToForce(txn Txn, v *structs.CSIVolume) bool {
 	v = v.Copy()
 	vol, err := s.csiVolumeDenormalizeTxn(txn, nil, v)
@@ -3020,17 +3029,32 @@ func (s *StateStore) volSafeToForce(txn Txn, v *structs.CSIVolume) bool {
 		return false
 	}
 
-	for _, alloc := range vol.ReadAllocs {
-		if alloc != nil && !alloc.TerminalStatus() {
-			return false
-		}
-	}
-	for _, alloc := range vol.WriteAllocs {
-		if alloc != nil && !alloc.TerminalStatus() {
-			return false
+	for _, allocs := range []map[string]*structs.Allocation{vol.ReadAllocs, vol.WriteAllocs} {
+		for id := range allocs {
+			if vol.PastClaims[id] == nil {
+				return false
+			}
 		}
 	}
 	return true
+}
+
+// csiClaimEnded returns whether an allocation no longer uses the volumes that
+// it claimed: its client reported the end of it, or it has to stop and its node
+// is down or gone, so nobody will. An allocation that has to stop still runs
+// for its shutdown_delay and kill_timeout.
+func (s *StateStore) csiClaimEnded(txn Txn, alloc *structs.Allocation) (bool, error) {
+	if alloc == nil || alloc.ClientTerminalStatus() {
+		return true, nil
+	}
+	if !alloc.ServerTerminalStatus() {
+		return false, nil
+	}
+	raw, err := txn.First("nodes", "id", alloc.NodeID)
+	if err != nil {
+		return false, fmt.Errorf("node lookup failed: %w", err)
+	}
+	return raw == nil || raw.(*structs.Node).Status == structs.NodeStatusDown, nil
 }
 
 // CSIVolumeDenormalizePlugins returns a CSIVolume with current health and
@@ -3123,29 +3147,31 @@ func (s *StateStore) csiVolumeDenormalizeTxn(txn Txn, ws memdb.WatchSet, vol *st
 				s.logger.Warn("volume was missing claim for allocation",
 					"volume_id", vol.ID, "alloc_id", id)
 				currentClaim = &structs.CSIVolumeClaim{
-					AllocationID: a.ID,
-					NodeID:       a.NodeID,
+					AllocationID: id,
 					Mode:         fallbackMode,
 					State:        structs.CSIVolumeClaimStateTaken,
+				}
+				if a != nil {
+					currentClaim.NodeID = a.NodeID
 				}
 				currentClaims[id] = currentClaim
 			}
 
 			currentAllocs[id] = a
-			if (a == nil || a.TerminalStatus()) && pastClaim == nil {
-				// the alloc is garbage collected but nothing has written a PastClaim,
-				// so create one now
-				pastClaim = &structs.CSIVolumeClaim{
-					AllocationID:   id,
-					NodeID:         currentClaim.NodeID,
-					Mode:           currentClaim.Mode,
-					State:          structs.CSIVolumeClaimStateUnpublishing,
-					AccessMode:     currentClaim.AccessMode,
-					AttachmentMode: currentClaim.AttachmentMode,
-				}
-				pastClaims[id] = pastClaim
+			if pastClaim != nil {
+				continue
 			}
-
+			ended, err := s.csiClaimEnded(txn, a)
+			if err != nil {
+				return err
+			}
+			if ended {
+				// nothing has written a PastClaim, so create one now
+				past := *currentClaim
+				past.AllocationID = id
+				past.State = structs.CSIVolumeClaimStateUnpublishing
+				pastClaims[id] = &past
+			}
 		}
 		return nil
 	}

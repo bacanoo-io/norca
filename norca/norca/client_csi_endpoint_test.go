@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/rpc"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -46,7 +47,6 @@ type MockClientCSI struct {
 	NextListExternalSnapshotsResponse  *cstructs.ClientCSIControllerListSnapshotsResponse
 	NextControllerExpandVolumeError    error
 	NextControllerExpandVolumeResponse *cstructs.ClientCSIControllerExpandVolumeResponse
-	NextNodeDetachError                error
 	NextNodeExpandError                error
 	LastNodeExpandRequest              *cstructs.ClientCSINodeExpandVolumeRequest
 	DeleteSnapshotRequests             []*cstructs.ClientCSIControllerDeleteSnapshotRequest
@@ -61,6 +61,24 @@ type MockClientCSI struct {
 	NextGetVolumeError    error
 	GetVolumeCalls        int
 	CreateCalls           int
+
+	// The volume watcher detaches volumes beside the test.
+	detachLock           sync.Mutex
+	nodeDetachError      error
+	controllerDetachings int
+}
+
+func (c *MockClientCSI) setNodeDetachError(err error) {
+	c.detachLock.Lock()
+	defer c.detachLock.Unlock()
+	c.nodeDetachError = err
+}
+
+// controllerDetached returns how often the controller was asked to detach a volume.
+func (c *MockClientCSI) controllerDetached() int {
+	c.detachLock.Lock()
+	defer c.detachLock.Unlock()
+	return c.controllerDetachings
 }
 
 func newMockClientCSI() *MockClientCSI {
@@ -84,6 +102,9 @@ func (c *MockClientCSI) ControllerAttachVolume(req *cstructs.ClientCSIController
 }
 
 func (c *MockClientCSI) ControllerDetachVolume(req *cstructs.ClientCSIControllerDetachVolumeRequest, resp *cstructs.ClientCSIControllerDetachVolumeResponse) error {
+	c.detachLock.Lock()
+	defer c.detachLock.Unlock()
+	c.controllerDetachings++
 	return c.NextDetachError
 }
 
@@ -139,7 +160,9 @@ func (c *MockClientCSI) ControllerExpandVolume(req *cstructs.ClientCSIController
 }
 
 func (c *MockClientCSI) NodeDetachVolume(req *cstructs.ClientCSINodeDetachVolumeRequest, resp *cstructs.ClientCSINodeDetachVolumeResponse) error {
-	return c.NextNodeDetachError
+	c.detachLock.Lock()
+	defer c.detachLock.Unlock()
+	return c.nodeDetachError
 }
 
 func (c *MockClientCSI) NodeExpandVolume(req *cstructs.ClientCSINodeExpandVolumeRequest, resp *cstructs.ClientCSINodeExpandVolumeResponse) error {

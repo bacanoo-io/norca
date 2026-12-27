@@ -48,6 +48,10 @@ type Watcher struct {
 	// before stopping the child watcher goroutines
 	quiescentTimeout time.Duration
 
+	// releaseRetryMin and releaseRetryMax are the first and the longest pause
+	// before the releases of a volume are tried again after one failed.
+	releaseRetryMin, releaseRetryMax time.Duration
+
 	// queryVolumes is the blocking query of the volumes (getVolumes), and
 	// retryInterval the wait after it failed; tests replace them.
 	queryVolumes  func(ctx context.Context, state *state.StateStore, minIndex uint64) ([]*structs.CSIVolume, uint64, error)
@@ -57,6 +61,12 @@ type Watcher struct {
 }
 
 var defaultQuiescentTimeout = time.Minute * 5
+
+// The pauses are those of the client, which tries the same for its part.
+const (
+	defaultReleaseRetryMin = time.Second
+	defaultReleaseRetryMax = time.Minute
+)
 
 // NewVolumesWatcher returns a volumes watcher that is used to watch
 // volumes and trigger the scheduler as needed.
@@ -74,6 +84,8 @@ func NewVolumesWatcher(logger log.Logger, rpc CSIVolumeRPC, leaderAcl string) *W
 		exitFn:           exitFn,
 		leaderAcl:        leaderAcl,
 		quiescentTimeout: defaultQuiescentTimeout,
+		releaseRetryMin:  defaultReleaseRetryMin,
+		releaseRetryMax:  defaultReleaseRetryMax,
 		retryInterval:    getVolumesRetryInterval,
 	}
 	w.queryVolumes = w.getVolumes

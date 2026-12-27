@@ -5,8 +5,10 @@
 package structs
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,7 +16,6 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/helper"
 	"golang.org/x/exp/maps"
-	"golang.org/x/exp/slices"
 )
 
 // CSISocketName is the filename that Nomad expects plugins to create inside the
@@ -500,6 +501,9 @@ func (v *CSIVolume) WriteSchedulable() bool {
 		// this volume was created but not currently claimed, so we check what
 		// it's capable of, not what it's been previously assigned
 		for _, cap := range v.RequestedCapabilities {
+			if cap == nil {
+				continue // stored before Validate refused it
+			}
 			switch cap.AccessMode {
 			case CSIVolumeAccessModeSingleNodeWriter,
 				CSIVolumeAccessModeSingleNodeSingleWriter,
@@ -511,6 +515,15 @@ func (v *CSIVolume) WriteSchedulable() bool {
 		}
 	}
 	return false
+}
+
+// AllowsModes returns whether the volume was registered for the modes. One that
+// names no capabilities has no limit.
+func (v *CSIVolume) AllowsModes(access CSIVolumeAccessMode, attachment CSIVolumeAttachmentMode) bool {
+	return len(v.RequestedCapabilities) == 0 ||
+		slices.ContainsFunc(v.RequestedCapabilities, func(c *CSIVolumeCapability) bool {
+			return c != nil && c.AccessMode == access && c.AttachmentMode == attachment
+		})
 }
 
 // HasFreeReadClaims determines if there are any free read claims available
@@ -577,6 +590,21 @@ func (v *CSIVolume) ClaimedOnOtherNode(nodeID string) bool {
 	return false
 }
 
+// ReadOnOtherNode reports whether the volume is in a mode of one node and one
+// writer, and has a reader on a node other than nodeID: no writer may join it
+// there.
+func (v *CSIVolume) ReadOnOtherNode(nodeID string) bool {
+	if v.AccessMode != CSIVolumeAccessModeSingleNodeWriter && v.AccessMode != CSIVolumeAccessModeSingleNodeSingleWriter {
+		return false
+	}
+	for _, c := range v.ReadClaims {
+		if c != nil && c.NodeID != nodeID {
+			return true
+		}
+	}
+	return false
+}
+
 // HasFreeReadClaimsOnNode is HasFreeReadClaims for a claim of a node: a
 // single-node-multi-writer volume claimed on another node has none.
 func (v *CSIVolume) HasFreeReadClaimsOnNode(nodeID string) bool {
@@ -584,9 +612,9 @@ func (v *CSIVolume) HasFreeReadClaimsOnNode(nodeID string) bool {
 }
 
 // HasFreeWriteClaimsOnNode is HasFreeWriteClaims for a claim of a node: a
-// single-node-multi-writer volume claimed on another node has none.
+// volume of one node that is claimed on another node has none.
 func (v *CSIVolume) HasFreeWriteClaimsOnNode(nodeID string) bool {
-	return v.HasFreeWriteClaims() && !v.ClaimedOnOtherNode(nodeID)
+	return v.HasFreeWriteClaims() && !v.ClaimedOnOtherNode(nodeID) && !v.ReadOnOtherNode(nodeID)
 }
 
 // IsSingleNodeMultiWriterMode reports whether an access mode is one of the
@@ -647,27 +675,43 @@ func (v *CSIVolume) Copy() *CSIVolume {
 	return out
 }
 
+// UserFields returns a new volume with the fields that its user sets. The others
+// are for the servers: the claims with their allocations and the modes that they
+// give the volume, the health of the plugin, the indexes.
+func (v *CSIVolume) UserFields() *CSIVolume {
+	return &CSIVolume{
+		ID:                    v.ID,
+		Name:                  v.Name,
+		ExternalID:            v.ExternalID,
+		Namespace:             v.Namespace,
+		PluginID:              v.PluginID,
+		RequestedTopologies:   v.RequestedTopologies,
+		Topologies:            v.Topologies, // of a volume that was made elsewhere
+		MountOptions:          v.MountOptions,
+		Secrets:               v.Secrets,
+		Parameters:            v.Parameters,
+		Context:               v.Context,
+		Capacity:              v.Capacity,
+		RequestedCapacityMin:  v.RequestedCapacityMin,
+		RequestedCapacityMax:  v.RequestedCapacityMax,
+		RequestedCapabilities: v.RequestedCapabilities,
+		CloneID:               v.CloneID,
+		SnapshotID:            v.SnapshotID,
+	}
+}
+
 // Claim updates the allocations and changes the volume state
 func (v *CSIVolume) Claim(claim *CSIVolumeClaim, alloc *Allocation) error {
-	// COMPAT: volumes registered prior to 1.1.0 will be missing caps for the
-	// volume on any claim. Correct this when we make the first change to a
-	// claim by setting its currently claimed capability as the only requested
-	// capability
-	if len(v.RequestedCapabilities) == 0 && v.AccessMode != "" && v.AttachmentMode != "" {
-		v.RequestedCapabilities = []*CSIVolumeCapability{
-			{
-				AccessMode:     v.AccessMode,
-				AttachmentMode: v.AttachmentMode,
-			},
-		}
-	}
-	if v.AttachmentMode != CSIVolumeAttachmentModeUnknown &&
-		claim.AttachmentMode != CSIVolumeAttachmentModeUnknown &&
-		v.AttachmentMode != claim.AttachmentMode {
-		return fmt.Errorf("cannot change attachment mode of claimed volume")
-	}
-
 	if claim.State == CSIVolumeClaimStateTaken {
+		if v.AttachmentMode != CSIVolumeAttachmentModeUnknown &&
+			claim.AttachmentMode != CSIVolumeAttachmentModeUnknown &&
+			v.AttachmentMode != claim.AttachmentMode {
+			return fmt.Errorf("cannot change attachment mode of claimed volume")
+		}
+		if !v.AllowsModes(claim.AccessMode, claim.AttachmentMode) {
+			return fmt.Errorf("volume does not allow access mode %q with attachment mode %q",
+				claim.AccessMode, claim.AttachmentMode)
+		}
 		switch claim.Mode {
 		case CSIVolumeClaimRead:
 			return v.claimRead(claim, alloc)
@@ -759,6 +803,26 @@ func (v *CSIVolume) setModesFromClaim(claim *CSIVolumeClaim) {
 	}
 }
 
+// CompleteRelease fills the release of a claim from the claim as it is stored: a
+// release says which allocation and how far it is, and the later steps and tries
+// need the node and the modes too. It returns false when the volume has no claim
+// of the allocation.
+func (v *CSIVolume) CompleteRelease(release *CSIVolumeClaim) bool {
+	id := release.AllocationID
+	stored := cmp.Or(v.PastClaims[id], v.ReadClaims[id], v.WriteClaims[id])
+	if stored == nil {
+		_, reads := v.ReadAllocs[id]
+		_, writes := v.WriteAllocs[id]
+		return reads || writes
+	}
+	release.Mode = stored.Mode
+	release.NodeID = cmp.Or(stored.NodeID, release.NodeID)
+	release.ExternalNodeID = cmp.Or(stored.ExternalNodeID, release.ExternalNodeID)
+	release.AccessMode = cmp.Or(stored.AccessMode, release.AccessMode)
+	release.AttachmentMode = cmp.Or(stored.AttachmentMode, release.AttachmentMode)
+	return true
+}
+
 // claimRelease is called when the allocation has terminated and
 // already stopped using the volume
 func (v *CSIVolume) claimRelease(claim *CSIVolumeClaim) error {
@@ -775,6 +839,7 @@ func (v *CSIVolume) claimRelease(claim *CSIVolumeClaim) error {
 			v.AttachmentMode = CSIVolumeAttachmentModeUnknown
 		}
 	} else {
+		v.CompleteRelease(claim)
 		v.PastClaims[claim.AllocationID] = claim
 	}
 	return nil
@@ -829,6 +894,10 @@ func (v *CSIVolume) Validate() error {
 	}
 	if len(v.RequestedCapabilities) == 0 {
 		errs = append(errs, "must include at least one capability block")
+	}
+	if err := CheckNilEntries(&CSIVolume{RequestedCapabilities: v.RequestedCapabilities,
+		RequestedTopologies: v.RequestedTopologies, Topologies: v.Topologies}); err != nil {
+		errs = append(errs, err.Error())
 	}
 	if v.MountOptions != nil && v.MountOptions.MountGroup != "" {
 		errs = append(errs, "mount_group belongs in the volume block of the job, not in the volume specification")
@@ -954,9 +1023,8 @@ type CSIVolumeRegisterRequest struct {
 	// only if no volume is stored. If one check fails, nothing of the
 	// request is written and the answer is a conflict
 	// (IsCSIVolumeConflictError). A volume without an entry is written
-	// unchecked, as all are when the map is nil. A register writes a volume
-	// as a whole, with its claims: the check is how a writer that read the
-	// volume keeps what was claimed or released since its read.
+	// unchecked, as all are when the map is nil. The claims of a stored
+	// volume are kept in both cases.
 	ExpectedModifyIndex map[string]uint64
 
 	WriteRequest

@@ -6,6 +6,7 @@ package allocrunner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -160,26 +161,36 @@ func (c *csiHook) Postrun() error {
 	errs := make(chan error, len(c.volumeResults))
 
 	for _, result := range c.volumeResults {
+		if result.stub.PluginID == "" {
+			// The servers did not answer the claim, if it was sent. This
+			// client does not know a plugin to unmount with: when there is
+			// a claim, the servers ask for the unmount.
+			errs <- c.unpublish(result, structs.CSIVolumeClaimStateUnpublishing)
+			continue
+		}
 		wg.Add(1)
 		// CSI RPCs can potentially take a long time. Split the work
 		// into goroutines so that operators could potentially reuse
 		// one of a set of volumes
 		go func(result *volumePublishResult) {
 			defer wg.Done()
+			state := structs.CSIVolumeClaimStateNodeDetached
 			err := c.unmountImpl(result)
 			if err != nil {
+				state = structs.CSIVolumeClaimStateUnpublishing
 				// we can recover an unmount failure if the operator
 				// brings the plugin back up, so retry every few minutes
 				// but eventually give up. Don't block shutdown so that
 				// we don't block shutting down the client in -dev mode
 				go func(result *volumePublishResult) {
-					err := c.unmountWithRetry(result)
-					if err != nil {
-						c.logger.Error("volume could not be unmounted")
+					if err := c.unmountWithRetry(result); err != nil {
+						// The servers know that it is mounted and go on
+						// asking for the unmount.
+						c.logger.Error("volume could not be unmounted", "volume_id", result.stub.VolumeID, "error", err)
+						return
 					}
-					err = c.unpublish(result)
-					if err != nil {
-						c.logger.Error("volume could not be unpublished")
+					if err := c.unpublish(result, structs.CSIVolumeClaimStateNodeDetached); err != nil {
+						c.logger.Error("volume could not be unpublished", "volume_id", result.stub.VolumeID, "error", err)
 					}
 				}(result)
 			}
@@ -187,7 +198,7 @@ func (c *csiHook) Postrun() error {
 			// we can't recover from this RPC error client-side; the
 			// volume claim GC job will have to clean up for us once
 			// the allocation is marked terminal
-			errs <- c.unpublish(result)
+			errs <- c.unpublish(result, state)
 		}(result)
 	}
 
@@ -448,7 +459,9 @@ func (c *csiHook) shouldRun() bool {
 	return false
 }
 
-func (c *csiHook) unpublish(result *volumePublishResult) error {
+// unpublish releases the claim of the volume. The state says whether it is unmounted
+// (NodeDetached), or the servers still have to see to it (Unpublishing).
+func (c *csiHook) unpublish(result *volumePublishResult, state structs.CSIVolumeClaimState) error {
 
 	mode := structs.CSIVolumeClaimRead
 	if !result.request.ReadOnly {
@@ -464,10 +477,12 @@ func (c *csiHook) unpublish(result *volumePublishResult) error {
 	req := &structs.CSIVolumeUnpublishRequest{
 		VolumeID: source,
 		Claim: &structs.CSIVolumeClaim{
-			AllocationID: c.alloc.ID,
-			NodeID:       c.alloc.NodeID,
-			Mode:         mode,
-			State:        structs.CSIVolumeClaimStateUnpublishing,
+			AllocationID:   c.alloc.ID,
+			NodeID:         c.alloc.NodeID,
+			Mode:           mode,
+			AccessMode:     result.request.AccessMode,
+			AttachmentMode: result.request.AttachmentMode,
+			State:          state,
 		},
 		WriteRequest: structs.WriteRequest{
 			Region:    c.alloc.Job.Region,
@@ -494,13 +509,13 @@ func (c *csiHook) unmountWithRetry(result *volumePublishResult) error {
 	for {
 		select {
 		case <-ctx.Done():
-			return err
+			return errors.Join(ctx.Err(), err)
 		case <-t.C:
 		}
 
 		err = c.unmountImpl(result)
 		if err == nil {
-			break
+			return nil
 		}
 
 		if backoff < c.maxBackoffInterval {
@@ -512,7 +527,6 @@ func (c *csiHook) unmountWithRetry(result *volumePublishResult) error {
 		c.logger.Debug("volume could not be unmounted", "retry_in", backoff)
 		t.Reset(backoff)
 	}
-	return nil
 }
 
 // unmountImpl implements the call to the CSI plugin manager to

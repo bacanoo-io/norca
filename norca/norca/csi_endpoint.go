@@ -5,6 +5,7 @@
 package norca
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -188,10 +189,12 @@ func (v *CSIVolume) Get(args *structs.CSIVolumeGetRequest, reply *structs.CSIVol
 		return structs.ErrPermissionDenied
 	}
 
+	// No client node: the volume has its secrets, which a node gets with the
+	// claims of its allocations only.
 	allowCSIAccess := acl.NamespaceValidator(acl.NamespaceCapabilityCSIReadVolume,
 		acl.NamespaceCapabilityCSIMountVolume,
 		acl.NamespaceCapabilityReadJob)
-	aclObj, err := v.srv.ResolveClientOrACL(args)
+	aclObj, err := v.srv.ResolveACL(args)
 	if err != nil {
 		return err
 	}
@@ -289,6 +292,33 @@ func (v *CSIVolume) controllerValidateVolume(req *structs.CSIVolumeRegisterReque
 	return v.srv.RPC(method, cReq, cResp)
 }
 
+// userVolumes returns the volumes of a registration with the fields that a user
+// sets, in the namespace of the request when they name none. The caller needs the
+// right for the namespace of each of them.
+func userVolumes(volumes []*structs.CSIVolume, namespace string, allowed func(namespace string) bool) ([]*structs.CSIVolume, error) {
+	if len(volumes) == 0 {
+		return nil, errors.New("missing volume definition")
+	}
+	out := make([]*structs.CSIVolume, 0, len(volumes))
+	for _, vol := range volumes {
+		if vol == nil {
+			return nil, errors.New("missing volume definition")
+		}
+		vol = vol.UserFields()
+		vol.Namespace = cmp.Or(vol.Namespace, namespace)
+		if !allowed(vol.Namespace) {
+			return nil, structs.ErrPermissionDenied
+		}
+		out = append(out, vol)
+	}
+	for _, vol := range out {
+		if err := vol.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
 // Register registers a new volume or updates an existing volume.
 //
 // Note that most user-defined CSIVolume fields are immutable once
@@ -319,27 +349,22 @@ func (v *CSIVolume) Register(args *structs.CSIVolumeRegisterRequest, reply *stru
 
 	defer metrics.MeasureSince([]string{"server", "volume", "register"}, time.Now())
 
-	if !allowVolume(aclObj, args.RequestNamespace()) || !aclObj.AllowPluginRead() {
+	if !aclObj.AllowPluginRead() {
 		return structs.ErrPermissionDenied
 	}
-
-	if len(args.Volumes) == 0 {
-		return fmt.Errorf("missing volume definition")
+	args.Volumes, err = userVolumes(args.Volumes, args.RequestNamespace(), func(namespace string) bool {
+		return allowVolume(aclObj, namespace)
+	})
+	if err != nil {
+		return err
 	}
 
-	// This is the only namespace we ACL checked, force all the volumes to use it.
-	// We also validate that the plugin exists for each plugin, and validate the
+	// We validate that the plugin exists for each volume, and validate the
 	// capabilities when the plugin has a controller.
 	for _, vol := range args.Volumes {
 
 		snap, err := v.srv.State().Snapshot()
 		if err != nil {
-			return err
-		}
-		if vol.Namespace == "" {
-			vol.Namespace = args.RequestNamespace()
-		}
-		if err = vol.Validate(); err != nil {
 			return err
 		}
 
@@ -485,6 +510,11 @@ func (v *CSIVolume) Claim(args *structs.CSIVolumeClaimRequest, reply *structs.CS
 	if args.VolumeID == "" {
 		return fmt.Errorf("missing volume ID")
 	}
+	if nodeID := clientIdentity(args); nodeID != "" {
+		if err := v.checkNodeClaim(args, nodeID); err != nil {
+			return err
+		}
+	}
 
 	isNewClaim := args.Claim != structs.CSIVolumeClaimGC &&
 		args.State == structs.CSIVolumeClaimStateTaken
@@ -523,6 +553,49 @@ func (v *CSIVolume) Claim(args *structs.CSIVolumeClaimRequest, reply *structs.CS
 	reply.Index = index
 	v.srv.setQueryMeta(&reply.QueryMeta)
 	return nil
+}
+
+// checkNodeClaim checks the claim of a client node: a node claims volumes for the
+// allocations that it has, as their jobs ask for them, and does nothing else with
+// this request. The answer has the secrets of the volume.
+func (v *CSIVolume) checkNodeClaim(args *structs.CSIVolumeClaimRequest, nodeID string) error {
+	alloc, err := v.srv.State().AllocByID(nil, args.AllocationID)
+	if err != nil {
+		return err
+	}
+	if alloc == nil {
+		return fmt.Errorf("%s: %s", structs.ErrUnknownAllocationPrefix, args.AllocationID)
+	}
+	if args.State != structs.CSIVolumeClaimStateTaken || alloc.NodeID != nodeID ||
+		alloc.Namespace != args.RequestNamespace() || !asksForClaim(alloc, args) {
+		return structs.ErrPermissionDenied
+	}
+	args.NodeID = nodeID
+	args.ExternalNodeID = "" // the servers know it from the plugin of the node
+	return nil
+}
+
+// asksForClaim returns whether the job of the allocation has the volume of the
+// claim, in the same modes.
+func asksForClaim(alloc *structs.Allocation, claim *structs.CSIVolumeClaimRequest) bool {
+	if alloc.Job == nil {
+		return false
+	}
+	tg := alloc.Job.LookupTaskGroup(alloc.TaskGroup)
+	if tg == nil {
+		return false
+	}
+	for _, req := range tg.Volumes {
+		mode := structs.CSIVolumeClaimWrite
+		if req.ReadOnly {
+			mode = structs.CSIVolumeClaimRead
+		}
+		if req.Type == structs.VolumeTypeCSI && req.VolumeID(alloc.Name) == claim.VolumeID && mode == claim.Claim &&
+			req.AccessMode == claim.AccessMode && req.AttachmentMode == claim.AttachmentMode {
+			return true
+		}
+	}
+	return false
 }
 
 func csiVolumeMountOptions(c *structs.CSIMountOptions) *cstructs.CSIVolumeMountOptions {
@@ -737,7 +810,29 @@ func (v *CSIVolume) Unpublish(args *structs.CSIVolumeUnpublishRequest, reply *st
 		return fmt.Errorf("no such volume")
 	}
 
-	claim := args.Claim
+	// A copy: a caller in this process can have it from the state store.
+	claim := new(structs.CSIVolumeClaim)
+	*claim = *args.Claim
+	if claim.State == structs.CSIVolumeClaimStateTaken {
+		claim.State = structs.CSIVolumeClaimStateUnpublishing
+	}
+	claimed := vol.CompleteRelease(claim)
+	if nodeID := clientIdentity(args); nodeID != "" {
+		if err := checkNodeRelease(claim, claimed, nodeID); err != nil {
+			return err
+		}
+	}
+	// Without an allocation it is for the claims of the node that ended.
+	if claim.AllocationID != "" {
+		if !claimed {
+			reply.Index = vol.ModifyIndex
+			v.srv.setQueryMeta(&reply.QueryMeta)
+			return nil // released before
+		}
+		if claim.NodeID == "" {
+			claim.State = structs.CSIVolumeClaimStateReadyToFree // no client made it
+		}
+	}
 
 	// we need to checkpoint when we first get the claim to ensure we've set the
 	// initial "past claim" state, otherwise a client that unpublishes (skipping
@@ -786,6 +881,20 @@ RELEASE_CLAIM:
 	reply.Index = vol.ModifyIndex
 	v.srv.setQueryMeta(&reply.QueryMeta)
 	return nil
+}
+
+// checkNodeRelease checks the release of a claim by a client node, which was
+// completed from the stored claim: a node releases the claims that it made, and
+// says what it did itself. What the controller did is known to the servers.
+func checkNodeRelease(release *structs.CSIVolumeClaim, claimed bool, nodeID string) error {
+	if release.AllocationID == "" || claimed && release.NodeID != nodeID {
+		return structs.ErrPermissionDenied
+	}
+	switch release.State {
+	case structs.CSIVolumeClaimStateUnpublishing, structs.CSIVolumeClaimStateNodeDetached:
+		return nil
+	}
+	return structs.ErrPermissionDenied
 }
 
 // nodeUnpublishVolume handles the sending RPCs to the Node plugin to unmount
@@ -858,11 +967,6 @@ func (v *CSIVolume) nodeUnpublishVolume(vol *structs.CSIVolume, claim *structs.C
 }
 
 func (v *CSIVolume) nodeUnpublishVolumeImpl(vol *structs.CSIVolume, claim *structs.CSIVolumeClaim) error {
-	if claim.AccessMode == structs.CSIVolumeAccessModeUnknown {
-		// claim has already been released client-side
-		return nil
-	}
-
 	req := &cstructs.ClientCSINodeDetachVolumeRequest{
 		PluginID:       vol.PluginID,
 		VolumeID:       vol.ID,
@@ -920,35 +1024,26 @@ func (v *CSIVolume) controllerUnpublishVolume(vol *structs.CSIVolume, claim *str
 		return nil
 	}
 
+	// The detach on the node took its time: others claimed and released the
+	// volume since it was read.
+	if current, err := snap.CSIVolumeByID(ws, vol.Namespace, vol.ID); err != nil {
+		return err
+	} else if current != nil {
+		vol = current
+	}
 	vol, err = snap.CSIVolumeDenormalize(ws, vol)
 	if err != nil {
 		return err
 	}
 
-	// we only send a controller detach if a Nomad client no longer has any
-	// claim to the volume, so we need to check the status of any other claimed
-	// allocations
-	shouldCancel := func(alloc *structs.Allocation) bool {
-		if alloc != nil && alloc.ID != claim.AllocationID &&
-			alloc.NodeID == claim.NodeID && !alloc.TerminalStatus() {
-			claim.State = structs.CSIVolumeClaimStateReadyToFree
-			v.logger.Debug(
-				"controller unpublish canceled: another non-terminal alloc is on this node",
-				"volume_id", vol.ID, "alloc_id", alloc.ID)
-			return true
-		}
-		return false
-	}
-
-	for _, alloc := range vol.ReadAllocs {
-		if shouldCancel(alloc) {
-			return nil
-		}
-	}
-	for _, alloc := range vol.WriteAllocs {
-		if shouldCancel(alloc) {
-			return nil
-		}
+	// The controller detaches the volume from the node only when no other
+	// allocation has it mounted there. The last one to let go of it comes here
+	// again.
+	if allocID := mountedByOther(vol, claim); allocID != "" {
+		claim.State = structs.CSIVolumeClaimStateReadyToFree
+		v.logger.Debug("controller unpublish canceled: another allocation on this node has the volume",
+			"volume_id", vol.ID, "alloc_id", allocID)
+		return nil
 	}
 
 	// if the RPC is sent by a client node, it may not know the claim's
@@ -979,6 +1074,23 @@ func (v *CSIVolume) controllerUnpublishVolume(vol *structs.CSIVolume, claim *str
 	v.logger.Trace("controller detach complete", "volume_id", vol.ID)
 	claim.State = structs.CSIVolumeClaimStateReadyToFree
 	return v.checkpointClaim(vol, claim)
+}
+
+// mountedByOther returns the ID of an allocation, other than that of the claim, that
+// has the volume mounted on the node of the claim, or "". One whose claim is over
+// has it until the node detached it.
+func mountedByOther(vol *structs.CSIVolume, claim *structs.CSIVolumeClaim) string {
+	for _, claims := range []map[string]*structs.CSIVolumeClaim{vol.ReadClaims, vol.WriteClaims} {
+		for allocID, other := range claims {
+			if allocID == claim.AllocationID || other.NodeID != claim.NodeID {
+				continue
+			}
+			if past := vol.PastClaims[allocID]; past == nil || past.State == structs.CSIVolumeClaimStateUnpublishing {
+				return allocID
+			}
+		}
+	}
+	return ""
 }
 
 // lookupExternalNodeID gets the CSI plugin's ID for a node.  we look it up in
@@ -1021,14 +1133,31 @@ func (v *CSIVolume) lookupExternalNodeID(vol *structs.CSIVolume, claim *structs.
 	return targetCSIInfo.NodeInfo.ID, nil
 }
 
+// checkpointClaim writes how far the release of the claim is. A state that is
+// stored already is not written again: each write wakes the volume watcher, which
+// would try a release that fails without a pause.
 func (v *CSIVolume) checkpointClaim(vol *structs.CSIVolume, claim *structs.CSIVolumeClaim) error {
+	current, err := v.srv.State().CSIVolumeByID(nil, vol.Namespace, vol.ID)
+	if err != nil {
+		return err
+	}
+	if current != nil && claim.State != structs.CSIVolumeClaimStateReadyToFree {
+		if stored := current.PastClaims[claim.AllocationID]; stored != nil && *stored == *claim {
+			vol.ModifyIndex = current.ModifyIndex
+			return nil
+		}
+	}
+
 	v.logger.Trace("checkpointing claim")
 	req := structs.CSIVolumeClaimRequest{
-		VolumeID:     vol.ID,
-		AllocationID: claim.AllocationID,
-		NodeID:       claim.NodeID,
-		Claim:        claim.Mode,
-		State:        claim.State,
+		VolumeID:       vol.ID,
+		AllocationID:   claim.AllocationID,
+		NodeID:         claim.NodeID,
+		ExternalNodeID: claim.ExternalNodeID,
+		Claim:          claim.Mode,
+		AccessMode:     claim.AccessMode,
+		AttachmentMode: claim.AttachmentMode,
+		State:          claim.State,
 		WriteRequest: structs.WriteRequest{
 			Namespace: vol.Namespace,
 		},
@@ -1060,12 +1189,14 @@ func (v *CSIVolume) Create(args *structs.CSIVolumeCreateRequest, reply *structs.
 		return err
 	}
 
-	if !allowVolume(aclObj, args.RequestNamespace()) || !aclObj.AllowPluginRead() {
+	if !aclObj.AllowPluginRead() {
 		return structs.ErrPermissionDenied
 	}
-
-	if len(args.Volumes) == 0 {
-		return fmt.Errorf("missing volume definition")
+	args.Volumes, err = userVolumes(args.Volumes, args.RequestNamespace(), func(namespace string) bool {
+		return allowVolume(aclObj, namespace)
+	})
+	if err != nil {
+		return err
 	}
 
 	regArgs := &structs.CSIVolumeRegisterRequest{WriteRequest: args.WriteRequest}
@@ -1078,16 +1209,9 @@ func (v *CSIVolume) Create(args *structs.CSIVolumeCreateRequest, reply *structs.
 	}
 	validatedVols := []validated{}
 
-	// This is the only namespace we ACL checked, force all the volumes to use it.
-	// We also validate that the plugin exists for each plugin, and validate the
+	// We validate that the plugin exists for each volume, and validate the
 	// capabilities when the plugin has a controller.
 	for _, vol := range args.Volumes {
-		if vol.Namespace == "" {
-			vol.Namespace = args.RequestNamespace()
-		}
-		if err = vol.Validate(); err != nil {
-			return err
-		}
 		plugin, err := v.pluginValidateVolume(vol)
 		if err != nil {
 			return err

@@ -285,6 +285,73 @@ func TestCSIHook(t *testing.T) {
 
 }
 
+// The release of a claim tells the servers whether the volume is unmounted. If it is
+// not, they need to know how it was mounted to ask for it again.
+func TestCSIHook_Postrun_TellsWhatWasDone(t *testing.T) {
+	ci.Parallel(t)
+	const (
+		access     = structs.CSIVolumeAccessModeSingleNodeReader
+		attachment = structs.CSIVolumeAttachmentModeFilesystem
+	)
+	for name, tc := range map[string]struct {
+		unmountFails, claimFails bool
+		states                   []structs.CSIVolumeClaimState
+	}{
+		"unmounted":         {false, false, []structs.CSIVolumeClaimState{structs.CSIVolumeClaimStateNodeDetached}},
+		"unmounted later":   {true, false, []structs.CSIVolumeClaimState{structs.CSIVolumeClaimStateUnpublishing, structs.CSIVolumeClaimStateNodeDetached}},
+		"was never claimed": {false, true, []structs.CSIVolumeClaimState{structs.CSIVolumeClaimStateUnpublishing}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			alloc := mock.Alloc()
+			alloc.Job.TaskGroups[0].Volumes = map[string]*structs.VolumeRequest{"vol0": {Name: "vol0", Type: structs.VolumeTypeCSI,
+				Source: "testvolume0", ReadOnly: true, AccessMode: access, AttachmentMode: attachment, MountOptions: &structs.CSIMountOptions{}}}
+			mgr, calls := csimanager.NewFakeManager(), testutil.NewCallCounter()
+			mgr.Volumes.OnCall = calls.Inc
+			releases := make(chan structs.CSIVolumeClaim, 5)
+			rpcer := mockRPCer{alloc: alloc, callCounts: calls, hasExistingClaim: pointer.Of(false), schedulable: pointer.Of(!tc.claimFails),
+				released: func(c *structs.CSIVolumeClaim) { releases <- *c }}
+			ar := mockAllocRunner{res: &cstructs.AllocHookResources{},
+				caps: &drivers.Capabilities{FSIsolation: drivers.FSIsolationChroot, MountConfigs: drivers.MountConfigSupportAll}}
+			hook := newCSIHook(alloc, testlog.HCLogger(t), mgr, rpcer, ar, ar.res, "secret")
+			hook.minBackoffInterval, hook.maxBackoffInterval, hook.maxBackoffDuration = time.Millisecond, 10*time.Millisecond, 5*time.Second
+
+			if err := hook.Prerun(); tc.claimFails {
+				must.Error(t, err)
+			} else {
+				must.NoError(t, err)
+			}
+			if tc.unmountFails {
+				mgr.Volumes.FailNext("UnmountVolume", errors.New("the volume is busy"))
+			}
+			must.NoError(t, hook.Postrun())
+
+			for _, state := range tc.states {
+				select {
+				case got := <-releases:
+					must.Eq(t, structs.CSIVolumeClaim{AllocationID: alloc.ID, NodeID: alloc.NodeID, Mode: structs.CSIVolumeClaimRead,
+						AccessMode: access, AttachmentMode: attachment, State: state}, got)
+				case <-time.After(5 * time.Second):
+					t.Fatalf("no release with state %d", state)
+				}
+			}
+			if tc.claimFails {
+				must.Zero(t, calls.Get()["UnmountVolume"])
+			}
+		})
+	}
+}
+
+// A client that stops gives up on a volume, and does not say that it is unmounted.
+func TestCSIHook_UnmountWithRetry_Shutdown(t *testing.T) {
+	ci.Parallel(t)
+	mgr := csimanager.NewFakeManager()
+	mgr.Volumes.FailNext("UnmountVolume", errors.New("the volume is busy")) // when it is tried once more
+	hook := newCSIHook(mock.Alloc(), testlog.HCLogger(t), mgr, mockRPCer{}, mockAllocRunner{}, &cstructs.AllocHookResources{}, "secret")
+	hook.minBackoffInterval = time.Minute
+	hook.Shutdown()
+	must.Error(t, hook.unmountWithRetry(&volumePublishResult{request: &structs.VolumeRequest{}, stub: &state.CSIVolumeStub{}}))
+}
+
 // TestCSIHook_Prerun_Validation tests that the validation of task capabilities
 // in Prerun ensures at least one task supports CSI.
 func TestCSIHook_Prerun_Validation(t *testing.T) {
@@ -382,6 +449,7 @@ type mockRPCer struct {
 	callCounts       *testutil.CallCounter
 	hasExistingClaim *bool
 	schedulable      *bool
+	released         func(*structs.CSIVolumeClaim) // the claim of each release, optional
 }
 
 // RPC mocks the server RPCs, acting as though any request succeeds
@@ -409,6 +477,9 @@ func (r mockRPCer) RPC(method string, args any, reply any) error {
 
 	case "CSIVolume.Unpublish":
 		r.callCounts.Inc("unpublish")
+		if r.released != nil {
+			r.released(args.(*structs.CSIVolumeUnpublishRequest).Claim)
+		}
 		resp := reply.(*structs.CSIVolumeUnpublishResponse)
 		resp.QueryMeta = structs.QueryMeta{}
 

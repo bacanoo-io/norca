@@ -48,6 +48,10 @@ type volumeWatcher struct {
 	// before stopping the child watcher goroutines
 	quiescentTimeout time.Duration
 
+	// releaseRetryMin and releaseRetryMax are the pauses after a failed
+	// release (see Watcher)
+	releaseRetryMin, releaseRetryMax time.Duration
+
 	// updateCh is triggered when there is an updated volume
 	updateCh chan *structs.CSIVolume
 }
@@ -65,6 +69,8 @@ func newVolumeWatcher(parent *Watcher, vol *structs.CSIVolume) *volumeWatcher {
 		logger:           parent.logger.With("volume_id", vol.ID, "namespace", vol.Namespace),
 		shutdownCtx:      parent.ctx,
 		quiescentTimeout: parent.quiescentTimeout,
+		releaseRetryMin:  parent.releaseRetryMin,
+		releaseRetryMax:  parent.releaseRetryMax,
 	}
 	key := structs.NamespacedID{ID: vol.ID, Namespace: vol.Namespace}
 	w.removeFn = func() bool { return parent.remove(key, w) }
@@ -101,37 +107,56 @@ func (vw *volumeWatcher) Notify(v *structs.CSIVolume) {
 
 // watch is the long-running function that watches for changes to a volume.
 // Each pass steps the volume's claims through the various states of reaping
-// until the volume has no more claims eligible to be reaped.
+// until the volume has no more claims eligible to be reaped. A pass that fails
+// is made again after a pause, as a failed release writes nothing that would
+// wake the watcher.
 func (vw *volumeWatcher) watch() {
 	timer, stop := helper.NewSafeTimer(vw.quiescentTimeout)
 	defer stop()
 
+	var pause time.Duration // before the next try; 0 when the last pass worked
+	var failedAt uint64     // the volume as it was then
+
 	for {
+		vol, again := vw.v, false
 		select {
 		// TODO(tgross): currently server->client RPC have no cancellation
 		// context, so we can't stop the long-runner RPCs gracefully
 		case <-vw.shutdownCtx.Done():
 			// the parent has already flushed its watch list
 			return
-		case vol := <-vw.updateCh:
-			vol = vw.getVolume(vol)
-			if vol == nil {
-				if vw.removeFn() {
-					return
-				}
-				continue
-			}
-			vw.volumeReap(vol)
-			timer.Reset(vw.quiescentTimeout)
+		case vol = <-vw.updateCh:
 		case <-timer.C:
 			// Wait until the volume has "settled" before stopping this
 			// goroutine so that we can handle the burst of updates around
 			// freeing claims without having to spin it back up
-			if vw.removeFn() {
-				vw.logger.Trace("no more claims")
-				return
+			again = pause > 0
+			if !again {
+				if vw.removeFn() {
+					vw.logger.Trace("no more claims")
+					return
+				}
+				continue
 			}
 		}
+
+		vol = vw.getVolume(vol)
+		if vol == nil {
+			if vw.removeFn() {
+				return
+			}
+			continue
+		}
+		if pause > 0 && !again && vol.ModifyIndex == failedAt {
+			continue // another volume changed
+		}
+		if err := vw.volumeReap(vol); err != nil {
+			pause, failedAt = min(max(2*pause, vw.releaseRetryMin), vw.releaseRetryMax), vol.ModifyIndex
+			timer.Reset(pause)
+			continue
+		}
+		pause = 0
+		timer.Reset(vw.quiescentTimeout)
 	}
 }
 
@@ -159,14 +184,14 @@ func (vw *volumeWatcher) getVolume(vol *structs.CSIVolume) *structs.CSIVolume {
 	return vol
 }
 
-// volumeReap collects errors for logging but doesn't return them
-// to the main loop.
-func (vw *volumeWatcher) volumeReap(vol *structs.CSIVolume) {
+// volumeReap releases the claims that are over and logs what failed.
+func (vw *volumeWatcher) volumeReap(vol *structs.CSIVolume) error {
 	vw.logger.Trace("releasing unused volume claims")
 	err := vw.volumeReapImpl(vol)
 	if err != nil {
 		vw.logger.Error("error releasing volume claims", "error", err)
 	}
+	return err
 }
 
 // volumeReapImpl unpublished all the volume's PastClaims. PastClaims

@@ -526,15 +526,22 @@ func TestCSIVolumeEndpoint_ClaimWithController(t *testing.T) {
 
 	alloc := mock.BatchAlloc()
 	alloc.NodeID = node.ID
+	alloc.Job.TaskGroups[0].Volumes = map[string]*structs.VolumeRequest{"data": {
+		Name: "data", Type: structs.VolumeTypeCSI, Source: id0,
+		AccessMode:     structs.CSIVolumeAccessModeMultiNodeSingleWriter,
+		AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem,
+	}}
 	summary := mock.JobSummary(alloc.JobID)
 	require.NoError(t, state.UpsertJobSummary(1004, summary))
 	require.NoError(t, state.UpsertAllocs(structs.MsgTypeTestSetup, 1005, []*structs.Allocation{alloc}))
 
 	// Make the volume claim
 	claimReq := &structs.CSIVolumeClaimRequest{
-		VolumeID:     id0,
-		AllocationID: alloc.ID,
-		Claim:        structs.CSIVolumeClaimWrite,
+		VolumeID:       id0,
+		AllocationID:   alloc.ID,
+		Claim:          structs.CSIVolumeClaimWrite,
+		AccessMode:     structs.CSIVolumeAccessModeMultiNodeSingleWriter,
+		AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem,
 		WriteRequest: structs.WriteRequest{
 			Region:    "global",
 			Namespace: ns,
@@ -546,7 +553,7 @@ func TestCSIVolumeEndpoint_ClaimWithController(t *testing.T) {
 	// Because the node is not registered
 	require.EqualError(t, err, "controller publish: controller attach volume: No path to node")
 
-	// The node SecretID is authorized for all policies
+	// The node SecretID is authorized for the allocations of the node
 	claimReq.AuthToken = node.SecretID
 	claimReq.Namespace = ""
 	claimResp = &structs.CSIVolumeClaimResponse{}
@@ -632,8 +639,8 @@ func TestCSIVolumeEndpoint_Unpublish(t *testing.T) {
 		{
 			name:           "first unpublish",
 			startingState:  structs.CSIVolumeClaimStateTaken,
-			endState:       structs.CSIVolumeClaimStateNodeDetached,
-			expectedErrMsg: "could not detach from controller: controller detach volume: No path to node",
+			endState:       structs.CSIVolumeClaimStateUnpublishing,
+			expectedErrMsg: "could not detach from node: No path to node",
 			nodeID:         node.ID,
 			otherNodeID:    uuid.Generate(),
 		},
@@ -678,6 +685,8 @@ func TestCSIVolumeEndpoint_Unpublish(t *testing.T) {
 				NodeID:         tc.nodeID,
 				ExternalNodeID: "i-example",
 				Mode:           structs.CSIVolumeClaimRead,
+				AccessMode:     structs.CSIVolumeAccessModeMultiNodeSingleWriter,
+				AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem,
 			}
 
 			index++
@@ -691,6 +700,8 @@ func TestCSIVolumeEndpoint_Unpublish(t *testing.T) {
 				NodeID:         tc.otherNodeID,
 				ExternalNodeID: "i-example",
 				Mode:           structs.CSIVolumeClaimRead,
+				AccessMode:     structs.CSIVolumeAccessModeMultiNodeSingleWriter,
+				AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem,
 			}
 
 			index++
@@ -2452,7 +2463,9 @@ func testClientWithCSI(t *testing.T, srv *Server) (c *client.Client, m *MockClie
 		}},
 		WriteRequest: structs.WriteRequest{Region: srv.Region()},
 	}
-	must.NoError(t, srv.RPC("CSIVolume.Register", req, &structs.CSIVolumeRegisterResponse{}))
+	// Not over the endpoint: no user registers a claim.
+	_, _, err := srv.raftApply(structs.CSIVolumeRegisterRequestType, req)
+	must.NoError(t, err)
 	t.Logf("CSI volume %s registered 👍", volID)
 
 	return c, m, plugID, volID

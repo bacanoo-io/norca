@@ -337,6 +337,7 @@ func TestRelease_VolumeInUseKept(t *testing.T) {
 	must.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, 2000, []*structs.Allocation{alloc}))
 	must.NoError(t, store.CSIVolumeClaim(2001, "default", "data", &structs.CSIVolumeClaim{
 		AllocationID: alloc.ID, NodeID: alloc.NodeID, Mode: structs.CSIVolumeClaimRead,
+		AccessMode: structs.CSIVolumeAccessModeMultiNodeMultiWriter, AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem,
 		State: structs.CSIVolumeClaimStateTaken,
 	}))
 	must.True(t, c.volume("data").InUse())

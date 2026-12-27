@@ -4473,14 +4473,18 @@ func TestStateStore_CSIVolume(t *testing.T) {
 	w := structs.CSIVolumeClaimWrite
 	u := structs.CSIVolumeClaimGC
 	claim0 := &structs.CSIVolumeClaim{
-		AllocationID: a0.ID,
-		NodeID:       node.ID,
-		Mode:         r,
+		AllocationID:   a0.ID,
+		NodeID:         node.ID,
+		Mode:           r,
+		AccessMode:     structs.CSIVolumeAccessModeMultiNodeSingleWriter,
+		AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem,
 	}
 	claim1 := &structs.CSIVolumeClaim{
-		AllocationID: a1.ID,
-		NodeID:       node.ID,
-		Mode:         w,
+		AllocationID:   a1.ID,
+		NodeID:         node.ID,
+		Mode:           w,
+		AccessMode:     structs.CSIVolumeAccessModeMultiNodeSingleWriter,
+		AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem,
 	}
 
 	index++

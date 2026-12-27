@@ -621,8 +621,8 @@ func (o *volumeRequestOperator) registeredElsewhere(vol *structs.CSIVolume) (*st
 }
 
 // register writes a volume to the state, as a volume register does, and
-// returns its create index. A register writes the volume as a whole, with
-// its claims, so it is a check-and-set: expected is the modify index of the
+// returns its create index. What may change depends on the claims of the
+// volume, so it is a check-and-set: expected is the modify index of the
 // stored volume that vol was built from, 0 if there was none. If the volume
 // was written in between (an allocation claimed or released it), nothing is
 // written and the error is a conflict (structs.IsCSIVolumeConflictError):

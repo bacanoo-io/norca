@@ -13,8 +13,7 @@ import (
 )
 
 // A register with an expected modify index is a check-and-set: a volume
-// that was written since it was read is not written over, so a claim made in
-// between stays.
+// that was written since it was read is not written over.
 func TestStateStore_UpsertCSIVolumeExpected(t *testing.T) {
 	ci.Parallel(t)
 	state := testStateStore(t)
@@ -48,17 +47,17 @@ func TestStateStore_UpsertCSIVolumeExpected(t *testing.T) {
 
 	// A claim is committed after the volume was read: the register built
 	// from the read is refused, and the claim stays.
-	// (The claim is written as a volume with it: a real claim needs a
-	// healthy plugin, and what counts here is that the volume was written.)
 	read := stored("a")
-	alloc := mock.Alloc()
-	claimed := read.Copy()
-	claimed.WriteClaims[alloc.ID] = &structs.CSIVolumeClaim{
+	node, alloc := mock.Node(), mock.Alloc()
+	node.CSINodePlugins = map[string]*structs.CSIInfo{read.PluginID: {PluginID: read.PluginID, Healthy: true, NodeInfo: &structs.CSINodeInfo{}}}
+	alloc.NodeID = node.ID
+	must.NoError(t, state.UpsertNode(structs.MsgTypeTestSetup, 1002, node))
+	must.NoError(t, state.UpsertAllocs(structs.MsgTypeTestSetup, 1003, []*structs.Allocation{alloc}))
+	must.NoError(t, state.CSIVolumeClaim(1004, read.Namespace, read.ID, &structs.CSIVolumeClaim{
 		AllocationID: alloc.ID, NodeID: alloc.NodeID, Mode: structs.CSIVolumeClaimWrite,
 		AccessMode: structs.CSIVolumeAccessModeSingleNodeWriter, AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem,
 		State: structs.CSIVolumeClaimStateTaken,
-	}
-	must.NoError(t, state.UpsertCSIVolume(1004, []*structs.CSIVolume{claimed}))
+	}))
 	stale := read.Copy()
 	stale.Capacity = 2 << 30
 	err = state.UpsertCSIVolumeExpected(1005, []*structs.CSIVolume{stale}, map[string]uint64{"a": read.ModifyIndex})

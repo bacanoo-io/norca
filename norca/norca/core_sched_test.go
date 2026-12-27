@@ -2501,7 +2501,7 @@ func TestCoreScheduler_CSIVolumeClaimGC(t *testing.T) {
 		PluginID:   pluginID,
 		Topologies: []*structs.CSITopology{},
 		RequestedCapabilities: []*structs.CSIVolumeCapability{{
-			AccessMode:     structs.CSIVolumeAccessModeMultiNodeSingleWriter,
+			AccessMode:     structs.CSIVolumeAccessModeMultiNodeMultiWriter,
 			AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem,
 		}},
 	}}
