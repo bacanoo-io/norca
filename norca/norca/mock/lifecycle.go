@@ -69,6 +69,8 @@ type LifecycleTaskDef struct {
 func LifecycleAllocFromTasks(tasks []LifecycleTaskDef) *structs.Allocation {
 	alloc := LifecycleAlloc()
 	alloc.Job.TaskGroups[0].Tasks = []*structs.Task{}
+	alloc.TaskResources = map[string]*structs.Resources{}
+	alloc.AllocatedResources.Tasks = map[string]*structs.AllocatedTaskResources{}
 	for _, task := range tasks {
 		var lc *structs.TaskLifecycleConfig
 		if task.Hook != "" {
@@ -182,7 +184,7 @@ func LifecycleJobWithPoststopDeploy() *structs.Job {
 		ID:          fmt.Sprintf("mock-service-%s", uuid.Generate()),
 		Name:        "my-job",
 		Namespace:   structs.DefaultNamespace,
-		Type:        structs.JobTypeBatch,
+		Type:        structs.JobTypeService,
 		Priority:    50,
 		AllAtOnce:   false,
 		Datacenters: []string{"dc1"},
@@ -286,7 +288,7 @@ func LifecycleJobWithPoststartDeploy() *structs.Job {
 		ID:          fmt.Sprintf("mock-service-%s", uuid.Generate()),
 		Name:        "my-job",
 		Namespace:   structs.DefaultNamespace,
-		Type:        structs.JobTypeBatch,
+		Type:        structs.JobTypeService,
 		Priority:    50,
 		AllAtOnce:   false,
 		Datacenters: []string{"dc1"},

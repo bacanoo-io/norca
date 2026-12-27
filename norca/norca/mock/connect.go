@@ -30,7 +30,12 @@ func ConnectJob() *structs.Job {
 	}}
 	tg.Networks = structs.Networks{{
 		Mode: "bridge", // always bridge ... for now?
+		DynamicPorts: []structs.Port{ // of the services of the task
+			{Label: "http"},
+			{Label: "admin"},
+		},
 	}}
+	job.Canonicalize()
 	return job
 }
 
@@ -41,15 +46,19 @@ func ConnectNativeJob(mode string) *structs.Job {
 		Mode: mode,
 	}}
 	tg.Services = []*structs.Service{{
-		Name:      "test_connect_native",
+		Name:      "test-connect-native",
 		PortLabel: "9999",
+		TaskName:  "native_task",
 		Connect: &structs.ConsulConnect{
 			Native: true,
 		},
 	}}
 	tg.Tasks = []*structs.Task{{
-		Name: "native_task",
+		Name:      "native_task",
+		Driver:    "mock_driver",
+		LogConfig: structs.DefaultLogConfig(),
 	}}
+	job.Canonicalize()
 	return job
 }
 
@@ -235,7 +244,11 @@ func BatchConnectJob() *structs.Job {
 				},
 			}},
 			Services: []*structs.Service{{
-				Name: "testconnect",
+				Name:      "testconnect",
+				PortLabel: "9999",
+				Connect: &structs.ConsulConnect{
+					SidecarService: new(structs.ConsulSidecarService),
+				},
 			}},
 		}},
 		Meta:           map[string]string{"owner": "shoenig"},
@@ -266,10 +279,28 @@ func ConnectSidecarTask() *structs.Task {
 	}
 }
 
+// allocForJob returns mock.Alloc as an allocation of the first group of the
+// job, whose only task gets the resources.
+func allocForJob(job *structs.Job) *structs.Allocation {
+	alloc := Alloc()
+	alloc.Job = job
+	alloc.JobID = job.ID
+	alloc.Namespace = job.Namespace
+	alloc.TaskGroup = job.TaskGroups[0].Name
+
+	task := job.TaskGroups[0].Tasks[0].Name
+	alloc.TaskResources = map[string]*structs.Resources{
+		task: alloc.TaskResources["web"],
+	}
+	alloc.AllocatedResources.Tasks = map[string]*structs.AllocatedTaskResources{
+		task: alloc.AllocatedResources.Tasks["web"],
+	}
+	return alloc
+}
+
 // ConnectAlloc adds a Connect proxy sidecar group service to mock.Alloc.
 func ConnectAlloc() *structs.Allocation {
-	alloc := Alloc()
-	alloc.Job = ConnectJob()
+	alloc := allocForJob(ConnectJob())
 	alloc.AllocatedResources.Shared.Networks = []*structs.NetworkResource{
 		{
 			Mode: "bridge",
@@ -288,8 +319,7 @@ func ConnectAlloc() *structs.Allocation {
 
 // ConnectNativeAlloc creates an alloc with a connect native task.
 func ConnectNativeAlloc(mode string) *structs.Allocation {
-	alloc := Alloc()
-	alloc.Job = ConnectNativeJob(mode)
+	alloc := allocForJob(ConnectNativeJob(mode))
 	alloc.AllocatedResources.Shared.Networks = []*structs.NetworkResource{{
 		Mode: mode,
 		IP:   "10.0.0.1",
@@ -298,8 +328,7 @@ func ConnectNativeAlloc(mode string) *structs.Allocation {
 }
 
 func ConnectIngressGatewayAlloc(mode string) *structs.Allocation {
-	alloc := Alloc()
-	alloc.Job = ConnectIngressGatewayJob(mode, true)
+	alloc := allocForJob(ConnectIngressGatewayJob(mode, true))
 	alloc.AllocatedResources.Shared.Networks = []*structs.NetworkResource{{
 		Mode: mode,
 		IP:   "10.0.0.1",

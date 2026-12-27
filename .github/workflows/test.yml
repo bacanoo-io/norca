@@ -178,6 +178,7 @@ jobs:
             ./norca/bus/... \
             ./norca/drainplan/... \
             ./norca/metricsstore/... \
+            ./norca/mock/... \
             ./norca/objectgc/... \
             ./norca/objectschema/... \
             ./norca/rebalancer/... \
@@ -186,6 +187,7 @@ jobs:
             ./norca/structs/... \
             ./scheduler/... \
             ./secretstore/... \
+            ./testutil/... \
             ./version/...
       - name: RPC types of the servers with the generated codec
         # The release builds use the generated msgpack codec (the tag
