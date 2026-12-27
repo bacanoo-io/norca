@@ -390,9 +390,12 @@ func (r *meteredRegexp) work(s string) int64 {
 	return regexpsize.MatchWork(r.size, len(s))
 }
 
-// compileRegexp compiles a pattern. A short one can compile to millions of
-// instructions, so its size is found out first.
+// compileRegexp compiles a pattern. A short one can take long to parse, and
+// compile to millions of instructions, so both are found out first.
 func (m *meter) compileRegexp(expr string) (jsonschema.Regexp, error) {
+	if !m.charge(4 * regexpsize.ReadWork(expr)) {
+		return nil, ErrTooComplex
+	}
 	size, classes, err := regexpsize.Of(expr)
 	if err != nil {
 		return nil, err

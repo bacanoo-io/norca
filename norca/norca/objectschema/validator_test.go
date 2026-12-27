@@ -68,6 +68,8 @@ func TestCompileValidator_TooComplex(t *testing.T) {
 		{"nesting", strings.Repeat(`{"not":`, 3000) + `{}` + strings.Repeat(`}`, 3000), "nested deeper than"},
 		{"patterns", `{"properties":{` + joined(2500, `"%d":{"pattern":".{999}"}`) + `}}`, "too complex"},
 		{"one pattern", `{"pattern":"` + strings.Repeat(".{999}", 2000) + `"}`, "too complex"},
+		{"patterns to read", `{"properties":{` + joined(60, `"%d":{"pattern":"`+strings.Repeat(`\\pC|`, 300)+`"}`) + `}}`, "too complex"},
+		{"one pattern to read", `{"pattern":"` + strings.Repeat(`\\pC|`, 400) + `"}`, "too complex to read"},
 		{"number out of range", `{"minimum":1e2000000}`, "out of range"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

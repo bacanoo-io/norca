@@ -165,6 +165,8 @@ func TestPolicyEngine_OrdinaryCalls(t *testing.T) {
 	must.Error(t, e.Compile(&structs.AdmissionPolicy{Rules: []*structs.AdmissionPolicyRule{{Expression: `"a".matches("(")`}}}))
 	must.ErrorContains(t, e.Compile(&structs.AdmissionPolicy{Rules: []*structs.AdmissionPolicyRule{
 		{Expression: `"a".matches("` + strings.Repeat("(.{99}){10}", 200) + `")`}}}), "matches: ")
+	must.ErrorContains(t, e.Compile(&structs.AdmissionPolicy{Rules: []*structs.AdmissionPolicyRule{
+		{Expression: `"a".matches(r"` + strings.Repeat(`\pC|`, 400) + `")`}}}), "too complex to read")
 }
 
 // The limits hold for the rules and the migrations of object kinds too.

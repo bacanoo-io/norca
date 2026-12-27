@@ -98,6 +98,14 @@ func TestNewFilter(t *testing.T) {
 		must.ErrorContains(t, err, "100001")
 		must.ErrorContains(t, err, "100000")
 	})
+	t.Run("together, to read", func(t *testing.T) {
+		// Each is allowed, and the sizes together are too.
+		classes := `Name matches "` + strings.Repeat(`\\p{Han}`, 300) + `"`
+		_, err := NewFilter(classes)
+		must.NoError(t, err)
+		_, err = NewFilter(strings.Repeat(classes+" or ", 11) + classes)
+		must.ErrorContains(t, err, "too complex to read")
+	})
 	t.Run("does not compile", func(t *testing.T) {
 		_, err := NewFilter(`Name matches "a("`)
 		must.ErrorContains(t, err, "missing closing )")

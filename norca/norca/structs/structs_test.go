@@ -8493,6 +8493,24 @@ func TestJob_Validate_Patterns(t *testing.T) {
 		must.ErrorContains(t, job.Validate(), "160000")
 	})
 
+	t.Run("all places together, to read", func(t *testing.T) {
+		// Each is allowed, and the sizes together are too.
+		classes := strings.Repeat(`\p{Han}`, 300)
+		job := limitsTestJob()
+		places["job constraint"](job, classes)
+		must.NoError(t, job.Validate())
+		for _, add := range places {
+			add(job, classes)
+			add(job, classes)
+		}
+		must.ErrorContains(t, job.Validate(), "together are too complex to read")
+
+		job = limitsTestJob()
+		places["job constraint"](job, strings.Repeat(classes, 100))
+		must.ErrorContains(t, job.Validate(), "Constraint 2 validation failed")
+		must.ErrorContains(t, job.Validate(), "the pattern is too complex to read")
+	})
+
 	t.Run("usual patterns", func(t *testing.T) {
 		names := make([]string, 100)
 		for i := range names {

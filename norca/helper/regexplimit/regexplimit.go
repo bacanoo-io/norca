@@ -27,6 +27,9 @@ const (
 	// selector together.
 	MaxTotal = 100_000
 
+	// maxTotalRead is the largest work of parsing them, see CheckRead.
+	maxTotalRead = 10 * regexpsize.MaxReadWork
+
 	// MaxFilterLength is the largest length of a filter or selector in bytes.
 	MaxFilterLength = 100_000
 
@@ -40,7 +43,10 @@ const (
 	maxFilterSteps = 1_000_000
 )
 
-var errFilterComplex = errors.New("the filter is too complex: use fewer terms or fewer nested parentheses")
+var (
+	errTotalRead     = errors.New("the patterns together are too complex to read: use fewer or shorter ones, or fewer character classes")
+	errFilterComplex = errors.New("the filter is too complex: use fewer terms or fewer nested parentheses")
+)
 
 // Size returns the size of an expression: about the number of the instructions
 // and of the parts of character classes that it compiles to. An expression that
@@ -62,6 +68,22 @@ func Compile(expr string) (*regexp.Regexp, error) {
 		return nil, err
 	}
 	return regexp.Compile(expr)
+}
+
+// CheckRead checks the work of parsing all expressions of a job, filter or
+// selector together, from their texts alone. One that is refused by itself is
+// not parsed and does not count: Size has the error for it.
+func CheckRead(exprs []string) error {
+	var work int64
+	for _, expr := range exprs {
+		if w := regexpsize.ReadWork(expr); w <= regexpsize.MaxReadWork {
+			work += w
+		}
+	}
+	if work > maxTotalRead {
+		return errTotalRead
+	}
+	return nil
 }
 
 // CheckTotal checks the size of all expressions of a job, filter or selector
@@ -100,11 +122,22 @@ func NewFilter(expr string) (*bexpr.Evaluator, error) {
 	if err != nil {
 		return nil, err
 	}
-	size, err := filterSize(parsed)
+	patterns, err := filterPatterns(nil, parsed)
 	if err != nil {
 		return nil, err
 	}
-	if err := CheckTotal(size); err != nil {
+	if err := CheckRead(patterns); err != nil {
+		return nil, err
+	}
+	var total int64
+	for _, pattern := range patterns {
+		size, err := Size(pattern)
+		if err != nil {
+			return nil, err
+		}
+		total += size
+	}
+	if err := CheckTotal(total); err != nil {
 		return nil, err
 	}
 	return filter, nil
@@ -133,27 +166,26 @@ func filterDepth(expr string) int {
 	return deepest
 }
 
-// filterSize returns the size of all expressions of a parsed filter.
-func filterSize(parsed any) (int64, error) {
+// filterPatterns appends the regular expressions of a parsed filter to patterns.
+func filterPatterns(patterns []string, parsed any) ([]string, error) {
 	switch e := parsed.(type) {
 	case *grammar.MatchExpression:
 		if e.Operator == grammar.MatchMatches || e.Operator == grammar.MatchNotMatches {
-			return Size(e.Value.Raw)
+			patterns = append(patterns, e.Value.Raw)
 		}
-		return 0, nil
+		return patterns, nil
 	case *grammar.UnaryExpression:
-		return filterSize(e.Operand)
+		return filterPatterns(patterns, e.Operand)
 	case *grammar.CollectionExpression:
-		return filterSize(e.Inner)
+		return filterPatterns(patterns, e.Inner)
 	case *grammar.BinaryExpression:
-		left, err := filterSize(e.Left)
+		patterns, err := filterPatterns(patterns, e.Left)
 		if err != nil {
-			return 0, err
+			return nil, err
 		}
-		right, err := filterSize(e.Right)
-		return left + right, err
+		return filterPatterns(patterns, e.Right)
 	default:
-		return 0, fmt.Errorf("unknown part of a filter: %T", parsed)
+		return nil, fmt.Errorf("unknown part of a filter: %T", parsed)
 	}
 }
 
