@@ -810,6 +810,16 @@ func (s *Service) Validate() error {
 		mErr.Errors = append(mErr.Errors, fmt.Errorf("Service on_update must be %q, %q, or %q; not %q", OnUpdateRequireHealthy, OnUpdateIgnoreWarn, OnUpdateIgnore, s.OnUpdate))
 	}
 
+	// The names of the checks are unique: two checks of a name that differ only
+	// in the header or the body of the request have one ID, and only one of them
+	// would run. Checks without a name have the same default one.
+	checkNames := set.New[string](len(s.Checks))
+	for _, check := range s.Checks {
+		if !checkNames.Insert(check.Name) {
+			mErr.Errors = append(mErr.Errors, fmt.Errorf("check %q is duplicate", check.Name))
+		}
+	}
+
 	// Up until this point, all service validation has been independent of the
 	// provider. From this point on, we have different validation paths. We can
 	// also catch an incorrect provider parameter.

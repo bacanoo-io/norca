@@ -8704,14 +8704,8 @@ func validateServices(t *Task, tgNetworks Networks) error {
 			mErr.Errors = append(mErr.Errors, fmt.Errorf("service %q cannot have \"connect\" block, only services defined in a \"group\" block can", service.Name))
 		}
 
-		// Ensure that check names are unique and have valid ports
-		knownChecks := make(map[string]struct{})
+		// Ensure that checks have valid ports
 		for _, check := range service.Checks {
-			if _, ok := knownChecks[check.Name]; ok {
-				mErr.Errors = append(mErr.Errors, fmt.Errorf("check %q is duplicate", check.Name))
-			}
-			knownChecks[check.Name] = struct{}{}
-
 			if check.AddressMode == AddressModeAlloc {
 				mErr.Errors = append(mErr.Errors, fmt.Errorf("check %q cannot use address_mode=\"alloc\", only checks defined in a \"group\" service block can use this mode", service.Name))
 			}

@@ -222,6 +222,8 @@ BUG FIXES:
 
 * jobs: A group with more than one `network` block is refused; put all ports into one block. Before, the job was accepted, but only the first block was used, so the ports of the others did not exist.
 
+* jobs: A service of a group with two checks of the same name is refused, as a service of a task is. This includes two checks without a name, which get the same default name.
+
 * jobs: Another order of the arguments of a check is a change of the check. Before, the check went on with the old arguments.
 
 * jobs: Constraints and affinities on attributes of devices compare numbers with units exactly, also very large ones and those of different units. A value that is not a number (`NaN`) is compared as a text, and a device plugin that reports one gets an error.

@@ -2045,7 +2045,7 @@ func TestService_Validate(t *testing.T) {
 						Timeout:  3 * time.Second,
 					},
 					{
-						Name:     "servicecheck",
+						Name:     "servicecheck-tcp",
 						Type:     "tcp",
 						Interval: 1 * time.Second,
 						Timeout:  3 * time.Second,
