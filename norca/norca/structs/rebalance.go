@@ -113,6 +113,10 @@ const (
 	NodeDrainEventComplete = "Node drain complete"
 )
 
+// NodeDrainEventWaiting is the message of the node event of a drain that keeps
+// the CSI plugins of the node until its volumes are released.
+const NodeDrainEventWaiting = "Node drain waits for volumes to be released"
+
 // The reasons of RebalanceRestoreBlock.
 const (
 	RebalanceRestoreReasonOperator     = "not restored: the eligibility of the node changed since its rebalance drain started"

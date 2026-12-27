@@ -256,6 +256,7 @@ func (n *Nodes) monitorDrainNode(ctx context.Context, nodeID string,
 	defer close(nodeCh)
 
 	var lastStrategy *DrainStrategy
+	var lastWait uint64
 	q := (&QueryOptions{
 		AllowStale: true,
 		WaitIndex:  index,
@@ -303,9 +304,25 @@ func (n *Nodes) monitorDrainNode(ctx context.Context, nodeID string,
 
 		lastStrategy = node.DrainStrategy
 
+		// The drain began to wait for volumes
+		if wait := node.DrainWait(); wait != nil && wait.CreateIndex > lastWait {
+			lastWait = wait.CreateIndex
+			select {
+			case nodeCh <- drainWaitMessage(nodeID, wait):
+			case <-ctx.Done():
+				return
+			}
+		}
+
 		// Drain still ongoing, update index and block for updates
 		q.WaitIndex = meta.LastIndex
 	}
+}
+
+// drainWaitMessage tells what a drain waits for.
+func drainWaitMessage(nodeID string, wait *NodeEvent) *MonitorMessage {
+	return Messagef(MonitorMsgLevelInfo, "Node %q keeps its CSI plugins until its volumes are released: %s volume(s) of the plugin(s) %s, claimed by the allocation(s) %s",
+		nodeID, wait.Details["volumes"], wait.Details["plugins"], wait.Details["allocations"])
 }
 
 // monitorDrainAllocs emits alloc updates on allocCh and closes the channel
@@ -804,6 +821,26 @@ const (
 	NodeEventSubsystemHeartbeat = "Heartbeat"
 	NodeEventSubsystemCluster   = "Cluster"
 )
+
+// NodeDrainEventWaiting is the message of the node event of a drain that keeps
+// the CSI plugins of the node until its volumes are released. Its details are
+// the number of the volumes, the IDs of their plugins and those of the
+// allocations that have a claim on them.
+const NodeDrainEventWaiting = "Node drain waits for volumes to be released"
+
+// DrainWait returns the event that says which volumes the drain of the node
+// waits for, and nil when the last event of the drain is another one.
+func (n *Node) DrainWait() *NodeEvent {
+	for i := len(n.Events) - 1; i >= 0 && n.DrainStrategy != nil; i-- {
+		if e := n.Events[i]; e.Subsystem == NodeEventSubsystemDrain {
+			if e.Message == NodeDrainEventWaiting {
+				return e
+			}
+			break
+		}
+	}
+	return nil
+}
 
 // NodeEvent is a single unit representing a node’s state change
 type NodeEvent struct {

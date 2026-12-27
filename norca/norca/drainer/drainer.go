@@ -6,10 +6,16 @@ package drainer
 
 import (
 	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	log "github.com/hashicorp/go-hclog"
+	memdb "github.com/hashicorp/go-memdb"
 
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/state"
@@ -43,6 +49,10 @@ const (
 	// node, for those that came after the start of its drain (Norca).
 	lateAllocsInterval = 1 * time.Second
 
+	// claimsInterval is the time between two looks at the claims on volumes that a drain
+	// waits for, when they change often (Norca).
+	claimsInterval = 1 * time.Second
+
 	// NodeDrainEventDrainSet is the message of the node event of the start
 	// of a drain. The rebalancer reads it to know whether the node events
 	// still reach back to the start of its drain.
@@ -51,6 +61,10 @@ const (
 	// NodeDrainEventComplete is used to indicate that the node drain is
 	// finished.
 	NodeDrainEventComplete = structs.NodeDrainEventComplete
+
+	// NodeDrainEventWaiting is used while the drain keeps the CSI plugins of
+	// the node because volumes are still claimed there.
+	NodeDrainEventWaiting = structs.NodeDrainEventWaiting
 
 	// NodeDrainEventDetailDeadlined is the key to use when the drain is
 	// complete because a deadline. The acceptable values are "true" and "false"
@@ -64,6 +78,9 @@ type RaftApplier interface {
 	// when they are written.
 	AllocUpdateDesiredTransition(allocs map[string]*structs.DesiredTransition, evals []*structs.Evaluation, inBudget bool) (uint64, error)
 	NodesDrainComplete(nodes []string, event *structs.NodeEvent) (uint64, error)
+
+	// NodeEvent writes an event of a node (Norca).
+	NodeEvent(nodeID string, event *structs.NodeEvent) (uint64, error)
 }
 
 // NodeTracker is the interface to notify an object that is tracking draining
@@ -312,51 +329,55 @@ func (n *NodeDrainer) handleJobAllocDrain(req *DrainRequest) {
 // ongoing drain for a job.
 func (n *NodeDrainer) handleMigratedAllocs(allocs []*structs.Allocation) {
 	// Determine the set of nodes that were effected
-	nodes := make(map[string]struct{})
-	for _, alloc := range allocs {
-		nodes[alloc.NodeID] = struct{}{}
-	}
-
-	var done []string
-	var remainingAllocs []*structs.Allocation
-
-	// For each node, check if it is now done
+	nodes := make(map[string]*drainingNode)
 	n.l.RLock()
-	store := n.state
-	for node := range nodes {
-		draining, ok := n.nodes[node]
-		if !ok {
-			continue
+	for _, alloc := range allocs {
+		if draining, ok := n.nodes[alloc.NodeID]; ok {
+			nodes[alloc.NodeID] = draining
 		}
-
-		isDone, err := draining.IsDone()
-		if err != nil {
-			n.logger.Error("error checking if node is done draining", "node_id", node, "error", err)
-			continue
-		}
-
-		if !isDone {
-			continue
-		}
-
-		done = append(done, node)
-
-		remaining, err := draining.RemainingAllocs()
-		if err != nil {
-			n.logger.Error("node is done draining but encountered an error getting remaining allocs", "node_id", node, "error", err)
-			continue
-		}
-
-		remainingAllocs = append(remainingAllocs, remaining...)
 	}
 	n.l.RUnlock()
+	n.drainLeftover(nil, slices.Collect(maps.Values(nodes))...)
+}
+
+// drainLeftover goes on with those of the nodes whose batch and service allocations have
+// ended: it stops the system jobs and plugins on them and ends their drain. While a plugin
+// is needed for a volume (see leftover), the plugin stays and the drain goes on. It returns
+// false when something failed, which it logs. The caller must not hold n.l (Norca).
+func (n *NodeDrainer) drainLeftover(ws memdb.WatchSet, nodes ...*drainingNode) (ok bool) {
+	ok = true
+	var done []string
+	var remainingAllocs []*structs.Allocation
+	var waiting []*drainingNode
+	for _, draining := range nodes {
+		left, err := draining.leftover(ws)
+		if err != nil {
+			n.logger.Error("error checking if node is done draining", "node_id", draining.GetNode().ID, "error", err)
+			ok = false
+			continue
+		}
+		if left == nil {
+			continue
+		}
+		remainingAllocs = append(remainingAllocs, left.drain...)
+		if len(left.claims) == 0 {
+			done = append(done, left.node.ID)
+			continue
+		}
+		waiting = append(waiting, draining)
+		if err := n.tellClaims(left); err != nil {
+			n.logger.Error("failed to write what a drain waits for", "node_id", left.node.ID, "error", err)
+			ok = false
+		}
+	}
 
 	// Stop any running system jobs on otherwise done nodes
 	if len(remainingAllocs) > 0 {
 		future := structs.NewBatchFuture()
-		n.drainAllocs(future, store, nil, remainingAllocs)
+		n.drainAllocs(future, n.stateStore(), nil, remainingAllocs)
 		if err := future.Wait(); err != nil {
 			n.logger.Error("failed to drain remaining allocs from done nodes", "num_allocs", len(remainingAllocs), "error", err)
+			ok = false
 		}
 	}
 
@@ -368,10 +389,58 @@ func (n *NodeDrainer) handleMigratedAllocs(allocs []*structs.Allocation) {
 	// Submit the node transitions in a sharded form to ensure a reasonable
 	// Raft transaction size.
 	for _, nodes := range partitionIds(defaultMaxIdsPerTxn, done) {
-		if _, err := n.raft.NodesDrainComplete(nodes, event); err != nil {
+		index, err := n.raft.NodesDrainComplete(nodes, event)
+		if err != nil {
 			n.logger.Error("failed to unset drain for nodes", "error", err)
+			ok = false
+			continue
+		}
+		n.logger.Info("nodes completed draining at index", "node_ids", nodes, "index", index)
+	}
+
+	// The watch looks at the node at once, so it comes last
+	for _, draining := range waiting {
+		if ctx := draining.takeClaimsWatch(); ctx != nil {
+			go n.watchClaims(ctx, draining)
 		}
 	}
+	return ok
+}
+
+// tellClaims writes a node event of what the drain waits for, unless the last event of the
+// drain says so already, as after a change of the leader. It names the allocations and not
+// the volumes, which not everyone who may read the node may see (Norca).
+func (n *NodeDrainer) tellClaims(left *leftover) error {
+	for _, event := range slices.Backward(left.node.Events) {
+		if event.Subsystem == structs.NodeEventSubsystemDrain {
+			if event.Message == NodeDrainEventWaiting {
+				return nil
+			}
+			break
+		}
+	}
+
+	const maxAllocs = 5
+	volumes := make(map[structs.NamespacedID]struct{})
+	plugins, allocs := make(map[string]struct{}), make(map[string]struct{})
+	for _, claim := range left.claims {
+		volumes[claim.volume] = struct{}{}
+		plugins[claim.pluginID] = struct{}{}
+		allocs[claim.allocID] = struct{}{}
+	}
+	allocIDs := slices.Sorted(maps.Keys(allocs))
+	if more := len(allocIDs) - maxAllocs; more > 0 {
+		allocIDs = append(allocIDs[:maxAllocs], fmt.Sprintf("%d more", more))
+	}
+	n.logger.Info("the drain keeps the CSI plugins until the volumes are released", "node_id", left.node.ID,
+		"num_volumes", len(volumes), "alloc_ids", allocIDs)
+	_, err := n.raft.NodeEvent(left.node.ID, structs.NewNodeEvent().
+		SetSubsystem(structs.NodeEventSubsystemDrain).
+		SetMessage(NodeDrainEventWaiting).
+		AddDetail("volumes", strconv.Itoa(len(volumes))).
+		AddDetail("plugins", strings.Join(slices.Sorted(maps.Keys(plugins)), ", ")).
+		AddDetail("allocations", strings.Join(allocIDs, ", ")))
+	return err
 }
 
 // batchDrainAllocs is used to batch the draining of allocations. It will block

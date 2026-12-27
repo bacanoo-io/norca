@@ -36,6 +36,15 @@ func (d drainerShim) NodesDrainComplete(nodes []string, event *structs.NodeEvent
 	return index, err
 }
 
+func (d drainerShim) NodeEvent(nodeID string, event *structs.NodeEvent) (uint64, error) {
+	args := &structs.EmitNodeEventsRequest{
+		NodeEvents:   map[string][]*structs.NodeEvent{nodeID: {event}},
+		WriteRequest: structs.WriteRequest{Region: d.s.config.Region},
+	}
+	_, index, err := d.s.raftApply(structs.UpsertNodeEventsType, args)
+	return index, err
+}
+
 func (d drainerShim) AllocUpdateDesiredTransition(allocs map[string]*structs.DesiredTransition,
 	evals []*structs.Evaluation, inBudget bool) (uint64, error) {
 

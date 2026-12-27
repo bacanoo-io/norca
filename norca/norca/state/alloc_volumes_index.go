@@ -73,3 +73,38 @@ func (s *StateStore) AllocsByCSIVolume(ws memdb.WatchSet, namespace, volumeID st
 	}
 	return out, nil
 }
+
+// CSIVolumesClaimedBy returns the CSI volumes that have a claim of the allocation, also
+// one that is being released. It looks only at the volumes that the task group asks for,
+// and watches each of them.
+func (s *StateStore) CSIVolumesClaimedBy(ws memdb.WatchSet, alloc *structs.Allocation) ([]*structs.CSIVolume, error) {
+	if alloc.Job == nil {
+		return nil, nil
+	}
+	tg := alloc.Job.LookupTaskGroup(alloc.TaskGroup)
+	if tg == nil {
+		return nil, nil
+	}
+	var out []*structs.CSIVolume
+	txn := s.db.ReadTxn()
+	for _, req := range tg.Volumes {
+		if req.Type != structs.VolumeTypeCSI {
+			continue
+		}
+		watchCh, raw, err := txn.FirstWatch(tableCSIVolumes, "id", alloc.Namespace, req.VolumeID(alloc.Name))
+		if err != nil {
+			return nil, fmt.Errorf("volume lookup failed: %w", err)
+		}
+		ws.Add(watchCh)
+		if raw == nil {
+			continue
+		}
+		vol := raw.(*structs.CSIVolume)
+		_, reads := vol.ReadAllocs[alloc.ID]
+		_, writes := vol.WriteAllocs[alloc.ID]
+		if reads || writes {
+			out = append(out, vol)
+		}
+	}
+	return out, nil
+}

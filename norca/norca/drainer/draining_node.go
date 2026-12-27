@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hashicorp/go-memdb"
+
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
@@ -25,6 +27,11 @@ type drainingNode struct {
 	// and stop ends the watch for others (Norca).
 	known map[string]struct{}
 	stop  context.CancelFunc
+
+	// ctx ends with the drain. watchesClaims is whether the drain waits, or waited, for
+	// claims on volumes, which one goroutine watches (Norca).
+	ctx           context.Context
+	watchesClaims bool
 }
 
 func NewDrainingNode(node *structs.Node, state *state.StateStore) *drainingNode {
@@ -194,4 +201,129 @@ func (n *drainingNode) lateJobs(allocs []*structs.Allocation) []structs.Namespac
 	}
 	n.known = known
 	return slices.Collect(maps.Keys(late))
+}
+
+// leftover is what is still to be done on a node once its batch and service allocations
+// have ended (Norca).
+type leftover struct {
+	node *structs.Node // as it is in the state
+
+	// drain are the allocations to stop now.
+	drain []*structs.Allocation
+
+	// claims are the claims on volumes that a plugin of the node is kept for. The drain
+	// is over when there are none.
+	claims []volumeClaim
+}
+
+// volumeClaim is the claim of an allocation on a volume.
+type volumeClaim struct {
+	volume            structs.NamespacedID
+	pluginID, allocID string
+}
+
+// leftover returns what is still to be done on the node, or nil while one of its batch and
+// service allocations runs, and when it does not drain any more.
+//
+// A client reports the end of an allocation before it unmounts its volumes, for which it
+// needs the node plugin. So a plugin stays while a volume has a claim of an allocation on
+// the node, also when the client has unmounted it: what is left then is the detach by the
+// controller plugin. That may run on this node too, and it is told the ID of the node, which
+// the servers know from the node plugin that runs there. The other allocations are stopped
+// meanwhile. Some of them may have a claim themselves.
+func (n *drainingNode) leftover(ws memdb.WatchSet) (*leftover, error) {
+	strategy := n.GetNode().DrainStrategy
+	node, err := n.state.NodeByID(ws, n.GetNode().ID)
+	if err != nil {
+		return nil, err
+	}
+	if node == nil || node.DrainStrategy == nil {
+		return nil, nil
+	}
+	allocs, err := n.state.AllocsByNode(ws, node.ID)
+	if err != nil {
+		return nil, err
+	}
+	if ended, err := n.IsDone(); err != nil || !ended {
+		return nil, err
+	}
+	remaining, err := n.RemainingAllocs()
+	if err != nil {
+		return nil, err
+	}
+	left := &leftover{node: node, drain: remaining}
+
+	// A forced drain waits for nothing, and on a node that is down no plugin unmounts.
+	if strategy.Deadline < 0 || node.Status == structs.NodeStatusDown {
+		return left, nil
+	}
+
+	plugins := make(map[string]struct{}) // that the drain would stop
+	for _, alloc := range remaining {
+		for _, id := range csiPluginIDs(alloc) {
+			plugins[id] = struct{}{}
+		}
+	}
+	if len(plugins) == 0 {
+		return left, nil
+	}
+	needed := make(map[string]struct{})
+	for _, alloc := range allocs {
+		if strategy.IgnoreSystemJobs && alloc.Job.Type == structs.JobTypeSystem && !alloc.TerminalStatus() {
+			continue // it stays on the node, and so do its claims
+		}
+		volumes, err := n.state.CSIVolumesClaimedBy(ws, alloc)
+		if err != nil {
+			return nil, err
+		}
+		for _, vol := range volumes {
+			if _, ok := plugins[vol.PluginID]; !ok {
+				continue
+			}
+			needed[vol.PluginID] = struct{}{}
+			left.claims = append(left.claims, volumeClaim{
+				volume:   structs.NamespacedID{Namespace: vol.Namespace, ID: vol.ID},
+				pluginID: vol.PluginID,
+				allocID:  alloc.ID,
+			})
+		}
+	}
+	if len(left.claims) == 0 {
+		return left, nil
+	}
+	left.drain = slices.DeleteFunc(remaining, func(alloc *structs.Allocation) bool {
+		return alloc.DesiredTransition.ShouldMigrate() || // marked by an earlier look
+			slices.ContainsFunc(csiPluginIDs(alloc), func(id string) bool {
+				_, ok := needed[id]
+				return ok
+			})
+	})
+	return left, nil
+}
+
+// takeClaimsWatch returns the context of the drain for the one goroutine that watches the
+// claims, and nil when there is one already.
+func (n *drainingNode) takeClaimsWatch() context.Context {
+	n.l.Lock()
+	defer n.l.Unlock()
+	if n.watchesClaims {
+		return nil
+	}
+	n.watchesClaims = true
+	return n.ctx
+}
+
+// csiPluginIDs returns the IDs of the CSI plugins that the allocation runs.
+func csiPluginIDs(alloc *structs.Allocation) []string {
+	tg := alloc.Job.LookupTaskGroup(alloc.TaskGroup)
+	if tg == nil {
+		return nil
+	}
+	var ids []string
+	for _, task := range tg.Tasks {
+		if task.CSIPluginConfig != nil {
+			ids = append(ids, task.CSIPluginConfig.ID)
+		}
+	}
+	return ids
 }

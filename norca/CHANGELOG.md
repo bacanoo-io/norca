@@ -272,6 +272,7 @@ BUG FIXES:
 * controllers: A controller reconciles the owner of each job that it finds, also when the object was deleted while no controller ran. Before, nothing cleaned up the jobs of such an object of the Variables storage.
 
 * controllers: A change that is made while an `EventSource`, or another source without an index, subscribes to the events is no longer lost: every object is reconciled once the subscription stands.
+* drain: A drain keeps the CSI plugins of the node until the volumes that its allocations used are released, at most until its deadline. Before, the plugins were stopped as soon as the tasks of the last allocation had ended, also while a volume was still being unmounted. Then the volume could stay claimed, and its job could not start elsewhere. System jobs that are no plugins are stopped as before, and a forced drain waits for nothing. While a drain waits, the node has the event `Node drain waits for volumes to be released`, with the plugins, the number of the volumes and the allocations, and `norca node drain -monitor` shows it. A drain without a deadline waits for a volume without a limit, as it does for an allocation; give the drain a deadline, or force it, to end that.
 
 * csi: A volume stays claimed until the client of the allocation that used it has unmounted it, or its node is down or removed. Before, the claim was released as soon as the allocation had to stop, or when the unmount failed, so another allocation could write to the volume while the first one still did.
 

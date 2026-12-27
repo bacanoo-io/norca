@@ -49,12 +49,22 @@ func (n *NodeDrainer) Remove(nodeID string) {
 // Update updates the node, either updating the tracked version or starting to
 // track the node.
 func (n *NodeDrainer) Update(node *structs.Node) {
-	n.l.Lock()
-	defer n.l.Unlock()
-
 	if node == nil {
 		return
 	}
+	if draining := n.track(node); draining != nil {
+		// Check if the node is done such that if an operator drains a node with
+		// nothing on it we unset drain
+		n.drainLeftover(nil, draining)
+	}
+}
+
+// track tracks the draining node, or the change of its drain, and registers its jobs. It
+// returns nil when the jobs cannot be read.
+func (n *NodeDrainer) track(node *structs.Node) *drainingNode {
+	n.l.Lock()
+	defer n.l.Unlock()
+
 	logger := n.logger.With("node_id", node.ID)
 
 	draining, ok := n.nodes[node.ID]
@@ -77,53 +87,16 @@ func (n *NodeDrainer) Update(node *structs.Node) {
 	// Register interest in the draining jobs.
 	jobs, err := draining.DrainingJobs()
 	if draining.stop == nil {
-		var ctx context.Context
-		ctx, draining.stop = context.WithCancel(n.ctx)
-		go n.watchLateAllocs(ctx, draining, n.jobWatcher)
+		draining.ctx, draining.stop = context.WithCancel(n.ctx)
+		go n.watchLateAllocs(draining.ctx, draining, n.jobWatcher)
 	}
 	if err != nil {
 		logger.Error("error retrieving draining jobs on node", "error", err)
-		return
+		return nil
 	}
 	logger.Trace("node has draining jobs on it", "num_jobs", len(jobs))
 	n.jobWatcher.RegisterJobs(jobs)
-
-	// Check if the node is done such that if an operator drains a node with
-	// nothing on it we unset drain
-	done, err := draining.IsDone()
-	if err != nil {
-		logger.Error("failed to check if node is done draining", "error", err)
-		return
-	}
-
-	if done {
-		// Node is done draining. Stop remaining system allocs before marking
-		// node as complete.
-		remaining, err := draining.RemainingAllocs()
-		if err != nil {
-			logger.Error("error getting remaining allocs on drained node", "error", err)
-		} else if len(remaining) > 0 {
-			future := structs.NewBatchFuture()
-			// n.l is held: pass the store instead of letting drainAllocs
-			// read it under the lock.
-			n.drainAllocs(future, n.state, nil, remaining)
-			if err := future.Wait(); err != nil {
-				logger.Error("failed to drain remaining allocs from done node", "num_allocs", len(remaining), "error", err)
-			}
-		}
-
-		// Create the node event
-		event := structs.NewNodeEvent().
-			SetSubsystem(structs.NodeEventSubsystemDrain).
-			SetMessage(NodeDrainEventComplete)
-
-		index, err := n.raft.NodesDrainComplete([]string{node.ID}, event)
-		if err != nil {
-			logger.Error("failed to unset drain for node", "error", err)
-		} else {
-			logger.Info("node completed draining at index", "index", index)
-		}
-	}
+	return draining
 }
 
 // watchLateAllocs registers the jobs of the allocations that come to a node after the start
@@ -162,6 +135,24 @@ func (n *NodeDrainer) watchLateAllocs(ctx context.Context, draining *drainingNod
 		case <-ctx.Done():
 			return
 		case <-time.After(lateAllocsInterval):
+		}
+	}
+}
+
+// watchClaims looks again at a drain that waits for claims on volumes, whenever one of the
+// volumes, the allocations of the node or the node itself changes, until the drain ends. It
+// tries again when a write failed.
+func (n *NodeDrainer) watchClaims(ctx context.Context, draining *drainingNode) {
+	for {
+		ws := memdb.NewWatchSet()
+		if n.drainLeftover(ws, draining) && ws.WatchCtx(ctx) != nil {
+			return
+		}
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(claimsInterval):
 		}
 	}
 }

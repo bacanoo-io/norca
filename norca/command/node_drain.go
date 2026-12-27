@@ -276,7 +276,8 @@ func (c *NodeDrainCommand) Run(args []string) int {
 			return 0
 		}
 		c.Ui.Info(fmt.Sprintf("%s: Monitoring node %q: Ctrl-C to detach monitoring", formatTime(time.Now()), node.ID))
-		c.monitorDrain(client, context.Background(), node, meta.LastIndex, ignoreSystem)
+		// From the node as it is now: its drain may wait for volumes already
+		c.monitorDrain(client, context.Background(), node, meta.LastIndex-1, ignoreSystem)
 		return 0
 	}
 

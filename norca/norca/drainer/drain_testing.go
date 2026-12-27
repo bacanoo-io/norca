@@ -127,6 +127,17 @@ func (m *MockRaftApplierShim) NodesDrainComplete(
 	return index, err
 }
 
+// NodeEvent mocks a write to raft as a state store update
+func (m *MockRaftApplierShim) NodeEvent(nodeID string, event *structs.NodeEvent) (uint64, error) {
+	m.lock.Lock()
+	defer m.lock.Unlock()
+
+	index, _ := m.state.LatestIndex()
+	index++
+	return index, m.state.UpsertNodeEvents(structs.MsgTypeTestSetup, index,
+		map[string][]*structs.NodeEvent{nodeID: {event}})
+}
+
 func testNodeDrainWatcher(t *testing.T) (*nodeDrainWatcher, *state.StateStore, *NodeDrainer) {
 	t.Helper()
 	store := state.TestStateStore(t)

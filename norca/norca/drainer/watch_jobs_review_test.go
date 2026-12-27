@@ -552,6 +552,11 @@ func (r *storeRaft) NodesDrainComplete(nodes []string, _ *structs.NodeEvent) (ui
 	return index, nil
 }
 
+func (r *storeRaft) NodeEvent(string, *structs.NodeEvent) (uint64, error) {
+	r.t.Error("no volume has a claim in these tests")
+	return 0, nil
+}
+
 // until waits up to 5 seconds for f under the lock, and returns whether it held.
 func (r *storeRaft) until(f func() bool) bool {
 	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
