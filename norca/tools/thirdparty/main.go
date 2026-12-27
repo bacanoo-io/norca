@@ -113,7 +113,7 @@ func goPlatforms() []platform {
 // the license check in .github/workflows/compliance.yml).
 var (
 	allowedGo  = setOf("MPL-2.0", "Apache-2.0", "MIT", "BSD-2-Clause", "BSD-3-Clause", "ISC")
-	allowedNPM = setOf("MPL-2.0", "Apache-2.0", "MIT", "BSD-2-Clause", "BSD-3-Clause", "ISC", "0BSD", "CC0-1.0")
+	allowedNPM = setOf("MPL-2.0", "Apache-2.0", "MIT", "BSD-2-Clause", "BSD-3-Clause", "ISC", "0BSD", "CC0-1.0", "MIT-0")
 )
 
 // sourceCopy is third-party Go source copied into a Norca module (a git

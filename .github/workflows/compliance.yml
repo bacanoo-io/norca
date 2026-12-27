@@ -128,7 +128,7 @@ jobs:
           # "FreeBSD" (BSD-2-Clause text in lib/jsv.js), a dependency of the
           # jsonlint command line tool, not bundled.
           npx --yes license-checker-rseidelsohn@4 --production \
-            --onlyAllow "MPL-2.0;Apache-2.0;MIT;BSD-2-Clause;BSD-3-Clause;ISC;0BSD;CC0-1.0" \
+            --onlyAllow "MPL-2.0;Apache-2.0;MIT;BSD-2-Clause;BSD-3-Clause;ISC;0BSD;CC0-1.0;MIT-0" \
             --excludePrivatePackages \
             --excludePackagesStartingWith "caniuse-lite@;jsonify@" \
             --excludePackages "source-map@0.1.43;sourcemap-validator@1.1.1;JSV@4.0.2"

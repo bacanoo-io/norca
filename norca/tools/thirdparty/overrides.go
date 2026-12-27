@@ -63,6 +63,16 @@ var overrides = []override{
 			"package.json, no license file. A build-time dependency (calculate-cache-key-for-tree, ember-cli-htmlbars and " +
 			"broccoli-babel-transpiler > json-stable-stringify 1.0), not part of the UI bundle.",
 	},
+	{
+		Kind:      "npm",
+		Name:      "glob",
+		Version:   "7.2.0",
+		License:   "ISC AND CC-BY-SA-4.0",
+		Exception: true,
+		Reason: "Exception (decision of 2026-12-27). The code is under the ISC license; the CC-BY-SA-4.0 in the license " +
+			"file covers the logo of the project only, which is not in the package. A build-time dependency " +
+			"(@ember-data/private-build-infra), not part of the UI bundle.",
+	},
 
 	// Reviewed decisions.
 	{

@@ -913,7 +913,7 @@ The list covers the Go modules linked into the binaries on every release platfor
 | [get-symbol-description](#npm-get-symbol-description-1-0-0) (npm) | 1.0.0 | MIT | norca (web UI) |
 | [git-repo-info](#npm-git-repo-info-2-1-1) (npm) | 2.1.1 | MIT | norca (web UI) |
 | [glob](#npm-glob-5-0-15) (npm) | 5.0.15 | ISC | norca (web UI) |
-| [glob](#npm-glob-7-2-0) (npm) | 7.2.0 | ISC | norca (web UI) |
+| [glob](#npm-glob-7-2-0) (npm) | 7.2.0 | ISC AND CC-BY-SA-4.0 | norca (web UI) |
 | [globals](#npm-globals-11-12-0) (npm) | 11.12.0 | MIT | norca (web UI) |
 | [good-listener](#npm-good-listener-1-2-2) (npm) | 1.2.2 | MIT | norca (web UI) |
 | [graceful-fs](#npm-graceful-fs-4-2-9) (npm) | 4.2.9 | ISC | norca (web UI) |
@@ -9354,7 +9354,8 @@ The Apache Software Foundation (https://www.apache.org/).
 
 ### glob 7.2.0
 
-- License: ISC
+- License: ISC AND CC-BY-SA-4.0 (declared: ISC)
+- License decision: Exception (decision of 2026-12-27). The code is under the ISC license; the CC-BY-SA-4.0 in the license file covers the logo of the project only, which is not in the package. A build-time dependency (@ember-data/private-build-infra), not part of the UI bundle.
 - Required through: @ember-data/json-api@4.12.8 &gt; @ember-data/private-build-infra@4.12.8 &gt; glob@7.2.0
 - Author: Isaac Z. Schlueter &lt;i@izs.me&gt; (http://blog.izs.me/)
 - `LICENSE`: [license text 312](#license-text-312)
