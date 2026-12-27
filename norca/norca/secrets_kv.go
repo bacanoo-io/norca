@@ -547,8 +547,14 @@ func (s *Server) secretReadValue(namespace, path string, version uint64) (struct
 	if version > math.MaxInt32 {
 		return nil, 0, kv.ErrVersionNotFound
 	}
+	// The engine reads the version history and then the value. A write in between
+	// can remove the version that was the latest one.
+	ctx, err := s.secretStore.WithSnapshot(context.Background())
+	if err != nil {
+		return nil, 0, err
+	}
 	eng := kv.New(c.Barrier(), secretKVPrefix)
-	data, vm, err := eng.Read(context.Background(), secretKVKey(namespace, path), int(version))
+	data, vm, err := eng.Read(ctx, secretKVKey(namespace, path), int(version))
 	if err != nil {
 		return nil, 0, err
 	}

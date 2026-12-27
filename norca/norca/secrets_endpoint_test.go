@@ -275,6 +275,44 @@ func TestSecretEndpoint_MaxVersions(t *testing.T) {
 	must.ErrorContains(t, err, "not found")
 }
 
+// TestSecretEndpoint_ReadDuringWrites asserts that the latest version of a
+// secret that keeps one version can be read while new ones are written.
+func TestSecretEndpoint_ReadDuringWrites(t *testing.T) {
+	ci.Parallel(t)
+	s, _, cleanup := secretTestServer(t, false, nil)
+	defer cleanup()
+
+	req := secretWriteReq("rotating", "", structs.SecretItems{"v": "0"})
+	req.Meta = &structs.SecretMeta{MaxVersions: 1}
+	var w structs.SecretWriteResponse
+	must.NoError(t, s.RPC(structs.SecretUpsertRPCMethod, req, &w))
+
+	stop := make(chan struct{})
+	readErr := make(chan error, 1)
+	go func() {
+		for {
+			select {
+			case <-stop:
+				readErr <- nil
+				return
+			default:
+			}
+			if _, _, err := s.secretReadValue("default", "rotating", 0); err != nil {
+				readErr <- err
+				return
+			}
+		}
+	}()
+
+	for i := 1; i <= 300; i++ {
+		var w structs.SecretWriteResponse
+		must.NoError(t, s.RPC(structs.SecretUpsertRPCMethod,
+			secretWriteReq("rotating", "", structs.SecretItems{"v": fmt.Sprint(i)}), &w))
+	}
+	close(stop)
+	must.NoError(t, <-readErr)
+}
+
 // TestSecretEndpoint_Sealed checks that secret reads and writes fail with the
 // sealed error on a server sealed with the shares seal, while metadata reads
 // keep working, and work again after the unseal.

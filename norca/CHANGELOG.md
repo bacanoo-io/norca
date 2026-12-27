@@ -226,6 +226,8 @@ BUG FIXES:
 
 * agent: The host data of an agent on Windows has the size and the free space of the disks. Before, the two were exchanged.
 
+* secrets: A read of a secret while it is written returns one of its versions. Before, it could fail with a version that is not found.
+
 * csi: A volume stays claimed until the client of the allocation that used it has unmounted it, or its node is down or removed. Before, the claim was released as soon as the allocation had to stop, or when the unmount failed, so another allocation could write to the volume while the first one still did.
 
 * csi: The controller plugin detaches a volume from a node only when no other allocation has it mounted there. Before, an allocation that was stopping or whose unmount had failed was not counted.

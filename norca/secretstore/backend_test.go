@@ -165,6 +165,39 @@ func TestBackend_Storage(t *testing.T) {
 	must.SliceEmpty(t, e.Value)
 }
 
+// TestBackend_WithSnapshot asserts that the reads with a context of a snapshot
+// see the store as it was when the context was made.
+func TestBackend_WithSnapshot(t *testing.T) {
+	ci.Parallel(t)
+	ctx := context.Background()
+	b, r := newTestBackend(t)
+	r.setLeader(b, true)
+
+	must.NoError(t, b.Put(ctx, &storage.Entry{Key: "kv/a", Value: []byte("1")}))
+	must.NoError(t, b.Put(ctx, &storage.Entry{Key: "kv/b", Value: []byte("1")}))
+	snapCtx, err := b.WithSnapshot(ctx)
+	must.NoError(t, err)
+	must.NoError(t, b.Put(ctx, &storage.Entry{Key: "kv/a", Value: []byte("2")}))
+	must.NoError(t, b.Delete(ctx, "kv/b"))
+
+	for key, want := range map[string]string{"kv/a": "1", "kv/b": "1"} {
+		entry, err := b.Get(snapCtx, key)
+		must.NoError(t, err)
+		must.NotNil(t, entry)
+		must.Eq(t, want, string(entry.Value))
+	}
+	keys, err := b.List(snapCtx, "kv/")
+	must.NoError(t, err)
+	must.Eq(t, []string{"a", "b"}, keys)
+
+	entry, err := b.Get(ctx, "kv/a")
+	must.NoError(t, err)
+	must.Eq(t, "2", string(entry.Value))
+	keys, err = b.List(ctx, "kv/")
+	must.NoError(t, err)
+	must.Eq(t, []string{"a"}, keys)
+}
+
 func TestBackend_Validation(t *testing.T) {
 	ci.Parallel(t)
 	ctx := context.Background()

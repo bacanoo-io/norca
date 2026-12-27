@@ -101,6 +101,28 @@ func New(deps *Deps) *Backend {
 	}
 }
 
+type snapshotKey struct{}
+
+// WithSnapshot returns a context whose reads all come from one snapshot of the
+// state store. An operation that reads several values needs it: a write in
+// between would give it values that never were in the store together.
+func (b *Backend) WithSnapshot(ctx context.Context) (context.Context, error) {
+	snap, err := b.deps.State().Snapshot()
+	if err != nil {
+		return nil, fmt.Errorf("secret store: %w", err)
+	}
+	return context.WithValue(ctx, snapshotKey{}, &snap.StateStore), nil
+}
+
+// readState returns the state store for the reads of the context: its
+// snapshot, or else the current state.
+func (b *Backend) readState(ctx context.Context) *state.StateStore {
+	if snap, ok := ctx.Value(snapshotKey{}).(*state.StateStore); ok {
+		return snap
+	}
+	return b.deps.State()
+}
+
 // Get implements storage.Backend. It reads the local state store and returns
 // a copy of the stored value, or (nil, nil) if there is none.
 func (b *Backend) Get(ctx context.Context, key string) (*storage.Entry, error) {
@@ -113,7 +135,7 @@ func (b *Backend) Get(ctx context.Context, key string) (*storage.Entry, error) {
 	if e, ok := getBatched(ctx, key); ok {
 		return e, nil
 	}
-	blob, err := b.deps.State().SecretStoreBlobByPath(nil, key)
+	blob, err := b.readState(ctx).SecretStoreBlobByPath(nil, key)
 	if err != nil {
 		return nil, fmt.Errorf("secret store: %w", err)
 	}
@@ -138,7 +160,7 @@ func (b *Backend) List(ctx context.Context, prefix string) ([]string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	iter, err := b.deps.State().SecretStoreBlobsByPrefix(memdb.NewWatchSet(), prefix)
+	iter, err := b.readState(ctx).SecretStoreBlobsByPrefix(memdb.NewWatchSet(), prefix)
 	if err != nil {
 		return nil, fmt.Errorf("secret store: %w", err)
 	}
