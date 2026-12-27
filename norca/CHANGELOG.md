@@ -307,6 +307,8 @@ BUG FIXES:
 
 * metrics: `max_series` limits the series of the jobs only. The nodes, the datacenters and node pools, the quotas and the servers have a limit of their own, 160,000 series, with room for 10,000 nodes. `norca operator metrics-store status` shows it as `Cluster Series` and counts what did not fit in `Dropped Cluster Series`. A server logs a warning, at most once an hour, when it refuses new series. A region with thousands of nodes stores the history of all of them now, and its servers need the memory for it.
 
+* metrics: The metrics store records again when the clock of a server was ahead for a while. Before, it dropped the metrics of the present until the time that the clock had shown, also after a restart, and nothing said so. The server now sets the times that lie in the future back, at its start and while it runs, and logs a warning. The clock of another server no longer matters for the time of a report either.
+
 * csi: A volume stays claimed until the client of the allocation that used it has unmounted it, or its node is down or removed. Before, the claim was released as soon as the allocation had to stop, or when the unmount failed, so another allocation could write to the volume while the first one still did.
 
 * csi: The controller plugin detaches a volume from a node only when no other allocation has it mounted there. Before, an allocation that was stopping or whose unmount had failed was not counted.

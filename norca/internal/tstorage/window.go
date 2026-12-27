@@ -56,8 +56,9 @@ type window struct {
 	points     int
 	minT, maxT int64
 
-	// generation is that of the file whose points were read into the window
-	// (see windowFile), 0 without one.
+	// generation is that of the file of the window that the points here
+	// continue (see windowFile), 0 without one. The points of the file were
+	// read into the window, or are when the window is written (joinFile).
 	generation uint32
 	// segment is the part of the write-ahead log with the points that are not
 	// in that file; nil when there is none. The lock of the inserts guards it.
@@ -88,6 +89,18 @@ func (w *window) add(sr *series, p DataPoint) {
 	w.minT, w.maxT = min(w.minT, p.Timestamp), max(w.maxT, p.Timestamp)
 	w.points++
 	sr.add(p)
+}
+
+// addAll adds the points of another window of the same time.
+func (w *window) addAll(o *window) {
+	for name, from := range o.series {
+		to := w.seriesOf([]byte(name))
+		for _, c := range from.chunks {
+			for _, p := range c {
+				w.add(to, p)
+			}
+		}
+	}
 }
 
 const (

@@ -389,6 +389,16 @@ func (s *Server) keepOwnTaskGroups(report *structs.TaskGroupUsageReport) {
 	}
 }
 
+// publishedTime returns when a message of the bus was published, by the clock
+// of the server that leads its stream (stored), but not after this server got
+// it (received): when that clock is ahead, the times of this server count.
+func publishedTime(stored, received time.Time) time.Time {
+	if stored.After(received) {
+		return received
+	}
+	return stored
+}
+
 // handleTelemetry stores a usage report of the bus in the metrics store and
 // hands it to the autoscaler, which keeps it only on the leader. The node of
 // the report must be the node of the subject, the only subject the node may
@@ -419,7 +429,7 @@ func (s *Server) handleTelemetry(m jetstream.Msg) {
 	published := time.Now()
 	var sequence uint64
 	if meta, err := m.Metadata(); err == nil {
-		published = meta.Timestamp
+		published = publishedTime(meta.Timestamp, published)
 		sequence = meta.Sequence.Stream
 	}
 	if s.metricsStore != nil {

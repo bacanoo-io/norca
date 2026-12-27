@@ -44,6 +44,11 @@ type Storage interface {
 	// The rows are in memory when it returns, also when the write-ahead log
 	// cannot be written: that is a warning in the log, not an error.
 	InsertRows(rows []Row) error
+	// SetBack tells the storage that no time after to has come yet: rows of
+	// later partitions were written while the clock was wrong. They stay, but
+	// the partition of to and the one before it take rows again. It reports
+	// whether there were any.
+	SetBack(to time.Time) bool
 	// Close gracefully shutdowns: every row is on disk when it returns no error. The rows of the partitions that
 	// take rows are in the write-ahead log, which the next start reads.
 	Close() error

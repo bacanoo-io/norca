@@ -78,7 +78,8 @@ func checkContents(t *testing.T, s Storage, least, most model) {
 }
 
 // history runs a storage through every kind of step: inserts, windows that
-// are displaced, a stop and a start, a crash and a start.
+// are displaced, a stop and a start, a crash and a start, a clock that was
+// ahead.
 type history struct {
 	t     *testing.T
 	wal   int
@@ -172,6 +173,18 @@ func (h *history) run() bool {
 		}
 	}
 	h.insert(54, 68)
+	// The clock is far ahead for two windows, and is set back: the window of
+	// the present is on disk by then, and takes rows again. So it is after the
+	// next start.
+	h.insert(1001, 1012)
+	h.s.SetBack(time.Unix(68, 0))
+	h.insert(69, 85)
+	h.close()
+	if h.files.ended() || !h.open() {
+		return false
+	}
+	h.s.SetBack(time.Unix(85, 0))
+	h.insert(86, 89)
 	return !h.files.ended()
 }
 

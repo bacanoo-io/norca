@@ -526,6 +526,72 @@ func TestStorage_Close(t *testing.T) {
 	}
 }
 
+// Rows of several windows from the future close the window of the present.
+// SetBack opens it again, with what is on disk of it, and the rows from the
+// future stay until their time comes.
+func TestStorage_SetBack(t *testing.T) {
+	s := openTest(t, t.TempDir())
+	for ts := int64(1); ts <= 25; ts++ {
+		put(t, s, "m", ts, 1)
+	}
+	put(t, s, "m", 1005, 1)
+	must.False(t, s.SetBack(time.Unix(1005, 0)))
+	put(t, s, "m", 1015, 1)
+	must.NoError(t, s.flush())
+	put(t, s, "m", 26, 1)
+	must.Eq(t, append(seconds(1, 25), 1005, 1015), times(t, s, "m")) // 26 is refused
+
+	must.True(t, s.SetBack(time.Unix(26, 0)))
+	must.False(t, s.SetBack(time.Unix(26, 0)))
+	for ts := int64(26); ts <= 45; ts++ {
+		put(t, s, "m", ts, 1)
+		must.Eq(t, append(seconds(1, ts), 1005, 1015), times(t, s, "m"))
+	}
+	must.NoError(t, s.flush())
+	must.Eq(t, append(seconds(1, 45), 1005, 1015), times(t, s, "m"))
+	must.Eq(t, []string{"0_10.window", "10_20.window", "20_30.window"}, windowFiles(t, s.dir))
+
+	put(t, s, "m", 1006, 1)
+	put(t, s, "m", 1016, 1)
+	must.NoError(t, s.flush())
+	must.Eq(t, append(seconds(1, 45), 1005, 1006, 1015, 1016), times(t, s, "m"))
+}
+
+// A read misses nothing while a window is joined with its file.
+func TestStorage_SelectWhileJoining(t *testing.T) {
+	s := openTest(t, t.TempDir())
+	for ts := int64(1); ts <= 25; ts++ {
+		put(t, s, "cpu", ts, 1)
+	}
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+	for range 4 {
+		wg.Go(func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				points, err := s.Select("cpu", nil, 0, 100)
+				if err != nil || len(points) != 25 {
+					t.Errorf("select: %d points, %v", len(points), err)
+					return
+				}
+			}
+		})
+	}
+	for i := range int64(200) {
+		put(t, s, "future", 1000+20*i, 1)
+		put(t, s, "future", 1010+20*i, 1)
+		must.NoError(t, s.flush())
+		must.True(t, s.SetBack(time.Unix(25, 0)))
+		put(t, s, "other", 25, 1) // the window of 20 to 30 is on disk
+	}
+	close(stop)
+	wg.Wait()
+}
+
 // Metrics of the old format stay where they are, with one warning.
 func TestStorage_OldFormat(t *testing.T) {
 	dir := t.TempDir()

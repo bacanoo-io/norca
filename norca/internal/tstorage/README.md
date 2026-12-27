@@ -138,6 +138,8 @@ A file whose footer or index is damaged is renamed to `*.damaged`, with a warnin
 
 `Close` leaves the points of the memory partitions in the log. Without a log, or when it cannot be written, it writes them to files, and the next start reads the newest two back into memory. A file and a segment of one partition carry a generation, which tells whether the points of the segment are in the file already.
 
+Only the newest two partitions take rows, so one row from the future, written while the clock was wrong, does no harm, but rows for two partitions of the future close that of the present. `SetBack` opens it again. When it is on disk by then, its new points are in memory and in the log, and are joined with those of the file when the partition is written again.
+
 ## More
 Want to know more details on tstorage internal? If so see the blog post: [Write a time-series database engine from scratch](https://nakabonne.dev/posts/write-tsdb-from-scratch).
 

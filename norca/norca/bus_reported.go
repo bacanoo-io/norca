@@ -43,7 +43,7 @@ func (s *Server) handleReported(m jetstream.Msg) {
 	published := received
 	var sequence uint64
 	if meta, err := m.Metadata(); err == nil {
-		published = meta.Timestamp
+		published = publishedTime(meta.Timestamp, received)
 		sequence = meta.Sequence.Stream
 		msg.At = reportTakenTime(msg.At, published, received)
 	}

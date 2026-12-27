@@ -73,9 +73,13 @@ type storage struct {
 	windows []*window     // by start
 	files   []*windowFile // by start
 	// newest and second are the starts of the two newest windows there were:
-	// only they take rows. So a row from the future, written while the clock
-	// of the server was wrong, leaves one of them to the present.
+	// only they, and what is later, take rows. So a row from the future,
+	// written while the clock of the server was wrong, leaves one of them to
+	// the present; more than one needs SetBack.
 	newest, second int64
+	// joined counts the files whose points were read back into memory
+	// (joinFile).
+	joined int
 
 	flushCh chan struct{} // a window waits to be written
 	doneCh  chan struct{}
@@ -166,7 +170,8 @@ func (s *storage) path(w span, suffix string) string {
 }
 
 // takesRowsLocked tells whether a window takes rows; s.mu is held. Once it
-// does not, it never does again, and its points do not change.
+// does not, its points do not change; only SetBack, which holds s.filesMu, lets
+// it take rows again.
 func (s *storage) takesRowsLocked(w span) bool {
 	return w.duration() == s.duration && w.start >= s.second
 }
@@ -280,11 +285,15 @@ func (s *storage) setAside(path string, cause error) error {
 // the file. It stays in the directory until a new one of the window replaces
 // it.
 func (s *storage) loadFile(w *window, f *windowFile) {
+	s.readFile(w, f)
+	_ = f.close() // it was only read
+}
+
+func (s *storage) readFile(w *window, f *windowFile) {
 	if err := f.load(w); err != nil {
 		s.errors.warn(ErrorDamage, f.path, "metrics storage: a part of a file cannot be read; some metrics are missing", "path", f.path, "error", err)
 	}
 	w.generation = f.generation
-	_ = f.close() // it was only read
 }
 
 // recoverSegments reads the segments of the write-ahead log into windows.
@@ -551,8 +560,13 @@ func (s *storage) windowForLocked(ts int64) *window {
 		}
 	}
 	w := newWindow(at)
+	// After SetBack the window may be on disk already. Its points are read when
+	// the new ones are written to disk, not here, where every insert waits.
+	if f := fileOf(s.files, at); f != nil {
+		w.generation = f.generation
+	}
 	if s.dir != "" {
-		w.segment = newSegment(s.fs, s.path(at, segmentSuffix), at, 0)
+		w.segment = newSegment(s.fs, s.path(at, segmentSuffix), at, w.generation)
 	}
 	s.addWindowLocked(w)
 	return w
@@ -628,8 +642,29 @@ func (s *storage) Select(metric string, labels []Label, start, end int64) ([]Dat
 		return nil, errors.New("the given start is not before the end")
 	}
 	name := marshalMetricName(metric, labels)
+	for {
+		s.mu.RLock()
+		joined := s.joined
+		s.mu.RUnlock()
+		points := s.selectPoints(name, start, end)
+		s.mu.RLock()
+		again := s.joined != joined
+		s.mu.RUnlock()
+		if again {
+			// A file may have been closed before it was read, with its points
+			// in memory by then.
+			continue
+		}
+		if len(points) == 0 {
+			return nil, ErrNoDataPoints
+		}
+		return points, nil
+	}
+}
 
-	// A window is either in memory or in a file here.
+// selectPoints reads the points of a series in [start, end).
+func (s *storage) selectPoints(name string, start, end int64) []DataPoint {
+	// A point is either in memory or in a file here.
 	s.mu.RLock()
 	var files []*windowFile
 	for _, f := range s.files {
@@ -656,12 +691,9 @@ func (s *storage) Select(metric string, labels []Label, start, end int64) ([]Dat
 		}
 		points = append(points, recent...)
 	}
-	if len(points) == 0 {
-		return nil, ErrNoDataPoints
-	}
 	// Windows overlap when partition_duration was changed.
 	sortPoints(points)
-	return points, nil
+	return points
 }
 
 // flush writes every window to disk that takes no rows any more, the oldest
@@ -700,6 +732,7 @@ func (s *storage) waitingWindow() *window {
 func (s *storage) flushWindow(w *window) error {
 	var f *windowFile
 	if w.points > 0 {
+		w = s.joinFile(w)
 		path := s.path(w.span, pointsSuffix)
 		if err := writeWindowFile(s.fs, s.dir, path, w, time.Now()); err != nil {
 			return err
@@ -716,6 +749,48 @@ func (s *storage) flushWindow(w *window) error {
 	}
 	s.mu.Unlock()
 	s.removeSegment(w)
+	return nil
+}
+
+// joinFile puts the points of a window that is on disk already, in part, into
+// one window in memory, which takes the place of both and is returned: a file
+// is written whole. The window takes no rows. s.filesMu is held.
+func (s *storage) joinFile(w *window) *window {
+	s.mu.RLock()
+	f := fileOf(s.files, w.span)
+	s.mu.RUnlock()
+	if f == nil {
+		return w
+	}
+	whole := s.wholeWindow(w, f)
+	s.insertMu.Lock()
+	s.mu.Lock()
+	whole.segment, whole.unlogged = w.segment, w.unlogged
+	s.dropWindowLocked(w)
+	s.dropFileLocked(f)
+	s.joined++
+	s.addWindowLocked(whole)
+	s.mu.Unlock()
+	s.insertMu.Unlock()
+	_ = f.close() // it was only read
+	return whole
+}
+
+// wholeWindow returns a window with the points of the file f and of w.
+func (s *storage) wholeWindow(w *window, f *windowFile) *window {
+	whole := newWindow(w.span)
+	s.readFile(whole, f)
+	whole.addAll(w)
+	return whole
+}
+
+// fileOf returns the file of a window, nil without one.
+func fileOf(files []*windowFile, w span) *windowFile {
+	for _, f := range files {
+		if f.span == w {
+			return f
+		}
+	}
 	return nil
 }
 
@@ -805,6 +880,20 @@ func (s *storage) removeExpired() {
 			s.warnRemove(path, s.fs.Remove(path))
 		}
 	}
+}
+
+func (s *storage) SetBack(to time.Time) bool {
+	at := spanOf(toUnix(to, s.precision), s.duration)
+	// No window is being written to disk while it takes rows again.
+	s.filesMu.Lock()
+	defer s.filesMu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.newest <= at.start {
+		return false
+	}
+	s.newest, s.second = at.start, at.start-s.duration
+	return true
 }
 
 func (s *storage) SetRetention(retention time.Duration) error {
@@ -900,7 +989,7 @@ func (s *storage) Close() error {
 	defer s.filesMu.Unlock()
 	windows, files := s.clear()
 	for _, w := range windows {
-		errs = append(errs, s.closeWindow(w))
+		errs = append(errs, s.closeWindow(w, fileOf(files, w.span)))
 	}
 	// The segments that were created since the last flush.
 	errs = append(errs, s.fs.SyncDir(s.dir))
@@ -920,9 +1009,10 @@ func (s *storage) clear() ([]*window, []*windowFile) {
 }
 
 // closeWindow makes the points of a window in memory durable: in its segment,
-// or in a file when the segment does not have them all. The next start reads
-// them back into memory.
-func (s *storage) closeWindow(w *window) error {
+// or in a file when the segment does not have them all, with those of the file
+// f that the window has already (nil without one). The next start reads them
+// back into memory.
+func (s *storage) closeWindow(w *window, f *windowFile) error {
 	if !w.unlogged {
 		err := errors.Join(w.segment.sync(), w.segment.close())
 		if err == nil {
@@ -932,6 +1022,12 @@ func (s *storage) closeWindow(w *window) error {
 	}
 	if w.points == 0 {
 		return w.segment.close()
+	}
+	if f != nil {
+		segment := w.segment
+		w = s.wholeWindow(w, f)
+		w.segment = segment
+		_ = f.close() // it was only read
 	}
 	path := s.path(w.span, pointsSuffix)
 	if err := writeWindowFile(s.fs, s.dir, path, w, time.Now()); err != nil {

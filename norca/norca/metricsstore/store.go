@@ -289,6 +289,7 @@ func Open(cfg *Config, logger hclog.Logger) (*Store, error) {
 	if err := s.loadSeries(); err != nil {
 		s.logger.Warn("the list of the task groups with series is lost; they appear again with their next report", "error", err)
 	}
+	s.setBack(time.Now())
 	go s.run()
 	return s, nil
 }
@@ -556,7 +557,9 @@ func (s *Store) run() {
 		select {
 		case <-s.stopCh:
 			return
-		case now := <-tick.C:
+		case <-tick.C:
+			now := time.Now()
+			s.setBack(now)
 			// A window is written one interval after it ended, so that late
 			// reports still count.
 			if err := s.flush(now.Add(-s.cfg.SampleInterval)); err != nil {
@@ -707,6 +710,7 @@ func (s *Store) forget(now time.Time) int {
 	hostCutoff := now.Add(-s.HostRetention()).Unix()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.setBackLast(now)
 	n := 0
 	for key, gs := range s.series {
 		// An application value name leaves the group without a point within
@@ -794,6 +798,7 @@ func (s *Store) Close() error {
 	s.stopOnce.Do(func() {
 		close(s.stopCh)
 		<-s.doneCh
+		s.setBack(time.Now())
 		err = errors.Join(
 			s.flush(time.Unix(1<<62, 0)),
 			s.saveSeries(),
