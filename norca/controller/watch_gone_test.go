@@ -31,7 +31,7 @@ func quietObject() *fake.Backend {
 }
 
 // An informer whose objects did not change for a while lists once more after 410
-// Gone, and then watches from the index that the server named.
+// Gone, when its new subscription stands.
 func TestInformer_GoneAfterItsOwnListing(t *testing.T) {
 	b := quietObject()
 	inf, _ := startInformer(t, b, controller.InformerOptions{})
@@ -45,6 +45,45 @@ func TestInformer_GoneAfterItsOwnListing(t *testing.T) {
 	must.Eq(t, 2, b.Calls("ListVariables"))
 }
 
+// On a busy server an event leaves the buffer between any two requests: whatever
+// index a refusal names is gone by the time of the next request. The informer
+// watches after one listing all the same.
+func TestInformer_GoneOnABusyServer(t *testing.T) {
+	b := quietObject()
+	inf, err := controller.NewInformer(widgetKind, b, &busyEvents{b}, controller.InformerOptions{Logger: testLogger(t)})
+	must.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		inf.Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	time.Sleep(300 * time.Millisecond)
+	must.Eq(t, 2, b.Calls("ListVariables"))
+	must.Eq(t, 2, b.Calls("Stream"))
+
+	putWidget(b, "default", "b", `{}`)
+	waitFor(t, "event after the listing", func() bool { return len(inf.List()) == 2 })
+	must.Eq(t, 2, b.Calls("ListVariables"))
+}
+
+// busyEvents has a new event before each subscription, and only that one is left
+// in the buffer.
+type busyEvents struct{ *fake.Backend }
+
+func (e *busyEvents) Stream(ctx context.Context, namespace string, topics map[api.Topic][]string, index uint64, exact bool) (<-chan *api.Events, error) {
+	for range 2 {
+		e.Publish(api.Event{Topic: api.TopicVariables, Type: "Other", Key: "other", Namespace: "default"})
+	}
+	e.TruncateEvents(e.Index())
+	return e.Backend.Stream(ctx, namespace, topics, index, exact)
+}
+
 // Servers that go on answering 410 Gone are asked less and less often.
 func TestInformer_GoneAgainAndAgain(t *testing.T) {
 	b := fake.New()
@@ -56,9 +95,10 @@ func TestInformer_GoneAgainAndAgain(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
 	defer cancel()
 	inf.Run(ctx)
-	// At once, at once with the listing after it, and after 1 s.
+	// At once, at once again without an index, and after 1 s. A listing follows
+	// only when a subscription stands.
 	must.Eq(t, 3, events.calls.Load())
-	must.Eq(t, 3, b.Calls("ListVariables"))
+	must.Eq(t, 1, b.Calls("ListVariables"))
 }
 
 // goneEvents refuses every subscription with 410 Gone.
@@ -95,12 +135,14 @@ func TestIntegration_WatchOfQuietObjects(t *testing.T) {
 
 	time.Sleep(2 * time.Second)
 	t.Logf("%d listings, %d refused subscriptions", backend.lists.Load(), backend.gone.Load())
-	must.LessEq(t, 2, backend.lists.Load())
-	must.LessEq(t, 1, backend.gone.Load())
+	// Two and one, and one more of each when the event at which the new
+	// subscription started left the buffer at that moment.
+	must.LessEq(t, 3, backend.lists.Load())
+	must.LessEq(t, 2, backend.gone.Load())
 
 	applyWidgetAPI(t, client, "b", map[string]any{"size": 1})
 	waitForLong(t, "event after the listing", func() bool { return len(inf.List()) == 2 })
-	must.LessEq(t, 2, backend.lists.Load())
+	must.LessEq(t, 3, backend.lists.Load())
 }
 
 // countingBackend counts the listings of native objects and the subscriptions

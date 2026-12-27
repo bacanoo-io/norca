@@ -115,7 +115,7 @@ func sleepCtx(ctx context.Context, d time.Duration) {
 
 // run keeps the subscription alive until ctx is canceled: it lists, streams
 // the events after the listing with exact resumption, resumes after
-// disconnections, and lists again when the server cannot resume (410 Gone).
+// disconnections, and starts over when the server cannot resume (410 Gone).
 //
 // A listing index of 0 means that the listing has no place in the event
 // stream. The server then chooses where the stream starts, and a change between
@@ -124,10 +124,10 @@ func sleepCtx(ctx context.Context, d time.Duration) {
 // listing, and one after it in the stream. The stream continues with exact
 // resumption from the first event received.
 //
-// A 410 Gone names the index up to which events may be missing. The listing after
-// it holds the changes up to that index, but its own index can be lower: it is the
-// one of the last change of what is listed, and other events of the topics can be
-// newer. The stream therefore goes on after the higher of the two. A server that
+// After a 410 Gone the place in the stream is lost, and the same way is taken. No
+// index would do: that of a new listing is the one of the last change of what is
+// listed, which can have left the buffer long ago, and on a busy server any other
+// that the server names can leave it before the next request. A server that
 // answers 410 Gone again is asked less and less often.
 func (w *watcher) run(ctx context.Context, cfg watchConfig) {
 	logger := w.logger.With("watch", cfg.name)
@@ -137,8 +137,7 @@ func (w *watcher) run(ctx context.Context, cfg watchConfig) {
 		next     uint64 // 0: no place in the stream yet
 		relist   = true
 		reason   = "start"
-		missing  uint64 // from the last 410 Gone
-		gones    int    // 410 Gone since the last subscription
+		gones    int // 410 Gone since the last subscription
 		failures int
 		listedAt time.Time
 	)
@@ -157,13 +156,9 @@ func (w *watcher) run(ctx context.Context, cfg watchConfig) {
 			w.metrics.Resync(w.controller, cfg.name, reason)
 			logger.Debug("listed", "index", index, "reason", reason)
 			next, relist, failures, listedAt = index+1, false, 0, time.Now()
-			switch {
-			case missing > index:
-				next = missing + 1
-			case index == 0:
+			if index == 0 {
 				next = 0
 			}
-			missing = 0
 		}
 
 		if cfg.resyncPeriod > 0 && time.Since(listedAt) >= cfg.resyncPeriod {
@@ -207,10 +202,7 @@ func (w *watcher) run(ctx context.Context, cfg watchConfig) {
 			switch {
 			case errors.Is(err, api.ErrEventIndexGone):
 				logger.Info("event index no longer available, resynchronizing", "index", next)
-				relist, reason = true, "gone"
-				if gone := (*api.EventIndexGoneError)(nil); errors.As(err, &gone) {
-					missing = gone.MissingIndex
-				}
+				next, reason = 0, "gone"
 				if gones++; gones > 1 {
 					sleepCtx(ctx, w.backoff(gones-1))
 				}
@@ -237,6 +229,10 @@ func (w *watcher) run(ctx context.Context, cfg watchConfig) {
 				sleepCtx(ctx, w.backoff(failures))
 				relist, reason = true, "reconnect"
 				continue
+			}
+			if reason == "gone" {
+				w.metrics.Resync(w.controller, cfg.name, reason)
+				reason = ""
 			}
 			if index > 0 {
 				next = index + 1

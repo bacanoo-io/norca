@@ -43,7 +43,9 @@ type EventIndexGoneError struct {
 	// missing; zero when the server did not name one. A listing made after this
 	// error holds all changes up to it. The index of that listing can be lower, as
 	// it is the one of the last change of what is listed, and streaming from there
-	// would be refused again.
+	// would be refused again. On a busy server so can the index after this one, once
+	// more events left the buffer. A stream without an index is not refused: open it
+	// first, and list when it stands.
 	MissingIndex uint64
 
 	err error
