@@ -248,6 +248,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* exec, java, raw_exec: `alloc exec` without a terminal gets the exit code when the command ends. Before, it came only after the next input or the end of the input.
+
 * raw_exec, qemu: With `logs { disabled = true }` the end of a task is seen when its main process ends. Before, the task counted as running until each process that it had started ended.
 
 * exec, java, raw_exec, qemu: When the executor of a task is gone, because it crashed or was killed, the processes of the task are stopped before the task starts again. Before, they went on beside the next run, and nothing stopped them any more.
