@@ -6,7 +6,6 @@ package bus
 import (
 	"crypto/sha256"
 	"crypto/tls"
-	"crypto/x509"
 	"net"
 	"net/url"
 	"slices"
@@ -14,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/helper/tlsutil"
 	natsserver "github.com/nats-io/nats-server/v2/server"
 )
 
@@ -185,35 +185,6 @@ func (t *routeTrust) recheck(verify func(tls.ConnectionState) error) (closed []n
 	return closed, redial
 }
 
-// verifyPeerAgain checks the certificate a client or leaf node connection
-// presented against conf, as its handshake would be checked now: the chain
-// to the client CAs and the check of the configuration (the distrusted
-// CAs). A connection that presented no certificate passes: it is
-// authenticated by its credentials, not by TLS.
-func verifyPeerAgain(conf *tls.Config, cs *tls.ConnectionState) error {
-	if conf == nil || cs == nil || len(cs.PeerCertificates) == 0 {
-		return nil
-	}
-	inter := x509.NewCertPool()
-	for _, c := range cs.PeerCertificates[1:] {
-		inter.AddCert(c)
-	}
-	chains, err := cs.PeerCertificates[0].Verify(x509.VerifyOptions{
-		Roots:         conf.ClientCAs,
-		Intermediates: inter,
-		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
-	})
-	if err != nil {
-		return err
-	}
-	if conf.VerifyConnection == nil {
-		return nil
-	}
-	again := *cs
-	again.VerifiedChains = chains
-	return conf.VerifyConnection(again)
-}
-
 // liveRoutes returns the remote addresses of the routes of the embedded
 // server. The caller holds nsLock or routesLock.
 func (s *Server) liveRoutes() map[string]bool {
@@ -243,7 +214,7 @@ func (s *Server) recheckTrust(clientTLS, clusterTLS *tls.Config) error {
 	s.l.Lock()
 	var refused []uint64
 	for id, c := range s.clients {
-		if err := verifyPeerAgain(clientTLS, c.creds.TLS); err != nil {
+		if err := tlsutil.VerifyClientAgain(clientTLS, c.creds.TLS); err != nil {
 			s.logger.Info("closing a bus connection whose certificate the reloaded TLS configuration refuses",
 				"identity", c.grant.Kind+":"+c.grant.Name, "remote", addrString(c.creds.Remote), "error", err)
 			refused = append(refused, id)

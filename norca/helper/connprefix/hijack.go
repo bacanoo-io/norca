@@ -34,27 +34,38 @@ func (l trackListener) Accept() (net.Conn, error) {
 	return &trackedConn{Conn: conn}, nil
 }
 
-// trackedConn runs a function once, when the connection is closed.
+// AfterClose runs f once, when conn is closed, by whoever closes it: at once when it is
+// closed already. conn is a connection of a TrackListener or a TLS connection that runs on
+// one; for any other AfterClose does nothing and returns false.
+func AfterClose(conn net.Conn, f func()) bool {
+	tc := tracked(conn)
+	if tc != nil {
+		tc.afterClose(f)
+	}
+	return tc != nil
+}
+
+// trackedConn runs functions once, when the connection is closed.
 type trackedConn struct {
 	net.Conn
 
 	mu      sync.Mutex
 	closed  bool
-	onClose func()
+	onClose []func()
 }
 
-// Close closes the connection and then runs the function of afterClose.
-// Only the first call runs it.
+// Close closes the connection and then runs the functions of afterClose.
+// Only the first call runs them.
 func (c *trackedConn) Close() error {
 	err := c.Conn.Close()
 
 	c.mu.Lock()
-	f := c.onClose
+	onClose := c.onClose
 	c.onClose = nil
 	c.closed = true
 	c.mu.Unlock()
 
-	if f != nil {
+	for _, f := range onClose {
 		f()
 	}
 	return err
@@ -66,7 +77,7 @@ func (c *trackedConn) afterClose(f func()) {
 	c.mu.Lock()
 	closed := c.closed
 	if !closed {
-		c.onClose = f
+		c.onClose = append(c.onClose, f)
 	}
 	c.mu.Unlock()
 

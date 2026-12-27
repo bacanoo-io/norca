@@ -446,6 +446,8 @@ BUG FIXES:
 
 * tls: A reload of the configuration (`SIGHUP`) applies a change of `verify_server_hostname`, `verify_https_client`, `tls_min_version`, `tls_cipher_suites` and `rpc_upgrade_mode`. Before, it was dropped without a word when nothing else in the `tls` block had changed, and the old setting stayed in force until a restart. The HTTP listener accepts connections all the time during the reload; a change of its settings closes the open HTTP connections, so running event streams and blocking queries end.
 
+* http: With `verify_https_client`, a reload of the configuration checks the client certificate of each open HTTP connection again, with the new `ca_file` and `distrusted_ca_file`. A connection that would be refused now is closed, also one of an `exec` session; the others go on. Before, open connections stayed whatever the reload brought. A change of another `tls` setting closes the connections from before an earlier reload too.
+
 * agent: A reload whose configuration can not be used, such as one with a certificate that does not match its key, changes nothing, and the error says why. Before, the certificate and the log level could already be the new ones.
 
 * jobs: `count = 0` in a group of a `system` job gets a warning, in the answers of the API too: it counts as 1, as before, and the job runs on every suitable node. Before, nothing said so.

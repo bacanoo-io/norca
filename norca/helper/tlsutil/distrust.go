@@ -145,6 +145,35 @@ func (d *distrustList) verify(cs tls.ConnectionState) error {
 	return nil
 }
 
+// VerifyClientAgain checks the certificate that a client presented against conf, the
+// configuration of the listener, as a new handshake would check it: the chain to the client
+// CAs, the time, and the check of the configuration (the distrusted CAs). It is for a
+// connection that is open when the configuration changes. A connection without a
+// certificate passes.
+func VerifyClientAgain(conf *tls.Config, cs *tls.ConnectionState) error {
+	if conf == nil || cs == nil || len(cs.PeerCertificates) == 0 {
+		return nil
+	}
+	inter := x509.NewCertPool()
+	for _, c := range cs.PeerCertificates[1:] {
+		inter.AddCert(c)
+	}
+	chains, err := cs.PeerCertificates[0].Verify(x509.VerifyOptions{
+		Roots:         conf.ClientCAs,
+		Intermediates: inter,
+		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	})
+	if err != nil {
+		return err
+	}
+	if conf.VerifyConnection == nil {
+		return nil
+	}
+	again := *cs
+	again.VerifiedChains = chains
+	return conf.VerifyConnection(again)
+}
+
 // ConnectionVerifier is the type of tls.Config.VerifyConnection.
 type ConnectionVerifier func(cs tls.ConnectionState) error
 

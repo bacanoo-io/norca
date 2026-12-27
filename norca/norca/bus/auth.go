@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/helper/tlsutil"
 	natsserver "github.com/nats-io/nats-server/v2/server"
 )
 
@@ -289,7 +290,7 @@ func (a *clientAuth) authorize(c natsserver.ClientAuthentication, creds Credenti
 	// The TLS configuration may have been reloaded since the handshake. The
 	// client is in the list first: either recheckTrust sees it there, or this
 	// check sees the reloaded configuration.
-	if err := verifyPeerAgain(s.reloadedClientTLS.Load(), creds.TLS); err != nil {
+	if err := tlsutil.VerifyClientAgain(s.reloadedClientTLS.Load(), creds.TLS); err != nil {
 		s.logger.Info("bus connection refused: the reloaded TLS configuration refuses its certificate",
 			"identity", grant.Kind+":"+grant.Name, "remote", addrString(creds.Remote), "error", err)
 		s.l.Lock()

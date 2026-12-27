@@ -104,10 +104,12 @@ type HTTPServer struct {
 	logger     log.Logger
 	Addr       string
 
-	// The http.Server that accepts from the listener now, which a reload of
-	// the TLS configuration replaces, with what it needs for that (see
-	// serve). Not used by the server of the task API.
-	httpServer       *http.Server
+	// The http.Servers of the listener, with what a reload of the TLS
+	// configuration needs (see serve). The last one accepts; those before it
+	// serve the connections that stayed open at a reload. Not used by the
+	// server of the task API.
+	httpServers      []*http.Server
+	open             openConns
 	accepting        *lentListener
 	tlsSettings      *config.TLSConfig
 	handler          http.Handler
@@ -434,16 +436,6 @@ func connLimiter(connLimit int, handshakeTimeout time.Duration, tlsConfig *tls.C
 	}))
 }
 
-// trackHijacked returns ln so that, with a connection limit, a connection a
-// handler hijacked (an exec websocket) counts in the limit until it is
-// closed (Norca).
-func trackHijacked(ln net.Listener, connLimit int) net.Listener {
-	if connLimit > 0 {
-		return connprefix.TrackListener(ln)
-	}
-	return ln
-}
-
 // tcpKeepAliveListener sets TCP keep-alive timeouts on accepted
 // connections. It's used by NewHttpServer so
 // dead TCP connections eventually go away.
@@ -490,13 +482,14 @@ func (l *lentListener) Close() error {
 func (s *HTTPServer) serve(settings *config.TLSConfig, tlsConfig *tls.Config) {
 	socket := s.listener.(*net.TCPListener)
 	s.accepting = &lentListener{Listener: socket, setDeadline: socket.SetDeadline}
-	ln := net.Listener(s.accepting)
+	// Tracked, a connection that a handler hijacked (an exec websocket) counts in the
+	// limit of the connections, and among the open ones, until it is closed (Norca).
+	ln := connprefix.TrackListener(s.accepting)
 	if tlsConfig != nil {
 		s.accepting.Listener = tcpKeepAliveListener{socket}
-		ln = tls.NewListener(trackHijacked(ln, s.maxConns), tlsConfig)
-	} else {
-		ln = trackHijacked(ln, s.maxConns)
+		ln = tls.NewListener(ln, tlsConfig)
 	}
+	ln = s.open.listener(ln)
 
 	httpServer := &http.Server{
 		Addr:      s.Addr,
@@ -509,7 +502,8 @@ func (s *HTTPServer) serve(settings *config.TLSConfig, tlsConfig *tls.Config) {
 		defer close(listenerCh)
 		_ = httpServer.Serve(ln) // the listener was closed
 	}()
-	s.httpServer, s.listenerCh, s.tlsSettings = httpServer, listenerCh, settings
+	s.httpServers = append(s.httpServers, httpServer)
+	s.listenerCh, s.tlsSettings = listenerCh, settings
 }
 
 // reload serves the next connections with a changed TLS configuration (see
@@ -518,9 +512,11 @@ func (s *HTTPServer) serve(settings *config.TLSConfig, tlsConfig *tls.Config) {
 //
 // Connections that are open go on when only the certificates have changed.
 // Otherwise they are closed, because they might not be accepted now, such as
-// one without a client certificate; websockets (exec sessions) go on.
+// one with an old version of TLS; websockets (exec sessions) go on. In both
+// cases those are closed, websockets too, whose client certificate would be
+// refused now, when the listener asks for one.
 func (s *HTTPServer) reload(settings *config.TLSConfig, tlsConfig *tls.Config) error {
-	old, oldSettings := s.httpServer, s.tlsSettings
+	old, unequal := s.httpServers, !settings.HTTPIsEqual(s.tlsSettings)
 	if err := s.accepting.Close(); err != nil {
 		return fmt.Errorf("HTTP listener %s: %w", s.Addr, err)
 	}
@@ -528,10 +524,16 @@ func (s *HTTPServer) reload(settings *config.TLSConfig, tlsConfig *tls.Config) e
 	if err := s.accepting.setDeadline(time.Time{}); err != nil {
 		return fmt.Errorf("HTTP listener %s: %w", s.Addr, err)
 	}
+	s.open.recheck(tlsConfig, s.logger)
+	if unequal {
+		s.httpServers = nil
+	}
 	s.serve(settings, tlsConfig)
 
-	if !settings.HTTPIsEqual(oldSettings) {
-		_ = old.Close() // errors of connections that are gone
+	if unequal {
+		for _, srv := range old {
+			_ = srv.Close() // errors of connections that are gone
+		}
 	}
 	return nil
 }

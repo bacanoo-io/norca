@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -18,9 +19,11 @@ import (
 	"github.com/hashicorp/logutils"
 	"github.com/mitchellh/cli"
 	"github.com/shoenig/test/must"
+	"github.com/shoenig/test/wait"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
+	"github.com/bacanoo-io/norca/norca/helper/tlsutil"
 	"github.com/bacanoo-io/norca/norca/norca/structs/config"
 	"github.com/bacanoo-io/norca/norca/version"
 )
@@ -40,6 +43,7 @@ type reloadTest struct {
 	agent *TestAgent
 	cmd   *Command
 	file  string
+	ca    string // the ca_file of the next reload
 }
 
 func newReloadTest(t *testing.T) *reloadTest {
@@ -53,7 +57,7 @@ func newReloadTest(t *testing.T) *reloadTest {
 		}
 	})
 	t.Cleanup(agent.Shutdown)
-	r := &reloadTest{T: t, agent: agent, file: filepath.Join(t.TempDir(), "agent.hcl")}
+	r := &reloadTest{T: t, agent: agent, file: filepath.Join(t.TempDir(), "agent.hcl"), ca: reloadTestCA}
 	r.cmd = &Command{
 		Ui:          cli.NewMockUi(),
 		Version:     version.GetVersion(),
@@ -69,7 +73,7 @@ func newReloadTest(t *testing.T) *reloadTest {
 // reload reloads the agent with TLS and the given settings of the tls block.
 func (r *reloadTest) reload(logLevel, settings string) {
 	r.Helper()
-	text := fmt.Sprintf("log_level = %q\ntls {\n http = true\n rpc = true\n ca_file = %q\n%s\n}\n", logLevel, reloadTestCA, settings)
+	text := fmt.Sprintf("log_level = %q\ntls {\n http = true\n rpc = true\n ca_file = %q\n%s\n}\n", logLevel, r.ca, settings)
 	must.NoError(r, os.WriteFile(r.file, []byte(text), 0o600))
 	r.cmd.handleReload()
 }
@@ -194,6 +198,140 @@ func TestCommand_HandleReload_TLSSettings(t *testing.T) {
 
 	close(stop)
 	must.NoError(t, <-refused)
+}
+
+// reloadTestAuthority is a CA of the clients of the HTTP API, with a client that has a
+// certificate of it.
+type reloadTestAuthority struct {
+	pem    string
+	client *tls.Config
+}
+
+func newReloadTestAuthority(t *testing.T, name string) *reloadTestAuthority {
+	t.Helper()
+	ca, caKey, err := tlsutil.GenerateCA(tlsutil.CAOpts{
+		Name: name, Days: 1, Country: "HU", PostalCode: "1", Province: "P", Locality: "L",
+		StreetAddress: "S", Organization: "O", OrganizationalUnit: "U",
+	})
+	must.NoError(t, err)
+	signer, err := tlsutil.ParseSigner(caKey)
+	must.NoError(t, err)
+	cert, key, err := tlsutil.GenerateCert(tlsutil.CertOpts{
+		CA: ca, Signer: signer, Name: "client.global.norca", Days: 1,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	})
+	must.NoError(t, err)
+	pair, err := tls.X509KeyPair([]byte(cert), []byte(key))
+	must.NoError(t, err)
+	return &reloadTestAuthority{pem: ca, client: &tls.Config{Certificates: []tls.Certificate{pair}}}
+}
+
+// hijack returns a connection that a handler has taken over, as for an exec session. What
+// is written to it comes back.
+func (r *reloadTest) hijack(conf *tls.Config) net.Conn {
+	r.Helper()
+	conn, err := r.dial(conf)
+	must.NoError(r, err)
+	_, err = conn.Write([]byte("GET /test/echo HTTP/1.1\r\nHost: norca\r\n\r\n"))
+	must.NoError(r, err)
+	must.NoError(r, echo(conn))
+	return conn
+}
+
+// mustClose waits until use of a connection fails: the reload does not wait for the end of
+// the connections that it closes.
+func mustClose(t *testing.T, use func() error) {
+	t.Helper()
+	must.Wait(t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool { return use() != nil }),
+		wait.Timeout(10*time.Second), wait.Gap(10*time.Millisecond),
+	))
+}
+
+func echo(conn net.Conn) error {
+	if _, err := conn.Write([]byte("x")); err != nil {
+		return err
+	}
+	_, err := conn.Read(make([]byte, 1))
+	return err
+}
+
+// With verify_https_client, a reload closes the open connections whose client certificate
+// the new configuration refuses, also those of exec sessions. The others go on.
+func TestCommand_HandleReload_ClientCertificates(t *testing.T) {
+	ci.Parallel(t)
+	r := newReloadTest(t)
+	r.agent.Server.mux.HandleFunc("/test/echo", func(w http.ResponseWriter, _ *http.Request) {
+		conn, buf, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = io.Copy(conn, buf)
+	})
+	pair := reloadTestPair(reloadTestCert, reloadTestKey) + " verify_https_client = true\n"
+	stays, removed, distrusted := newReloadTestAuthority(t, "stays"), newReloadTestAuthority(t, "removed"), newReloadTestAuthority(t, "distrusted")
+	agentCA, err := os.ReadFile(reloadTestCA)
+	must.NoError(t, err)
+	r.ca = filepath.Join(t.TempDir(), "ca.pem")
+	trust := func(authorities ...*reloadTestAuthority) {
+		text := string(agentCA)
+		for _, a := range authorities {
+			text += a.pem
+		}
+		must.NoError(t, os.WriteFile(r.ca, []byte(text), 0o600))
+	}
+
+	// An exec session without a certificate, and then one is needed.
+	without := r.hijack(&tls.Config{})
+	trust(stays, removed, distrusted)
+	r.reload("INFO", pair)
+	mustClose(t, func() error { return echo(without) })
+
+	type conns struct{ request, exec net.Conn }
+	open := func(a *reloadTestAuthority) conns {
+		conn, err := r.dial(a.client)
+		must.NoError(t, err)
+		return conns{request: conn, exec: r.hijack(a.client)}
+	}
+	goOn := func(c conns) {
+		t.Helper()
+		must.NoError(t, request(c.request))
+		must.NoError(t, echo(c.exec))
+	}
+	closed := func(c conns) {
+		t.Helper()
+		mustClose(t, func() error { return request(c.request) })
+		mustClose(t, func() error { return echo(c.exec) })
+	}
+	staysConns, removedConns, distrustedConns := open(stays), open(removed), open(distrusted)
+
+	// The CA of a client is no longer in the file.
+	trust(stays, distrusted)
+	r.reload("INFO", pair)
+	closed(removedConns)
+	goOn(staysConns)
+	goOn(distrustedConns)
+
+	// The CA of a client is distrusted. The connections are from before the last reload.
+	list := filepath.Join(t.TempDir(), "distrusted.pem")
+	must.NoError(t, os.WriteFile(list, []byte(distrusted.pem), 0o600))
+	r.reload("INFO", pair+fmt.Sprintf(" distrusted_ca_file = %q\n", list))
+	closed(distrustedConns)
+	goOn(staysConns)
+}
+
+// A change of a setting closes the open connections, also those from before an earlier
+// reload that changed the certificates only.
+func TestCommand_HandleReload_ConnectionsOfEarlierReloads(t *testing.T) {
+	ci.Parallel(t)
+	r := newReloadTest(t)
+	conn, err := r.dial(&tls.Config{})
+	must.NoError(t, err)
+	r.reload("INFO", reloadTestPair(reloadTestClientCert, reloadTestClientKey))
+	must.NoError(t, request(conn))
+	r.reload("INFO", reloadTestPair(reloadTestClientCert, reloadTestClientKey)+" tls_min_version = \"tls11\"")
+	must.Error(t, request(conn))
 }
 
 // When something in the new configuration can not be used, nothing of it is
