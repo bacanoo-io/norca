@@ -309,3 +309,19 @@ func TestNodeGroupPolicy_MetricScope(t *testing.T) {
 		})
 	}
 }
+
+// A check of a node group that is a dry run writes one event in a cooldown, as
+// the one of a task group does.
+func TestNodeGroupPolicy_DryRunCooldown(t *testing.T) {
+	ci.Parallel(t)
+	h, objects := nodeGroupHarness(t, nodeGroupSpec())
+	before := objects.index
+	for range 10 { // the cooldown is 5 minutes
+		must.NoError(t, evaluateNodeGroup(t, h))
+		h.clock.Advance(30 * time.Second)
+	}
+	must.Eq(t, before+1, objects.index)
+	must.NoError(t, evaluateNodeGroup(t, h))
+	must.Eq(t, before+2, objects.index)
+	must.SliceEmpty(t, objects.requests())
+}
