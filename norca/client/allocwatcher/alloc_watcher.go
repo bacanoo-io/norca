@@ -664,6 +664,13 @@ func (p *remotePrevAlloc) migrateTo(ctx context.Context, dest *allocdir.AllocDir
 		return 0, err
 	}
 
+	// A client that ended after this step migrates again, as no task had started
+	for _, dir := range p.targets(dest) {
+		if err := os.RemoveAll(dir); err != nil {
+			prevAllocDir.Destroy()
+			return 0, fmt.Errorf("failed to remove the data of an earlier migration: %w", err)
+		}
+	}
 	if err := dest.Move(prevAllocDir, p.tasks); err != nil {
 		// cleanup on error
 		prevAllocDir.Destroy()
@@ -675,6 +682,15 @@ func (p *remotePrevAlloc) migrateTo(ctx context.Context, dest *allocdir.AllocDir
 			"error", err, "previous_alloc_dir", prevAllocDir.AllocDir)
 	}
 	return received, nil
+}
+
+// targets returns the directories of dest that the migration fills.
+func (p *remotePrevAlloc) targets(dest *allocdir.AllocDir) []string {
+	dirs := []string{filepath.Join(dest.SharedDir, allocdir.SharedDataDir)}
+	for _, task := range p.tasks {
+		dirs = append(dirs, filepath.Join(dest.AllocDir, task.Name, allocdir.TaskLocal))
+	}
+	return dirs
 }
 
 // firstPath returns the path of the first attempt of the migration, by the
@@ -794,6 +810,10 @@ func (p *remotePrevAlloc) migrateAllocDir(ctx context.Context) (*allocdir.AllocD
 	busy := 0
 	for attempt := 1; ; {
 		prevAllocDir := allocdir.NewAllocDir(p.logger, p.config.AllocDir, p.prevAllocID)
+		// A client that ended during a migration left a part of it
+		if err := prevAllocDir.Destroy(); err != nil {
+			return nil, 0, fmt.Errorf("error removing the rest of an earlier migration of alloc %q: %w", p.prevAllocID, err)
+		}
 		if err := prevAllocDir.Build(); err != nil {
 			return nil, 0, fmt.Errorf("error building alloc dir for previous alloc %q: %w", p.prevAllocID, err)
 		}

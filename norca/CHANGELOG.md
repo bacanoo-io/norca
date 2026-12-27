@@ -524,6 +524,8 @@ BUG FIXES:
 
 * client: An allocation that takes the data of its predecessor on the same node (`ephemeral_disk` with `sticky` or `migrate`) waits until all tasks of that have ended there, the poststop tasks too. Before, it looked at the status alone: an allocation that the servers had marked as lost, or that had failed while a poststop task still ran, lost its files to the new one while it still used them. The new allocation can be stopped while it waits; before, it stayed until the old one had ended.
 
+* client: The data of a previous allocation on another node (`ephemeral_disk { migrate = true }`) arrives also when the client ends during the migration, or after it and before the first task. After its start the client migrates again; before, the rest of the first migration was in the way, and the allocation started without the data.
+
 * client: Two running tasks no longer get the same dynamic user after restarts of the client. Before, a task that had ended took its user back at each restart of the client and then freed it, also when another task was running with it. A user is also kept while processes of its task may be left, because they could not be stopped.
 
 * exec2: A task has the `oom_score_adj` of its configuration from its start, 0 by default. Before, a task without one had the value of the agent, so it was protected from the end by the kernel when the agent was, and one with a value got it after its command had started.

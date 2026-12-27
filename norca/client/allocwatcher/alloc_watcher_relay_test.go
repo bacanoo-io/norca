@@ -172,6 +172,45 @@ func TestPrevAlloc_Migrate_Relay(t *testing.T) {
 	must.DirNotExists(t, filepath.Join(p.config.AllocDir, "prev"))
 }
 
+// A client that ends in the middle of a migration, or after it and before the first task, makes
+// the migration again after its start. What the first one left behind is in the way in both
+// directories.
+func TestPrevAlloc_Migrate_AfterInterruption(t *testing.T) {
+	ci.Parallel(t)
+
+	data := snapshotBytes(t,
+		dirEntry("alloc/data"),
+		fileEntry("alloc/data/state.db", "the state"),
+		symlinkEntry("alloc/data/current", "state.db"),
+		dirEntry("web/local"),
+		fileEntry("web/local/cache.txt", "the cache"),
+	)
+	rpc := &relayRPC{serve: serveAll(func(enc *codec.Encoder) { sendFrames(enc, data, true) })}
+	for _, moved := range []bool{false, true} {
+		t.Run(fmt.Sprintf("moved=%v", moved), func(t *testing.T) {
+			p, dest := newRelayPrevAlloc(t, rpc)
+			p.config.AllocDir = filepath.Dir(dest.AllocDir)
+
+			// the first migration: its end, and what a client leaves that ends before that
+			must.NoError(t, p.Migrate(context.Background(), dest))
+			if !moved {
+				left := allocdir.NewAllocDir(p.logger, p.config.AllocDir, "prev")
+				must.NoError(t, left.Build())
+				must.NoError(t, left.Move(dest, p.tasks))
+			}
+
+			must.NoError(t, p.Migrate(context.Background(), dest))
+			got, err := os.ReadFile(filepath.Join(dest.AllocDir, "alloc", "data", "current"))
+			must.NoError(t, err)
+			must.Eq(t, "the state", string(got))
+			got, err = os.ReadFile(filepath.Join(dest.AllocDir, "web", "local", "cache.txt"))
+			must.NoError(t, err)
+			must.Eq(t, "the cache", string(got))
+			must.DirNotExists(t, filepath.Join(p.config.AllocDir, "prev"))
+		})
+	}
+}
+
 // A stream cut before the last frame (a server restarted) is retried from the
 // start, even when the cut falls between two entries of the tar stream, where
 // the tar stream alone looks complete.
