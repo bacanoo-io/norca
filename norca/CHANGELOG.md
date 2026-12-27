@@ -2,6 +2,8 @@
 
 BREAKING CHANGES:
 
+* exec, java: `pid_mode = "host"` and `ipc_mode = "host"` of a job are refused, unless the operator allows them with the new options `allow_host_pid_mode` and `allow_host_ipc_mode` in the configuration of the plugin, or has set the default mode of the plugin to `host`. Before, the operator could not forbid it, and a task with such a mode sees the processes of the host.
+
 * exec2: A task cannot run as `root`, unless the operator allows it: `exec2` is one of the default `user.checked_drivers`, as `exec`, `java` and `qemu` are.
 
 * exec, java: Script checks, and scripts of a `change_mode`, run with the user, the groups and the capabilities of the task. Before, they ran as root in its chroot.

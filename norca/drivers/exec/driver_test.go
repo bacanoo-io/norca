@@ -892,6 +892,39 @@ func TestDriver_Config_validate(t *testing.T) {
 	})
 }
 
+// A job shares a namespace with the host only where the operator lets it.
+func TestDriver_Config_allows(t *testing.T) {
+	ci.Parallel(t)
+	private := Config{DefaultModePID: "private", DefaultModeIPC: "private"}
+	pid, ipc, host := private, private, private
+	pid.AllowHostModePID, ipc.AllowHostModeIPC = true, true
+	host.DefaultModePID, host.DefaultModeIPC = "host", "host"
+
+	for _, tc := range []struct {
+		name             string
+		conf             Config
+		pidMode, ipcMode string
+		option           string // the one that the error names
+	}{
+		{"nothing asked for", private, "", "", ""},
+		{"private", host, "private", "private", ""},
+		{"pid", private, "host", "", "allow_host_pid_mode"},
+		{"ipc", private, "", "host", "allow_host_ipc_mode"},
+		{"pid allowed", pid, "host", "", ""},
+		{"ipc allowed", ipc, "", "host", ""},
+		{"pid does not allow ipc", pid, "host", "host", "allow_host_ipc_mode"},
+		{"ipc does not allow pid", ipc, "host", "host", "allow_host_pid_mode"},
+		{"default of the plugin", host, "host", "host", ""},
+	} {
+		err := tc.conf.allows(&TaskConfig{ModePID: tc.pidMode, ModeIPC: tc.ipcMode})
+		if tc.option == "" {
+			require.NoError(t, err, tc.name)
+		} else {
+			require.ErrorContains(t, err, tc.option+" = true", tc.name)
+		}
+	}
+}
+
 func TestDriver_TaskConfig_validate(t *testing.T) {
 	ci.Parallel(t)
 	t.Run("pid/ipc", func(t *testing.T) {

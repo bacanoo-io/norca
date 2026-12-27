@@ -27,9 +27,13 @@ func TestJavaDriver_Namespaces(t *testing.T) {
 		t.Cleanup(cancel)
 		harness := dtestutil.NewDriverHarness(t, NewDriver(ctx, testlog.HCLogger(t)))
 
-		// The defaults of the plugin, which a driver without SetConfig does not have.
+		// The defaults of the plugin, which a driver without SetConfig does not have,
+		// and that the host may be shared.
 		var config Config
-		hclutils.NewConfigParser(configSpec).ParseHCL(t, `config {}`, &config)
+		hclutils.NewConfigParser(configSpec).ParseHCL(t, `config {
+			allow_host_pid_mode = true
+			allow_host_ipc_mode = true
+		}`, &config)
 		var data []byte
 		must.NoError(t, basePlug.MsgPackEncode(&data, &config))
 		must.NoError(t, harness.SetConfig(&basePlug.Config{PluginConfig: data}))

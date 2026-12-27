@@ -82,6 +82,8 @@ var (
 			hclspec.NewAttr("allow_caps", "list(string)", false),
 			hclspec.NewLiteral(capabilities.HCLSpecLiteral),
 		),
+		"allow_host_pid_mode": hclspec.NewAttr("allow_host_pid_mode", "bool", false),
+		"allow_host_ipc_mode": hclspec.NewAttr("allow_host_ipc_mode", "bool", false),
 	})
 
 	// taskConfigSpec is the hcl specification for the driver config section of
@@ -155,6 +157,11 @@ type Config struct {
 	// AllowCaps configures which Linux Capabilities are enabled for tasks
 	// running on this node.
 	AllowCaps []string `codec:"allow_caps"`
+
+	// AllowHostModePID and AllowHostModeIPC let a job use the PID and the IPC
+	// namespace of the host. A default mode that is "host" allows it too.
+	AllowHostModePID bool `codec:"allow_host_pid_mode"`
+	AllowHostModeIPC bool `codec:"allow_host_ipc_mode"`
 }
 
 func (c *Config) validate() error {
@@ -199,6 +206,14 @@ type TaskConfig struct {
 
 	// CapDrop is a set of linux capabilities to disable.
 	CapDrop []string `codec:"cap_drop"`
+}
+
+// allows returns an error when the task asks for something that the operator does not allow.
+func (c *Config) allows(tc *TaskConfig) error {
+	if err := executor.CheckIsolationMode("pid_mode", c.DefaultModePID, tc.ModePID, c.AllowHostModePID); err != nil {
+		return err
+	}
+	return executor.CheckIsolationMode("ipc_mode", c.DefaultModeIPC, tc.ModeIPC, c.AllowHostModeIPC)
 }
 
 func (tc *TaskConfig) validate() error {
@@ -438,6 +453,9 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 	}
 
 	if err := driverConfig.validate(); err != nil {
+		return nil, nil, fmt.Errorf("failed driver config validation: %v", err)
+	}
+	if err := d.config.allows(&driverConfig); err != nil {
 		return nil, nil, fmt.Errorf("failed driver config validation: %v", err)
 	}
 

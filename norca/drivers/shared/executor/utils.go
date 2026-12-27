@@ -142,6 +142,17 @@ func processStateFromProto(pb *proto.ProcessState) (*ProcessState, error) {
 	}, nil
 }
 
+// CheckIsolationMode returns an error when a job asks for a namespace of the host, by the
+// option "pid_mode" or "ipc_mode", and the operator did not allow it. A default of the plugin
+// that is the host allows it too.
+func CheckIsolationMode(option, plugin, task string, allowed bool) error {
+	if task != IsolationModeHost || plugin == IsolationModeHost || allowed {
+		return nil
+	}
+	return fmt.Errorf("%s = %q shares a namespace of the host; the driver plugin allows it only with allow_host_%s = true",
+		option, task, option)
+}
+
 // IsolationMode returns the namespace isolation mode as determined from agent
 // plugin configuration and task driver configuration. The task configuration
 // takes precedence, if it is configured.
