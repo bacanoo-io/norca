@@ -85,7 +85,8 @@ func (c *grpcExecutorClient) Wait(ctx context.Context) (*ProcessState, error) {
 }
 
 func (c *grpcExecutorClient) Shutdown(signal string, gracePeriod time.Duration) error {
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), gracePeriod+shutdownTime)
+	defer cancel()
 	req := &proto.ShutdownRequest{
 		Signal:      signal,
 		GracePeriod: gracePeriod.Nanoseconds(),

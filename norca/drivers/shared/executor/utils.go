@@ -13,6 +13,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/client/lib/cgutil"
 	"github.com/bacanoo-io/norca/norca/drivers/shared/executor/proto"
+	"github.com/bacanoo-io/norca/norca/helper/pluginutils"
 	"github.com/bacanoo-io/norca/norca/helper/stats"
 	"github.com/bacanoo-io/norca/norca/plugins/base"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
@@ -96,7 +97,7 @@ func newExecutorClient(config *plugin.ClientConfig, logger hclog.Logger) (Execut
 	// The caller gets no plugin client on an error, so nothing else would
 	// stop the plugin process
 	fail := func(err error) (Executor, *plugin.Client, error) {
-		executorClient.Kill()
+		pluginutils.Kill(executorClient)
 		return nil, nil, err
 	}
 

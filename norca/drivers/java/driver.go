@@ -21,6 +21,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/drivers/shared/executor"
 	"github.com/bacanoo-io/norca/norca/drivers/shared/leftover"
 	"github.com/bacanoo-io/norca/norca/drivers/shared/resolvconf"
+	"github.com/bacanoo-io/norca/norca/helper/pluginutils"
 	"github.com/bacanoo-io/norca/norca/helper/pluginutils/loader"
 	"github.com/bacanoo-io/norca/norca/plugins/base"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
@@ -541,7 +542,7 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 
 	ps, err := exec.Launch(execCmd)
 	if err != nil {
-		pluginClient.Kill()
+		pluginutils.Kill(pluginClient)
 		return nil, nil, fmt.Errorf("failed to launch command with executor: %v", err)
 	}
 
@@ -566,7 +567,7 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 	if err := handle.SetDriverState(&driverState); err != nil {
 		d.logger.Error("failed to start task, error setting driver state", "error", err)
 		exec.Shutdown("", 0)
-		pluginClient.Kill()
+		pluginutils.Kill(pluginClient)
 		return nil, nil, fmt.Errorf("failed to set driver state: %v", err)
 	}
 
@@ -649,14 +650,7 @@ func (d *Driver) StopTask(taskID string, timeout time.Duration, signal string) e
 		return drivers.ErrTaskNotFound
 	}
 
-	if err := handle.exec.Shutdown(signal, timeout); err != nil {
-		if handle.pluginClient.Exited() {
-			return nil
-		}
-		return fmt.Errorf("executor Shutdown failed: %v", err)
-	}
-
-	return nil
+	return executor.StopTask(d.logger, handle.exec, handle.pluginClient, handle.taskConfig, leftover.Trace{}, signal, timeout)
 }
 
 // StopLeftover stops what an interrupted start of a task has left running.
@@ -676,19 +670,7 @@ func (d *Driver) DestroyTask(taskID string, force bool) error {
 		return fmt.Errorf("cannot destroy running task")
 	}
 
-	supervised := !handle.pluginClient.Exited()
-	if supervised {
-		if err := handle.exec.Shutdown("", 0); err != nil {
-			handle.logger.Error("destroying executor failed", "error", err)
-			supervised = false
-		}
-
-		handle.pluginClient.Kill()
-	}
-	var err error
-	if !supervised {
-		err = executor.StopOrphans(d.logger, handle.taskConfig, leftover.Trace{})
-	}
+	err := executor.DestroyTask(handle.logger, handle.exec, handle.pluginClient, handle.taskConfig, leftover.Trace{})
 
 	d.tasks.Delete(taskID)
 	return err
