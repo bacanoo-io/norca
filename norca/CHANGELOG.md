@@ -216,6 +216,8 @@ BUG FIXES:
 * api: A redirect that would turn a write into a read (status 301, 302 or 303, as from a proxy that sends `http` to `https`) is an error in the Go client and the CLI, and the error names the target. Before, a job that was stopped through such an address ran on, and the command reported success.
 
 * api: No call of the Go client changes the `QueryOptions` or `WriteOptions` that it gets, so a program can use one value for several calls, also at the same time. Before, the prefix, path or node of one call stayed in the options and went with the next ones, and the secrets of a CSI volume too. `Client.ACLOIDC()` returns a value that works.
+* jobs: Another order of the arguments of a check is a change of the check. Before, the check went on with the old arguments.
+
 * api: Reading a file of an allocation that does not exist (`/v1/client/fs/cat`, `/v1/client/fs/readat`) gives the status 404, and a wrong request 400. Before, the status was 200 with the error as the content.
 
 * agent: The host data of an agent on Windows has the size and the free space of the disks. Before, the two were exchanged.

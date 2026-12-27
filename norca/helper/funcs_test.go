@@ -449,6 +449,14 @@ func Test_ElementsEquals(t *testing.T) {
 		must.False(t, ElementsEqual(a, b))
 		must.False(t, ElementsEqual(b, a))
 	})
+
+	t.Run("repeated", func(t *testing.T) {
+		a := []*employee{{1, "mitchell"}, {1, "mitchell"}, {2, "armon"}}
+		b := []*employee{{1, "mitchell"}, {2, "armon"}, {2, "armon"}}
+		must.False(t, ElementsEqual(a, b))
+		must.False(t, ElementsEqual(b, a))
+		must.True(t, ElementsEqual(a, []*employee{{2, "armon"}, {1, "mitchell"}, {1, "mitchell"}}))
+	})
 }
 
 func Test_SliceSetEq(t *testing.T) {
@@ -470,6 +478,19 @@ func Test_SliceSetEq(t *testing.T) {
 		b := []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}
 		must.False(t, SliceSetEq(a, b))
 		must.False(t, SliceSetEq(b, a))
+	})
+
+	t.Run("repeated small", func(t *testing.T) {
+		must.False(t, SliceSetEq([]string{"a", "a"}, []string{"a", "b"}))
+		must.False(t, SliceSetEq([]string{"a", "b"}, []string{"a", "a"}))
+		must.True(t, SliceSetEq([]string{"a", "b", "a"}, []string{"a", "a", "b"}))
+	})
+
+	t.Run("repeated large", func(t *testing.T) {
+		a := []int{1, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}
+		must.True(t, SliceSetEq(a, a))
+		must.True(t, SliceSetEq(a, []int{12, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 1}))
+		must.False(t, SliceSetEq(a, []int{1, 3, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}))
 	})
 
 	t.Run("same small", func(t *testing.T) {

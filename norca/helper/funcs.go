@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -20,7 +21,6 @@ import (
 	"github.com/hashicorp/go-set"
 	"github.com/hashicorp/hcl/hcl/ast"
 	"golang.org/x/exp/maps"
-	"golang.org/x/exp/slices"
 )
 
 // validUUID is used to check if a given string looks like a UUID
@@ -430,17 +430,20 @@ type EqualFunc[A any] interface {
 	Equal(A) bool
 }
 
-// ElementsEqual returns true if slices a and b contain the same elements (in
-// no particular order) using the Equal function defined on their type for
-// comparison.
+// ElementsEqual returns true if slices a and b contain the same elements, each
+// as often (in no particular order), using the Equal function defined on their
+// type for comparison.
 func ElementsEqual[T EqualFunc[T]](a, b []T) bool {
 	if len(a) != len(b) {
 		return false
 	}
+	// Each element of b stands for one element of a only.
+	used := make([]bool, len(b))
 OUTER:
 	for _, item := range a {
-		for _, other := range b {
-			if item.Equal(other) {
+		for i, other := range b {
+			if !used[i] && item.Equal(other) {
+				used[i] = true
 				continue OUTER
 			}
 		}
@@ -449,30 +452,29 @@ OUTER:
 	return true
 }
 
-// SliceSetEq returns true if slices a and b contain the same elements (in no
-// particular order), using '==' for comparison.
+// SliceSetEq returns true if slices a and b contain the same elements, each as
+// often (in no particular order), using '==' for comparison. Use slices.Equal
+// where the order counts.
 //
 // Note: for pointers, consider implementing an Equal method and using
 // ElementsEqual instead.
 func SliceSetEq[T comparable](a, b []T) bool {
-	lenA, lenB := len(a), len(b)
-	if lenA != lenB {
+	if len(a) != len(b) {
 		return false
 	}
-
-	if lenA > 10 {
-		// avoid quadratic comparisons over large input
-		return set.From(a).EqualSlice(b)
+	if slices.Equal(a, b) {
+		return true
 	}
 
-OUTER:
+	counts := make(map[T]int, len(a))
 	for _, item := range a {
-		for _, other := range b {
-			if item == other {
-				continue OUTER
-			}
+		counts[item]++
+	}
+	for _, item := range b {
+		if counts[item] == 0 {
+			return false
 		}
-		return false
+		counts[item]--
 	}
 	return true
 }

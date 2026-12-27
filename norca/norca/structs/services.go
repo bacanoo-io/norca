@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,7 +28,6 @@ import (
 	"github.com/hashicorp/go-set"
 	"github.com/mitchellh/copystructure"
 	"golang.org/x/exp/maps"
-	"golang.org/x/exp/slices"
 )
 
 const (
@@ -118,7 +118,7 @@ func (sc *ServiceCheck) Equal(o *ServiceCheck) bool {
 		return false
 	}
 
-	if !helper.SliceSetEq(sc.Args, o.Args) {
+	if !slices.Equal(sc.Args, o.Args) {
 		return false
 	}
 

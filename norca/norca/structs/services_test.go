@@ -126,6 +126,14 @@ func TestServiceCheck_Equal(t *testing.T) {
 		"StartupTimeout":         func(c *ServiceCheck) { c.StartupTimeout = time.Second },
 	}
 
+	// the arguments of a command have an order, and may be repeated
+	verbose, reordered := original.Copy(), original.Copy()
+	verbose.Args, reordered.Args = []string{"-v", "a", "a"}, []string{"a", "-v", "a"}
+	must.False(t, verbose.Equal(reordered))
+	repeated := original.Copy()
+	repeated.Args = []string{"-v", "a", "b"}
+	must.False(t, verbose.Equal(repeated))
+
 	// a new ServiceCheck field must be compared by Equal and listed here
 	fields := reflect.TypeOf(ServiceCheck{})
 	must.Eq(t, fields.NumField(), len(tweaks))
