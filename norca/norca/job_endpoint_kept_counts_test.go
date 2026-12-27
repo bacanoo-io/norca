@@ -6,6 +6,7 @@ package norca
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -76,8 +77,10 @@ func (k *keptCountTest) goes(job *structs.Job, count int, texts ...string) {
 		must.StrContains(k.t, resp.Warnings, text)
 	}
 	if len(texts) == 0 {
-		must.StrNotContains(k.t, plan.Warnings, "violated")
-		must.StrNotContains(k.t, resp.Warnings, "violated")
+		for _, warnings := range []string{plan.Warnings, resp.Warnings} {
+			must.StrNotContains(k.t, warnings, "violated")
+			must.StrNotContains(k.t, warnings, "goes on")
+		}
 	}
 	must.Eq(k.t, count, k.stored(job).TaskGroups[0].Count)
 	must.Eq(k.t, job.TaskGroups[0].Tasks[0].Config["image"], k.stored(job).TaskGroups[0].Tasks[0].Config["image"])
@@ -317,6 +320,22 @@ func TestJobEndpoint_KeptCounts_NotRunning(t *testing.T) {
 	k.refused(withImage(job, "app:3"), "few violated", "the job is stopped", "with -reset-counts")
 }
 
+// submitQuota gives the default namespace a quota for memory that is enforced at
+// submission.
+func submitQuota(t *testing.T, s *Server, mb int) {
+	t.Helper()
+	store := s.fsm.State()
+	index, err := store.LatestIndex()
+	must.NoError(t, err)
+	must.NoError(t, store.UpsertQuotaSpecs(structs.MsgTypeTestSetup, index+1, []*structs.QuotaSpec{{
+		Name: "small", Enforce: structs.QuotaEnforceSubmit,
+		Limits: []*structs.QuotaLimit{{Region: "global", RegionLimit: &structs.Resources{MemoryMB: mb}}},
+	}}))
+	ns := mock.Namespace()
+	ns.Name, ns.Quota = structs.DefaultNamespace, "small"
+	must.NoError(t, store.UpsertNamespaces(index+2, []*structs.Namespace{ns}))
+}
+
 // A quota that is enforced at submission decides on the kept counts by the same
 // rule.
 func TestJobEndpoint_KeptCounts_Quota(t *testing.T) {
@@ -330,21 +349,152 @@ func TestJobEndpoint_KeptCounts_Quota(t *testing.T) {
 	_, err = k.scale(job, 40)
 	must.NoError(t, err)
 
-	store := s.fsm.State()
-	index, err := store.LatestIndex()
-	must.NoError(t, err)
-	must.NoError(t, store.UpsertQuotaSpecs(structs.MsgTypeTestSetup, index+1, []*structs.QuotaSpec{{
-		Name: "small", Enforce: structs.QuotaEnforceSubmit,
-		Limits: []*structs.QuotaLimit{{Region: "global", RegionLimit: &structs.Resources{MemoryMB: 30 * 256}}},
-	}}))
-	ns := mock.Namespace()
-	ns.Name, ns.Quota = structs.DefaultNamespace, "small"
-	must.NoError(t, store.UpsertNamespaces(index+2, []*structs.Namespace{ns}))
+	submitQuota(t, s, 30*256)
 
 	k.goes(withImage(job, "app:2"), 40, `exceeds quota "small"`, "the job file says 2", "asks for no more")
 	k.refused(withMemory(job, 512), `exceeds quota "small"`, "memory 512 MB instead of 256 MB",
 		"without -preserve-counts", "change the quota")
 	(&keptCountTest{t: t, s: s}).goes(withMemory(job, 512), 2)
+}
+
+// withGroup returns a new version of the job file with another group like the
+// first one, or with that count and memory for a group that it has.
+func withGroup(job *structs.Job, name string, count, mb int) *structs.Job {
+	job = job.Copy()
+	tg := job.LookupTaskGroup(name)
+	if tg == nil {
+		tg = job.TaskGroups[0].Copy()
+		tg.Name, tg.Scaling = name, nil
+		job.TaskGroups = append(job.TaskGroups, tg)
+	}
+	tg.Count, tg.Tasks[0].Resources.MemoryMB = count, mb
+	return job
+}
+
+// scaledUp registers the job file and scales its first group.
+func (k *keptCountTest) scaledUp(job *structs.Job, count int) {
+	k.t.Helper()
+	_, err := k.register(job)
+	must.NoError(k.t, err)
+	_, err = k.scale(job, count)
+	must.NoError(k.t, err)
+}
+
+// What the update itself breaks is refused: the running version met the rule.
+func TestJobEndpoint_KeptCounts_BrokenByUpdate(t *testing.T) {
+	ci.Parallel(t)
+	const rule = `job.TaskGroups.all(g, g.Count <= 3 || g.Tasks.all(t, t.Config.image.startsWith("trusted/")))`
+
+	t.Run("met before", func(t *testing.T) {
+		s, cleanup := admissionServer(t)
+		defer cleanup()
+		k := &keptCountTest{t: t, s: s, preserve: true}
+		job := withImage(keptCountJob(false), "trusted/app:1")
+		upsertAdmissionPolicies(t, s, testAdmissionPolicy("trusted", nil, "deny", rule))
+		k.scaledUp(job, 10)
+
+		k.goes(withImage(job, "trusted/app:2"), 10)
+		msg := k.refused(withImage(job, "app:3"), "trusted violated", "the job file says 2",
+			`the running version meets policy "trusted" and the new version does not`,
+			"keep what the policy asks for", "without -preserve-counts", "change the policy")
+		must.StrNotContains(t, msg, "ask for no more")
+	})
+
+	t.Run("not met before", func(t *testing.T) {
+		s, cleanup := admissionServer(t)
+		defer cleanup()
+		k := &keptCountTest{t: t, s: s, preserve: true}
+		job := keptCountJob(false)
+		k.scaledUp(job, 10)
+		upsertAdmissionPolicies(t, s, testAdmissionPolicy("trusted", nil, "deny", rule))
+
+		k.goes(withImage(job, "app:2"), 10, "trusted violated", "asks for no more than the running version")
+	})
+
+	t.Run("not known before", func(t *testing.T) {
+		s, cleanup := admissionServer(t)
+		defer cleanup()
+		k := &keptCountTest{t: t, s: s, preserve: true}
+		job := keptCountJob(false)
+		k.scaledUp(job, 10)
+		upsertAdmissionPolicies(t, s, testAdmissionPolicy("signed", nil, "deny",
+			`job.TaskGroups.all(g, g.Count <= 3 || g.Tasks.all(t, t.Config.signed == "yes"))`))
+
+		job = withImage(job, "app:2")
+		job.TaskGroups[0].Tasks[0].Config["signed"] = "no"
+		k.refused(job, "signed violated", `policy "signed" could not be evaluated for the running version`)
+	})
+}
+
+// A limit on the job as a whole looks at all groups, so a warning needs that none
+// of them asks for more, also not one whose count comes from the job file.
+func TestJobEndpoint_KeptCounts_OtherGroups(t *testing.T) {
+	ci.Parallel(t)
+	limits := []struct {
+		name, limit string
+		set         func(t *testing.T, s *Server, allocs int)
+	}{
+		{"policy", `policy "total"`, func(t *testing.T, s *Server, allocs int) {
+			upsertAdmissionPolicies(t, s, testAdmissionPolicy("total", nil, "deny",
+				fmt.Sprintf(`job.TaskGroups.map(g, lists.range(g.Count)).flatten().size() <= %d`, allocs)))
+		}},
+		{"quota", "the quota", func(t *testing.T, s *Server, allocs int) { submitQuota(t, s, allocs*256) }},
+	}
+	for _, tc := range limits {
+		t.Run(tc.name, func(t *testing.T) {
+			s, cleanup := admissionServer(t)
+			defer cleanup()
+			k := &keptCountTest{t: t, s: s}
+			job := withGroup(keptCountJob(true), "api", 2, 256)
+			tc.set(t, s, 12)
+			k.scaledUp(job, 10)
+
+			// The running version is within the limit.
+			meets := "the running version meets " + tc.limit + " and the new version does not"
+			k.goes(withImage(job, "app:2"), 10)
+			k.refused(withGroup(job, "new", 1, 256), meets, `group "new" is new, with a count of 1`, "keep what the "+tc.name)
+			k.refused(withGroup(job, "api", 3, 256), meets, `group "api" has a count of 3 instead of 2`)
+
+			// It is over the limit already.
+			tc.set(t, s, 11)
+			k.goes(withImage(job, "app:3"), 10, "asks for no more than the running version")
+			for _, more := range []struct {
+				job  *structs.Job
+				text string
+			}{
+				{withGroup(job, "new", 1, 256), `group "new" is new, with a count of 1`},
+				{withGroup(job, "api", 3, 256), `group "api" has a count of 3 instead of 2`},
+				{withGroup(job, "api", 2, 300), `each allocation of group "api" asks for more than in the running version: memory 300 MB instead of 256 MB`},
+			} {
+				msg := k.refused(more.job, more.text, "ask for no more than the running version", "with -reset-counts")
+				must.StrNotContains(t, msg, "the running version meets")
+			}
+
+			// Less in another group is no more.
+			k.goes(withGroup(withImage(job, "app:4"), "api", 1, 128), 10)
+		})
+	}
+}
+
+// The quota counts tasks that run one after the other only once, so a job can need
+// more of it with the same tasks.
+func TestJobEndpoint_KeptCounts_QuotaLifecycle(t *testing.T) {
+	ci.Parallel(t)
+	s, cleanup := admissionServer(t)
+	defer cleanup()
+	k := &keptCountTest{t: t, s: s, preserve: true}
+	job := keptCountJob(false)
+	first := job.TaskGroups[0].Tasks[0].Copy()
+	first.Name, first.Lifecycle = "first", &structs.TaskLifecycleConfig{Hook: structs.TaskLifecycleHookPrestart}
+	first.Services = nil
+	job.TaskGroups[0].Tasks = append(job.TaskGroups[0].Tasks, first)
+	k.scaledUp(job, 10)
+	submitQuota(t, s, 9*256)
+
+	k.goes(withImage(job, "app:2"), 10, "asks for no more than the running version")
+	beside := withImage(job, "app:3")
+	beside.TaskGroups[0].Tasks[1].Lifecycle = nil
+	k.refused(beside, `exceeds quota "small"`, "the job as a whole asks for more of the quota than the running version")
 }
 
 func TestKeepScaledCounts_AsksForMore(t *testing.T) {
@@ -389,8 +539,9 @@ func TestKeepScaledCounts_AsksForMore(t *testing.T) {
 			updated.TaskGroups[0].Count = 2
 			tc.set(updated)
 			kept := keepScaledCounts(stored, updated, true, false)
-			must.Len(t, 1, kept)
-			must.Eq(t, tc.want, kept[0].more)
+			must.Len(t, 1, kept.groups)
+			must.Eq(t, tc.want, kept.groups[0].more)
+			must.SliceEmpty(t, kept.more)
 		})
 	}
 }

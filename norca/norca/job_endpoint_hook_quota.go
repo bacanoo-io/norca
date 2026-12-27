@@ -126,6 +126,13 @@ func (h jobQuotaValidatingHook) Validate(job *structs.Job) ([]error, error) {
 // (enforce = "submit") and the total demand of the job would by itself exceed
 // the limit of the quota in the region.
 func quotaSubmitDemand(srv *Server, spec *structs.QuotaSpec, job *structs.Job) error {
+	return quotaSubmitIncrease(srv, spec, nil, job)
+}
+
+// quotaSubmitIncrease is quotaSubmitDemand for a job whose running version may
+// exceed the limit already: only what the job demands more than that is an error.
+// Without a running version it is all of the demand.
+func quotaSubmitIncrease(srv *Server, spec *structs.QuotaSpec, running, job *structs.Job) error {
 	if spec == nil || spec.Enforce != structs.QuotaEnforceSubmit {
 		return nil
 	}
@@ -133,12 +140,22 @@ func quotaSubmitDemand(srv *Server, spec *structs.QuotaSpec, job *structs.Job) e
 	if limit == nil {
 		return nil
 	}
-	oversub, err := jobMemoryOversubscription(srv, job)
+	demandOf := func(job *structs.Job) (structs.QuotaResources, error) {
+		oversub, err := jobMemoryOversubscription(srv, job)
+		return structs.JobQuotaDemand(job).WithMemoryOversubscription(oversub), err
+	}
+	var before structs.QuotaResources
+	if running != nil {
+		var err error
+		if before, err = demandOf(running); err != nil {
+			return err
+		}
+	}
+	demand, err := demandOf(job)
 	if err != nil {
 		return err
 	}
-	demand := structs.JobQuotaDemand(job).WithMemoryOversubscription(oversub)
-	if dims := limit.CheckAdditional(structs.QuotaResources{}, demand); len(dims) > 0 {
+	if dims := limit.CheckAdditional(before, demand.Sub(before)); len(dims) > 0 {
 		return fmt.Errorf("job demand exceeds quota %q: %s", spec.Name, strings.Join(dims, ", "))
 	}
 	return nil

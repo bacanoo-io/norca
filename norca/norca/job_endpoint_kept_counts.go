@@ -18,8 +18,8 @@ import (
 // The admission policies and the quota decide on the job with these counts, as it
 // will be stored. A limit that was tightened after the job was scaled up would
 // then refuse every update of it until somebody scales it down. So what refuses
-// the job only because of a kept count is a warning, unless the new version asks
-// for more than what runs.
+// the job only because of a kept count is a warning, if the running version does
+// not meet it either and the new version asks for no more than that one.
 
 // keptCount is the count of a task group that comes from the stored job and not
 // from the job file.
@@ -33,69 +33,107 @@ type keptCount struct {
 	// scaling policy scales in both versions.
 	preserved, scaled bool
 
-	// stopped is set when the stored job is stopped: nothing runs that could go on.
-	stopped bool
-
 	// more is what an allocation of the new version asks for above the stored
 	// one.
 	more []string
 }
 
-// keptCounts are the kept counts of a job that differ from those of its file.
-type keptCounts []keptCount
+// keptCounts are the kept counts of a job.
+type keptCounts struct {
+	// groups are those whose count differs from that of the job file.
+	groups []keptCount
 
-// letThrough reports whether the job may go on although a limit is not met with
-// the kept counts.
-func (k keptCounts) letThrough() bool {
-	return !slices.ContainsFunc(k, func(c keptCount) bool { return c.stopped || len(c.more) > 0 })
+	// running is the stored version of the job, with its counts.
+	running *structs.Job
+
+	// more is what the other groups ask for above the running version.
+	more []string
+}
+
+// atMostRunning reports whether the job goes on as it runs: it is not stopped, and
+// no group asks for more.
+func (k keptCounts) atMostRunning() bool {
+	return !k.running.Stopped() && !k.asksForMore()
+}
+
+func (k keptCounts) asksForMore() bool {
+	return len(k.more) > 0 || slices.ContainsFunc(k.groups, func(c keptCount) bool { return len(c.more) > 0 })
 }
 
 // withFileCounts returns the job as it would be with the counts of the job file.
 func (k keptCounts) withFileCounts(job *structs.Job) *structs.Job {
 	out := job.Copy()
-	for _, c := range k {
+	for _, c := range k.groups {
 		out.LookupTaskGroup(c.group).Count = c.fileCount
 	}
 	return out
 }
 
-func (c keptCount) String() string {
+func (k keptCounts) String() string {
 	from := "from the running job"
-	if c.stopped {
+	if k.running != nil && k.running.Stopped() {
 		from = "from the stopped job"
 	}
-	why := "for its scaling policy"
-	if c.preserved {
-		why = "with -preserve-counts"
-	}
-	return fmt.Sprintf("group %q keeps its count of %d %s %s, the job file says %d",
-		c.group, c.count, from, why, c.fileCount)
-}
-
-func (k keptCounts) String() string {
-	out := make([]string, len(k))
-	for i, c := range k {
-		out[i] = c.String()
+	out := make([]string, len(k.groups))
+	for i, c := range k.groups {
+		why := "for its scaling policy"
+		if c.preserved {
+			why = "with -preserve-counts"
+		}
+		out[i] = fmt.Sprintf("group %q keeps its count of %d %s %s, the job file says %d",
+			c.group, c.count, from, why, c.fileCount)
+		if len(c.more) > 0 {
+			out[i] += ", and each allocation asks for more than in the running version: " + strings.Join(c.more, ", ")
+		}
 	}
 	return strings.Join(out, "; ")
 }
 
 // judge decides on the violations of a job with the kept counts, and gets those of
-// the same job with the counts of its file. What refuses the job in any case
-// stays, and nothing else is named. What only the kept counts break becomes a
-// warning if the job may go on, but not a rule that could not be evaluated: nobody
-// knows if it is met. reason explains a refusal that is owed to the counts.
-func (k keptCounts) judge(denials, byFile []*admission.Violation) (refused []*admission.Violation, warnings []error, reason string) {
+// the same job with the counts of its file, and those of the running version. What
+// refuses the job in any case stays, and nothing else is named. What only the kept
+// counts break becomes a warning if the running version breaks it too and the job
+// asks for no more, but not a rule that could not be evaluated: nobody knows if it
+// is met. reason explains a refusal that is owed to the counts.
+func (k keptCounts) judge(denials, byFile, running []*admission.Violation) (refused []*admission.Violation, warnings []error, reason string) {
+	find := func(in []*admission.Violation, v *admission.Violation) *admission.Violation {
+		i := slices.IndexFunc(in, func(o *admission.Violation) bool { return o.Policy == v.Policy && o.Rule == v.Rule })
+		if i < 0 {
+			return nil
+		}
+		return in[i]
+	}
 	for _, v := range denials {
-		if slices.ContainsFunc(byFile, func(f *admission.Violation) bool { return f.Policy == v.Policy && f.Rule == v.Rule }) {
+		if find(byFile, v) != nil {
 			refused = append(refused, v)
 		}
 	}
-	switch {
-	case len(refused) > 0:
+	if len(refused) > 0 {
 		return refused, nil, ""
-	case !k.letThrough() || slices.ContainsFunc(denials, (*admission.Violation).Failed):
-		return denials, nil, k.refusal("policy")
+	}
+
+	var before runningVersion
+	for _, v := range denials {
+		policy := fmt.Sprintf("policy %q", v.Policy)
+		switch old := find(running, v); {
+		case v.Failed():
+			refused = append(refused, v)
+		case old == nil:
+			refused = append(refused, v)
+			before.meets = append(before.meets, policy)
+		case old.Failed():
+			refused = append(refused, v)
+			before.unknown = append(before.unknown, policy)
+		default:
+			before.breaks = true
+		}
+	}
+	switch {
+	case !k.atMostRunning():
+		return denials, nil, k.refusal("policy", before)
+	case len(refused) > 0:
+		before.breaks = false // those are not named
+		return refused, nil, k.refusal("policy", before)
 	}
 	for _, v := range denials {
 		warnings = append(warnings, fmt.Errorf("%v: %s", v, k.warning("policy")))
@@ -103,49 +141,63 @@ func (k keptCounts) judge(denials, byFile []*admission.Violation) (refused []*ad
 	return nil, warnings, ""
 }
 
+// runningVersion is what the running version of a job does with the limits that
+// refuse the new one.
+type runningVersion struct {
+	// meets and unknown name those that it meets, and those that could not
+	// be evaluated for it.
+	meets, unknown []string
+
+	// breaks is set when there are others, which it does not meet either.
+	breaks bool
+}
+
 // warning says why the job goes although limit, a policy or a quota, is not met.
 func (k keptCounts) warning(limit string) string {
 	var running []string
-	for _, c := range k {
+	for _, c := range k.groups {
 		running = append(running, fmt.Sprintf("%d allocations of group %q", c.count, c.group))
 	}
-	return fmt.Sprintf("the job goes on with %s although the %s is not met, because it asks for no more than the running version: %s",
+	return fmt.Sprintf("the job goes on with %s although the %s is not met, because the running version does not meet it either, and the job asks for no more than the running version: %s",
 		strings.Join(running, " and "), limit, k)
 }
 
 // refusal says why the limit refuses the job, and what helps in one submission.
-func (k keptCounts) refusal(limit string) string {
-	var reasons []string
-	var askLess, reset, instead, without bool
-	for _, c := range k {
-		reason := c.String()
-		if len(c.more) > 0 {
-			askLess = true
-			reason += ", and each allocation asks for more than in the running version: " + strings.Join(c.more, ", ")
+func (k keptCounts) refusal(limit string, before runningVersion) string {
+	reasons := append([]string{k.String()}, k.more...)
+	names := func(of []string) string { return strings.Join(slices.Compact(slices.Clone(of)), " and ") }
+	if len(before.meets) > 0 {
+		reasons = append(reasons, fmt.Sprintf("the running version meets %s and the new version does not", names(before.meets)))
+	}
+	if len(before.unknown) > 0 {
+		reasons = append(reasons, names(before.unknown)+" could not be evaluated for the running version")
+	}
+
+	var help, ways []string
+	if k.running.Stopped() {
+		reasons = append(reasons, "the job is stopped, so the allocations would all start again")
+	} else {
+		if len(before.meets) > 0 {
+			help = append(help, "keep what the "+limit+" asks for, as the running version does")
 		}
-		if c.stopped {
-			reason += ", and the job is stopped, so they would all start again"
-		}
-		reasons = append(reasons, reason)
-		switch {
-		case !c.preserved:
-			reset = true
-		case c.scaled:
-			instead = true
-		default:
-			without = true
+		if before.breaks {
+			help = append(help, "ask for no more than the running version")
 		}
 	}
-	var ways []string
-	if askLess && !k[0].stopped {
-		ways = append(ways, "ask for no more than the running version")
+	if len(help) > 0 {
+		ways = append(ways, strings.Join(help, " and "))
+	}
+	var reset, instead bool
+	for _, c := range k.groups {
+		reset = reset || !c.preserved
+		instead = instead || c.scaled
 	}
 	switch {
 	case reset:
 		ways = append(ways, "submit the job with -reset-counts to take the count of the job file")
 	case instead:
 		ways = append(ways, "submit the job with -reset-counts instead of -preserve-counts to take the count of the job file")
-	case without:
+	default:
 		ways = append(ways, "submit the job without -preserve-counts to take the count of the job file")
 	}
 	ways = append(ways, "change the "+limit)
@@ -164,10 +216,19 @@ func (j *Job) enforceKeptQuota(job *structs.Job, kept keptCounts) (error, error)
 	switch {
 	case exceeded == nil:
 		return nil, nil
-	case len(kept) == 0 || quotaSubmitDemand(j.srv, spec, kept.withFileCounts(job)) != nil:
+	case len(kept.groups) == 0 || quotaSubmitDemand(j.srv, spec, kept.withFileCounts(job)) != nil:
 		return nil, structs.NewErrRPCCoded(http.StatusForbidden, exceeded.Error())
-	case !kept.letThrough():
-		return nil, structs.NewErrRPCCodedf(http.StatusForbidden, "%v: %s", exceeded, kept.refusal("quota"))
+	}
+	before := runningVersion{breaks: true}
+	switch {
+	case quotaSubmitDemand(j.srv, spec, kept.running) == nil:
+		before = runningVersion{meets: []string{"the quota"}}
+	case quotaSubmitIncrease(j.srv, spec, kept.running, job) != nil && !kept.asksForMore():
+		// The same tasks need more when they no longer run one after the other.
+		kept.more = append(kept.more, "the job as a whole asks for more of the quota than the running version")
+	}
+	if len(before.meets) > 0 || !kept.atMostRunning() {
+		return nil, structs.NewErrRPCCodedf(http.StatusForbidden, "%v: %s", exceeded, kept.refusal("quota", before))
 	}
 	return fmt.Errorf("%v: %s", exceeded, kept.warning("quota")), nil
 }
@@ -177,7 +238,7 @@ func (j *Job) enforceKeptQuota(job *structs.Job, kept keptCounts) (error, error)
 // warning of the quota.
 func (j *Job) keepJobCounts(existing, job *structs.Job, preserve, reset bool) (keptCounts, error, error) {
 	if preserve && reset {
-		return nil, nil, structs.NewErrRPCCoded(http.StatusBadRequest, "PreserveCounts and ResetCounts can't both be set")
+		return keptCounts{}, nil, structs.NewErrRPCCoded(http.StatusBadRequest, "PreserveCounts and ResetCounts can't both be set")
 	}
 	kept := keepScaledCounts(existing, job, preserve, reset)
 	warning, err := j.enforceKeptQuota(job, kept)

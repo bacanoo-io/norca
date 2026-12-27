@@ -433,13 +433,6 @@ func (j *Job) enforceAdmission(op string, job *structs.Job, user *structs.Admiss
 
 	// CEL admission policies.
 	if len(policies) > 0 {
-		request := map[string]any{
-			"resource":  structs.AdmissionResourceJob,
-			"operation": op,
-			"namespace": job.Namespace,
-			"user":      admissionUserValue(user),
-			"secrets":   admissionSecretRefsValue(job, j.srv.config.VaultConfig.IsEnabled()),
-		}
 		evaluate := func(policies []*structs.AdmissionPolicy, job *structs.Job) ([]*admission.Violation, error) {
 			raw, err := admission.EncodeJob(job)
 			if err != nil {
@@ -449,7 +442,13 @@ func (j *Job) enforceAdmission(op string, job *structs.Job, user *structs.Admiss
 			if err != nil {
 				return nil, err
 			}
-			return d.policies.Evaluate(context.Background(), policies, jobVal, request), nil
+			return d.policies.Evaluate(context.Background(), policies, jobVal, map[string]any{
+				"resource":  structs.AdmissionResourceJob,
+				"operation": op,
+				"namespace": job.Namespace,
+				"user":      admissionUserValue(user),
+				"secrets":   admissionSecretRefsValue(job, j.srv.config.VaultConfig.IsEnabled()),
+			}), nil
 		}
 		violations, err := evaluate(policies, job)
 		if err != nil {
@@ -470,8 +469,9 @@ func (j *Job) enforceAdmission(op string, job *structs.Job, user *structs.Admiss
 		}
 
 		reason := ""
-		if len(denials) > 0 && len(kept) > 0 {
-			// What the same policies say to the counts of the job file.
+		if len(denials) > 0 && len(kept.groups) > 0 {
+			// What the same policies say to the counts of the job file, and
+			// to the running version.
 			denying := slices.DeleteFunc(slices.Clone(policies), func(p *structs.AdmissionPolicy) bool {
 				return !slices.ContainsFunc(denials, func(v *admission.Violation) bool { return v.Policy == p.Name })
 			})
@@ -479,8 +479,12 @@ func (j *Job) enforceAdmission(op string, job *structs.Job, user *structs.Admiss
 			if err != nil {
 				return nil, err
 			}
+			running, err := evaluate(denying, kept.running)
+			if err != nil {
+				return nil, err
+			}
 			var let []error
-			denials, let, reason = kept.judge(denials, byFile)
+			denials, let, reason = kept.judge(denials, byFile, running)
 			warnings = multierror.Append(warnings, let...)
 		}
 
@@ -597,5 +601,5 @@ func (j *Job) admitScaledJob(args *structs.JobScaleRequest, job *structs.Job, gr
 			return nil, err
 		}
 	}
-	return j.enforceAdmission(structs.AdmissionOperationScale, job, admissionUser(args), nil, scaledDown)
+	return j.enforceAdmission(structs.AdmissionOperationScale, job, admissionUser(args), keptCounts{}, scaledDown)
 }

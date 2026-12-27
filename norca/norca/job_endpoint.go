@@ -2546,7 +2546,7 @@ func (j *Job) Dispatch(args *structs.JobDispatchRequest, reply *structs.JobDispa
 
 	// The child is a new job with the meta and the payload of the caller:
 	// the admission policies and the validating webhooks decide on it.
-	if _, err := j.enforceAdmission(structs.AdmissionOperationDispatch, dispatchJob, admissionUser(args), nil, ""); err != nil {
+	if _, err := j.enforceAdmission(structs.AdmissionOperationDispatch, dispatchJob, admissionUser(args), keptCounts{}, ""); err != nil {
 		return err
 	}
 
