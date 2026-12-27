@@ -42,6 +42,8 @@ func StopLeftover(ctx context.Context, logger hclog.Logger, start *drivers.TaskS
 // executor ended in the right way, nothing is left.
 func StopOrphans(logger hclog.Logger, cfg *drivers.TaskConfig, trace leftover.Trace) error {
 	start := drivers.NewTaskStart(cfg)
+	// also the one that a task has when the client gave none
+	start.CgroupPath = CgroupResources(cfg).LinuxResources.CpusetCgroupPath
 	logger = logger.With("alloc_id", start.AllocID, "task", start.Name)
 	cgroup := leftover.TaskCgroup(start)
 	if cgroup == "" {
