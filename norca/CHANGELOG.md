@@ -66,6 +66,8 @@ BREAKING CHANGES:
 
 * docker: `container:<name>` in `network_mode`, `pid_mode`, `ipc_mode`, `uts_mode` and `userns_mode` joins only a container of the same allocation, such as `container:db-${NORCA_ALLOC_ID}`. Another container of the node needs `allow_privileged = true` in the docker plugin. The option is resolved to the ID of the container before the task starts.
 
+* docker: A task gets no `devices` of the host unless the operator allows them: the docker plugin has the new option `allow_devices`, a list of the paths of devices or of directories with devices, such as `allow_devices = ["/dev/ttyUSB0", "/dev/snd"]`. It is empty by default. The path in the job and the device that it leads to must both be in the list or below one of its directories; `/dev` allows every device, which is as much as `allow_privileged = true`, with which all devices are allowed as before. A task with another device fails with the name of the device. Devices of device plugins, such as GPUs, need nothing.
+
 SECURITY:
 
 * api: The Go client and the CLI do not follow a redirect to another host, or from `https` to `http`, with a request that has a token or another secret in its headers. The error names the target, which is the address to use then.

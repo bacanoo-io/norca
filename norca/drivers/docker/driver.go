@@ -1197,6 +1197,9 @@ func (d *Driver) createContainerConfig(task *drivers.TaskConfig, driverConfig *T
 		if err != nil {
 			return c, err
 		}
+		if dd.PathOnHost, err = d.config.allowedDevice(dd.PathOnHost); err != nil {
+			return c, err
+		}
 		hostConfig.Devices = append(hostConfig.Devices, dd)
 	}
 

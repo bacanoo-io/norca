@@ -180,6 +180,7 @@ var (
 	//			selinuxlabel = "z"
 	//		}
 	//		allow_privileged = false
+	//		allow_devices = ["/dev/ttyUSB0"]
 	//		allow_caps = ["CHOWN", "NET_RAW" ... ]
 	//		nvidia_runtime = "nvidia"
 	//		}
@@ -258,6 +259,8 @@ var (
 			"selinuxlabel": hclspec.NewAttr("selinuxlabel", "string", false),
 		})), hclspec.NewLiteral("{ enabled = false }")),
 		"allow_privileged": hclspec.NewAttr("allow_privileged", "bool", false),
+		// host paths of the devices that a job without privileges may have
+		"allow_devices": hclspec.NewAttr("allow_devices", "list(string)", false),
 		"allow_caps": hclspec.NewDefault(
 			hclspec.NewAttr("allow_caps", "list(string)", false),
 			hclspec.NewLiteral(capabilities.HCLSpecLiteral),
@@ -643,6 +646,7 @@ type DriverConfig struct {
 	GC                            GCConfig      `codec:"gc"`
 	Volumes                       VolumeConfig  `codec:"volumes"`
 	AllowPrivileged               bool          `codec:"allow_privileged"`
+	AllowDevices                  []string      `codec:"allow_devices"`
 	AllowCaps                     []string      `codec:"allow_caps"`
 	GPURuntimeName                string        `codec:"nvidia_runtime"`
 	InfraImage                    string        `codec:"infra_image"`
@@ -755,6 +759,10 @@ func (d *Driver) SetConfig(c *base.Config) error {
 			return fmt.Errorf("failed to parse 'infra_image_pull_timeout' duaration: %v", err)
 		}
 		d.config.infraImagePullTimeoutDuration = dur
+	}
+
+	if err := validateAllowDevices(d.config.AllowDevices); err != nil {
+		return err
 	}
 
 	d.config.allowRuntimes = make(map[string]struct{}, len(d.config.AllowRuntimesList))

@@ -2568,7 +2568,9 @@ func TestDockerDriver_Device_Success(t *testing.T) {
 			cfg.Devices = []DockerDevice{tc.Input}
 			require.NoError(t, task.EncodeConcreteDriverConfig(cfg))
 
-			client, driver, handle, cleanup := dockerSetup(t, task, nil)
+			client, driver, handle, cleanup := dockerSetup(t, task, map[string]interface{}{
+				"allow_devices": []string{"/dev/random"},
+			})
 			defer cleanup()
 			require.NoError(t, driver.WaitUntilStarted(task.ID, 5*time.Second))
 

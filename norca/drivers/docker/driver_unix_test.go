@@ -586,8 +586,8 @@ func TestDockerDriver_CreateContainerConfig_MountsCombined(t *testing.T) {
 
 	cfg.Devices = []DockerDevice{
 		{
-			HostPath:          "/dev/stdout",
-			ContainerPath:     "/container/dev/cfg-stdout",
+			HostPath:          "/dev/null",
+			ContainerPath:     "/container/dev/cfg-null",
 			CgroupPermissions: "rwm",
 		},
 	}
@@ -605,6 +605,7 @@ func TestDockerDriver_CreateContainerConfig_MountsCombined(t *testing.T) {
 	dh := dockerDriverHarness(t, nil)
 	driver := dh.Impl().(*Driver)
 	driver.config.Volumes.Enabled = true
+	driver.config.AllowDevices = []string{"/dev/null"}
 
 	c, err := driver.createContainerConfig(task, cfg, "org/repo:0.1")
 	require.NoError(t, err)
@@ -642,8 +643,8 @@ func TestDockerDriver_CreateContainerConfig_MountsCombined(t *testing.T) {
 
 	expectedDevices := []docker.Device{
 		{
-			PathOnHost:        "/dev/stdout",
-			PathInContainer:   "/container/dev/cfg-stdout",
+			PathOnHost:        "/dev/null",
+			PathInContainer:   "/container/dev/cfg-null",
 			CgroupPermissions: "rwm",
 		},
 		{
