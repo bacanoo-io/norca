@@ -4061,6 +4061,12 @@ func (s *StateStore) nestedUpdateAllocFromClient(txn *txn, index uint64, alloc *
 	}
 	exist := existing.(*structs.Allocation)
 
+	// (Norca) The endpoint looked in a snapshot, and a batch can have several reports of
+	// the same allocation.
+	if !exist.AcceptsClientStatus(alloc.ClientStatus) {
+		return nil
+	}
+
 	// Copy everything from the existing allocation
 	copyAlloc := exist.Copy()
 
@@ -4090,10 +4096,11 @@ func (s *StateStore) nestedUpdateAllocFromClient(txn *txn, index uint64, alloc *
 			copyAlloc.DeploymentStatus.ModifyIndex = index
 		}
 	} else if alloc.DeploymentStatus != nil {
-		// First time getting a deployment status so copy everything and just
-		// set the index
-		copyAlloc.DeploymentStatus = alloc.DeploymentStatus.Copy()
-		copyAlloc.DeploymentStatus.ModifyIndex = index
+		// First time getting a deployment status
+		status := alloc.DeploymentStatus.Copy()
+		copyAlloc.DeploymentStatus = &structs.AllocDeploymentStatus{
+			Healthy: status.Healthy, Timestamp: status.Timestamp, ModifyIndex: index,
+		}
 	}
 
 	// Update the modify index

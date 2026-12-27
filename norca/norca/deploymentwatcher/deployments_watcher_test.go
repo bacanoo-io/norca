@@ -1590,6 +1590,7 @@ func TestDeploymentWatcher_ProgressDeadline_LatePromote(t *testing.T) {
 	canary1.TaskGroup = "group1"
 	canary1.DesiredStatus = structs.AllocDesiredStatusRun
 	canary1.ModifyTime = now.UnixNano()
+	canary1.DeploymentStatus = &structs.AllocDeploymentStatus{Canary: true}
 
 	canary2 := mock.Alloc()
 	canary2.Job = j
@@ -1597,6 +1598,7 @@ func TestDeploymentWatcher_ProgressDeadline_LatePromote(t *testing.T) {
 	canary2.TaskGroup = "group2"
 	canary2.DesiredStatus = structs.AllocDesiredStatusRun
 	canary2.ModifyTime = now.UnixNano()
+	canary2.DeploymentStatus = &structs.AllocDeploymentStatus{Canary: true}
 
 	allocs := []*structs.Allocation{canary1, canary2}
 	err := m.state.UpsertAllocs(mtype, m.nextIndex(), allocs)

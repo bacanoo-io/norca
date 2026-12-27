@@ -60,6 +60,8 @@ BREAKING CHANGES:
 
 SECURITY:
 
+* clients: The servers check what a node reports about its allocations. It can report an allocation as pending, running, complete or failed, and one that is complete or failed does not run again. A report that does not fit is left out, and the others of the same request are stored. Of the health in a deployment only the health and its time are taken over, and a time in the future is replaced by the time of the servers: it could move the progress deadline of a deployment as far as the clock of the node was wrong.
+
 * acl: A one-time token can be exchanged once, also when two requests for it come at the same time. Both got the ACL token before.
 
 * server: A request with an empty entry in a list, or without a part that it needs, is refused before it is written to the Raft log, and the error names the entry. The same holds for an evaluation whose status does not exist. An entry of this kind that is in the log already is answered with an error when it is applied. Before, some requests that only a caller of the RPC port can make were not checked, and one of them could end the servers of the region.

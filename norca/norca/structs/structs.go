@@ -11782,6 +11782,21 @@ func (a *Allocation) ClientTerminalStatus() bool {
 	}
 }
 
+// AcceptsClientStatus returns whether a report of the node of the allocation can give it
+// the status (Norca). The other statuses are for the servers to set. One that has ended
+// does not run again: a client that restarts can report it as pending until it has read
+// its state.
+func (a *Allocation) AcceptsClientStatus(status string) bool {
+	switch status {
+	case AllocClientStatusComplete, AllocClientStatusFailed:
+		return true
+	case AllocClientStatusPending, AllocClientStatusRunning:
+		return a.ClientStatus != AllocClientStatusComplete && a.ClientStatus != AllocClientStatusFailed
+	default:
+		return false
+	}
+}
+
 // ShouldReschedule returns if the allocation is eligible to be rescheduled according
 // to its status and ReschedulePolicy given its failure time
 func (a *Allocation) ShouldReschedule(reschedulePolicy *ReschedulePolicy, failTime time.Time) bool {

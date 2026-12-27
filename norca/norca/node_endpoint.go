@@ -1610,6 +1610,28 @@ func (n *Node) GetClientAllocs(args *structs.NodeSpecificRequest,
 	return n.srv.blockingRPC(&opts)
 }
 
+// dropWrongStatus removes from updates (the allocation updates of a node) each one with
+// a status that its allocation can't get from a client (Norca). It is no error: the
+// client would send the whole request again for ever, and with it the updates of its other
+// allocations.
+func (n *Node) dropWrongStatus(updates []*structs.Allocation) ([]*structs.Allocation, error) {
+	kept := make([]*structs.Allocation, 0, len(updates))
+	for _, update := range updates {
+		stored, err := n.srv.State().AllocByID(nil, update.ID)
+		if err != nil {
+			return nil, fmt.Errorf("alloc lookup failed: %w", err)
+		}
+		if stored != nil && !stored.AcceptsClientStatus(update.ClientStatus) {
+			n.logger.Debug("dropped the update of an allocation that can't get this status from its client",
+				"alloc_id", update.ID, "node_id", update.NodeID, "status", update.ClientStatus,
+				"stored_status", stored.ClientStatus)
+			continue
+		}
+		kept = append(kept, update)
+	}
+	return kept, nil
+}
+
 // UpdateAlloc is used to update the client status of an allocation. It should
 // only be called by clients.
 //
@@ -1701,6 +1723,14 @@ func (n *Node) UpdateAlloc(args *structs.AllocUpdateRequest, reply *structs.Gene
 		return nil
 	}
 
+	args.Alloc, err = n.dropWrongStatus(args.Alloc)
+	if err != nil {
+		return err
+	}
+	if len(args.Alloc) == 0 {
+		return nil
+	}
+
 	// Update modified timestamp for client initiated allocation updates
 	now := time.Now()
 	var evals []*structs.Evaluation
@@ -1708,6 +1738,12 @@ func (n *Node) UpdateAlloc(args *structs.AllocUpdateRequest, reply *structs.Gene
 	for _, allocToUpdate := range args.Alloc {
 		evalTriggerBy := ""
 		allocToUpdate.ModifyTime = now.UTC().UnixNano()
+
+		// (Norca) The progress deadline of a deployment counts from this time: the
+		// clock of the node must not move it into the future.
+		if ds := allocToUpdate.DeploymentStatus; ds != nil && ds.Timestamp.After(now) {
+			ds.Timestamp = now.UTC()
+		}
 
 		alloc, _ := n.srv.State().AllocByID(nil, allocToUpdate.ID)
 		if alloc == nil {
