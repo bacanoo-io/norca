@@ -906,7 +906,7 @@ func (c *CustomObject) validateObject(kind *structs.ObjectKind, obj, existing *s
 	}
 	msgs := make([]string, len(violations))
 	for i, v := range violations {
-		msgs[i] = v.Message
+		msgs[i] = v.Error()
 	}
 	return structs.NewErrRPCCodedf(http.StatusBadRequest, "%s %q is invalid: %s", kind.KindRef(), obj.Name, strings.Join(msgs, "; "))
 }

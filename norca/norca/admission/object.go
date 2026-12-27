@@ -275,12 +275,13 @@ func evaluateObjectRules(ctx context.Context, kind *structs.ObjectKind, programs
 
 	var violations []*Violation
 	for i, rule := range kind.Rules {
-		violation := func(msg string) {
+		violation := func(msg string, evalErr error) {
 			violations = append(violations, &Violation{
 				Policy:  kind.KindRef(),
 				Action:  structs.AdmissionPolicyActionDeny,
 				Rule:    i,
 				Message: msg,
+				evalErr: evalErr,
 			})
 		}
 
@@ -289,23 +290,23 @@ func evaluateObjectRules(ctx context.Context, kind *structs.ObjectKind, programs
 			prg = programs[i]
 		}
 		if prg == nil {
-			violation(fmt.Sprintf("rule %d does not compile: %v", i, compileErr))
+			violation(fmt.Sprintf("rule %d does not compile: %v", i, compileErr), nil)
 			continue
 		}
 
 		out, _, err := prg.ContextEval(ctx, vars)
 		if err != nil {
-			violation(fmt.Sprintf("rule %d failed to evaluate: %v", i, err))
+			violation(fmt.Sprintf("rule %d failed to evaluate: %s", i, failureReason(err)), err)
 			continue
 		}
 		ok, isBool := out.Value().(bool)
 		switch {
 		case !isBool:
-			violation(fmt.Sprintf("rule %d did not evaluate to a bool", i))
+			violation(fmt.Sprintf("rule %d did not evaluate to a bool", i), nil)
 		case !ok && rule.Message != "":
-			violation(rule.Message)
+			violation(rule.Message, nil)
 		case !ok:
-			violation(fmt.Sprintf("rule %d failed: %s", i, rule.Expression))
+			violation(fmt.Sprintf("rule %d failed: %s", i, rule.Expression), nil)
 		}
 	}
 	return violations

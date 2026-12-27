@@ -31,7 +31,7 @@ func evalRule(t *testing.T, e *PolicyEngine, expr string, job any) string {
 		if len(violations) == 0 {
 			return ""
 		}
-		return violations[0].Message
+		return violations[0].Error()
 	case <-time.After(15 * time.Second):
 		t.Fatalf("still running: %s", expr)
 		return ""
@@ -171,7 +171,7 @@ func TestObjectEngines_CallLimit(t *testing.T) {
 	kind := &structs.ObjectKind{Rules: []*structs.ObjectKindRule{{Expression: `lists.range(900000).distinct().size() > 0`}}}
 	violations := rules.Evaluate(context.Background(), kind, map[string]any{}, nil, map[string]any{})
 	must.Len(t, 1, violations)
-	must.StrContains(t, violations[0].Message, "distinct: ")
+	must.StrContains(t, violations[0].Error(), "distinct: ")
 
 	migrations, err := NewMigrationEngine()
 	must.NoError(t, err)

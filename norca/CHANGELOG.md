@@ -60,6 +60,8 @@ BREAKING CHANGES:
 
 SECURITY:
 
+* admission policies: An event of a refused variable, and the answer to its writer, no longer have the text of the error when a rule fails to evaluate: it could quote a value of the variable, also of the stored one. They say which rule failed and what kind of error it was, for example `no such key`. The submitter of a job still gets the whole error; the event of a refused job has the short form.
+
 * admission webhooks: The copy operations in the patch of a mutating or defaulting webhook may copy at most 16 MiB together, the size limit of an answer. A short patch that copied a value into itself several times could use all memory of the leader.
 
 * admission policies: The limits of a CEL rule also hold for one single call, in admission policies and in the rules and migrations of object kinds. Functions such as `distinct`, `sort`, `replace`, `join`, `format`, `matches`, `lists.range` and `sets.contains`, and comparisons of whole lists and maps, could take any time and memory for large lists or strings, although a rule has a limit for its cost and 2 seconds. A call that is too much is now refused before it is made, with an error that names the function. No function was taken away, and rules on jobs of ordinary size work as before. `merge` and `omit` of migrations are fast for large maps, and the result of a migration may not be larger than an object.
@@ -223,6 +225,8 @@ IMPROVEMENTS:
 * audit: The record of a refused `norca alloc move` or `norca operator rebalancer move` has the kind of the refusal as `refused`, such as `refused=not_opted_in`. Its `result` stays `success`: the request was answered.
 
 BUG FIXES:
+
+* admission policies: Each policy has 2 seconds of its own, and all policies of a request 6 seconds together. Before, all shared the 2 seconds, so one slow policy, even one that only warns, let the `deny` policies after it refuse every job. When the time of all is over, the message names the policy that took the longest.
 
 * object kinds: The default values of a schema are filled in where the schema applies. The schema of `additionalProperties` no longer fills in properties that a pattern of `patternProperties` covers, nor that of `items` the first items, which `prefixItems` covers: a correct object could be refused after that. The defaults of `patternProperties` and `prefixItems` are filled in too, and so are those of properties beside a `$ref`, of a `$ref` to an `$anchor` or an `$id`, or with an escaped name such as `#/$defs/a%20b`, and those in deeply nested objects. Before, they were left out without a word. Filling in the defaults has a limit for its work as well.
 
