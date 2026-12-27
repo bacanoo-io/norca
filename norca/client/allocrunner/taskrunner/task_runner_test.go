@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -2711,6 +2712,66 @@ func TestTaskRunner_IdentityHook_Disabled(t *testing.T) {
 	// Assert the token is built into the task env
 	taskEnv := tr.envBuilder.Build()
 	must.MapNotContainsKey(t, taskEnv.EnvMap, "NORCA_TOKEN")
+}
+
+// TestTaskRunner_IdentityHook_OnlyWhereAsked asserts that the identity of a
+// task is in its environment or in its file when the job asks for it there, and
+// that no other variable and no other file of the task has it.
+func TestTaskRunner_IdentityHook_OnlyWhereAsked(t *testing.T) {
+	ci.Parallel(t)
+
+	const token = "the-signed-identity-of-the-task"
+
+	cases := []struct {
+		name     string
+		identity *structs.WorkloadIdentity
+		env      []string
+		files    []string
+	}{
+		{name: "only env", identity: &structs.WorkloadIdentity{Env: true}, env: []string{"NORCA_TOKEN"}},
+		{name: "only file", identity: &structs.WorkloadIdentity{File: true}, files: []string{"norca_token"}},
+		{name: "neither", identity: &structs.WorkloadIdentity{}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			alloc := mock.BatchAlloc()
+			task := alloc.Job.TaskGroups[0].Tasks[0]
+			alloc.SignedIdentities = map[string]string{task.Name: token}
+			task.Identity = tc.identity
+
+			tr, _, cleanup := runTestTaskRunner(t, alloc, task.Name)
+			defer cleanup()
+			testWaitForTaskToDie(t, tr)
+			must.False(t, tr.TaskState().Failed)
+			// The task runner itself has the identity in every case.
+			must.Eq(t, token, tr.getNomadToken())
+
+			var env []string
+			for name, value := range tr.envBuilder.Build().EnvMap {
+				if strings.Contains(value, token) {
+					env = append(env, name)
+				}
+			}
+			must.SliceContainsAll(t, tc.env, env)
+
+			var files []string
+			must.NoError(t, filepath.WalkDir(tr.taskDir.AllocDir, func(path string, entry fs.DirEntry, err error) error {
+				if err != nil || !entry.Type().IsRegular() {
+					return err
+				}
+				content, err := os.ReadFile(path)
+				if err != nil {
+					return err
+				}
+				if strings.Contains(string(content), token) {
+					files = append(files, entry.Name())
+				}
+				return nil
+			}))
+			must.SliceContainsAll(t, tc.files, files)
+		})
+	}
 }
 
 // TestTaskRunner_RestartTask_ShutdownDelay asserts that a restart waits the
