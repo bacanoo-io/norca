@@ -38,16 +38,20 @@ type devicePluginClient struct {
 // cancelled, the error will be propagated.
 func (d *devicePluginClient) Fingerprint(ctx context.Context) (<-chan *FingerprintResponse, error) {
 	// Join the passed context and the shutdown context
-	joinedCtx, _ := joincontext.Join(ctx, d.doneCtx)
+	joinedCtx, cancel := joincontext.Join(ctx, d.doneCtx)
 
 	var req proto.FingerprintRequest
 	stream, err := d.client.Fingerprint(joinedCtx, &req)
 	if err != nil {
+		cancel()
 		return nil, grpcutils.HandleReqCtxGrpcErr(err, ctx, d.doneCtx)
 	}
 
 	out := make(chan *FingerprintResponse, 1)
-	go d.handleFingerprint(ctx, stream, out)
+	go func() {
+		defer cancel()
+		d.handleFingerprint(ctx, stream, out)
+	}()
 	return out, nil
 }
 
@@ -124,18 +128,22 @@ func (d *devicePluginClient) Reserve(deviceIDs []string) (*ContainerReservation,
 // propagated.
 func (d *devicePluginClient) Stats(ctx context.Context, interval time.Duration) (<-chan *StatsResponse, error) {
 	// Join the passed context and the shutdown context
-	joinedCtx, _ := joincontext.Join(ctx, d.doneCtx)
+	joinedCtx, cancel := joincontext.Join(ctx, d.doneCtx)
 
 	req := proto.StatsRequest{
 		CollectionInterval: durationpb.New(interval),
 	}
 	stream, err := d.client.Stats(joinedCtx, &req)
 	if err != nil {
+		cancel()
 		return nil, grpcutils.HandleReqCtxGrpcErr(err, ctx, d.doneCtx)
 	}
 
 	out := make(chan *StatsResponse, 1)
-	go d.handleStats(ctx, stream, out)
+	go func() {
+		defer cancel()
+		d.handleStats(ctx, stream, out)
+	}()
 	return out, nil
 }
 

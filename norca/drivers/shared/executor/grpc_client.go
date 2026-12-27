@@ -69,7 +69,8 @@ func (c *grpcExecutorClient) Launch(cmd *ExecCommand) (*ProcessState, error) {
 
 func (c *grpcExecutorClient) Wait(ctx context.Context) (*ProcessState, error) {
 	// Join the passed context and the shutdown context
-	ctx, _ = joincontext.Join(ctx, c.doneCtx)
+	ctx, cancel := joincontext.Join(ctx, c.doneCtx)
+	defer cancel()
 
 	resp, err := c.client.Wait(ctx, &proto.WaitRequest{})
 	if err != nil {
