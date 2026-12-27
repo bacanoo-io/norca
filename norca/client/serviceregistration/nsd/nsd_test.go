@@ -18,6 +18,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/hashicorp/go-hclog"
+	"github.com/hashicorp/go-set"
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/assert"
@@ -302,7 +303,7 @@ func TestServiceRegistrationHandler_UpdateWorkload(t *testing.T) {
 			},
 			expectedError: nil,
 			expWatch:      3,
-			expUnWatch:    0,
+			expUnWatch:    1,
 		},
 	}
 
@@ -1060,4 +1061,60 @@ func TestRetryWait(t *testing.T) {
 		seen[wait.Truncate(time.Second)] = true
 	}
 	must.Greater(t, 5, len(seen))
+}
+
+// watchedChecks is a check watcher that knows which checks it watches.
+type watchedChecks struct {
+	mockCheckWatcher
+	ids *set.Set[string]
+}
+
+func (w *watchedChecks) Watch(_, _, id string, _ *structs.ServiceCheck, _ serviceregistration.WorkloadRestarter) {
+	w.ids.Insert(id)
+}
+
+func (w *watchedChecks) Unwatch(id string) { w.ids.Remove(id) }
+
+// After an update in place exactly the checks of the new version are watched.
+func TestServiceRegistrationHandler_UpdateWorkload_Watches(t *testing.T) {
+	ci.Parallel(t)
+
+	workload := func(interval time.Duration, restart *structs.CheckRestart) *serviceregistration.WorkloadServices {
+		w := mockWorkload()
+		service := w.Services[0].Copy()
+		service.Checks = []*structs.ServiceCheck{{
+			Name: "alive", Type: structs.ServiceCheckTCP, PortLabel: service.PortLabel,
+			Interval: interval, Timeout: time.Second, CheckRestart: restart,
+		}}
+		w.Services = []*structs.Service{service}
+		return w
+	}
+	ids := func(w *serviceregistration.WorkloadServices) []string {
+		if !w.Services[0].Checks[0].TriggersRestarts() {
+			return nil
+		}
+		return []string{watchID(w, w.Services[0], w.Services[0].Checks[0])}
+	}
+
+	restart := &structs.CheckRestart{Limit: 3, Grace: time.Second}
+	old := workload(10*time.Second, restart)
+	for name, updated := range map[string]*serviceregistration.WorkloadServices{
+		"unchanged":             workload(10*time.Second, restart),
+		"interval changed":      workload(20*time.Second, restart),
+		"check_restart removed": workload(10*time.Second, nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			watcher := &watchedChecks{ids: set.New[string](1)}
+			rpc := mockRPC{callCounts: map[string]int{}}
+			h := NewServiceRegistrationHandler(testlog.HCLogger(t), &ServiceRegistrationHandlerCfg{
+				Enabled: true, CheckWatcher: watcher, RPCFn: rpc.RPC,
+			})
+			must.NoError(t, h.RegisterWorkload(old))
+			must.SliceContainsAll(t, ids(old), watcher.ids.Slice())
+			must.NoError(t, h.UpdateWorkload(old, updated))
+			must.SliceContainsAll(t, ids(updated), watcher.ids.Slice())
+			h.RemoveWorkload(updated)
+			must.Zero(t, watcher.ids.Size())
+		})
+	}
 }

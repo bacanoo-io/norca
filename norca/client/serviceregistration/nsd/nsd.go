@@ -143,8 +143,7 @@ func (s *ServiceRegistrationHandler) startWorkload(workload *serviceregistration
 	// this is the same as the Consul flow so hopefully things just work out.
 	serviceregistration.ForEachCheck(workload.Services, func(service *structs.Service, check *structs.ServiceCheck) {
 		if check.TriggersRestarts() {
-			checkID := string(structs.NomadCheckID(workload.AllocInfo.AllocID, workload.AllocInfo.Group, service, check))
-			s.checkWatcher.Watch(workload.AllocInfo.AllocID, workload.Name(), checkID, check, workload.Restarter)
+			s.checkWatcher.Watch(workload.AllocInfo.AllocID, workload.Name(), watchID(workload, service, check), check, workload.Restarter)
 		}
 	})
 
@@ -179,18 +178,40 @@ func (s *ServiceRegistrationHandler) upsert(registrations []*structs.ServiceRegi
 // enabled. This covers situations where the feature is disabled, yet still has
 // allocations which, when stopped need their registrations removed.
 func (s *ServiceRegistrationHandler) RemoveWorkload(workload *serviceregistration.WorkloadServices) {
+	s.unwatch(workload, nil)
+
 	// The registry logs what the servers refuse, and the caller has nothing
 	// else to do about it.
-	_ = s.registry.update(nil, s.stopWorkload(workload))
+	_ = s.registry.update(nil, removedServices(workload))
 }
 
-// stopWorkload ends the watch of the checks of workload, and returns the
-// registrations to remove.
-func (s *ServiceRegistrationHandler) stopWorkload(workload *serviceregistration.WorkloadServices) []droppedService {
-	serviceregistration.ForEachCheck(workload.Services, func(service *structs.Service, check *structs.ServiceCheck) {
-		s.checkWatcher.Unwatch(string(structs.NomadCheckID(workload.AllocInfo.AllocID, workload.AllocInfo.Group, service, check)))
-	})
+// watchID returns the ID under which the check watcher follows check.
+func watchID(workload *serviceregistration.WorkloadServices, service *structs.Service, check *structs.ServiceCheck) string {
+	return string(structs.NomadCheckID(workload.AllocInfo.AllocID, workload.AllocInfo.Group, service, check))
+}
 
+// unwatch ends the watch of the checks of workload, but not of those that
+// updated has under the same ID with a check_restart block. updated is nil
+// when the workload ends.
+func (s *ServiceRegistrationHandler) unwatch(workload, updated *serviceregistration.WorkloadServices) {
+	watched := make(map[string]struct{})
+	if updated != nil {
+		serviceregistration.ForEachCheck(updated.Services, func(service *structs.Service, check *structs.ServiceCheck) {
+			if check.TriggersRestarts() {
+				watched[watchID(updated, service, check)] = struct{}{}
+			}
+		})
+	}
+	serviceregistration.ForEachCheck(workload.Services, func(service *structs.Service, check *structs.ServiceCheck) {
+		id := watchID(workload, service, check)
+		if _, ok := watched[id]; !ok {
+			s.checkWatcher.Unwatch(id)
+		}
+	})
+}
+
+// removedServices returns the registrations of workload to remove.
+func removedServices(workload *serviceregistration.WorkloadServices) []droppedService {
 	dropped := make([]droppedService, len(workload.Services))
 	for i, service := range workload.Services {
 		dropped[i] = droppedService{
@@ -226,8 +247,7 @@ func (s *ServiceRegistrationHandler) deleteRegistration(namespace, id string) er
 
 func (s *ServiceRegistrationHandler) UpdateWorkload(old, new *serviceregistration.WorkloadServices) error {
 
-	// Overwrite the workload with the deduplicated versions.
-	old, new = s.dedupUpdatedWorkload(old, new)
+	removed, new := s.dedupUpdatedWorkload(old, new)
 
 	// Without the registrations of the new services nothing changes.
 	var wanted []wantedService
@@ -237,7 +257,12 @@ func (s *ServiceRegistrationHandler) UpdateWorkload(old, new *serviceregistratio
 			return err
 		}
 	}
-	return s.registry.update(wanted, s.stopWorkload(old))
+
+	// Also of the services that stay: a check may have another ID now, or no
+	// check_restart block any more.
+	s.unwatch(old, new)
+
+	return s.registry.update(wanted, removedServices(removed))
 }
 
 // dedupUpdatedWorkload works through the request old and new workload to

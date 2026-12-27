@@ -1437,11 +1437,13 @@ func (c *ServiceClient) UpdateWorkload(old, newWorkload *serviceregistration.Wor
 		}
 
 		// Remove existing checks not in updated service
-		for cid, check := range existingChecks {
+		for cid := range existingChecks {
 			ops.deregChecks = append(ops.deregChecks, cid)
+		}
 
-			// Unwatch checks, unless the updated check is watched under the
-			// same ID: the Unwatch would end the watch just started above.
+		// Unwatch every old check that is not watched under the same ID above.
+		// It may still exist, but without its check_restart block.
+		for _, check := range existingSvc.Checks {
 			if check.TriggersRestarts() {
 				watchID := watchCheckID(existingID, old, existingSvc, check)
 				if _, ok := watched[watchID]; !ok {
