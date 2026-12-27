@@ -419,7 +419,7 @@ func TestManager_DirectoryNotShared(t *testing.T) {
 	must.ErrorContains(t, err, "shared storage")
 	must.ErrorContains(t, err, `by server "srv-1"`)
 
-	m.checkSharedStorage()
+	m.checkSharedStorage(t.Context())
 	must.StrContains(t, logs.String(), "backup missing on a directory destination")
 	must.StrContains(t, logs.String(), "shared storage")
 

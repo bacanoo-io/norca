@@ -30,6 +30,9 @@ import (
 // cleanupTimeout bounds the removal of what a failed backup uploaded.
 const cleanupTimeout = time.Minute
 
+// lookTimeout bounds a look whether a backup is there.
+const lookTimeout = 10 * time.Second
+
 // Snapshot is a Raft snapshot archive taken for a backup.
 type Snapshot interface {
 	Index() uint64
@@ -293,7 +296,7 @@ func (m *Manager) run(ctx context.Context) {
 		cfg := m.Config()
 
 		if checked != cfg && cfg.Configured() {
-			m.checkSharedStorage()
+			m.checkSharedStorage(ctx)
 			checked = cfg
 		}
 
@@ -431,7 +434,9 @@ func (m *Manager) removeUnfinished(ctx context.Context, cfg *Config, d Destinati
 // directory destination is missing there: the directory is not the same
 // storage on every server of the region, and the new leader can't read the
 // backups the previous one wrote.
-func (m *Manager) checkSharedStorage() {
+func (m *Manager) checkSharedStorage(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, lookTimeout)
+	defer cancel()
 	_, dests, err := m.configAndDestinations()
 	if err != nil {
 		return
@@ -458,7 +463,7 @@ func (m *Manager) checkSharedStorage() {
 		if newest == nil {
 			continue
 		}
-		if found, err := d.exists(newest.Path); err == nil && !found {
+		if found, err := d.exists(ctx, newest.Path); err == nil && !found {
 			m.logger.Warn("backup missing on a directory destination", "destination", d.name, "backup_id", newest.ID,
 				"error", sharedStorageHint(d, newest))
 		}
@@ -1143,13 +1148,15 @@ func (m *Manager) Delete(id string) (uint64, error) {
 	}
 	m.runLock.Lock()
 	defer m.runLock.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
+	defer cancel()
 	return m.deleteLocked(ctx, cfg, dests, id, true)
 }
 
 // deleteLocked deletes a backup. First its record says so: from then on nobody uses the
 // backup, and when the deletion stops half way, the next one goes on with it.
 func (m *Manager) deleteLocked(ctx context.Context, cfg *Config, dests []Destination, id string, manual bool) (uint64, error) {
-	record, targets, err := m.startDeletion(cfg, dests, id, manual)
+	record, targets, err := m.startDeletion(ctx, cfg, dests, id, manual)
 	if err != nil {
 		return 0, err
 	}
@@ -1166,7 +1173,7 @@ func (m *Manager) deleteLocked(ctx context.Context, cfg *Config, dests []Destina
 
 // startDeletion marks a backup as one that is being deleted, unless it must stay, and
 // returns the destinations to delete it from: those that allow pruning.
-func (m *Manager) startDeletion(cfg *Config, dests []Destination, id string, manual bool) (*structs.BackupRecord, []Destination, error) {
+func (m *Manager) startDeletion(ctx context.Context, cfg *Config, dests []Destination, id string, manual bool) (*structs.BackupRecord, []Destination, error) {
 	m.recordsLock.Lock()
 	defer m.recordsLock.Unlock()
 	records, err := m.deps.State().BackupsList(nil)
@@ -1205,7 +1212,7 @@ func (m *Manager) startDeletion(cfg *Config, dests []Destination, id string, man
 			continue
 		}
 		if !started && st.Status == structs.BackupDestinationStatusVerified {
-			if missing, err := m.missingOnShared(dests[i], record, manual); err != nil {
+			if missing, err := m.missingOnShared(ctx, dests[i], record, manual); err != nil {
 				return nil, nil, fmt.Errorf("failed to delete backup %s from %s: %w", record.ID, st.Name, err)
 			} else if missing {
 				continue
@@ -1226,12 +1233,14 @@ func (m *Manager) startDeletion(cfg *Config, dests []Destination, id string, man
 // destination is not there. That is an error for the retention (the directory may not be
 // shared by the servers, see sharedStorageHint); a manual deletion removes the record with
 // a warning.
-func (m *Manager) missingOnShared(dest Destination, record *structs.BackupRecord, manual bool) (bool, error) {
+func (m *Manager) missingOnShared(ctx context.Context, dest Destination, record *structs.BackupRecord, manual bool) (bool, error) {
 	d, ok := dest.(*dirDestination)
 	if !ok {
 		return false, nil
 	}
-	found, err := d.exists(record.Path)
+	ctx, cancel := context.WithTimeout(ctx, lookTimeout)
+	defer cancel()
+	found, err := d.exists(ctx, record.Path)
 	if err != nil || found {
 		return false, err
 	}
@@ -1393,7 +1402,7 @@ func OpenObject(ctx context.Context, dest Destination, record *structs.BackupRec
 	}
 	raw, err := dest.Get(ctx, path.Join(record.Path, obj.Key))
 	if err != nil {
-		return nil, missingError(dest, record, err)
+		return nil, missingError(ctx, dest, record, err)
 	}
 	hash := sha256.New()
 	counter := &countingWriter{}
