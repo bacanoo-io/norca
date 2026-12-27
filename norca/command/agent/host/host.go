@@ -8,15 +8,21 @@ import (
 	"io"
 	"os"
 	"strings"
+
+	"github.com/hashicorp/go-set"
 )
 
 type HostData struct {
-	OS          string
-	Network     []map[string]string
-	ResolvConf  string
-	Hosts       string
+	OS         string
+	Network    []map[string]string
+	ResolvConf string
+	Hosts      string
+
+	// Environment has the names of the environment variables of the agent. The
+	// values are replaced by "<redacted>", except those of envShown.
 	Environment map[string]string
-	Disk        map[string]DiskUsage
+
+	Disk map[string]DiskUsage
 }
 
 type DiskUsage struct {
@@ -65,27 +71,26 @@ func diskUsage(path string) (du DiskUsage, err error) {
 	return du, nil
 }
 
-var (
-	envRedactSet = makeEnvRedactSet()
-)
+// envShown are the environment variables whose values are shown: they change
+// how the agent runs, and none of them is a place for a credential. Any other
+// value may be one, whatever its name is (a proxy URL has a password), and the
+// host data ends up in debug archives that are passed on.
+var envShown = set.From([]string{
+	"GODEBUG", "GOGC", "GOMAXPROCS", "GOMEMLIMIT",
+	"HOME", "LANG", "PATH", "TZ",
+	"SSL_CERT_DIR", "SSL_CERT_FILE",
+})
 
-// environment returns the process environment in a map
+// environment returns the names of the variables of the process environment,
+// with the values of those in envShown.
 func environment() map[string]string {
 	env := make(map[string]string)
 
 	for _, e := range os.Environ() {
-		s := strings.SplitN(e, "=", 2)
-		k := s[0]
-		up := strings.ToUpper(k)
-		v := s[1]
-
-		_, redact := envRedactSet[k]
-		if redact ||
-			strings.Contains(up, "TOKEN") ||
-			strings.Contains(up, "SECRET") {
+		k, v, _ := strings.Cut(e, "=")
+		if !envShown.Contains(strings.ToUpper(k)) { // "Path" on Windows
 			v = "<redacted>"
 		}
-
 		env[k] = v
 	}
 	return env
@@ -103,17 +108,6 @@ var DefaultEnvDenyList = []string{
 	"NORCA_LICENSE",
 	"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
 	"GOOGLE_APPLICATION_CREDENTIALS",
-}
-
-// makeEnvRedactSet creates a set of well known environment variables that should be
-// redacted in the output
-func makeEnvRedactSet() map[string]struct{} {
-	set := make(map[string]struct{})
-	for _, e := range DefaultEnvDenyList {
-		set[e] = struct{}{}
-	}
-
-	return set
 }
 
 // slurp returns the file contents as a string, returning an error string

@@ -63,6 +63,8 @@ SECURITY:
 * api: The Go client and the CLI do not follow a redirect to another host, or from `https` to `http`, with a request that has a token or another secret in its headers. The error names the target, which is the address to use then.
 * acl: A policy with a key that its block does not have, with a value given twice in one block, or with a block without its label is refused when it is written, with the name of the key and the block. A block in JSON that has nothing but blocks inside is refused too, because it can't be read as it is written: add `"capabilities": []` to it, or write the policy in HCL. Before, a misspelled key was passed over, and the policy granted something other than what it says. Policies that are stored already keep working; a policy of this kind is refused when it is written again, also when it is restored from a backup.
 
+* agent: The host data of an agent (`GET /v1/agent/host`, and the `agent-host.json` of `norca operator debug`) has the names of all environment variables, and the values of a few that are harmless and useful only: `GODEBUG`, `GOGC`, `GOMAXPROCS`, `GOMEMLIMIT`, `HOME`, `LANG`, `PATH`, `TZ`, `SSL_CERT_DIR` and `SSL_CERT_FILE`. The others are `<redacted>`. Before, only variables with some known names were redacted, so a secret in another one was shown.
+
 * csi: The capability `csi-write-volume` is needed in the namespace of each volume that is registered or created. Before, it was checked for the namespace of the request only, and a volume could name another one.
 
 * csi: A client node claims a volume only for an allocation of its own whose job asks for that volume in those modes, and releases only its own claims. It cannot read a volume with its node secret ID otherwise. Before, the servers took such requests for every allocation and volume, and the answer to a claim has the secrets of the volume.
@@ -215,6 +217,8 @@ BUG FIXES:
 
 * api: No call of the Go client changes the `QueryOptions` or `WriteOptions` that it gets, so a program can use one value for several calls, also at the same time. Before, the prefix, path or node of one call stayed in the options and went with the next ones, and the secrets of a CSI volume too. `Client.ACLOIDC()` returns a value that works.
 * api: Reading a file of an allocation that does not exist (`/v1/client/fs/cat`, `/v1/client/fs/readat`) gives the status 404, and a wrong request 400. Before, the status was 200 with the error as the content.
+
+* agent: The host data of an agent on Windows has the size and the free space of the disks. Before, the two were exchanged.
 
 * csi: A volume stays claimed until the client of the allocation that used it has unmounted it, or its node is down or removed. Before, the claim was released as soon as the allocation had to stop, or when the unmount failed, so another allocation could write to the volume while the first one still did.
 
