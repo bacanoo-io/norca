@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	ctestutils "github.com/bacanoo-io/norca/norca/client/testutil"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
 	"github.com/bacanoo-io/norca/norca/testutil"
 	"github.com/shoenig/test/must"
@@ -50,6 +51,7 @@ func killExecutor(t *testing.T, main int) {
 // When the executor of a task is gone, the processes of the task must not go on beside its next
 // run, which starts in the same directory.
 func TestExecDriver_ExecutorGone(t *testing.T) {
+	ctestutils.RequireCgroupsWritable(t)
 	task := newTask(t, nil)
 	mark := fmt.Sprintf("sleep 88%d", time.Now().UnixNano()%1e6)
 	script := mark + " & " + mark + "; true"

@@ -6,12 +6,14 @@ package exec
 import (
 	"testing"
 
+	ctestutils "github.com/bacanoo-io/norca/norca/client/testutil"
 	dtestutil "github.com/bacanoo-io/norca/norca/plugins/drivers/testutils"
 	"github.com/shoenig/test/must"
 )
 
 // The arguments of a task may have secrets in them.
 func TestExecDriver_ArgsNotLogged(t *testing.T) {
+	ctestutils.RequireCgroupsWritable(t)
 	task := newTask(t, nil)
 	logger, log := dtestutil.NewLog()
 	d := NewExecDriver(t.Context(), logger).(*Driver)

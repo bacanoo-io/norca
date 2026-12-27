@@ -123,6 +123,7 @@ func TestExecDriver_Fingerprint(t *testing.T) {
 func TestExecDriver_StartWait(t *testing.T) {
 	ci.Parallel(t)
 	ctestutils.ExecCompatible(t)
+	ctestutils.RequireCgroupsWritable(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -194,6 +195,7 @@ func TestExecDriver_StartFailureLeavesNoExecutor(t *testing.T) {
 func TestExecDriver_StartWaitStopKill(t *testing.T) {
 	ci.Parallel(t)
 	ctestutils.ExecCompatible(t)
+	ctestutils.RequireCgroupsWritable(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -259,6 +261,7 @@ func TestExecDriver_StartWaitStopKill(t *testing.T) {
 func TestExecDriver_StartWaitRecover(t *testing.T) {
 	ci.Parallel(t)
 	ctestutils.ExecCompatible(t)
+	ctestutils.RequireCgroupsWritable(t)
 
 	dCtx, dCancel := context.WithCancel(context.Background())
 	defer dCancel()
@@ -335,6 +338,7 @@ func TestExecDriver_StartWaitRecover(t *testing.T) {
 func TestExecDriver_NoOrphans(t *testing.T) {
 	ci.Parallel(t)
 	ctestutils.ExecCompatible(t)
+	ctestutils.RequireCgroupsWritable(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -456,6 +460,7 @@ func TestExecDriver_NoOrphans(t *testing.T) {
 func TestExecDriver_Stats(t *testing.T) {
 	ci.Parallel(t)
 	ctestutils.ExecCompatible(t)
+	ctestutils.RequireCgroupsWritable(t)
 
 	dctx, dcancel := context.WithCancel(context.Background())
 	defer dcancel()
@@ -504,6 +509,7 @@ func TestExecDriver_Stats(t *testing.T) {
 func TestExecDriver_Start_Wait_AllocDir(t *testing.T) {
 	ci.Parallel(t)
 	ctestutils.ExecCompatible(t)
+	ctestutils.RequireCgroupsWritable(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -595,6 +601,7 @@ func TestExecDriver_User(t *testing.T) {
 func TestExecDriver_HandlerExec(t *testing.T) {
 	ci.Parallel(t)
 	ctestutils.ExecCompatible(t)
+	ctestutils.RequireCgroupsWritable(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -700,6 +707,7 @@ func readFifo(t *testing.T, path string) func() string {
 func TestExecDriver_DevicesAndMounts(t *testing.T) {
 	ci.Parallel(t)
 	ctestutils.ExecCompatible(t)
+	ctestutils.RequireCgroupsWritable(t)
 
 	tmpDir := t.TempDir()
 
@@ -811,6 +819,7 @@ config {
 func TestExecDriver_NoPivotRoot(t *testing.T) {
 	ci.Parallel(t)
 	ctestutils.ExecCompatible(t)
+	ctestutils.RequireCgroupsWritable(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

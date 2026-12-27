@@ -95,6 +95,7 @@ func (task *testTask) addHost(t *testing.T, entries map[string]string) {
 
 // Nothing that a task does changes a file of the node, not even as root.
 func TestExecDriver_ChrootReadOnly(t *testing.T) {
+	ctestutils.RequireCgroupsWritable(t)
 	for _, user := range []string{"", "root"} {
 		t.Run("user "+user, func(t *testing.T) {
 			task := newTask(t, nil)
@@ -132,6 +133,7 @@ exit 0`)
 
 // A program of the node with the rights of its owner gives a task none.
 func TestExecDriver_ChrootSetuid(t *testing.T) {
+	ctestutils.RequireCgroupsWritable(t)
 	task := newTask(t, nil)
 	host := t.TempDir()
 	must.NoError(t, exec.Command("cp", "/usr/bin/stat", "/usr/bin/cat", host).Run())
@@ -145,6 +147,7 @@ done`)
 
 // The files that belong to other tasks are not to be found through the chroot.
 func TestExecDriver_ChrootHidesAllocations(t *testing.T) {
+	ctestutils.RequireCgroupsWritable(t)
 	t.Setenv("TMPDIR", t.TempDir()) // whose parent no other test mounts something in
 	task := newTask(t, nil)
 	data := filepath.Dir(task.AllocDir)
@@ -165,6 +168,7 @@ func TestExecDriver_ChrootHiddenFile(t *testing.T) {
 }
 
 func TestExecDriver_DefaultCapabilities(t *testing.T) {
+	ctestutils.RequireCgroupsWritable(t)
 	const none = "0000000000000000"
 	const bind = "0000000000000400"
 	for _, tc := range []struct {
