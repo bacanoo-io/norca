@@ -287,8 +287,14 @@ func (s *Server) ResolveToken(secretID string) (*acl.ACL, error) {
 	return resolveTokenFromSnapshotCache(snap, s.aclCache, secretID)
 }
 
+// errIdentityAllocGone refuses a workload identity whose allocation the
+// servers do not know, any more or yet.
+var errIdentityAllocGone = fmt.Errorf("allocation does not exist: %w", structs.ErrTokenNotFound)
+
 // VerifyClaim asserts that the token is valid and that the resulting
-// allocation ID belongs to a non-terminal allocation
+// allocation ID belongs to a non-terminal allocation. The error for a bad token
+// is a refusal (structs.RefusalOf); another one says that this server could not
+// tell.
 func (s *Server) VerifyClaim(token string) (*structs.IdentityClaims, error) {
 
 	claims, err := s.encrypter.VerifyClaim(token)
@@ -304,12 +310,12 @@ func (s *Server) VerifyClaim(token string) (*structs.IdentityClaims, error) {
 		return nil, err
 	}
 	if alloc == nil || alloc.Job == nil {
-		return nil, fmt.Errorf("allocation does not exist")
+		return nil, errIdentityAllocGone
 	}
 
 	// the claims for terminal allocs are always treated as expired
 	if alloc.ClientTerminalStatus() {
-		return nil, fmt.Errorf("allocation is terminal")
+		return nil, fmt.Errorf("allocation is terminal: %w", structs.ErrTokenExpired)
 	}
 
 	return claims, nil
@@ -478,7 +484,7 @@ func (s *Server) resolvePoliciesForClaims(claims *structs.IdentityClaims) ([]*st
 		return nil, err
 	}
 	if alloc == nil || alloc.Job == nil {
-		return nil, fmt.Errorf("allocation does not exist")
+		return nil, errIdentityAllocGone
 	}
 
 	// Find any policies attached to the job (the first job of its chain of

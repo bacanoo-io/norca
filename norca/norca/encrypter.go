@@ -264,15 +264,15 @@ func (e *Encrypter) SignClaims(claim *structs.IdentityClaims) (string, string, e
 // it before returning the claim
 func (e *Encrypter) VerifyClaim(tokenString string) (*structs.IdentityClaims, error) {
 
+	var keyNotLoaded string
 	token, err := jwt.ParseWithClaims(tokenString, &structs.IdentityClaims{}, func(token *jwt.Token) (interface{}, error) {
 		if _, ok := token.Method.(*jwt.SigningMethodEd25519); !ok {
 			return nil, fmt.Errorf("unexpected signing method: %v", token.Method.Alg())
 		}
-		raw := token.Header[keyIDHeader]
-		if raw == nil {
+		keyID, ok := token.Header[keyIDHeader].(string)
+		if !ok {
 			return nil, fmt.Errorf("missing key ID header")
 		}
-		keyID := raw.(string)
 
 		e.lock.RLock()
 		defer e.lock.RUnlock()
@@ -283,18 +283,27 @@ func (e *Encrypter) VerifyClaim(tokenString string) (*structs.IdentityClaims, er
 			if pub := e.sealedPublicKeyLocked(keyID); pub != nil {
 				return pub, nil
 			}
+			keyNotLoaded = keyID
 			return nil, err
 		}
 		return keyset.privateKey.Public(), nil
 	})
 
 	if err != nil {
-		return nil, fmt.Errorf("failed to verify token: %v", err)
+		// Norca: the token may be good when its key is one of the region that
+		// this server does not hold (yet).
+		if keyNotLoaded != "" {
+			meta, metaErr := e.srv.fsm.State().RootKeyMetaByID(nil, keyNotLoaded)
+			if meta != nil || metaErr != nil {
+				return nil, fmt.Errorf("failed to verify token: %v", err)
+			}
+		}
+		return nil, fmt.Errorf("failed to verify token: %v: %w", err, structs.ErrTokenInvalid)
 	}
 
 	claims, ok := token.Claims.(*structs.IdentityClaims)
 	if !ok || !token.Valid {
-		return nil, fmt.Errorf("failed to verify token: invalid token")
+		return nil, fmt.Errorf("failed to verify token: %w", structs.ErrTokenInvalid)
 	}
 	return claims, nil
 }

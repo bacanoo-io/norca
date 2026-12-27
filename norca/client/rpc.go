@@ -165,6 +165,15 @@ TRY:
 		default:
 		}
 
+		// The server refused the caller: that is no fault of the server or of
+		// this client, and nothing to try again. The next call asks another
+		// one, as this one may be behind.
+		if structs.RefusalOf(rpcErr) != nil {
+			c.rpcLogger.Debug("server refused the RPC", "error", rpcErr, "rpc_method", method, "server", server.Addr)
+			c.servers.NotifyFailedServer(server)
+			return rpcErr
+		}
+
 		// Move off to another server, and see if we can retry.
 		c.rpcLogger.Error("error performing RPC to server", "error", rpcErr, "rpc_method", method, "server", server.Addr)
 		c.servers.NotifyFailedServer(server)

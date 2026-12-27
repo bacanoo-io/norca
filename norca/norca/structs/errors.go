@@ -100,6 +100,25 @@ func IsErrPermissionDenied(err error) bool {
 	return err != nil && strings.Contains(err.Error(), errPermissionDenied)
 }
 
+// refusals are the errors that refuse a caller: its credential is not known,
+// not valid or expired, or it lacks the right.
+var refusals = []error{ErrPermissionDenied, ErrTokenNotFound, ErrTokenExpired, ErrTokenInvalid}
+
+// RefusalOf returns the error that refuses the caller when err is such a
+// refusal, and nil otherwise. An error that came over RPC is a text, and each
+// server on the way has put its own before it, so the end counts.
+func RefusalOf(err error) error {
+	if err == nil {
+		return nil
+	}
+	for _, refusal := range refusals {
+		if strings.HasSuffix(err.Error(), refusal.Error()) {
+			return refusal
+		}
+	}
+	return nil
+}
+
 // IsErrNoNodeConn returns whether the error is due to there being no path to
 // the given node.
 func IsErrNoNodeConn(err error) bool {

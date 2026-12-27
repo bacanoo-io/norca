@@ -715,11 +715,7 @@ func (s *HTTPServer) execStreamImpl(ws *websocket.Conn, args *cstructs.AllocExec
 			decoder.Reset(httpPipe)
 
 			if err := res.Error; err != nil {
-				code := 500
-				if err.Code != nil {
-					code = int(*err.Code)
-				}
-				errCh <- CodedError(code, err.Error())
+				errCh <- streamErrCoded(err)
 				return
 			}
 

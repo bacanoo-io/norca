@@ -54,3 +54,24 @@ func TestRPCCodedErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestRefusalOf(t *testing.T) {
+	ci.Parallel(t)
+
+	for text, expected := range map[string]error{
+		"Permission denied":                            ErrPermissionDenied,
+		"rpc error: rpc error: Permission denied":      ErrPermissionDenied,
+		"ACL token not found":                          ErrTokenNotFound,
+		"rpc error: ACL token expired":                 ErrTokenExpired,
+		"failed to verify token: ACL token is invalid": ErrTokenInvalid,
+		"allocation is terminal: ACL token expired":    ErrTokenExpired,
+		"No cluster leader":                            nil,
+		"Permission denied: rpc error: EOF":            nil,
+		"could not resolve node secret: not a refusal": nil,
+	} {
+		t.Run(text, func(t *testing.T) {
+			assert.Equal(t, expected, RefusalOf(errors.New(text)))
+		})
+	}
+	assert.NoError(t, RefusalOf(nil))
+}

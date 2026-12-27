@@ -308,7 +308,8 @@ func (s *Server) writeError(w http.ResponseWriter, err error) {
 		}
 	case strings.Contains(msg, structs.ErrPermissionDenied.Error()):
 		code, msg = http.StatusForbidden, "Permission denied"
-	case strings.Contains(msg, structs.ErrTokenNotFound.Error()):
+	case structs.RefusalOf(err) != nil:
+		// The token is not known, not valid or expired.
 		code, msg = http.StatusForbidden, "ACL not found"
 	}
 	http.Error(w, msg, code)

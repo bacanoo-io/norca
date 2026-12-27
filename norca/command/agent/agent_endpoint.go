@@ -292,10 +292,8 @@ func (s *HTTPServer) AgentMonitor(resp http.ResponseWriter, req *http.Request) (
 			decoder.Reset(httpPipe)
 
 			if err := res.Error; err != nil {
-				if err.Code != nil {
-					errCh <- CodedError(int(*err.Code), err.Error())
-					return
-				}
+				errCh <- streamErrCoded(err)
+				return
 			}
 
 			if _, err := io.Copy(output, bytes.NewReader(res.Payload)); err != nil {
@@ -784,7 +782,7 @@ func (s *HTTPServer) AgentSchedulerWorkerInfoRequest(resp http.ResponseWriter, r
 
 	// Check agent read permissions
 	if aclObj, err := s.agent.Server().ResolveToken(secret); err != nil {
-		return nil, CodedError(http.StatusInternalServerError, err.Error())
+		return nil, err
 	} else if aclObj != nil && !aclObj.AllowAgentRead() {
 		return nil, CodedError(http.StatusForbidden, structs.ErrPermissionDenied.Error())
 	}
@@ -838,7 +836,7 @@ func (s *HTTPServer) getScheduleWorkersConfig(resp http.ResponseWriter, req *htt
 
 	// Check agent read permissions
 	if aclObj, err := s.agent.Server().ResolveToken(secret); err != nil {
-		return nil, CodedError(http.StatusInternalServerError, err.Error())
+		return nil, err
 	} else if aclObj != nil && !aclObj.AllowAgentRead() {
 		return nil, CodedError(http.StatusForbidden, structs.ErrPermissionDenied.Error())
 	}
@@ -864,7 +862,7 @@ func (s *HTTPServer) updateScheduleWorkersConfig(resp http.ResponseWriter, req *
 
 	// Check agent write permissions
 	if aclObj, err := srv.ResolveToken(secret); err != nil {
-		return nil, CodedError(http.StatusInternalServerError, err.Error())
+		return nil, err
 	} else if aclObj != nil && !aclObj.AllowAgentWrite() {
 		return nil, CodedError(http.StatusForbidden, structs.ErrPermissionDenied.Error())
 	}

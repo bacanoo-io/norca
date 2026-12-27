@@ -7,17 +7,22 @@ package norca
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"encoding/base64"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	jwt "github.com/golang-jwt/jwt/v5"
 	msgpackrpc "github.com/hashicorp/net-rpc-msgpackrpc"
 	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/require"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/testutil"
@@ -417,6 +422,59 @@ func TestEncrypter_SignVerify(t *testing.T) {
 	require.Equal(t, alloc.ID, got.AllocationID)
 	require.Equal(t, alloc.JobID, got.JobID)
 	require.Equal(t, "web", got.TaskName)
+}
+
+// TestEncrypter_VerifyClaim_Refusal: a token that no server of the region has
+// signed is refused. One whose key this server does not hold yet is not: the
+// server can not tell.
+func TestEncrypter_VerifyClaim_Refusal(t *testing.T) {
+	ci.Parallel(t)
+	srv, shutdown := TestServer(t, func(c *Config) { c.NumSchedulers = 0 })
+	defer shutdown()
+	testutil.WaitForLeader(t, srv.RPC)
+	waitForKeyring(t, srv)
+
+	claims := mock.Alloc().ToTaskIdentityClaims(nil, "web")
+	good, keyID, err := srv.encrypter.SignClaims(claims)
+	must.NoError(t, err)
+	parts := strings.Split(good, ".")
+	must.Len(t, 3, parts)
+
+	_, private, err := ed25519.GenerateKey(nil)
+	must.NoError(t, err)
+	signedWith := func(header any) string {
+		token := jwt.NewWithClaims(&jwt.SigningMethodEd25519{}, claims)
+		if header != nil {
+			token.Header[keyIDHeader] = header
+		}
+		signed, err := token.SignedString(private)
+		must.NoError(t, err)
+		return signed
+	}
+	unsigned, err := jwt.NewWithClaims(jwt.SigningMethodNone, claims).SignedString(jwt.UnsafeAllowNoneSignatureType)
+	must.NoError(t, err)
+
+	for name, token := range map[string]string{
+		"text":              "nonsense",
+		"changed signature": parts[0] + "." + parts[1] + "." + base64.RawURLEncoding.EncodeToString(make([]byte, ed25519.SignatureSize)),
+		"another key":       signedWith(keyID),
+		"unknown key":       signedWith(uuid.Generate()),
+		"no key ID":         signedWith(nil),
+		"key ID no text":    signedWith(1),
+		"not signed":        unsigned,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := srv.encrypter.VerifyClaim(token)
+			must.ErrorIs(t, err, structs.ErrTokenInvalid)
+			must.Eq(t, structs.ErrTokenInvalid, structs.RefusalOf(err))
+		})
+	}
+
+	other, err := NewEncrypter(srv, t.TempDir())
+	must.NoError(t, err)
+	_, err = other.VerifyClaim(good)
+	must.Error(t, err)
+	must.Nil(t, structs.RefusalOf(err))
 }
 
 // TestEncrypter_SignClaims_WaitsForKey checks that signing waits for the

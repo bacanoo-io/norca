@@ -653,7 +653,7 @@ func TestAllocExec_HandshakeAtLimitBadToken(t *testing.T) {
 		}
 
 		short := answer(wsHandshakeOfSize(t, 128))
-		must.True(t, websocket.IsCloseError(short, websocket.CloseInternalServerErr),
+		must.True(t, websocket.IsCloseError(short, websocket.ClosePolicyViolation),
 			must.Sprintf("unexpected error: %v", short))
 		must.StrContains(t, short.Error(), structs.ErrPermissionDenied.Error())
 

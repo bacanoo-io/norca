@@ -231,7 +231,7 @@ func TestAuthenticate_mTLS(t *testing.T) {
 			name:      "from failed workload", // ex. Variables.List
 			tlsCfg:    clientTLSCfg,
 			testToken: claims1Token,
-			expectErr: "rpc error: allocation is terminal",
+			expectErr: "rpc error: allocation is terminal: ACL token expired",
 		},
 		{
 			name:          "from running workload", // ex. Variables.List
@@ -760,7 +760,7 @@ func TestResolveClaims(t *testing.T) {
 
 	aclObj, err := srv.ResolveClaims(claims)
 	must.Nil(t, aclObj)
-	must.EqError(t, err, "allocation does not exist")
+	must.EqError(t, err, "allocation does not exist: ACL token not found")
 
 	// upsert the allocation
 	index++

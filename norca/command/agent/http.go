@@ -847,6 +847,9 @@ func (s *HTTPServer) handleRootFallthrough() http.Handler {
 	})
 }
 
+// errCodeFromHandler returns the status code and the text that answer a request
+// that failed with err. A refused caller gets 403, wherever its credential was
+// looked at.
 func errCodeFromHandler(err error) (int, string) {
 	if err == nil {
 		return 0, ""
@@ -861,15 +864,15 @@ func errCodeFromHandler(err error) (int, string) {
 		errMsg = emsg
 	} else {
 		// RPC errors get wrapped, so manually unwrap by only looking at their suffix
-		if strings.HasSuffix(errMsg, structs.ErrPermissionDenied.Error()) {
-			errMsg = structs.ErrPermissionDenied.Error()
-			code = 403
-		} else if strings.HasSuffix(errMsg, structs.ErrTokenNotFound.Error()) {
-			errMsg = structs.ErrTokenNotFound.Error()
+		if refusal := structs.RefusalOf(err); refusal != nil {
+			errMsg = refusal.Error()
 			code = 403
 		} else if strings.HasSuffix(errMsg, structs.ErrJobRegistrationDisabled.Error()) {
 			errMsg = structs.ErrJobRegistrationDisabled.Error()
 			code = 403
+		} else if strings.HasSuffix(errMsg, structs.ErrIncompatibleFiltering.Error()) {
+			errMsg = structs.ErrIncompatibleFiltering.Error()
+			code = 400
 		} else if structs.IsErrSealed(err) {
 			code = 503
 		}
@@ -897,32 +900,7 @@ func (s *HTTPServer) wrap(handler func(resp http.ResponseWriter, req *http.Reque
 		// Check for an error
 	HAS_ERR:
 		if err != nil {
-			code := 500
-			errMsg := err.Error()
-			if http, ok := err.(HTTPCodedError); ok {
-				code = http.Code()
-			} else if ecode, emsg, ok := structs.CodeFromRPCCodedErr(err); ok {
-				code = ecode
-				errMsg = emsg
-			} else {
-				// RPC errors get wrapped, so manually unwrap by only looking at their suffix
-				if strings.HasSuffix(errMsg, structs.ErrPermissionDenied.Error()) {
-					errMsg = structs.ErrPermissionDenied.Error()
-					code = 403
-				} else if strings.HasSuffix(errMsg, structs.ErrTokenNotFound.Error()) {
-					errMsg = structs.ErrTokenNotFound.Error()
-					code = 403
-				} else if strings.HasSuffix(errMsg, structs.ErrJobRegistrationDisabled.Error()) {
-					errMsg = structs.ErrJobRegistrationDisabled.Error()
-					code = 403
-				} else if strings.HasSuffix(errMsg, structs.ErrIncompatibleFiltering.Error()) {
-					errMsg = structs.ErrIncompatibleFiltering.Error()
-					code = 400
-				} else if structs.IsErrSealed(err) {
-					code = 503
-				}
-			}
-
+			code, errMsg := errCodeFromHandler(err)
 			resp.WriteHeader(code)
 			resp.Write([]byte(errMsg))
 			if isAPIClientError(code) {
@@ -1386,10 +1364,10 @@ func (a *authMiddleware) ServeHTTP(resp http.ResponseWriter, req *http.Request) 
 	}
 
 	if err := a.srv.agent.RPC("ACL.WhoAmI", &args, &reply); err != nil {
-		// When ACLs are enabled, WhoAmI returns ErrPermissionDenied on bad
-		// credentials, so convert it to a Forbidden response code.
-		if strings.HasSuffix(err.Error(), structs.ErrPermissionDenied.Error()) {
-			a.srv.logger.Debug("failed to authenticate Task API request", "http_method", req.Method, "http_path", req.URL.Path)
+		// When ACLs are enabled, WhoAmI refuses bad credentials, so convert it
+		// to a Forbidden response code.
+		if structs.RefusalOf(err) != nil {
+			a.srv.logger.Debug("failed to authenticate Task API request", "error", err, "http_method", req.Method, "http_path", req.URL.Path)
 			resp.WriteHeader(http.StatusForbidden)
 			resp.Write([]byte(http.StatusText(http.StatusForbidden)))
 			return
