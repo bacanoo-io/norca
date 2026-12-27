@@ -1,4 +1,5 @@
 // Copyright (c) HashiCorp, Inc.
+// Modifications Copyright (c) 2026 Norca contributors
 // SPDX-License-Identifier: MPL-2.0
 
 package docker
@@ -6,7 +7,6 @@ package docker
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"sync"
 	"time"
 
@@ -28,8 +28,9 @@ type containerReconciler struct {
 	getClient func() (*docker.Client, error)
 
 	isDriverHealthy   func() bool
+	recoverTracked    func(context.Context) error
 	trackedContainers func() *set.Set[string]
-	isNomadContainer  func(c docker.APIContainers) bool
+	isOwnContainer    func(c docker.APIContainers) bool
 
 	once sync.Once
 }
@@ -42,8 +43,9 @@ func newReconciler(d *Driver) *containerReconciler {
 		logger:    d.logger,
 
 		isDriverHealthy:   func() bool { return d.previouslyDetected() && d.fingerprintSuccessful() },
+		recoverTracked:    d.recoverPauseContainers,
 		trackedContainers: d.trackedContainers,
-		isNomadContainer:  isNomadContainer,
+		isOwnContainer:    d.isOwnContainer,
 	}
 }
 
@@ -93,6 +95,13 @@ func (r *containerReconciler) removeDanglingContainersGoroutine() {
 }
 
 func (r *containerReconciler) removeDanglingContainersIteration() error {
+	ctx, cancel := r.dockerAPIQueryContext()
+	err := r.recoverTracked(ctx)
+	cancel()
+	if err != nil {
+		return err
+	}
+
 	cutoff := time.Now().Add(-r.config.CreationGrace)
 	tracked := r.trackedContainers()
 	untracked, err := r.untrackedContainers(tracked, cutoff)
@@ -116,11 +125,9 @@ func (r *containerReconciler) removeDanglingContainersIteration() error {
 
 	for _, id := range untracked.Slice() {
 		ctx, cancel := r.dockerAPIQueryContext()
-		err := dockerClient.RemoveContainer(docker.RemoveContainerOptions{
-			Context: ctx,
-			ID:      id,
-			Force:   true,
-		})
+		opts := removeOptions(id)
+		opts.Context = ctx
+		err := dockerClient.RemoveContainer(opts)
 		cancel()
 		if err != nil {
 			r.logger.Warn("failed to remove untracked container", "container_id", id, "error", err)
@@ -164,7 +171,7 @@ func (r *containerReconciler) untrackedContainers(tracked *set.Set[string], cuto
 			continue
 		}
 
-		if !r.isNomadContainer(c) {
+		if !r.isOwnContainer(c) {
 			continue
 		}
 
@@ -188,43 +195,11 @@ func (r *containerReconciler) dockerAPIQueryContext() (context.Context, context.
 	return context.WithTimeout(context.Background(), timeout)
 }
 
-func isNomadContainer(c docker.APIContainers) bool {
-	if _, ok := c.Labels[dockerLabelAllocID]; ok {
-		return true
-	}
-
-	// pre-0.10 containers aren't tagged or labeled in any way,
-	// so use cheap heuristic based on mount paths
-	// before inspecting container details
-	if !hasMount(c, "/alloc") ||
-		!hasMount(c, "/local") ||
-		!hasMount(c, "/secrets") ||
-		!hasNomadName(c) {
-		return false
-	}
-
-	return true
-}
-
-func hasMount(c docker.APIContainers, p string) bool {
-	for _, m := range c.Mounts {
-		if m.Destination == p {
-			return true
-		}
-	}
-
-	return false
-}
-
-var nomadContainerNamePattern = regexp.MustCompile(`\/.*-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
-
-func hasNomadName(c docker.APIContainers) bool {
-	for _, n := range c.Names {
-		if nomadContainerNamePattern.MatchString(n) {
-			return true
-		}
-	}
-	return false
+// isOwnContainer returns whether the driver on this node made the container.
+func (d *Driver) isOwnContainer(c docker.APIContainers) bool {
+	_, isTask := c.Labels[dockerLabelAllocID]
+	node, ok := c.Labels[dockerLabelNodeID]
+	return isTask && ok && node == d.nodeID()
 }
 
 // trackedContainers returns the set of container IDs of containers that were

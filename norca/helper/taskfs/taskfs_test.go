@@ -316,6 +316,27 @@ func TestCheckAllocPath(t *testing.T) {
 	must.NoError(t, CheckAllocPath(l.base, l.host))
 }
 
+func TestCheckMountSource(t *testing.T) {
+	ci.Parallel(t)
+	l := newAllocLayout(t)
+	web := filepath.Join(l.base, "web")
+	local := filepath.Join(web, "local")
+	must.NoError(t, os.MkdirAll(filepath.Join(local, "v1"), 0o755))
+	symlink(t, "v1", filepath.Join(local, "current"))
+	symlink(t, l.logs, filepath.Join(local, "logs"))
+	symlink(t, l.host, filepath.Join(local, "host"))
+	symlink(t, "..", filepath.Join(local, "task"))
+	symlink(t, l.base, filepath.Join(l.base, "alloc", "all"))
+
+	for _, p := range []string{"local", "local/v1", "local/current/new", "local/logs", "new/dir", "secrets", "../alloc", "../alloc/new", "../db/secrets"} {
+		must.NoError(t, CheckMountSource(l.base, filepath.Join(web, p)), must.Sprintf("%s", p))
+	}
+	for _, p := range []string{"", ".", "local/..", "..", "../", "../db", "../none", "local/task", "local/task/", "../alloc/all", "../alloc/all/web", "local/host"} {
+		must.Error(t, CheckMountSource(l.base, filepath.Join(web, p)), must.Sprintf("%s", p))
+	}
+	must.NoError(t, CheckMountSource(l.base, l.host))
+}
+
 func TestAddModeInside(t *testing.T) {
 	ci.Parallel(t)
 	l := newAllocLayout(t)

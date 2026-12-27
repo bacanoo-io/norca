@@ -12,10 +12,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/client/testutil"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
+	nstructs "github.com/bacanoo-io/norca/norca/norca/structs"
 	tu "github.com/bacanoo-io/norca/norca/testutil"
 	"github.com/stretchr/testify/require"
 )
@@ -70,6 +72,32 @@ func TestDockerDriver_authFromHelper_NotFound(t *testing.T) {
 	// any other helper failure is still an error
 	_, err = authFromHelper("testfail")("127.0.0.1:5000/repo/image")
 	require.Error(t, err)
+}
+
+// A credential helper that hangs is ended, and the start of the task can be tried again.
+func TestRunAuthHelper_Hangs(t *testing.T) {
+	ci.Parallel(t)
+	helper := filepath.Join(t.TempDir(), "helper")
+	// The child keeps the output open after the end of the helper
+	require.NoError(t, os.WriteFile(helper, []byte("#!/bin/sh\nsleep 60 &\nwait\n"), 0o755))
+	start := time.Now()
+	_, err := runAuthHelper(helper, "registry.local", 500*time.Millisecond)
+	require.ErrorContains(t, err, "did not answer")
+	require.True(t, nstructs.IsRecoverable(err))
+	require.Less(t, time.Since(start), 10*time.Second)
+}
+
+// The user name "<token>" says that the secret is an identity token.
+func TestDockerDriver_authFromHelper_Token(t *testing.T) {
+	dir := t.TempDir()
+	script := "#!/bin/sh\necho '{\"Username\":\"<token>\",\"Secret\":\"abc\"}'\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "docker-credential-testtoken"), []byte(script), 0o755))
+	t.Setenv("PATH", fmt.Sprintf("%s:%s", os.Getenv("PATH"), dir))
+	creds, err := authFromHelper("testtoken")("127.0.0.1:5000/repo/image")
+	require.NoError(t, err)
+	require.Equal(t, "abc", creds.IdentityToken)
+	require.Empty(t, creds.Username)
+	require.Empty(t, creds.Password)
 }
 
 func TestDockerDriver_PluginConfig_PidsLimit(t *testing.T) {

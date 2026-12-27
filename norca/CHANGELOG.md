@@ -70,6 +70,20 @@ BREAKING CHANGES:
 
 * scheduler: An enabled rebalancer with unchanged settings starts to drain nodes in larger pools. `min_improvement` (default `0.1`) is now by how much a drain makes the largest free block of CPU or of memory on one node larger, as a share of the drained node, whatever the number of nodes in the pool. Before, it was the drop of the fragmentation of the pool, which kept all but small pools from being drained. Look at the plans with `dry_run = true` before you let it drain, and set `min_improvement` anew when you changed it: the same value means something else. `Improvement` of the plans in the API has the new meaning too, and the events carry it as `ExpectedImprovement`.
 
+* docker: A job mounts neither the directory of the allocation nor the whole directory of a task, its own or another one, with `volumes` or `mount`: such a task is refused. `volumes = ["..:/x"]`, `volumes = [".:/x"]` and a new name next to the directories of the tasks, such as `../shared:/x`, are examples. Name a directory in it instead, such as `local`, `../alloc/shared` or `../<task>/local`. A relative path that leads above the allocation is refused as well; with `volumes.enabled = true` a job still mounts host paths, by their whole name.
+
+* docker: The archive of a task with `load` holds only the image that `image` names, or images without a name. One with another name, or with a second one such as `:latest`, is refused before Docker gets it; write it with `docker save <image>`. The archive is always the image of the task, also when the node has an image of that name; a name with a digest, or an image ID, takes the content that is there already. An archive that Docker before 1.10 has written, without `manifest.json`, is refused.
+
+* docker: Containers are created by the ID of their image. `docker ps` shows the ID instead of the name; the name is in the job.
+
+* docker: `container:<name>` in `network_mode`, `pid_mode`, `ipc_mode`, `uts_mode` and `userns_mode` joins only a container of the same allocation, such as `container:db-${NORCA_ALLOC_ID}`. Another container of the node needs `allow_privileged = true` in the docker plugin. The option is resolved to the ID of the container before the task starts.
+
+* docker: A task gets no `devices` of the host unless the operator allows them: the docker plugin has the new option `allow_devices`, a list of the paths of devices or of directories with devices, such as `allow_devices = ["/dev/ttyUSB0", "/dev/snd"]`. It is empty by default. The path in the job and the device that it leads to must both be in the list or below one of its directories; `/dev` allows every device, which is as much as `allow_privileged = true`, with which all devices are allowed as before. A task with another device fails with the name of the device. Devices of device plugins, such as GPUs, need nothing.
+
+* docker: A `security_opt` that takes a protection of the container away, `seccomp=unconfined`, `apparmor=unconfined`, `systempaths=unconfined` or `label=disable`, needs `allow_privileged = true` in the docker plugin. The path of a seccomp profile is relative to the directory of the task, such as `seccomp=local/profile.json`; it was relative to where the client runs. A profile that is elsewhere on the host needs `volumes.enabled = true`. The profile may also be given in the job itself, as `seccomp={...}`.
+
+* docker: `memory_hard_limit` is not above the memory that the scheduler gave the task: its `memory_max`, or its `memory` when there is no `memory_max` or the cluster has no memory oversubscription (`memory_oversubscription_enabled`). A task with a higher one fails to start, with an error that names both values. Before, a task could take memory that was promised to others. Set `memory_max` in the `resources` of the task to the hard limit.
+
 SECURITY:
 
 * namespaces: A namespace that still has secrets, secret engines or external services is not deleted. They stayed on the servers when it was deleted. The service intentions and the network policies of a namespace are now deleted with it. The error says how many of each kind are left, in one message for everything that keeps the namespace, and has the status 409.
@@ -205,6 +219,14 @@ SECURITY:
 * csi: Every CSI volume has directories of its own below those of its namespace on a client, and every plugin below those of its type, whatever the ID is. A volume or a plugin whose ID has an empty, `.` or `..` element between its slashes, such as `a//b`, is refused when it is registered or created, and when the job of the plugin is registered. Other IDs with a `/` are allowed as before.
 
 * client: Reading the logs of an allocation (`norca alloc logs`) takes no more than its share of the client when a file with the name of a log can not be read. Such a file is left out and the follow goes on with the next one; without `-f` the command ends. Before, the client listed the directory without a pause, or sent a log again.
+
+* docker: The directories of an allocation that the driver mounts into each container (`alloc`, `local`, `secrets`) and the `/etc/hosts` that it makes for a group network are mounted only when they are what the client made: a link in the place of one fails the start of the task.
+
+* docker: What a job mounts from the directory of its allocation is what was checked, also when another task of the group changes the directory while the container starts. A client on Linux that runs as root gives Docker a mount of its own for each such source, in the directory of the allocation, and takes it back once the container runs. `docker inspect` shows this path (`.docker-mounts-<task>`) as the source, and `docker cp` does not work with a container that has one: use `norca alloc fs` or `docker exec`.
+
+* docker: An image that a task loads from an archive (`load`) is the image of that task only. Docker gets the archive without its names, so it gives no name to an image and takes none from another, and a task without `load` pulls its image. The archive is a regular file in the directory of the task or the shared one.
+
+* docker: The client reads a seccomp profile only from a regular file of at most 1 MiB, and the error for one that is not valid JSON has nothing of the file in it.
 
 FEATURES:
 
@@ -1819,6 +1841,34 @@ BUG FIXES:
 * client: A new list of servers that arrives while the client looks for a server that answers is no longer replaced with the old one.
 
 * client: The CPU use of a node no longer counts the time of its virtual machines twice, and the time in which a CPU waits for a disk counts as idle.
+
+* docker: A task goes on when the connection to the Docker daemon ends while its container runs, such as during an upgrade of Docker with `live-restore`. The driver asks again until the daemon says that the container has ended, and stops the container then when a stop did not reach the daemon. Before, the task was taken for ended, its container ran on without anybody watching it, and a second one could be started beside it.
+
+* docker: A container that the driver could not remove because the Docker daemon did not answer is removed later with the dangling containers. Before, the driver went on to count it as in use, and it ran until the client was restarted.
+
+* client: A driver or device plugin that fails is tried again, with a wait that grows from 5 seconds to 2 minutes, whatever failed: its start, a call, or one error that it reported. Before, a plugin that did not start at once, and a device plugin after its first error, were not used again until the client was restarted, a plugin that ended after each start was started again without a pause, and the client could panic at its shutdown.
+
+* client: A node does not wait up to 50 seconds any more for a driver or device plugin that does not start.
+
+* docker: The pause container of an allocation is not taken for a dangling one, and removed after some minutes with the network of the allocation, when the Docker daemon starts after the client. One that does not start is removed at once.
+
+* docker: Each container of a task and each pause container carries the ID of the node in the label `com.hashicorp.nomad.node_id`, also without `extra_labels`. The removal of dangling containers only removes containers with the ID of its own node. Before, it removed those of another client that used the same Docker daemon, and any container that looked like one of a task.
+
+* docker: With `gc.image`, the image of a task that ran while the client was restarted is removed after the task as well.
+
+* docker: A container that does not start is removed with the anonymous volumes that Docker has made for it, as one that ran is. So are dangling containers.
+
+* docker: On a node with cgroups v1, a task with `cpuset_cpus` runs on these CPUs. When the container of a task cannot be put on its CPUs, it is removed.
+
+* docker: An image that is given with a tag and a digest, such as `app:1.2@sha256:...`, is pulled by its digest. Before, it was pulled by its tag, and the task did not start once the tag had moved.
+
+* docker: A credential helper has one minute to answer. After that the start of the task fails and is tried again; before, a task waited for ever and could not be stopped. The user name `<token>` in the answer of a helper marks an identity token, as for the command line of Docker.
+
+* docker: A script check or a `change_script` that fails does not count as passed any more when Docker reports the end of its output before its exit code.
+
+* docker: A task with a `kill_signal` is stopped also when the signal could not be sent, for example because the Docker daemon is slow.
+
+* docker: A Docker daemon that takes connections but does not answer makes the driver unhealthy after 10 seconds instead of 5 minutes. A GPU runtime that Docker does not have any more is not used until the client is restarted.
 
 REMOVED:
 

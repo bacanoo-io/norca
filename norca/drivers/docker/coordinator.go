@@ -223,7 +223,7 @@ func (d *dockerCoordinator) pullImageImpl(key, image string, authOptions *docker
 
 	d.logger.Debug("docker pull succeeded", "image_ref", dockerImageRef(repo, tag))
 
-	dockerImage, err := d.client.InspectImage(image)
+	dockerImage, err := d.client.InspectImage(dockerImageRef(repo, tag))
 	if err != nil {
 		d.logger.Error("failed getting image id", "image_name", image, "error", err)
 		future.set("", recoverableErrTimeouts(err))

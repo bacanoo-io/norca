@@ -37,6 +37,9 @@ const (
 	// fingerprintPeriod is the interval at which the driver will send fingerprint responses
 	fingerprintPeriod = 30 * time.Second
 
+	// fingerprintTimeout is the longest time that a call of the fingerprint may take.
+	fingerprintTimeout = 10 * time.Second
+
 	// dockerTimeout is the length of time a request can be outstanding before
 	// it is timed out.
 	dockerTimeout = 5 * time.Minute
@@ -180,6 +183,7 @@ var (
 	//			selinuxlabel = "z"
 	//		}
 	//		allow_privileged = false
+	//		allow_devices = ["/dev/ttyUSB0"]
 	//		allow_caps = ["CHOWN", "NET_RAW" ... ]
 	//		nvidia_runtime = "nvidia"
 	//		}
@@ -258,6 +262,8 @@ var (
 			"selinuxlabel": hclspec.NewAttr("selinuxlabel", "string", false),
 		})), hclspec.NewLiteral("{ enabled = false }")),
 		"allow_privileged": hclspec.NewAttr("allow_privileged", "bool", false),
+		// host paths of the devices that a job without privileges may have
+		"allow_devices": hclspec.NewAttr("allow_devices", "list(string)", false),
 		"allow_caps": hclspec.NewDefault(
 			hclspec.NewAttr("allow_caps", "list(string)", false),
 			hclspec.NewLiteral(capabilities.HCLSpecLiteral),
@@ -643,6 +649,7 @@ type DriverConfig struct {
 	GC                            GCConfig      `codec:"gc"`
 	Volumes                       VolumeConfig  `codec:"volumes"`
 	AllowPrivileged               bool          `codec:"allow_privileged"`
+	AllowDevices                  []string      `codec:"allow_devices"`
 	AllowCaps                     []string      `codec:"allow_caps"`
 	GPURuntimeName                string        `codec:"nvidia_runtime"`
 	InfraImage                    string        `codec:"infra_image"`
@@ -757,6 +764,10 @@ func (d *Driver) SetConfig(c *base.Config) error {
 		d.config.infraImagePullTimeoutDuration = dur
 	}
 
+	if err := validateAllowDevices(d.config.AllowDevices); err != nil {
+		return err
+	}
+
 	d.config.allowRuntimes = make(map[string]struct{}, len(d.config.AllowRuntimesList))
 	for _, r := range d.config.AllowRuntimesList {
 		d.config.allowRuntimes[r] = struct{}{}
@@ -791,7 +802,11 @@ func (d *Driver) SetConfig(c *base.Config) error {
 
 	d.cpusetFixer = newCpusetFixer(d)
 
-	go d.recoverPauseContainers(d.ctx)
+	go func() {
+		if err := d.recoverPauseContainers(d.ctx); err != nil {
+			d.logger.Warn("pause containers are not known yet", "error", err)
+		}
+	}()
 
 	return nil
 }
@@ -803,6 +818,7 @@ func (d *Driver) TaskConfigSchema() (*hclspec.Spec, error) {
 // Capabilities is returned by the Capabilities RPC and indicates what optional
 // features this driver supports.
 func (d *Driver) Capabilities() (*drivers.Capabilities, error) {
-	driverCapabilities.DisableLogCollection = d.config != nil && d.config.DisableLogCollection
-	return driverCapabilities, nil
+	capabilities := *driverCapabilities
+	capabilities.DisableLogCollection = d.config != nil && d.config.DisableLogCollection
+	return &capabilities, nil
 }

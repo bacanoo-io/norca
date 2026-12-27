@@ -1080,6 +1080,9 @@ func (c *Config) NomadPluginConfig() *base.AgentConfig {
 			ClientMaxPort: c.ClientMaxPort,
 		},
 	}
+	if c.Node != nil {
+		cfg.Driver.NodeID = c.Node.ID
+	}
 	if c.Node != nil && c.Node.NodeResources != nil {
 		cpu := c.Node.NodeResources.Cpu
 		cfg.Driver.Compute = cpustats.Compute{

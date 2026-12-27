@@ -7,12 +7,14 @@ package hostnames
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/bacanoo-io/norca/norca/helper/taskfs"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
 )
 
@@ -37,19 +39,22 @@ func UpdateEtcHosts(dir, oldAddress string, conf *drivers.HostsConfig) error {
 		return nil
 	}
 	path := filepath.Join(dir, hostsFile)
-	info, err := os.Stat(path)
-	if errors.Is(err, fs.ErrNotExist) {
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
+	// The same file is written, not a new one: containers have it mounted. It is
+	// not a link, see GenerateEtcHostsMount.
+	file, err := taskfs.OpenAppend(dir, path, 0o644)
 	if err != nil {
 		return err
 	}
-	if info.Size() > maxHostsFile {
-		return fmt.Errorf("%s has %d bytes, more than %d", path, info.Size(), maxHostsFile)
-	}
-	content, err := os.ReadFile(path)
+	defer file.Close()
+	content, err := io.ReadAll(io.LimitReader(file, maxHostsFile+1))
 	if err != nil {
 		return err
+	}
+	if len(content) > maxHostsFile {
+		return fmt.Errorf("%s has more than %d bytes", path, maxHostsFile)
 	}
 
 	lines := strings.Split(string(content), "\n")
@@ -66,11 +71,15 @@ func UpdateEtcHosts(dir, oldAddress string, conf *drivers.HostsConfig) error {
 		}
 	}
 
-	// The same file is written, not a new one: containers have it mounted.
-	if updated := strings.Join(lines, "\n"); updated != string(content) {
-		return os.WriteFile(path, []byte(updated), 0644)
+	updated := strings.Join(lines, "\n")
+	if updated == string(content) {
+		return nil
 	}
-	return nil
+	if err := file.Truncate(0); err != nil {
+		return err
+	}
+	_, err = file.WriteString(updated)
+	return err
 }
 
 // GenerateEtcHostsMount writes a /etc/hosts file using the network spec's
@@ -121,12 +130,18 @@ ff02::3 ip6-allhosts
 	path := filepath.Join(taskDir, hostsFile)
 
 	// tasks within an alloc should be able to share and modify the file, so
-	// only write to it if it doesn't exist
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		err := os.WriteFile(path, []byte(content.String()), 0644)
-		if err != nil {
+	// only write to it if it doesn't exist. A link in its place would lead the
+	// client and the mount to a file of the host (Norca).
+	f, err := taskfs.Open(taskDir, path)
+	switch {
+	case err == nil:
+		_ = f.Close()
+	case errors.Is(err, os.ErrNotExist):
+		if err := taskfs.WriteFile(taskDir, path, []byte(content.String()), 0o644); err != nil {
 			return nil, err
 		}
+	default:
+		return nil, err
 	}
 
 	// Note that we're not setting readonly. The file is in the task dir

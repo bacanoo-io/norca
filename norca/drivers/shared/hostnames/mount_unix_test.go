@@ -153,3 +153,39 @@ func TestUpdateEtcHosts(t *testing.T) {
 	require.NoError(t, os.Truncate(path, maxHostsFile+1))
 	require.Error(t, UpdateEtcHosts(dir, "172.26.0.9", conf("172.26.0.2", "new")))
 }
+
+// The file is on the host, in a directory that tasks may have changed: a link there
+// is neither written through nor mounted.
+func TestGenerateEtcHostsMount_Link(t *testing.T) {
+	spec := &drivers.NetworkIsolationSpec{
+		Mode:        drivers.NetIsolationModeGroup,
+		HostsConfig: &drivers.HostsConfig{Address: "192.168.1.1", Hostname: "xyzzy"},
+	}
+	host := t.TempDir()
+	existing := filepath.Join(host, "existing")
+	require.NoError(t, os.WriteFile(existing, nil, 0o600))
+	for _, target := range []string{existing, filepath.Join(host, "new"), host} {
+		allocDir := t.TempDir()
+		require.NoError(t, os.Symlink(target, filepath.Join(allocDir, "hosts")))
+		_, err := GenerateEtcHostsMount(allocDir, spec, nil)
+		require.Error(t, err)
+	}
+	require.NoFileExists(t, filepath.Join(host, "new"))
+}
+
+// The update does not go through a link either.
+func TestUpdateEtcHosts_Link(t *testing.T) {
+	const content = "172.26.0.2 host\n"
+	target := filepath.Join(t.TempDir(), "hosts")
+	require.NoError(t, os.WriteFile(target, []byte(content), 0o644))
+	conf := &drivers.HostsConfig{Address: "172.26.0.9", Hostname: "new"}
+
+	for name, link := range map[string]func(string, string) error{"symbolic": os.Symlink, "hard": os.Link} {
+		allocDir := t.TempDir()
+		require.NoError(t, link(target, filepath.Join(allocDir, "hosts")), name)
+		require.Error(t, UpdateEtcHosts(allocDir, "172.26.0.2", conf), name)
+	}
+	got, err := os.ReadFile(target)
+	require.NoError(t, err)
+	require.Equal(t, content, string(got))
+}

@@ -6,12 +6,14 @@ package docker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"os"
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -22,6 +24,7 @@ import (
 	"github.com/hashicorp/go-plugin"
 
 	"github.com/bacanoo-io/norca/norca/drivers/docker/docklog"
+	"github.com/bacanoo-io/norca/norca/helper"
 	"github.com/bacanoo-io/norca/norca/helper/pluginutils"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
 	pstructs "github.com/bacanoo-io/norca/norca/plugins/shared/structs"
@@ -49,6 +52,13 @@ type taskHandle struct {
 	waitCh                chan struct{}
 	removeContainerOnExit bool
 	net                   *drivers.DriverNetwork
+
+	// destroyed is closed when the driver gives up a container that it could not remove.
+	destroyed     chan struct{}
+	destroyedOnce sync.Once
+
+	// stopWithin is the kill timeout of a stop that was asked for.
+	stopWithin atomic.Pointer[time.Duration]
 
 	exitResult     *drivers.ExitResult
 	exitResultLock sync.Mutex
@@ -97,7 +107,7 @@ func (h *taskHandle) Exec(ctx context.Context, cmd string, args []string) (*driv
 		return nil, err
 	}
 
-	execResult := &drivers.ExecTaskResult{ExitResult: &drivers.ExitResult{}}
+	result := &drivers.ExecTaskResult{ExitResult: &drivers.ExitResult{}}
 	stdout, _ := circbuf.NewBuffer(int64(drivers.CheckBufSize))
 	stderr, _ := circbuf.NewBuffer(int64(drivers.CheckBufSize))
 	startOpts := docker.StartExecOptions{
@@ -110,15 +120,29 @@ func (h *taskHandle) Exec(ctx context.Context, cmd string, args []string) (*driv
 	if err := h.dockerClient.StartExec(exec.ID, startOpts); err != nil {
 		return nil, err
 	}
-	execResult.Stdout = stdout.Bytes()
-	execResult.Stderr = stderr.Bytes()
-	res, err := h.dockerClient.InspectExec(exec.ID)
-	if err != nil {
-		return execResult, err
-	}
+	result.Stdout = stdout.Bytes()
+	result.Stderr = stderr.Bytes()
+	result.ExitResult.ExitCode, err = execResult(ctx, h.dockerClient, exec.ID)
+	return result, err
+}
 
-	execResult.ExitResult.ExitCode = res.ExitCode
-	return execResult, nil
+// execResult returns the exit code of a command in a container. Its output can end
+// before Docker has the exit code: until then it says that the command runs, with 0.
+func execResult(ctx context.Context, client *docker.Client, execID string) (int, error) {
+	for {
+		res, err := client.InspectExec(execID)
+		if err != nil {
+			return 0, fmt.Errorf("failed to inspect exec result: %w", err)
+		}
+		if !res.Running {
+			return res.ExitCode, nil
+		}
+		select {
+		case <-ctx.Done():
+			return 0, fmt.Errorf("failed to retrieve exec result: %w", ctx.Err())
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
 }
 
 func (h *taskHandle) Signal(ctx context.Context, s os.Signal) error {
@@ -176,21 +200,18 @@ func stopTimeoutSeconds(killTimeout time.Duration) uint {
 
 // Kill is used to terminate the task.
 func (h *taskHandle) Kill(killTimeout time.Duration, signal string) error {
+	h.stopWithin.Store(&killTimeout)
+
 	var err error
 	// Calling StopContainer lets docker handle the stop signal (specified
 	// in the Dockerfile or defaulting to SIGTERM). If kill_signal is specified,
 	// Signal is used to kill the container with the desired signal before
 	// calling StopContainer
 	if signal == "" {
-		// give the context timeout some wiggle room beyond the kill timeout
-		// docker will use, so we can happy path even in the force kill case
-		graciousTimeout := killTimeout + dockerTimeout
-		ctx, cancel := context.WithTimeout(context.Background(), graciousTimeout)
-		defer cancel()
-		apiTimeout := stopTimeoutSeconds(killTimeout)
-		err = h.infinityClient.StopContainerWithContext(h.containerID, apiTimeout, ctx)
+		err = h.stop(killTimeout)
 	} else {
-		ctx, cancel := context.WithTimeout(context.Background(), killTimeout)
+		deadline := time.Now().Add(killTimeout)
+		ctx, cancel := context.WithDeadline(context.Background(), deadline)
 		defer cancel()
 
 		sig, parseErr := parseSignal(runtime.GOOS, signal)
@@ -210,18 +231,18 @@ func (h *taskHandle) Kill(killTimeout time.Duration, signal string) error {
 				return nil
 			}
 
+			// The task has to end all the same (Norca): Docker stops it in the time
+			// that is left.
 			h.logger.Error("failed to signal container while killing", "error", err)
-			return fmt.Errorf("Failed to signal container %q while killing: %v", h.containerID, err)
+		} else {
+			select {
+			case <-h.waitCh:
+				return nil
+			case <-ctx.Done():
+			}
 		}
 
-		select {
-		case <-h.waitCh:
-			return nil
-		case <-ctx.Done():
-		}
-
-		// Stop the container forcefully.
-		err = h.dockerClient.StopContainer(h.containerID, 0)
+		err = h.stop(time.Until(deadline))
 	}
 
 	if err != nil {
@@ -244,6 +265,15 @@ func (h *taskHandle) Kill(killTimeout time.Duration, signal string) error {
 	return nil
 }
 
+// stop lets Docker stop the container, by force after the time.
+func (h *taskHandle) stop(within time.Duration) error {
+	// give the context timeout some wiggle room beyond the kill timeout
+	// docker will use, so we can happy path even in the force kill case
+	ctx, cancel := context.WithTimeout(context.Background(), max(within, 0)+dockerTimeout)
+	defer cancel()
+	return h.infinityClient.StopContainerWithContext(h.containerID, stopTimeoutSeconds(within), ctx)
+}
+
 func (h *taskHandle) shutdownLogger() {
 	if h.dlogger == nil {
 		return
@@ -256,14 +286,65 @@ func (h *taskHandle) shutdownLogger() {
 	pluginutils.Kill(h.dloggerPluginClient)
 }
 
+// waitRetryLimit is the longest time between two tries to reach the daemon while a
+// container runs.
+const waitRetryLimit = 10 * time.Second
+
+var errContainerLeft = errors.New("the Docker daemon did not answer, and the container was left to the removal of dangling containers")
+
+// waitForEnd waits for the end of the container and returns its exit code. The daemon
+// can be away for a while, for an upgrade for example, and with live-restore its
+// containers go on: an error says nothing of the container until the daemon does.
+func (h *taskHandle) waitForEnd() (int, error) {
+	for attempt := uint64(0); ; attempt++ {
+		exitCode, err := h.infinityClient.WaitContainer(h.containerID)
+		if err == nil {
+			return exitCode, nil
+		}
+		if _, gone := errors.AsType[*docker.NoSuchContainer](err); gone {
+			return exitCode, err
+		}
+		h.logger.Warn("lost the connection to the Docker daemon while waiting for the container", "error", err)
+
+		container, err := h.dockerClient.InspectContainerWithOptions(docker.InspectContainerOptions{ID: h.containerID})
+		if _, gone := errors.AsType[*docker.NoSuchContainer](err); gone {
+			return 0, err
+		}
+		if err == nil {
+			if !container.State.Running {
+				return container.State.ExitCode, nil
+			}
+			// The one who asked for the stop has given up when the daemon was away for long
+			if within := h.stopWithin.Load(); within != nil {
+				if err := h.stop(*within); err != nil {
+					h.logger.Warn("failed to stop container", "error", err)
+				}
+			}
+		}
+
+		select {
+		case <-h.destroyed:
+			return 0, errContainerLeft
+		case <-time.After(helper.Backoff(200*time.Millisecond, waitRetryLimit, attempt)):
+		}
+	}
+}
+
 func (h *taskHandle) run() {
-	exitCode, werr := h.infinityClient.WaitContainer(h.containerID)
+	exitCode, werr := h.waitForEnd()
 	if werr != nil {
-		h.logger.Error("failed to wait for container; already terminated")
+		h.logger.Error("failed to wait for container", "error", werr)
 	}
 
 	if exitCode != 0 {
 		werr = fmt.Errorf("Docker container exited with non-zero exit code: %d", exitCode)
+	}
+
+	if errors.Is(werr, errContainerLeft) {
+		close(h.doneCh)
+		h.shutdownLogger()
+		h.end(&drivers.ExitResult{Err: werr})
+		return
 	}
 
 	container, ierr := h.dockerClient.InspectContainerWithOptions(docker.InspectContainerOptions{
@@ -304,14 +385,17 @@ func (h *taskHandle) run() {
 	// after it closes the log files and removes the container (Norca).
 	h.shutdownLogger()
 
-	// Set the result
-	h.exitResultLock.Lock()
-	h.exitResult = &drivers.ExitResult{
+	h.end(&drivers.ExitResult{
 		ExitCode:  exitCode,
 		Signal:    0,
 		OOMKilled: oom,
 		Err:       werr,
-	}
+	})
+}
+
+func (h *taskHandle) end(result *drivers.ExitResult) {
+	h.exitResultLock.Lock()
+	h.exitResult = result
 	h.exitResultLock.Unlock()
 	close(h.waitCh)
 }

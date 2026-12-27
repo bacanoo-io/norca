@@ -72,6 +72,9 @@ type ClientDriverConfig struct {
 	// Only internal (built-in) drivers receive it; it is not part of the
 	// plugin protocol.
 	Compute cpustats.Compute
+
+	// NodeID is the ID of the node. As Compute, only internal drivers receive it.
+	NodeID string
 }
 
 // Compute returns the CPU capacity of the node, or the zero value when the

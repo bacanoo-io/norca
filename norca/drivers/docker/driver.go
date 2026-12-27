@@ -5,9 +5,8 @@
 package docker
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -16,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/client/lib/cgutil"
@@ -131,6 +131,11 @@ type Driver struct {
 	// pauseContainers keeps track of pause container IDs in use by allocations
 	pauseContainers *pauseContainerStore
 
+	// pausesRecovered is true once the pause containers that ran before the start of the
+	// client are known. pausesLock guards it.
+	pausesRecovered bool
+	pausesLock      sync.Mutex
+
 	// coordinator is what tracks multiple image pulls against the same docker image
 	coordinator *dockerCoordinator
 
@@ -138,7 +143,7 @@ type Driver struct {
 	logger hclog.Logger
 
 	// gpuRuntime indicates nvidia-docker runtime availability
-	gpuRuntime bool
+	gpuRuntime atomic.Bool
 
 	// A tri-state boolean to know if the fingerprinting has happened and
 	// whether it has been successful
@@ -150,9 +155,10 @@ type Driver struct {
 	detected     bool
 	detectedLock sync.RWMutex
 
-	dockerClientLock sync.Mutex
-	dockerClient     *docker.Client // for most docker api calls (use getDockerClient())
-	infinityClient   *docker.Client // for wait and stop calls (use getInfinityClient())
+	dockerClientLock  sync.Mutex
+	dockerClient      *docker.Client // for most docker api calls (use getDockerClient())
+	infinityClient    *docker.Client // for wait and stop calls (use getInfinityClient())
+	fingerprintClient *docker.Client // for the fingerprint (use getFingerprintClient())
 
 	danglingReconciler *containerReconciler
 	cpusetFixer        CpusetFixer
@@ -253,6 +259,7 @@ func (d *Driver) RecoverTask(handle *drivers.TaskHandle) error {
 		containerImage:        container.Image,
 		doneCh:                make(chan bool),
 		waitCh:                make(chan struct{}),
+		destroyed:             make(chan struct{}),
 		removeContainerOnExit: d.config.GC.Container,
 		net:                   handleState.DriverNetwork,
 	}
@@ -279,9 +286,10 @@ func (d *Driver) RecoverTask(handle *drivers.TaskHandle) error {
 		}
 	}
 
-	d.tasks.Set(handle.Config.ID, h)
+	// The image is removed after the last task that is known to use it (Norca)
+	d.coordinator.IncrementImageReference(container.Image, container.Image, handle.Config.ID)
 
-	// find a pause container?
+	d.tasks.Set(handle.Config.ID, h)
 
 	go h.run()
 
@@ -363,6 +371,10 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 		return nil, nil, fmt.Errorf("Failed to create long operations docker client: %v", err)
 	}
 
+	if err := resolveContainerModes(dockerClient, &driverConfig, cfg.AllocID, d.config.AllowPrivileged); err != nil {
+		return nil, nil, err
+	}
+
 	id, err := d.createImage(cfg, &driverConfig, dockerClient)
 	if err != nil {
 		return nil, nil, err
@@ -377,28 +389,32 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 	}()
 
 	if runtime.GOOS == "windows" {
-		err = d.convertAllocPathsForWindowsLCOW(cfg, driverConfig.Image)
+		err = d.convertAllocPathsForWindowsLCOW(cfg, id)
 		if err != nil {
 			return nil, nil, err
 		}
 	}
 
-	containerCfg, err := d.createContainerConfig(cfg, &driverConfig, driverConfig.Image)
+	// By its ID: the name could belong to another image by now (Norca)
+	containerCfg, err := d.createContainerConfig(cfg, &driverConfig, id)
 	if err != nil {
 		d.logger.Error("failed to create container configuration", "image_name", driverConfig.Image,
 			"image_id", id, "error", err)
 		return nil, nil, fmt.Errorf("Failed to create container configuration for image %q (%q): %v", driverConfig.Image, id, err)
 	}
 
+	release, err := d.pinMounts(cfg, containerCfg.HostConfig)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to prepare the mounts of the container: %w", err)
+	}
+	defer release()
+
 	startAttempts := 0
 CREATE:
 	container, err := d.createContainer(dockerClient, containerCfg, driverConfig.Image)
 	if err != nil {
 		d.logger.Error("failed to create container", "error", err)
-		dockerClient.RemoveContainer(docker.RemoveContainerOptions{
-			ID:    containerCfg.Name,
-			Force: true,
-		})
+		dockerClient.RemoveContainer(removeOptions(containerCfg.Name))
 		return nil, nil, nstructs.WrapRecoverable(fmt.Sprintf("failed to create container: %v", err), err)
 	}
 
@@ -411,10 +427,7 @@ CREATE:
 		// Start the container
 		if err := d.startContainer(container); err != nil {
 			d.logger.Error("failed to start container", "container_id", container.ID, "error", err)
-			dockerClient.RemoveContainer(docker.RemoveContainerOptions{
-				ID:    container.ID,
-				Force: true,
-			})
+			dockerClient.RemoveContainer(removeOptions(container.ID))
 			// Some sort of docker race bug, recreating the container usually works
 			if strings.Contains(err.Error(), "OCI runtime create failed: container with id exists:") && startAttempts < 5 {
 				startAttempts++
@@ -430,16 +443,9 @@ CREATE:
 			ID: container.ID,
 		})
 		if err != nil {
-			dockerClient.RemoveContainer(docker.RemoveContainerOptions{
-				ID:    container.ID,
-				Force: true,
-			})
 			msg := "failed to inspect started container"
 			d.logger.Error("failed to inspect started container", "error", err)
-			dockerClient.RemoveContainer(docker.RemoveContainerOptions{
-				ID:    container.ID,
-				Force: true,
-			})
+			dockerClient.RemoveContainer(removeOptions(container.ID))
 			return nil, nil, nstructs.NewRecoverableError(fmt.Errorf("%s %s: %s", msg, container.ID, err), true)
 		}
 		container = runningContainer
@@ -453,8 +459,9 @@ CREATE:
 		// This does not apply to cgroups.v2, which only allows setting the PID
 		// into exactly 1 group. For cgroups.v2, we use the cpuset fixer to reconcile
 		// the cpuset value into the cgroups created by docker in the background.
-		if containerCfg.HostConfig.CPUSet == "" && cfg.Resources.LinuxResources.CpusetCgroupPath != "" {
+		if containerCfg.HostConfig.CPUSetCPUs == "" && cfg.Resources.LinuxResources.CpusetCgroupPath != "" {
 			if err := setCPUSetCgroup(cfg.Resources.LinuxResources.CpusetCgroupPath, container.State.Pid); err != nil {
+				dockerClient.RemoveContainer(removeOptions(container.ID))
 				return nil, nil, fmt.Errorf("failed to set the cpuset cgroup for container: %v", err)
 			}
 		}
@@ -469,7 +476,7 @@ CREATE:
 		dlogger, pluginClient, err = d.setupNewDockerLogger(container, cfg, time.Unix(0, 0))
 		if err != nil {
 			d.logger.Error("an error occurred after container startup, terminating container", "container_id", container.ID)
-			dockerClient.RemoveContainer(docker.RemoveContainerOptions{ID: container.ID, Force: true})
+			dockerClient.RemoveContainer(removeOptions(container.ID))
 			return nil, nil, err
 		}
 	}
@@ -495,13 +502,14 @@ CREATE:
 		containerImage:        container.Image,
 		doneCh:                make(chan bool),
 		waitCh:                make(chan struct{}),
+		destroyed:             make(chan struct{}),
 		removeContainerOnExit: d.config.GC.Container,
 		net:                   net,
 	}
 
 	if err := handle.SetDriverState(h.buildState()); err != nil {
 		d.logger.Error("error encoding container occurred after startup, terminating container", "container_id", container.ID, "error", err)
-		dockerClient.RemoveContainer(docker.RemoveContainerOptions{ID: container.ID, Force: true})
+		dockerClient.RemoveContainer(removeOptions(container.ID))
 		if collectingLogs {
 			// after the container: the logger waits for the end of its output
 			dlogger.Stop()
@@ -524,6 +532,12 @@ type createContainerClient interface {
 	InspectContainer(id string) (*docker.Container, error)
 	ListContainers(docker.ListContainersOptions) ([]docker.APIContainers, error)
 	RemoveContainer(opts docker.RemoveContainerOptions) error
+}
+
+// removeOptions are those of every removal of a container by the driver: with the
+// anonymous volumes that Docker has made for it, which nothing else removes (Norca).
+func removeOptions(id string) docker.RemoveContainerOptions {
+	return docker.RemoveContainerOptions{ID: id, RemoveVolumes: true, Force: true}
 }
 
 // createContainer creates the container given the passed configuration. It
@@ -569,10 +583,7 @@ CREATE:
 		// deleted in our check here, so retry again.
 		if container != nil {
 			// Delete matching containers
-			err = client.RemoveContainer(docker.RemoveContainerOptions{
-				ID:    container.ID,
-				Force: true,
-			})
+			err = client.RemoveContainer(removeOptions(container.ID))
 			if err != nil {
 				d.logger.Error("failed to purge container", "container_id", container.ID)
 				return nil, recoverableErrTimeouts(fmt.Errorf("Failed to purge container %s: %s", container.ID, err))
@@ -638,6 +649,14 @@ START:
 // loading it from the file system
 func (d *Driver) createImage(task *drivers.TaskConfig, driverConfig *TaskConfig, client *docker.Client) (string, error) {
 	image := driverConfig.Image
+
+	// The archive of the job is its image, whatever has the name on this node. With an
+	// ID or a digest the job names the content, so what is there is right (Norca).
+	pinned := strings.Contains(image, "@") || hexID.MatchString(image)
+	if driverConfig.LoadImage != "" && !pinned {
+		return d.loadImage(task, driverConfig, client)
+	}
+
 	repo, tag := parseDockerImage(image)
 
 	// We're going to check whether the image is already downloaded. If the tag
@@ -669,7 +688,7 @@ func (d *Driver) pullImage(task *drivers.TaskConfig, driverConfig *TaskConfig, c
 		if driverConfig.AuthSoftFail {
 			d.logger.Warn("failed to find docker repo auth", "repo", repo, "error", err)
 		} else {
-			return "", fmt.Errorf("Failed to find docker auth for repo %q: %v", repo, err)
+			return "", nstructs.WrapRecoverable(fmt.Sprintf("Failed to find docker auth for repo %q: %v", repo, err), err)
 		}
 	}
 
@@ -722,45 +741,6 @@ func (d *Driver) resolveRegistryAuthentication(driverConfig *TaskConfig, repo st
 	})
 }
 
-// loadImage creates an image by loading it from the file system
-func (d *Driver) loadImage(task *drivers.TaskConfig, driverConfig *TaskConfig, client *docker.Client) (id string, err error) {
-
-	d.logger.Debug("loading image from disk", "archive", filepath.Join(task.TaskDir().LocalDir, driverConfig.LoadImage))
-
-	f, err := openArchive(task, driverConfig.LoadImage)
-	if err != nil {
-		return "", fmt.Errorf("unable to open image archive: %v", err)
-	}
-	// clean room bugfix: close the archive on every path, a failed LoadImage leaked the file descriptor.
-	defer f.Close()
-
-	if err := client.LoadImage(docker.LoadImageOptions{InputStream: f}); err != nil {
-		return "", err
-	}
-
-	dockerImage, err := client.InspectImage(driverConfig.Image)
-	if err != nil {
-		return "", recoverableErrTimeouts(err)
-	}
-
-	d.coordinator.IncrementImageReference(dockerImage.ID, driverConfig.Image, task.ID)
-	return dockerImage.ID, nil
-}
-
-// openArchive opens the image archive name, relative to the local directory of the
-// task. A link in the directory of the task, or in the shared one, is followed only
-// inside of it (Norca).
-func openArchive(task *drivers.TaskConfig, name string) (*os.File, error) {
-	taskDir := task.TaskDir()
-	archive := filepath.Join(taskDir.LocalDir, name)
-	for _, dir := range []string{taskDir.Dir, taskDir.SharedAllocDir} {
-		if isParentPath(dir, archive) {
-			return taskfs.OpenInside(dir, archive)
-		}
-	}
-	return os.Open(archive)
-}
-
 func (d *Driver) convertAllocPathsForWindowsLCOW(task *drivers.TaskConfig, image string) error {
 	dockerClient, err := d.getDockerClient()
 	if err != nil {
@@ -783,7 +763,39 @@ func (d *Driver) convertAllocPathsForWindowsLCOW(task *drivers.TaskConfig, image
 	return nil
 }
 
+// checkMountSource checks the path src of a job, which gets mounted into the
+// container; relative tells that the job named it relative to the directory of the
+// task. A job that may mount host paths may name one above the allocation, such as the
+// / of a monitoring agent, but it does so with the whole path (Norca).
+func checkMountSource(task *drivers.TaskConfig, src string, relative bool) error {
+	if relative && isParentPath(src, task.AllocDir) {
+		return fmt.Errorf("%s holds the directory of the allocation", src)
+	}
+	return taskfs.CheckMountSource(task.AllocDir, src)
+}
+
+// checkOwnMounts checks the directories of the allocation that the driver mounts into
+// each container: a link that took the place of one is not followed. Docker makes a
+// missing one (Norca).
+func checkOwnMounts(task *drivers.TaskConfig) error {
+	taskDir := task.TaskDir()
+	for _, path := range []string{taskDir.SharedAllocDir, taskDir.LocalDir, taskDir.SecretsDir} {
+		dir, err := taskfs.OpenDir(task.AllocDir, path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		_ = dir.Close()
+	}
+	return nil
+}
+
 func (d *Driver) containerBinds(task *drivers.TaskConfig, driverConfig *TaskConfig) ([]string, error) {
+	if err := checkOwnMounts(task); err != nil {
+		return nil, err
+	}
 	// SELinux Label is applied to each volume
 	selinuxLabel := d.config.Volumes.SelinuxLabel
 	allocDirBind := bindWithLabel(fmt.Sprintf("%s:%s", task.TaskDir().SharedAllocDir, task.Env[taskenv.AllocDir]), "", selinuxLabel)
@@ -811,6 +823,7 @@ func (d *Driver) containerBinds(task *drivers.TaskConfig, driverConfig *TaskConf
 		// volume-name:container-dest
 		// Otherwise, we assume we receive a relative path binding in the format
 		// relative/to/task:/also/in/container
+		relative := !filepath.IsAbs(src)
 		if taskLocalBindVolume {
 			src = expandPath(task.TaskDir().Dir, src)
 		} else {
@@ -821,10 +834,9 @@ func (d *Driver) containerBinds(task *drivers.TaskConfig, driverConfig *TaskConf
 		if !d.config.Volumes.Enabled && !isParentPath(task.AllocDir, src) {
 			return nil, fmt.Errorf("volumes are not enabled; cannot mount host paths: %+q", userbind)
 		}
-		// The job may name a host path when volumes are enabled, a link of the task
-		// may not (Norca).
-		if taskLocalBindVolume {
-			if err := taskfs.CheckAllocPath(task.AllocDir, src); err != nil {
+		// A volume driver gets the name of a volume, but the local one binds a path.
+		if taskLocalBindVolume || filepath.IsAbs(src) {
+			if err := checkMountSource(task, src, relative); err != nil {
 				return nil, fmt.Errorf("invalid docker volume %q: %w", userbind, err)
 			}
 		}
@@ -851,71 +863,63 @@ func bindWithLabel(bind, mode, selinuxLabel string) string {
 	return bind
 }
 
-func (d *Driver) findPauseContainer(allocID string) (string, error) {
-
+// listPauseContainers lists the pause containers of the allocations of this driver.
+func (d *Driver) listPauseContainers(ctx context.Context, all bool) ([]docker.APIContainers, error) {
 	dockerClient, err := d.getDockerClient()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
-	containers, listErr := dockerClient.ListContainers(docker.ListContainersOptions{
-		Context: d.ctx,
-		All:     false, // running only
+	containers, err := dockerClient.ListContainers(docker.ListContainersOptions{
+		Context: ctx,
+		All:     all,
 		Filters: map[string][]string{
 			"label": {dockerLabelAllocID},
 		},
 	})
-	if listErr != nil {
-		d.logger.Error("failed to list pause containers for recovery", "error", listErr)
-		return "", listErr
+	if err != nil {
+		return nil, fmt.Errorf("failed to list pause containers: %w", err)
 	}
+	return slices.DeleteFunc(containers, func(c docker.APIContainers) bool {
+		return !slices.Contains(c.Names, "/"+pauseContainerName(c.Labels[dockerLabelAllocID]))
+	}), nil
+}
 
+func (d *Driver) findPauseContainer(allocID string) (string, error) {
+	// One that does not run has to be removed as well
+	containers, err := d.listPauseContainers(d.ctx, true)
+	if err != nil {
+		return "", err
+	}
 	for _, c := range containers {
-		if !slices.ContainsFunc(c.Names, func(s string) bool {
-			return strings.HasPrefix(s, "/nomad_init_")
-		}) {
-			continue
-		}
 		if c.Labels[dockerLabelAllocID] == allocID {
 			return c.ID, nil
 		}
 	}
-
 	return "", nil
 }
 
 // recoverPauseContainers gets called when we start up the plugin. On client
 // restarts we need to rebuild the set of pause containers we are
 // tracking. Basically just scan all containers and pull the ID from anything
-// that has the Nomad Label and has Name with prefix "/nomad_init_".
-func (d *Driver) recoverPauseContainers(ctx context.Context) {
-	dockerClient, err := d.getDockerClient()
+// that has the Nomad Label and the name of a pause container. The Docker daemon can come
+// up after the client: the removal of dangling containers calls it again until it has
+// worked once, and does nothing before that.
+func (d *Driver) recoverPauseContainers(ctx context.Context) error {
+	d.pausesLock.Lock()
+	defer d.pausesLock.Unlock()
+	if d.pausesRecovered {
+		return nil
+	}
+	containers, err := d.listPauseContainers(ctx, false)
 	if err != nil {
-		d.logger.Error("failed to recover pause containers", "error", err)
-		return
+		return fmt.Errorf("failed to recover the pause containers: %w", err)
 	}
-
-	containers, listErr := dockerClient.ListContainers(docker.ListContainersOptions{
-		Context: ctx,
-		All:     false, // running only
-		Filters: map[string][]string{
-			"label": {dockerLabelAllocID},
-		},
-	})
-	if listErr != nil && listErr != ctx.Err() {
-		d.logger.Error("failed to list pause containers for recovery", "error", listErr)
-		return
-	}
-
-CONTAINER:
 	for _, c := range containers {
-		for _, name := range c.Names {
-			if strings.HasPrefix(name, "/nomad_init_") {
-				d.pauseContainers.add(c.ID)
-				continue CONTAINER
-			}
-		}
+		d.pauseContainers.add(c.ID)
 	}
+	d.pausesRecovered = true
+	return nil
 }
 
 var userMountToUnixMount = map[string]string{
@@ -925,35 +929,6 @@ var userMountToUnixMount = map[string]string{
 	nstructs.VolumeMountPropagationPrivate: "rprivate",
 	nstructs.VolumeMountPropagationHostToTask:    "rslave",
 	nstructs.VolumeMountPropagationBidirectional: "rshared",
-}
-
-// takes a local seccomp daemon, reads the file contents for sending to the daemon
-// this code modified slightly from the docker CLI code
-// https://github.com/docker/cli/blob/8ef8547eb6934b28497d309d21e280bcd25145f5/cli/command/container/opts.go#L840
-func parseSecurityOpts(securityOpts []string) ([]string, error) {
-	for key, opt := range securityOpts {
-		con := strings.SplitN(opt, "=", 2)
-		if len(con) == 1 && con[0] != "no-new-privileges" {
-			if strings.Contains(opt, ":") {
-				con = strings.SplitN(opt, ":", 2)
-			} else {
-				return securityOpts, fmt.Errorf("invalid security_opt: %q", opt)
-			}
-		}
-		if con[0] == "seccomp" && con[1] != "unconfined" {
-			f, err := os.ReadFile(con[1])
-			if err != nil {
-				return securityOpts, fmt.Errorf("opening seccomp profile (%s) failed: %v", con[1], err)
-			}
-			b := bytes.NewBuffer(nil)
-			if err := json.Compact(b, f); err != nil {
-				return securityOpts, fmt.Errorf("compacting json for seccomp profile (%s) failed: %v", con[1], err)
-			}
-			securityOpts[key] = fmt.Sprintf("seccomp=%s", b.Bytes())
-		}
-	}
-
-	return securityOpts, nil
 }
 
 // memoryLimits computes the memory and memory_reservation values passed along to
@@ -1032,7 +1007,7 @@ func (d *Driver) createContainerConfig(task *drivers.TaskConfig, driverConfig *T
 
 	containerRuntime := driverConfig.Runtime
 	if _, ok := task.DeviceEnv[nvidiaVisibleDevices]; ok {
-		if !d.gpuRuntime {
+		if !d.gpuRuntime.Load() {
 			return c, fmt.Errorf("requested docker runtime %q was not found", d.config.GPURuntimeName)
 		}
 		if containerRuntime != "" && containerRuntime != d.config.GPURuntimeName {
@@ -1050,6 +1025,13 @@ func (d *Driver) createContainerConfig(task *drivers.TaskConfig, driverConfig *T
 		return c, fmt.Errorf("Failed to create container configuration, cannot use isolation mode \"%s\" on %s", isolationMode, runtime.GOOS)
 	}
 
+	// The scheduler has placed the task with this much memory, so more is not there for
+	// it, unless memory_max asks for it and the cluster allows that (Norca).
+	granted := max(task.Resources.NomadResources.Memory.MemoryMB, task.Resources.NomadResources.Memory.MemoryMaxMB)
+	if driverConfig.MemoryHardLimit > granted {
+		return c, fmt.Errorf("memory_hard_limit (%d MB) is above the memory that the task got (%d MB): set memory_max in the resources of the task to the limit, which needs memory oversubscription in the cluster",
+			driverConfig.MemoryHardLimit, granted)
+	}
 	memory, memoryReservation := memoryLimits(driverConfig.MemoryHardLimit, task.Resources.NomadResources.Memory)
 
 	var pidsLimit int64
@@ -1184,6 +1166,9 @@ func (d *Driver) createContainerConfig(task *drivers.TaskConfig, driverConfig *T
 		if err != nil {
 			return c, err
 		}
+		if dd.PathOnHost, err = d.config.allowedDevice(dd.PathOnHost); err != nil {
+			return c, err
+		}
 		hostConfig.Devices = append(hostConfig.Devices, dd)
 	}
 
@@ -1298,12 +1283,11 @@ func (d *Driver) createContainerConfig(task *drivers.TaskConfig, driverConfig *T
 	hostConfig.PidMode = driverConfig.PidMode
 	hostConfig.UTSMode = driverConfig.UTSMode
 	hostConfig.UsernsMode = driverConfig.UsernsMode
-	hostConfig.SecurityOpt = driverConfig.SecurityOpt
 	hostConfig.Sysctls = driverConfig.Sysctl
 
-	hostConfig.SecurityOpt, err = parseSecurityOpts(driverConfig.SecurityOpt)
+	hostConfig.SecurityOpt, err = d.config.securityOpts(task, driverConfig.SecurityOpt)
 	if err != nil {
-		return c, fmt.Errorf("failed to parse security_opt configuration: %v", err)
+		return c, fmt.Errorf("failed to parse security_opt configuration: %w", err)
 	}
 
 	ulimits, err := sliceMergeUlimit(driverConfig.Ulimit)
@@ -1397,6 +1381,7 @@ func (d *Driver) createContainerConfig(task *drivers.TaskConfig, driverConfig *T
 	}
 	// main mandatory label
 	labels[dockerLabelAllocID] = task.AllocID
+	labels[dockerLabelNodeID] = d.nodeID()
 
 	//optional labels, as configured in plugin configuration
 	for _, configurationExtraLabel := range d.config.ExtraLabels {
@@ -1420,9 +1405,6 @@ func (d *Driver) createContainerConfig(task *drivers.TaskConfig, driverConfig *T
 		}
 		if glob.Glob(configurationExtraLabel, "node_name") {
 			labels[dockerLabelNodeName] = task.NodeName
-		}
-		if glob.Glob(configurationExtraLabel, "node_id") {
-			labels[dockerLabelNodeID] = task.NodeID
 		}
 	}
 
@@ -1486,6 +1468,7 @@ func (d *Driver) toDockerMount(m *DockerMount, task *drivers.TaskConfig) (*docke
 
 	switch hm.Type {
 	case "bind":
+		relative := !filepath.IsAbs(hm.Source)
 		hm.Source = expandPath(task.TaskDir().Dir, hm.Source)
 
 		// paths inside alloc dir are always allowed as they mount within
@@ -1495,7 +1478,7 @@ func (d *Driver) toDockerMount(m *DockerMount, task *drivers.TaskConfig) (*docke
 				"volumes are not enabled; cannot mount host path: %q %q",
 				hm.Source, task.AllocDir)
 		}
-		if err := taskfs.CheckAllocPath(task.AllocDir, hm.Source); err != nil {
+		if err := checkMountSource(task, hm.Source, relative); err != nil {
 			return nil, fmt.Errorf("invalid mount source %q: %w", hm.Source, err)
 		}
 	case "tmpfs":
@@ -1554,6 +1537,15 @@ func (d *Driver) detectIP(c *docker.Container, driverConfig *TaskConfig) (string
 	}
 
 	return ip, auto
+}
+
+// nodeID returns the ID of the node, which each container carries: the removal of
+// dangling containers leaves those of another client on the same Docker daemon alone.
+func (d *Driver) nodeID() string {
+	if d.clientConfig == nil {
+		return ""
+	}
+	return d.clientConfig.NodeID
 }
 
 // containerByName finds a running container by name, and returns an error
@@ -1670,6 +1662,8 @@ func (d *Driver) DestroyTask(taskID string, force bool) error {
 		return err
 	}
 
+	// left is why the container could not be removed
+	var left error
 	c, err := dockerClient.InspectContainerWithOptions(docker.InspectContainerOptions{
 		ID: h.containerID,
 	})
@@ -1679,7 +1673,13 @@ func (d *Driver) DestroyTask(taskID string, force bool) error {
 			h.logger.Info("container was removed out of band, will proceed with DestroyTask",
 				"error", err)
 		default:
-			return fmt.Errorf("failed to inspect container state: %v", err)
+			left = fmt.Errorf("failed to inspect container state: %w", err)
+			if !force {
+				return left
+			}
+			// Nobody asks again. As long as the driver knows the task, the removal of
+			// dangling containers passes over its container (Norca).
+			h.destroyedOnce.Do(func() { close(h.destroyed) })
 		}
 	} else {
 		if c.State.Running {
@@ -1692,7 +1692,7 @@ func (d *Driver) DestroyTask(taskID string, force bool) error {
 		}
 
 		if h.removeContainerOnExit {
-			if err := dockerClient.RemoveContainer(docker.RemoveContainerOptions{ID: h.containerID, RemoveVolumes: true, Force: true}); err != nil {
+			if err := dockerClient.RemoveContainer(removeOptions(h.containerID)); err != nil {
 				h.logger.Error("error removing container", "error", err)
 			}
 		} else {
@@ -1706,7 +1706,7 @@ func (d *Driver) DestroyTask(taskID string, force bool) error {
 	}
 
 	d.tasks.Delete(taskID)
-	return nil
+	return left
 }
 
 // cleanupImage removes a Docker image. No error is returned if the image
@@ -1898,23 +1898,13 @@ func (d *Driver) ExecTaskStreaming(ctx context.Context, taskID string, opts *dri
 	// get in getting status code
 
 	const execTerminatingTimeout = 3 * time.Second
-	start := time.Now()
-	var res *docker.ExecInspect
-	for (res == nil || res.Running) && time.Since(start) <= execTerminatingTimeout {
-		res, err = dockerClient.InspectExec(exec.ID)
-		if err != nil {
-			return nil, fmt.Errorf("failed to inspect exec result: %v", err)
-		}
-		time.Sleep(50 * time.Millisecond)
+	resultCtx, cancel := context.WithTimeout(ctx, execTerminatingTimeout)
+	defer cancel()
+	exitCode, err := execResult(resultCtx, dockerClient, exec.ID)
+	if err != nil {
+		return nil, err
 	}
-
-	if res == nil || res.Running {
-		return nil, fmt.Errorf("failed to retrieve exec result")
-	}
-
-	return &drivers.ExitResult{
-		ExitCode: res.ExitCode,
-	}, nil
+	return &drivers.ExitResult{ExitCode: exitCode}, nil
 }
 
 func (d *Driver) getOrCreateClient(timeout time.Duration) (*docker.Client, error) {
@@ -1924,17 +1914,17 @@ func (d *Driver) getOrCreateClient(timeout time.Duration) (*docker.Client, error
 	)
 
 	helper.WithLock(&d.dockerClientLock, func() {
-		if timeout == 0 {
-			if d.infinityClient == nil {
-				d.infinityClient, err = d.newDockerClient(0)
-			}
-			client = d.infinityClient
-		} else {
-			if d.dockerClient == nil {
-				d.dockerClient, err = d.newDockerClient(timeout)
-			}
-			client = d.dockerClient
+		target := &d.dockerClient
+		switch timeout {
+		case 0:
+			target = &d.infinityClient
+		case fingerprintTimeout:
+			target = &d.fingerprintClient
 		}
+		if *target == nil {
+			*target, err = d.newDockerClient(timeout)
+		}
+		client = *target
 	})
 
 	return client, err
@@ -1948,6 +1938,12 @@ func (d *Driver) getInfinityClient() (*docker.Client, error) {
 // getDockerClient creates a docker API client with a hard-coded timeout.
 func (d *Driver) getDockerClient() (*docker.Client, error) {
 	return d.getOrCreateClient(dockerTimeout)
+}
+
+// getFingerprintClient creates a docker API client for the fingerprint: a daemon that
+// takes that long to answer does not start a task either (Norca).
+func (d *Driver) getFingerprintClient() (*docker.Client, error) {
+	return d.getOrCreateClient(fingerprintTimeout)
 }
 
 // newDockerClient creates a new *docker.Client with a configurable timeout

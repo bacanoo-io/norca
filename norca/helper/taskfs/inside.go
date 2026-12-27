@@ -101,6 +101,12 @@ func CheckAllocPath(allocDir, path string, others ...string) error {
 	if err != nil {
 		return err
 	}
+	return checkArea(allocDir, rel, resolved, others...)
+}
+
+// checkArea checks that resolved, where the path rel of the allocation leads, is in the
+// same directory of a task, in the shared one or in one of the others.
+func checkArea(allocDir, rel, resolved string, others ...string) error {
 	area, _, _ := strings.Cut(rel, string(filepath.Separator))
 	for _, dir := range append([]string{filepath.Join(allocDir, area), filepath.Join(allocDir, sharedDirName)}, others...) {
 		dir, err := resolveExisting(dir)
@@ -111,12 +117,49 @@ func CheckAllocPath(allocDir, path string, others ...string) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("%s leads out of its directory, to %s", path, resolved)
+	return fmt.Errorf("%s leads out of its directory, to %s", filepath.Join(allocDir, rel), resolved)
 }
 
 // sharedDirName is that of the directory that the tasks of an allocation share, as
 // in allocdir, which imports this package.
 const sharedDirName = "alloc"
+
+// CheckMountSource is CheckAllocPath for a path of a job that is mounted into a
+// container. It also refuses the directory of the allocation and a whole directory of
+// a task, by any name and through any link: they hold the directories that the client
+// mounts into the containers itself, and a task that can write there could put a link
+// in the place of one. A name that is not there yet could become a task.
+func CheckMountSource(allocDir, path string) error {
+	rel, err := filepath.Rel(allocDir, path)
+	if err != nil || !filepath.IsLocal(rel) {
+		return nil
+	}
+	resolved, err := resolveExisting(path)
+	if err != nil {
+		return err
+	}
+	return checkResolvedSource(allocDir, rel, resolved)
+}
+
+func checkResolvedSource(allocDir, rel, resolved string) error {
+	if err := checkArea(allocDir, rel, resolved); err != nil {
+		return err
+	}
+	resolvedAlloc, err := resolveExisting(allocDir)
+	if err != nil {
+		return err
+	}
+	resolvedRel, err := filepath.Rel(resolvedAlloc, resolved)
+	if err != nil {
+		return err
+	}
+	for _, r := range []string{rel, resolvedRel} {
+		if r != sharedDirName && filepath.Dir(r) == "." {
+			return fmt.Errorf("%s is the directory of the allocation, or the whole one of a task: use a directory in it, such as local", filepath.Join(allocDir, rel))
+		}
+	}
+	return nil
+}
 
 func resolveExisting(path string) (string, error) {
 	resolved, err := filepath.EvalSymlinks(path)

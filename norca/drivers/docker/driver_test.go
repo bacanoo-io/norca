@@ -226,6 +226,19 @@ func dockerDriverHarness(t *testing.T, cfg map[string]interface{}) *dtestutil.Dr
 	return driver
 }
 
+// busyboxLoadedID is the ID of the image in busybox.tar: an image that the driver has
+// loaded has no name.
+const busyboxLoadedID = "sha256:59788edf1f3e78cd0ebe6ce1446e9d10788225db3dedcfd1a59f764bad2b2690"
+
+// loadBusybox loads the image of busybox.tar with its name, as an operator does.
+func loadBusybox(t *testing.T, client *docker.Client) {
+	t.Helper()
+	f, err := os.Open("./test-resources/docker/busybox.tar")
+	require.NoError(t, err)
+	defer f.Close()
+	require.NoError(t, client.LoadImage(docker.LoadImageOptions{InputStream: f}))
+}
+
 func newTestDockerClient(t *testing.T) *docker.Client {
 	t.Helper()
 	testutil.DockerCompatible(t)
@@ -357,7 +370,7 @@ func TestDockerDriver_Start_StoppedContainer(t *testing.T) {
 	opts := docker.CreateContainerOptions{
 		Name: strings.Replace(task.ID, "/", "_", -1),
 		Config: &docker.Config{
-			Image: taskCfg.Image,
+			Image: imageID,
 			Cmd:   []string{"sleep", "9000"},
 			Env:   []string{fmt.Sprintf("test=%s", t.Name())},
 		},
@@ -785,8 +798,8 @@ func TestDockerDriver_Labels(t *testing.T) {
 		t.Fatalf("err: %v", err)
 	}
 
-	// expect to see 1 additional standard labels (allocID)
-	require.Equal(t, len(cfg.Labels)+1, len(container.Config.Labels))
+	// expect to see 2 additional standard labels (allocID, nodeID)
+	require.Equal(t, len(cfg.Labels)+2, len(container.Config.Labels))
 	for k, v := range cfg.Labels {
 		require.Equal(t, v, container.Config.Labels[k])
 	}
@@ -814,13 +827,14 @@ func TestDockerDriver_ExtraLabels(t *testing.T) {
 
 	expectedLabels := map[string]string{
 		"com.hashicorp.nomad.alloc_id":        task.AllocID,
+		"com.hashicorp.nomad.node_id":         d.Impl().(*Driver).nodeID(),
 		"com.hashicorp.nomad.task_name":       task.Name,
 		"com.hashicorp.nomad.task_group_name": task.TaskGroupName,
 		"com.hashicorp.nomad.job_name":        task.JobName,
 	}
 
-	// expect to see 4 labels (allocID by default, task_name and task_group_name due to task*, and job_name)
-	require.Equal(t, 4, len(container.Config.Labels))
+	// expect to see 5 labels (allocID and nodeID by default, task_name and task_group_name due to task*, and job_name)
+	require.Equal(t, 5, len(container.Config.Labels))
 	for k, v := range expectedLabels {
 		require.Equal(t, v, container.Config.Labels[k])
 	}
@@ -961,7 +975,7 @@ func TestDockerDriver_SecurityOptUnconfined(t *testing.T) {
 	cfg.SecurityOpt = []string{"seccomp=unconfined"}
 	require.NoError(t, task.EncodeConcreteDriverConfig(cfg))
 
-	client, d, handle, cleanup := dockerSetup(t, task, nil)
+	client, d, handle, cleanup := dockerSetup(t, task, map[string]interface{}{"allow_privileged": true})
 	defer cleanup()
 	require.NoError(t, d.WaitUntilStarted(task.ID, 5*time.Second))
 
@@ -982,7 +996,9 @@ func TestDockerDriver_SecurityOptFromFile(t *testing.T) {
 
 	task, cfg, _ := dockerTask(t)
 
-	cfg.SecurityOpt = []string{"seccomp=./test-resources/docker/seccomp.json"}
+	profile, err := os.ReadFile("./test-resources/docker/seccomp.json")
+	require.NoError(t, err)
+	cfg.SecurityOpt = []string{"seccomp=" + string(profile)}
 	require.NoError(t, task.EncodeConcreteDriverConfig(cfg))
 
 	client, d, handle, cleanup := dockerSetup(t, task, nil)
@@ -1051,7 +1067,7 @@ func TestDockerDriver_CreateContainerConfig_RuntimeConflict(t *testing.T) {
 
 	dh := dockerDriverHarness(t, nil)
 	driver := dh.Impl().(*Driver)
-	driver.gpuRuntime = true
+	driver.gpuRuntime.Store(true)
 
 	// Should error if a runtime was explicitly set that doesn't match gpu runtime
 	cfg.Runtime = "nvidia"
@@ -1070,7 +1086,7 @@ func TestDockerDriver_CreateContainerConfig_ChecksAllowRuntimes(t *testing.T) {
 
 	dh := dockerDriverHarness(t, nil)
 	driver := dh.Impl().(*Driver)
-	driver.gpuRuntime = true
+	driver.gpuRuntime.Store(true)
 	driver.config.allowRuntimes = map[string]struct{}{
 		"runc":   {},
 		"custom": {},
@@ -1151,6 +1167,7 @@ func TestDockerDriver_CreateContainerConfig_Labels(t *testing.T) {
 		"user_label": "user_value",
 		// default label
 		"com.hashicorp.nomad.alloc_id": task.AllocID,
+		"com.hashicorp.nomad.node_id":  "",
 	}
 
 	require.Equal(t, expectedLabels, c.Config.Labels)
@@ -1358,7 +1375,7 @@ func TestDockerDriver_CreateContainerConfigWithRuntimes(t *testing.T) {
 			})
 			driver := dh.Impl().(*Driver)
 
-			driver.gpuRuntime = testCase.gpuRuntimeSet
+			driver.gpuRuntime.Store(testCase.gpuRuntimeSet)
 			driver.config.GPURuntimeName = testCase.expectedRuntime
 			if testCase.nvidiaDevicesProvided {
 				task.DeviceEnv["NVIDIA_VISIBLE_DEVICES"] = "GPU_UUID_1"
@@ -1608,6 +1625,7 @@ func TestDockerDriver_MemoryHardLimit(t *testing.T) {
 	task, cfg, _ := dockerTask(t)
 
 	cfg.MemoryHardLimit = 300
+	task.Resources.NomadResources.Memory.MemoryMaxMB = 300
 	require.NoError(t, task.EncodeConcreteDriverConfig(cfg))
 
 	client, d, handle, cleanup := dockerSetup(t, task, nil)
@@ -1894,7 +1912,7 @@ func TestDockerDriver_EnableImageGC(t *testing.T) {
 	cleanup := driver.MkAllocDir(task, true)
 	defer cleanup()
 
-	cleanSlate(client, cfg.Image)
+	cleanSlate(client, busyboxLoadedID)
 
 	copyImage(t, task.TaskDir(), "busybox.tar")
 	_, _, err := driver.StartTask(task)
@@ -1918,20 +1936,20 @@ func TestDockerDriver_EnableImageGC(t *testing.T) {
 	}
 
 	// we haven't called DestroyTask, image should be present
-	_, err = client.InspectImage(cfg.Image)
+	_, err = client.InspectImage(busyboxLoadedID)
 	require.NoError(t, err)
 
 	err = dockerDriver.DestroyTask(task.ID, false)
 	require.NoError(t, err)
 
 	// image_delay is 3s, so image should still be around for a bit
-	_, err = client.InspectImage(cfg.Image)
+	_, err = client.InspectImage(busyboxLoadedID)
 	require.NoError(t, err)
 
 	// Ensure image was removed
 	tu.WaitForResult(func() (bool, error) {
-		if _, err := client.InspectImage(cfg.Image); err == nil {
-			return false, fmt.Errorf("image exists but should have been removed. Does another %v container exist?", cfg.Image)
+		if _, err := client.InspectImage(busyboxLoadedID); err == nil {
+			return false, fmt.Errorf("image exists but should have been removed. Does another %v container exist?", busyboxLoadedID)
 		}
 
 		return true, nil
@@ -1960,7 +1978,7 @@ func TestDockerDriver_DisableImageGC(t *testing.T) {
 	cleanup := driver.MkAllocDir(task, true)
 	defer cleanup()
 
-	cleanSlate(client, cfg.Image)
+	cleanSlate(client, busyboxLoadedID)
 
 	copyImage(t, task.TaskDir(), "busybox.tar")
 	_, _, err := driver.StartTask(task)
@@ -1994,7 +2012,7 @@ func TestDockerDriver_DisableImageGC(t *testing.T) {
 	time.Sleep(3 * time.Second)
 
 	// image should not have been removed or scheduled to be removed
-	_, err = client.InspectImage(cfg.Image)
+	_, err = client.InspectImage(busyboxLoadedID)
 	require.NoError(t, err)
 	dockerDriver.coordinator.imageLock.Lock()
 	_, ok = dockerDriver.coordinator.deleteFuture[handle.containerImage]
@@ -2023,7 +2041,7 @@ func TestDockerDriver_MissingContainer_Cleanup(t *testing.T) {
 	cleanup := driver.MkAllocDir(task, true)
 	defer cleanup()
 
-	cleanSlate(client, cfg.Image)
+	cleanSlate(client, busyboxLoadedID)
 
 	copyImage(t, task.TaskDir(), "busybox.tar")
 	_, _, err := driver.StartTask(task)
@@ -2055,8 +2073,8 @@ func TestDockerDriver_MissingContainer_Cleanup(t *testing.T) {
 
 	// Ensure image was removed
 	tu.WaitForResult(func() (bool, error) {
-		if _, err := client.InspectImage(cfg.Image); err == nil {
-			return false, fmt.Errorf("image exists but should have been removed. Does another %v container exist?", cfg.Image)
+		if _, err := client.InspectImage(busyboxLoadedID); err == nil {
+			return false, fmt.Errorf("image exists but should have been removed. Does another %v container exist?", busyboxLoadedID)
 		}
 
 		return true, nil
@@ -2170,7 +2188,7 @@ func TestDockerDriver_VolumesDisabled(t *testing.T) {
 
 	// Relative paths should still be allowed
 	{
-		task, driver, _, fn, cleanup := setupDockerVolumes(t, cfg, ".")
+		task, driver, _, fn, cleanup := setupDockerVolumes(t, cfg, "local")
 		defer cleanup()
 
 		_, _, err := driver.StartTask(task)
@@ -2555,7 +2573,9 @@ func TestDockerDriver_Device_Success(t *testing.T) {
 			cfg.Devices = []DockerDevice{tc.Input}
 			require.NoError(t, task.EncodeConcreteDriverConfig(cfg))
 
-			client, driver, handle, cleanup := dockerSetup(t, task, nil)
+			client, driver, handle, cleanup := dockerSetup(t, task, map[string]interface{}{
+				"allow_devices": []string{"/dev/random"},
+			})
 			defer cleanup()
 			require.NoError(t, driver.WaitUntilStarted(task.ID, 5*time.Second))
 
@@ -2710,6 +2730,9 @@ func TestParseDockerImage(t *testing.T) {
 		{"library/hello-world", "library/hello-world", "latest"},
 		{"library/hello-world:latest", "library/hello-world", "latest"},
 		{"library/hello-world@sha256:f5233545e43561214ca4891fd1157e1c3c563316ed8e237750d59bde73361e77", "library/hello-world@sha256:f5233545e43561214ca4891fd1157e1c3c563316ed8e237750d59bde73361e77", ""},
+		{"library/hello-world:1.0@sha256:f5233545e43561214ca4891fd1157e1c3c563316ed8e237750d59bde73361e77", "library/hello-world@sha256:f5233545e43561214ca4891fd1157e1c3c563316ed8e237750d59bde73361e77", ""},
+		{"reg.local:5000/app:latest@sha256:f5233545e43561214ca4891fd1157e1c3c563316ed8e237750d59bde73361e77", "reg.local:5000/app@sha256:f5233545e43561214ca4891fd1157e1c3c563316ed8e237750d59bde73361e77", ""},
+		{"reg.local:5000/app@sha256:f5233545e43561214ca4891fd1157e1c3c563316ed8e237750d59bde73361e77", "reg.local:5000/app@sha256:f5233545e43561214ca4891fd1157e1c3c563316ed8e237750d59bde73361e77", ""},
 	}
 	for _, test := range tests {
 		t.Run(test.Image, func(t *testing.T) {
@@ -2775,10 +2798,10 @@ func TestDockerDriver_CreationIdempotent(t *testing.T) {
 	d, ok := driver.Impl().(*Driver)
 	require.True(t, ok)
 
-	_, err := d.createImage(task, cfg, client)
+	id, err := d.createImage(task, cfg, client)
 	require.NoError(t, err)
 
-	containerCfg, err := d.createContainerConfig(task, cfg, cfg.Image)
+	containerCfg, err := d.createContainerConfig(task, cfg, id)
 	require.NoError(t, err)
 
 	c, err := d.createContainer(client, containerCfg, cfg.Image)
@@ -2904,6 +2927,36 @@ func TestDockerDriver_memoryLimits(t *testing.T) {
 			require.Equal(t, c.expectedHard, hard)
 			require.Equal(t, c.expectedSoft, soft)
 		})
+	}
+}
+
+// The hard limit of a container is what the scheduler gave the task, not what the job
+// asks the driver for.
+func TestDriver_MemoryHardLimit_AboveMemory(t *testing.T) {
+	ci.Parallel(t)
+	for _, c := range []struct {
+		hard, memory, max int64
+		ok                bool
+	}{
+		{hard: 0, memory: 100, ok: true},
+		{hard: 100, memory: 100, ok: true},
+		{hard: 101, memory: 100},
+		{hard: 200, memory: 100, max: 200, ok: true},
+		{hard: 201, memory: 100, max: 200},
+	} {
+		d := NewDockerDriver(context.Background(), testlog.HCLogger(t)).(*Driver)
+		d.config = &DriverConfig{}
+		resources := basicResources.Copy()
+		resources.NomadResources.Memory = structs.AllocatedMemoryResources{MemoryMB: c.memory, MemoryMaxMB: c.max}
+		task := &drivers.TaskConfig{Name: "web", AllocID: "a", AllocDir: t.TempDir(), Resources: resources, Env: map[string]string{}}
+		_, err := d.createContainerConfig(task, &TaskConfig{CapDrop: []string{"all"}, MemoryHardLimit: c.hard}, "x")
+		if c.ok {
+			require.NoError(t, err)
+			continue
+		}
+		require.ErrorContains(t, err, fmt.Sprintf("memory_hard_limit (%d MB)", c.hard))
+		require.ErrorContains(t, err, fmt.Sprintf("%d MB", max(c.memory, c.max)))
+		require.ErrorContains(t, err, "memory_max")
 	}
 }
 
