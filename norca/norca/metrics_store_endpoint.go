@@ -100,7 +100,8 @@ func allowGauge(aclObj *acl.ACL, metric string, labels map[string]string) bool {
 		return true
 	}
 	switch {
-	case strings.HasPrefix(metric, "norca.cluster.autopilot_"):
+	case strings.HasPrefix(metric, "norca.cluster.autopilot_"),
+		strings.HasPrefix(metric, "norca.cluster.clock_server"):
 		return aclObj.AllowOperatorRead()
 	case strings.HasPrefix(metric, "norca.cluster."),
 		strings.HasPrefix(metric, "norca.nodes."),

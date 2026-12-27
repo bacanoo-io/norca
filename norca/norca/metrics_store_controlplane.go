@@ -210,6 +210,8 @@ func controlPlaneGauges(v controlPlaneValues, counters *counterSampler) []metric
 		add(metricsstore.MetricSchedHeartbeatsActive, float64(v.heartbeats))
 		add(metricsstore.MetricClockNodesDiffering, float64(v.clocks.nodesDiffering))
 		add(metricsstore.MetricClockNodeDifferenceMax, v.clocks.nodeMax.Seconds())
+		add(metricsstore.MetricClockServersDiffering, float64(v.clocks.serversDiffering))
+		add(metricsstore.MetricClockServerDifferenceMax, v.clocks.serverMax.Seconds())
 		add(metricsstore.MetricSecretsLeasesActive, float64(v.leasesActive))
 		add(metricsstore.MetricSecretsExpiring, float64(v.secretsExpire))
 		add(metricsstore.MetricSecretsExpired, float64(v.secretsExpired))

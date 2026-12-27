@@ -12,7 +12,10 @@ import (
 
 	"github.com/hashicorp/go-hclog"
 	msgpackrpc "github.com/hashicorp/net-rpc-msgpackrpc"
+	"github.com/hashicorp/raft"
+	autopilot "github.com/hashicorp/raft-autopilot"
 	"github.com/shoenig/test/must"
+	"github.com/shoenig/test/wait"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
@@ -565,4 +568,96 @@ func TestNode_EmitEvents_Clock(t *testing.T) {
 	}, &resp)
 	must.ErrorContains(t, err, "written by the servers only")
 	must.SliceEmpty(t, h.events(id))
+}
+
+func TestStatsFetcher_Clock(t *testing.T) {
+	ci.Parallel(t)
+
+	logs := &syncBuffer{}
+	f := NewStatsFetcher(hclog.New(&hclog.LoggerOptions{Output: logs}), nil, "global")
+	server := &autopilot.Server{ID: "id-2", Name: "server-2"}
+	sent := time.Now()
+	observe := func(ahead time.Duration) {
+		f.observeClock(server, sent, sent.Add(2*time.Millisecond), sent.Add(time.Millisecond+ahead))
+	}
+	state := func() clockState { return f.clocks()[server.ID] }
+
+	observe(2 * time.Second)
+	must.False(t, state().differs())
+	must.Eq(t, "", logs.String())
+	for range 3 {
+		observe(2 * time.Second)
+	}
+	must.True(t, state().differs())
+	must.Eq(t, 2*time.Second, state().difference)
+	for range 3 {
+		observe(-100 * time.Millisecond)
+	}
+	must.False(t, state().differs())
+	must.Eq(t, -100*time.Millisecond, state().difference)
+	must.Eq(t, 1, strings.Count(logs.String(), "[WARN]"))
+	must.StrContains(t, logs.String(), "the clock of a server differs from that of this server: server=server-2 difference=\"2s ahead\"")
+	must.Eq(t, 1, strings.Count(logs.String(), "the clock of a server agrees with that of this server again"))
+
+	// A server that is not asked any more has no clock, and a later term of the leader begins anew.
+	f.Fetch(context.Background(), nil)
+	must.MapEmpty(t, f.clocks())
+	observe(0)
+	f.forgetClocks()
+	must.MapEmpty(t, f.clocks())
+}
+
+// The servers tell their time, and the leader compares it with its own.
+func TestStatsFetcher_ClockOfServers(t *testing.T) {
+	ci.Parallel(t)
+
+	conf := func(c *Config) {
+		c.BootstrapExpect = 2
+		c.NumSchedulers = 0
+		c.ServerHealthInterval = 50 * time.Millisecond
+	}
+	s1, cleanup1 := TestServer(t, conf)
+	defer cleanup1()
+	s2, cleanup2 := TestServer(t, conf)
+	defer cleanup2()
+	TestJoin(t, s1, s2)
+	leader := waitForLeaderOf(t, s1, s2)
+
+	must.Wait(t, wait.InitialSuccess(wait.Timeout(20*time.Second), wait.Gap(20*time.Millisecond), wait.BoolFunc(func() bool {
+		clocks := leader.statsFetcher.clocks()
+		return clocks[raft.ServerID(s1.config.NodeID)].verdict == clockAgrees &&
+			clocks[raft.ServerID(s2.config.NodeID)].verdict == clockAgrees
+	})))
+	must.Eq(t, 0, leader.clockGauges().serversDiffering)
+}
+
+func TestServer_GetClusterHealth_Clock(t *testing.T) {
+	ci.Parallel(t)
+
+	// The only look at the servers is that at the begin of the term.
+	srv, cleanup := TestServer(t, func(c *Config) { c.NumSchedulers = 0; c.ServerHealthInterval = time.Hour })
+	defer cleanup()
+	testutil.WaitForLeader(t, srv.RPC)
+	health := func() structs.ServerHealth {
+		t.Helper()
+		var reply structs.OperatorHealthReply
+		must.NoError(t, srv.RPC("Operator.ServerHealth", &structs.GenericRequest{
+			QueryOptions: structs.QueryOptions{Region: "global"},
+		}, &reply))
+		must.Len(t, 1, reply.Servers)
+		return reply.Servers[0]
+	}
+	healthy := health().Healthy
+
+	sent := time.Now()
+	for range 2 {
+		srv.statsFetcher.observeClock(&autopilot.Server{ID: raft.ServerID(srv.config.NodeID)}, sent, sent, sent.Add(-time.Minute))
+	}
+	got := health()
+	must.True(t, got.ClockDiffers)
+	must.Eq(t, -time.Minute, got.ClockAhead)
+	must.Eq(t, healthy, got.Healthy, must.Sprint("the clock does not count for the health"))
+	gauges := srv.clockGauges()
+	must.Eq(t, 1, gauges.serversDiffering)
+	must.Eq(t, time.Minute, gauges.serverMax)
 }

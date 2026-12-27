@@ -1272,6 +1272,7 @@ func (s *Server) revokeLeadership() error {
 
 	// Disable autopilot
 	s.autopilot.Stop()
+	s.statsFetcher.forgetClocks()
 
 	// Disable the plan queue, since we are no longer leader
 	s.planQueue.SetEnabled(false)

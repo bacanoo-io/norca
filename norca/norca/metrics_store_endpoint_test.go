@@ -595,6 +595,7 @@ func TestMetricsStore_GaugesSeriesSummaryACL(t *testing.T) {
 	for _, g := range series.Gauges {
 		must.StrHasPrefix(t, "norca.cluster.", g.Metric)
 		must.StrNotHasPrefix(t, "norca.cluster.autopilot_", g.Metric)
+		must.StrNotHasPrefix(t, "norca.cluster.clock_server", g.Metric)
 		cluster = append(cluster, g.Metric)
 	}
 	must.SliceContains(t, cluster, metricsstore.MetricClusterCPUUsed)

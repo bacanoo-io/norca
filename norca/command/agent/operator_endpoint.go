@@ -243,24 +243,31 @@ func (s *HTTPServer) OperatorServerHealth(resp http.ResponseWriter, req *http.Re
 		FailureTolerance: reply.FailureTolerance,
 	}
 	for _, server := range reply.Servers {
-		out.Servers = append(out.Servers, api.ServerHealth{
-			ID:          server.ID,
-			Name:        server.Name,
-			Address:     server.Address,
-			Version:     server.Version,
-			Leader:      server.Leader,
-			SerfStatus:  server.SerfStatus.String(),
-			LastContact: server.LastContact,
-			LastTerm:    server.LastTerm,
-			LastIndex:   server.LastIndex,
-			Healthy:     server.Healthy,
-			Voter:       server.Voter,
-			StableSince: server.StableSince.Round(time.Second).UTC(),
-			Role:        server.Role,
-		})
+		out.Servers = append(out.Servers, apiServerHealth(server))
 	}
 
 	return out, nil
+}
+
+func apiServerHealth(server structs.ServerHealth) api.ServerHealth {
+	return api.ServerHealth{
+		ID:          server.ID,
+		Name:        server.Name,
+		Address:     server.Address,
+		Version:     server.Version,
+		Leader:      server.Leader,
+		SerfStatus:  server.SerfStatus.String(),
+		LastContact: server.LastContact,
+		LastTerm:    server.LastTerm,
+		LastIndex:   server.LastIndex,
+		Healthy:     server.Healthy,
+		Voter:       server.Voter,
+		StableSince: server.StableSince.Round(time.Second).UTC(),
+		Role:        server.Role,
+
+		ClockAhead:   server.ClockAhead,
+		ClockDiffers: server.ClockDiffers,
+	}
 }
 
 // OperatorSchedulerConfiguration is used to inspect the current Scheduler configuration.

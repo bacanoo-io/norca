@@ -41,6 +41,10 @@ Usage: norca operator autopilot <subcommand> [options]
 
       $ norca operator autopilot set-config -cleanup-dead-servers=true
 
+  Get the health of the servers, and whether their clocks agree:
+
+      $ norca operator autopilot health
+
   Please see the individual subcommand help for detailed usage information.
   `
 	return strings.TrimSpace(helpText)

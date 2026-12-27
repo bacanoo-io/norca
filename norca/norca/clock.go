@@ -16,8 +16,8 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
-// The leader compares the clocks of the clients of its region with its own, and tells when one
-// differs. It changes nothing by that: the administrator keeps the clocks right.
+// The leader compares the clocks of the clients and the servers of its region with its own, and
+// tells when one differs. It changes nothing by that: the administrator keeps the clocks right.
 //
 // A client finds the difference out by itself, from the time that the leader puts into the answer
 // to its heartbeat, and reports it with the next one. The time of the client in the heartbeat would
@@ -58,7 +58,7 @@ const (
 	clockBehind
 )
 
-// clockState is what the leader knows about the clock of a client.
+// clockState is what the leader knows about the clock of a client or of another server.
 type clockState struct {
 	verdict    clockVerdict  // of the last two samples in a row that said the same
 	last       clockVerdict  // of the last sample
@@ -314,8 +314,8 @@ func listNodes(nodes []string) string {
 
 // clockGauges are the metrics of the clocks, which only the leader has.
 type clockGauges struct {
-	nodesDiffering int
-	nodeMax        time.Duration // the largest difference
+	nodesDiffering, serversDiffering int
+	nodeMax, serverMax               time.Duration // the largest differences
 }
 
 func (s *Server) clockGauges() clockGauges {
@@ -324,10 +324,18 @@ func (s *Server) clockGauges() clockGauges {
 	for _, difference := range nodes.differences {
 		gauges.nodeMax = max(gauges.nodeMax, difference.Abs())
 	}
+	for _, clock := range s.statsFetcher.clocks() {
+		if clock.differs() {
+			gauges.serversDiffering++
+		}
+		gauges.serverMax = max(gauges.serverMax, clock.difference.Abs())
+	}
 	return gauges
 }
 
 func (g clockGauges) emit() {
 	metrics.SetGauge([]string{"server", "clock", "nodes_differing"}, float32(g.nodesDiffering))
 	metrics.SetGauge([]string{"server", "clock", "node_difference_max_seconds"}, float32(g.nodeMax.Seconds()))
+	metrics.SetGauge([]string{"server", "clock", "servers_differing"}, float32(g.serversDiffering))
+	metrics.SetGauge([]string{"server", "clock", "server_difference_max_seconds"}, float32(g.serverMax.Seconds()))
 }

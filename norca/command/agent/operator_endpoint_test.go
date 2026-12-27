@@ -255,6 +255,14 @@ func TestOperator_ServerHealth(t *testing.T) {
 	})
 }
 
+func TestOperator_ServerHealth_Clock(t *testing.T) {
+	ci.Parallel(t)
+	got := apiServerHealth(structs.ServerHealth{Name: "server-2", ClockAhead: -2 * time.Second, ClockDiffers: true})
+	must.Eq(t, "server-2", got.Name)
+	must.Eq(t, -2*time.Second, got.ClockAhead)
+	must.True(t, got.ClockDiffers)
+}
+
 func TestOperator_ServerHealth_Unhealthy(t *testing.T) {
 	ci.Parallel(t)
 	httpTest(t, func(c *Config) {

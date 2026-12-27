@@ -256,7 +256,7 @@ SECURITY:
 
 FEATURES:
 
-* clocks: The leader warns when the clock of a client differs from its own by more than one second. It writes a node event when that begins and when it is over, which `norca node status`, the UI and the event stream show, and the client logs both too. When most clients differ in the same direction, the leader says once that its own clock seems to be off, and writes no event for each of them. The metrics are `norca.server.clock.nodes_differing` and `norca.server.clock.node_difference_max_seconds`, and `norca.cluster.clock_*` in the metrics store. Norca corrects no clock and refuses nothing: keep the clocks of all servers and clients synchronized.
+* clocks: The leader warns when the clock of a client or of a server differs from its own by more than one second. For a client it writes a node event when that begins and when it is over, which `norca node status`, the UI and the event stream show, and the client logs both too. The new command `norca operator autopilot health` shows the health of the servers and whose clock differs (`ClockAhead` and `ClockDiffers` in `/v1/operator/autopilot/health`). When most clients differ in the same direction, the leader says once that its own clock seems to be off, and writes no event for each of them. The metrics are `norca.server.clock.nodes_differing`, `norca.server.clock.node_difference_max_seconds`, `norca.server.clock.servers_differing` and `norca.server.clock.server_difference_max_seconds`, and `norca.cluster.clock_*` in the metrics store. Norca corrects no clock and refuses nothing: keep the clocks of all servers and clients synchronized.
 
 * ui: the page of a batch job shows for each task group how much of its work is done, and the button "Run again" does all of its work again. The page of an allocation says why its work runs again, and a placement failure says when the room is held by allocations that may not be preempted. "Run again" keeps the counts that `job scale` has set. It is not there for a job that a periodic job launched or that was dispatched.
 
@@ -307,6 +307,8 @@ FEATURES:
 * scheduler: A `device` request can take its instances from several device models with `mixed_models = true`, when no single model has enough free instances. The models with the best affinity score are used first, then the ones with more free instances. Without the option, a request that only several models together could meet is not placed, and the placement failure says that `mixed_models` would allow it. The option needs a device name of a type or of a vendor and type.
 
 IMPROVEMENTS:
+
+* api: `Operator().AutopilotServerHealth` returns the health of the servers also when one of them is not healthy, with `Healthy` false. Before, it returned an error, as the servers answer with the status 429 then, and `norca operator debug` captured no health.
 
 * autoscaler: A scaling policy of a task group can have 20 checks. A job with more in one policy is refused at registration and plan. A policy that is stored already goes on.
 

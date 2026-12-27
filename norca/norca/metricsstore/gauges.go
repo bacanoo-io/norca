@@ -79,11 +79,13 @@ const (
 	MetricAutopilotStandbyPromotions = "norca.cluster.autopilot_standby_promotions"
 	MetricAutopilotStandbyDemotions  = "norca.cluster.autopilot_standby_demotions"
 
-	// The clients whose clock differs from that of the leader by more than
-	// one second, and the largest difference of one of them in seconds;
-	// only the leader has them.
-	MetricClockNodesDiffering    = "norca.cluster.clock_nodes_differing"
-	MetricClockNodeDifferenceMax = "norca.cluster.clock_node_difference_max_seconds"
+	// The clients and the servers whose clock differs from that of the
+	// leader by more than one second, and the largest difference of one of
+	// them in seconds; only the leader has them.
+	MetricClockNodesDiffering      = "norca.cluster.clock_nodes_differing"
+	MetricClockNodeDifferenceMax   = "norca.cluster.clock_node_difference_max_seconds"
+	MetricClockServersDiffering    = "norca.cluster.clock_servers_differing"
+	MetricClockServerDifferenceMax = "norca.cluster.clock_server_difference_max_seconds"
 
 	// The resources of the namespaces of a quota (label quota) in the
 	// region: allocated to their allocations (MHz, MiB), and actually used
@@ -338,6 +340,8 @@ var gaugeLabels = map[string][]string{
 	MetricAutopilotStandbyDemotions:     {},
 	MetricClockNodesDiffering:           {},
 	MetricClockNodeDifferenceMax:        {},
+	MetricClockServersDiffering:         {},
+	MetricClockServerDifferenceMax:      {},
 	MetricQuotaCPUAllocated:             {"quota"},
 	MetricQuotaCPUUsed:                  {"quota"},
 	MetricQuotaMemoryAllocated:          {"quota"},
