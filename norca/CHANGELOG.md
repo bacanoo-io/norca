@@ -1078,6 +1078,8 @@ BUG FIXES:
 
 * drain: A drain no longer stops more allocations of a group at once than `migrate.max_parallel` allows. An allocation marked for migration counted as healthy until the scheduler stopped it, so a change of another draining job in that moment released the next one; a group of 2 could lose both at once.
 
+* drivers: The client knows it when an external driver answers that it does not have a task. Before, it tried to kill a task that was gone again and again, and logged a warning at the cleanup.
+
 * drivers: The CPU share of a task is kept within the range of the kernel.
 
 * drivers: `exec` and `java` tasks run as another user get the `USER`, `LOGNAME` and `HOME` of that user.

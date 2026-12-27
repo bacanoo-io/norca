@@ -250,7 +250,7 @@ func (d *driverPluginClient) StopTask(taskID string, timeout time.Duration, sign
 	}
 
 	_, err := d.client.StopTask(d.doneCtx, req)
-	return grpcutils.HandleGrpcErr(err, d.doneCtx)
+	return taskErrFromGrpc(err, d.doneCtx)
 }
 
 // DestroyTask removes the task from the driver's in memory state. The task
@@ -263,7 +263,7 @@ func (d *driverPluginClient) DestroyTask(taskID string, force bool) error {
 	}
 
 	_, err := d.client.DestroyTask(d.doneCtx, req)
-	return grpcutils.HandleGrpcErr(err, d.doneCtx)
+	return taskErrFromGrpc(err, d.doneCtx)
 }
 
 // InspectTask returns status information for a task
@@ -272,7 +272,7 @@ func (d *driverPluginClient) InspectTask(taskID string) (*TaskStatus, error) {
 
 	resp, err := d.client.InspectTask(d.doneCtx, req)
 	if err != nil {
-		return nil, grpcutils.HandleGrpcErr(err, d.doneCtx)
+		return nil, taskErrFromGrpc(err, d.doneCtx)
 	}
 
 	status, err := taskStatusFromProto(resp.Task)
@@ -422,7 +422,7 @@ func (d *driverPluginClient) SignalTask(taskID string, signal string) error {
 		Signal: signal,
 	}
 	_, err := d.client.SignalTask(d.doneCtx, req)
-	return grpcutils.HandleGrpcErr(err, d.doneCtx)
+	return taskErrFromGrpc(err, d.doneCtx)
 }
 
 // ExecTask will run the given command within the execution context of the task.
@@ -438,7 +438,7 @@ func (d *driverPluginClient) ExecTask(taskID string, cmd []string, timeout time.
 
 	resp, err := d.client.ExecTask(d.doneCtx, req)
 	if err != nil {
-		return nil, grpcutils.HandleGrpcErr(err, d.doneCtx)
+		return nil, taskErrFromGrpc(err, d.doneCtx)
 	}
 
 	result := &ExecTaskResult{

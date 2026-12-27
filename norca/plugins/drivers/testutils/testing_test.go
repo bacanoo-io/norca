@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -20,6 +21,8 @@ import (
 	"github.com/hashicorp/go-msgpack/codec"
 	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 var _ drivers.DriverPlugin = (*MockDriver)(nil)
@@ -321,5 +324,37 @@ func TestBaseDriver_Fingerprint_Err(t *testing.T) {
 		must.ErrorContains(t, f.Err, "fingerprint failed")
 	case <-time.After(5 * time.Second):
 		t.Fatal("no fingerprint error received")
+	}
+}
+
+// A caller knows an external driver's answer that the task is unknown.
+func TestDriverPlugin_ErrTaskNotFound(t *testing.T) {
+	var answer error
+	harness := NewDriverHarness(t, &MockDriver{
+		StopTaskF:    func(string, time.Duration, string) error { return answer },
+		DestroyTaskF: func(string, bool) error { return answer },
+		SignalTaskF:  func(string, string) error { return answer },
+		InspectTaskF: func(string) (*drivers.TaskStatus, error) { return nil, answer },
+		ExecTaskF:    func(string, []string, time.Duration) (*drivers.ExecTaskResult, error) { return nil, answer },
+	})
+	defer harness.Kill()
+	calls := map[string]func() error{
+		"stop":    func() error { return harness.StopTask("t", time.Second, "") },
+		"destroy": func() error { return harness.DestroyTask("t", true) },
+		"signal":  func() error { return harness.SignalTask("t", "SIGHUP") },
+		"inspect": func() error { _, err := harness.InspectTask("t"); return err },
+		"exec":    func() error { _, err := harness.ExecTask("t", nil, time.Second); return err },
+	}
+
+	for _, answer = range []error{drivers.ErrTaskNotFound, fmt.Errorf("stop: %w", drivers.ErrTaskNotFound)} {
+		for name, call := range calls {
+			require.ErrorIs(t, call(), drivers.ErrTaskNotFound, name)
+		}
+	}
+	answer = status.Error(codes.NotFound, "no such image")
+	for name, call := range calls {
+		err := call()
+		require.ErrorContains(t, err, "no such image", name)
+		require.NotErrorIs(t, err, drivers.ErrTaskNotFound, name)
 	}
 }
