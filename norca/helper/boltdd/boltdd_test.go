@@ -6,9 +6,12 @@ package boltdd
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
@@ -235,6 +238,91 @@ func TestBucket_DedupeWrites(t *testing.T) {
 	// Expect 3 additional writes: 2 for the transaction and one for the
 	// dirty page
 	must.Eq(t, putWrites+3, putWrites2)
+}
+
+// A value of a transaction that failed is written when it is put again.
+func TestBucket_Put_AfterFailedTransaction(t *testing.T) {
+	ci.Parallel(t)
+	bucket, key := []byte("bucket"), []byte("key")
+	errFailed := errors.New("no space left on device")
+
+	put := func(db *DB, value string, fail error) error {
+		return db.Update(func(tx *Tx) error {
+			parent, err := tx.CreateBucketIfNotExists(bucket)
+			must.NoError(t, err)
+			child, err := parent.CreateBucketIfNotExists(bucket)
+			must.NoError(t, err)
+			must.NoError(t, parent.Put(key, value))
+			must.NoError(t, child.Put(key, value))
+			return fail
+		})
+	}
+	for _, stored := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stored %v", stored), func(t *testing.T) {
+			db := setupBoltDB(t)
+			if stored {
+				must.NoError(t, put(db, "one", nil))
+			}
+			must.ErrorIs(t, put(db, "two", errFailed), errFailed)
+			must.NoError(t, put(db, "two", nil))
+			must.NoError(t, db.View(func(tx *Tx) error {
+				var inParent, inChild string
+				must.NoError(t, tx.Bucket(bucket).Get(key, &inParent))
+				must.NoError(t, tx.Bucket(bucket).Bucket(bucket).Get(key, &inChild))
+				must.Eq(t, "two", inParent)
+				must.Eq(t, "two", inChild)
+				return nil
+			}))
+		})
+	}
+}
+
+// When one function of a batch fails, the writes of the others are stored.
+func TestDB_Batch_OneFails(t *testing.T) {
+	ci.Parallel(t)
+	db := setupBoltDB(t)
+	bucket := []byte("bucket")
+	must.NoError(t, db.Update(func(tx *Tx) error {
+		_, err := tx.CreateBucket(bucket)
+		return err
+	}))
+	// The batch begins when all functions are there.
+	db.BoltDB().MaxBatchSize = 6
+	db.BoltDB().MaxBatchDelay = 10 * time.Second
+
+	errFailed := errors.New("one fails")
+	errs := make([]error, 6)
+	var wg sync.WaitGroup
+	for i := range errs {
+		wg.Go(func() {
+			errs[i] = db.Batch(func(tx *Tx) error {
+				if err := tx.Bucket(bucket).Put(fmt.Appendf(nil, "key %d", i), i); err != nil {
+					return err
+				}
+				if i == 3 {
+					return errFailed
+				}
+				return nil
+			})
+		})
+	}
+	wg.Wait()
+
+	must.NoError(t, db.View(func(tx *Tx) error {
+		for i := range errs {
+			var got int
+			err := tx.Bucket(bucket).Get(fmt.Appendf(nil, "key %d", i), &got)
+			if i == 3 {
+				must.ErrorIs(t, errs[i], errFailed)
+				must.True(t, IsErrNotFound(err))
+				continue
+			}
+			must.NoError(t, errs[i])
+			must.NoError(t, err)
+			must.Eq(t, i, got)
+		}
+		return nil
+	}))
 }
 
 func TestBucket_Delete(t *testing.T) {

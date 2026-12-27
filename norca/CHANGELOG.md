@@ -395,6 +395,8 @@ BUG FIXES:
 
 * client: A session such as `alloc logs`, `alloc exec` or `alloc fs` no longer ends in the middle when the client talks to another server meanwhile and an earlier session went over the same connection: the client took the connection for an unused one and closed it after 5 minutes. A connection that failed is closed once its last session ends.
 
+* client: With `state_store = "boltdb"`, a value whose write failed, such as on a full disk, is written when the client stores it again. Before, the second write was left out and reported as done, so the client could find an older state after a restart. The same happened to writes that shared a transaction with one that failed.
+
 * tls: After a reload of the TLS configuration, no connection to a server goes on with the old certificate, or without TLS, because it was being made at that moment.
 
 * tls: A reload of the configuration (`SIGHUP`) applies a change of `verify_server_hostname`, `verify_https_client`, `tls_min_version`, `tls_cipher_suites` and `rpc_upgrade_mode`. Before, it was dropped without a word when nothing else in the `tls` block had changed, and the old setting stayed in force until a restart. The HTTP listener accepts connections all the time during the reload; a change of its settings closes the open HTTP connections, so running event streams and blocking queries end.
