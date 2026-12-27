@@ -91,24 +91,14 @@ func (e *UniversalExecutor) configureResourceContainer(pid int) error {
 	}
 	cfg.Cgroups.Resources.Devices = append(cfg.Cgroups.Resources.Devices, extra...)
 
-	lookup := func(env []string, name string) (result string) {
-		for _, s := range env {
-			if strings.HasPrefix(s, name+"=") {
-				result = strings.TrimLeft(s, name+"=")
-				return
-			}
-		}
-		return
-	}
-
 	if cgutil.UseV2 {
 		// in v2 we have the definitive cgroup; create and enter it
 
 		// use the task environment variables for determining the cgroup path -
 		// not ideal but plumbing the values directly requires grpc protobuf changes
-		parent := lookup(e.commandCfg.Env, taskenv.CgroupParent)
-		allocID := lookup(e.commandCfg.Env, taskenv.AllocID)
-		task := lookup(e.commandCfg.Env, taskenv.TaskName)
+		parent := envValue(e.commandCfg.Env, taskenv.CgroupParent)
+		allocID := envValue(e.commandCfg.Env, taskenv.AllocID)
+		task := envValue(e.commandCfg.Env, taskenv.TaskName)
 		if parent == "" || allocID == "" || task == "" {
 			return fmt.Errorf(
 				"environment variables %s must be set",
@@ -138,6 +128,17 @@ func (e *UniversalExecutor) configureResourceContainer(pid int) error {
 		e.containment = resources.Contain(e.logger, cfg.Cgroups)
 		return e.containment.Apply(pid)
 	}
+}
+
+// envValue returns the value of the variable name in env, whose entries have the form
+// name=value. It is empty when the variable is not there.
+func envValue(env []string, name string) string {
+	for _, s := range env {
+		if value, ok := strings.CutPrefix(s, name+"="); ok {
+			return value
+		}
+	}
+	return ""
 }
 
 func (e *UniversalExecutor) getAllPids() (resources.PIDs, error) {
