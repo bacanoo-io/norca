@@ -4,9 +4,11 @@
 package allocrunner
 
 import (
+	"errors"
 	"sync"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/norca/plugins/drivers"
 )
 
 // loseState prepares the runner of an allocation whose state the client has lost: the servers
@@ -34,11 +36,14 @@ func (ar *allocRunner) stopLost() bool {
 	var wg sync.WaitGroup
 	var lock sync.Mutex
 	failed := make(map[string]error)
+	anyFound := false
 	for name, tr := range ar.tasks {
 		wg.Go(func() {
-			if err := tr.StopLost(); err != nil {
-				lock.Lock()
-				defer lock.Unlock()
+			found, err := tr.StopLost()
+			lock.Lock()
+			defer lock.Unlock()
+			anyFound = anyFound || found
+			if err != nil {
 				failed[name] = err
 			}
 		})
@@ -50,6 +55,12 @@ func (ar *allocRunner) stopLost() bool {
 			tr.ShutdownBeforeStart()
 		}
 		return false
+	}
+
+	// A process that was there was started after the machine, whatever the clocks say. Then the
+	// same client may have started the other tasks as well.
+	if !anyFound {
+		ar.dropEnded(failed)
 	}
 
 	var blocked error
@@ -67,6 +78,19 @@ func (ar *allocRunner) stopLost() bool {
 		}
 	}
 	return blocked == nil
+}
+
+// dropEnded removes from the errors of StopLost those of the drivers that cannot tell whether
+// something is left, when the machine was started after the tasks: then nothing is.
+func (ar *allocRunner) dropEnded(failed map[string]error) {
+	if ar.endedWithMachine == "" {
+		return
+	}
+	for name, err := range failed {
+		if errors.Is(err, drivers.ErrLeftoverUnknown) && ar.tasks[name].EndedWithMachine(ar.endedWithMachine) {
+			delete(failed, name)
+		}
+	}
 }
 
 // endUnknown returns whether a task ran whose end nobody saw, as the client had lost its state.

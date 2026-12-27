@@ -310,6 +310,9 @@ type TaskRunner struct {
 	// servers know that it had started, and whether a process was left and is stopped
 	lostRun, lostStopped bool
 
+	// lostEnded says why the end of the machine has ended such a task (EndedWithMachine)
+	lostEnded string
+
 	// waitOnServers defaults to false but will be set true if a restore
 	// fails and the Run method should wait until serversContactedCh is
 	// closed.

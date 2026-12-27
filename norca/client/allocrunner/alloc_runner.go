@@ -228,6 +228,9 @@ type allocRunner struct {
 	// is left of its tasks first (Norca)
 	stateLost bool
 
+	// endedWithMachine is config.AllocRunnerConfig.EndedWithMachine
+	endedWithMachine string
+
 	// namespaceCreated is set when the network hook created the network
 	// namespace of the alloc (Norca, network_namespace_restart.go).
 	namespaceCreated atomic.Bool
@@ -285,6 +288,7 @@ func NewAllocRunner(config *config.AllocRunnerConfig) (interfaces.AllocRunner, e
 		checkStore:               config.CheckStore,
 		getter:                   config.Getter,
 		stateLost:                config.StateLost,
+		endedWithMachine:         config.EndedWithMachine,
 		hookResources:            cstructs.NewAllocHookResources(),
 	}
 

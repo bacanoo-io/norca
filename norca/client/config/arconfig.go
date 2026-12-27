@@ -115,6 +115,11 @@ type AllocRunnerConfig struct {
 	// StateLost says that the client had the allocation before, and has lost what it had
 	// stored of it (Norca). Processes of its tasks may still run.
 	StateLost bool
+
+	// EndedWithMachine says of an allocation with StateLost why nothing of it can be left on
+	// this machine, whatever its drivers can tell: the machine was started after all that is
+	// known of it. Empty when that is not sure (Norca).
+	EndedWithMachine string
 }
 
 // PrevAllocWatcher allows AllocRunners to wait for a previous allocation to

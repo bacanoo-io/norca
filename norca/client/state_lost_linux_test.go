@@ -35,6 +35,33 @@ func removeState(t *testing.T, c *Client, _ string) {
 	must.NoError(t, os.RemoveAll(filepath.Join(c.GetConfig().StateDir, "state")))
 }
 
+// removeAll removes the state database and the directory of the allocation, as an operator does who
+// resets the client by hand.
+func removeAll(t *testing.T, c *Client, allocID string) {
+	removeState(t, c, allocID)
+	dir := filepath.Join(c.GetConfig().AllocDir, allocID)
+	mounts, err := os.ReadFile("/proc/self/mountinfo")
+	must.NoError(t, err)
+	for _, line := range strings.Split(string(mounts), "\n") {
+		if fields := strings.Fields(line); len(fields) > 4 && strings.HasPrefix(fields[4], dir) {
+			must.NoError(t, syscall.Unmount(fields[4], syscall.MNT_DETACH))
+		}
+	}
+	must.NoError(t, os.RemoveAll(dir))
+}
+
+// tellServers lets the servers have the start of the task as an hour ago.
+func tellServers(t *testing.T, c *Client, alloc *structs.Allocation) {
+	begin := time.Now().Add(-time.Hour)
+	states := map[string]*structs.TaskState{"t": {State: structs.TaskStateRunning, StartedAt: begin,
+		Events: []*structs.TaskEvent{{Type: structs.TaskStarted, Time: begin.UnixNano()}}}}
+	args := structs.AllocUpdateRequest{
+		Alloc:        []*structs.Allocation{{ID: alloc.ID, NodeID: alloc.NodeID, ClientStatus: alloc.ClientStatus, TaskStates: states}},
+		WriteRequest: structs.WriteRequest{Region: c.Region(), AuthToken: c.secretNodeID()},
+	}
+	must.NoError(t, c.GetConfig().RPCHandler.RPC("Node.UpdateAlloc", &args, &structs.GenericResponse{}))
+}
+
 // damageState makes an entry of the allocation one that does not decode.
 func damageState(entry string) func(t *testing.T, c *Client, allocID string) {
 	return func(t *testing.T, c *Client, allocID string) {
@@ -68,6 +95,10 @@ func TestClient_StateLost(t *testing.T) {
 		stop bool // the job is stopped while the client is away
 		kill bool // the task ends while the client is away
 
+		// boot is how long ago the machine was started, when it matters. The servers have the
+		// start of the task as an hour ago then.
+		boot time.Duration
+
 		status string // of the allocation, in the end
 		event  string
 	}{
@@ -79,6 +110,14 @@ func TestClient_StateLost(t *testing.T) {
 			status: structs.AllocClientStatusFailed},
 		{name: "database removed, and no way to look", lose: removeState, kill: true,
 			status: structs.AllocClientStatusFailed, event: "is not known"},
+		{name: "all removed, and the machine started since", lose: removeAll, kill: true, boot: time.Second,
+			status: structs.AllocClientStatusRunning, event: "this machine was started at"},
+		{name: "all removed, and the machine not started since", lose: removeAll, kill: true, boot: 2 * time.Hour,
+			status: structs.AllocClientStatusFailed, event: "is not known"},
+		{name: "database removed, and the machine started since", lose: removeState, kill: true, boot: time.Second,
+			status: structs.AllocClientStatusFailed, event: "is not known"},
+		{name: "all removed, and the task runs in spite of the clock", lose: removeAll, boot: time.Second,
+			status: structs.AllocClientStatusRunning, event: "The process that was left is stopped, and the task starts again"},
 		{name: "task state does not read", lose: damageState("t\x00t\x00local_state"),
 			status: structs.AllocClientStatusRunning, event: "starts again"},
 		{name: "network status does not read", lose: damageState("network_status"),
@@ -146,6 +185,10 @@ func TestClient_StateLost(t *testing.T) {
 			}
 
 			conf := first.GetConfig().Copy()
+			if tc.boot != 0 {
+				tellServers(t, first, inState())
+				conf.BootTime = time.Now().Add(-tc.boot)
+			}
 			conf.PluginSingletonLoader = singleton.NewSingletonLoader(testlog.HCLogger(t), conf.PluginLoader)
 			second, err := NewClient(conf, first.consulCatalog, nil, first.consulService, nil)
 			must.NoError(t, err)

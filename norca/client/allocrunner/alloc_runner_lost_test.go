@@ -6,6 +6,7 @@ package allocrunner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -31,6 +32,7 @@ import (
 type lookingDrivers struct {
 	drivermanager.Manager
 	stop func(task string) (found bool, err error)
+	caps func(*drivers.Capabilities)
 
 	mu    sync.Mutex
 	calls []string
@@ -64,6 +66,15 @@ type callsDriver struct {
 func (d *callsDriver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drivers.DriverNetwork, error) {
 	d.m.call("start " + cfg.Name)
 	return d.DriverPlugin.StartTask(cfg)
+}
+
+func (d *callsDriver) Capabilities() (*drivers.Capabilities, error) {
+	caps, err := d.DriverPlugin.Capabilities()
+	if err == nil && d.m.caps != nil {
+		caps = pointer.Copy(caps)
+		d.m.caps(caps)
+	}
+	return caps, err
 }
 
 type lookingDriver struct{ callsDriver }
@@ -117,6 +128,15 @@ func waitForEnd(t *testing.T, ar *allocRunner) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("the runner did not end")
 	}
+	// The state of the runner follows that of its tasks a little later
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
+		for _, state := range ar.AllocState().TaskStates {
+			if state.State != structs.TaskStateDead {
+				return false
+			}
+		}
+		return true
+	}), wait.Timeout(10*time.Second), wait.Gap(5*time.Millisecond)))
 }
 
 // restoreText is the text of the events that say what became of the lost task.
@@ -181,7 +201,11 @@ func TestAllocRunner_StateLost_NotSure(t *testing.T) {
 			must.StrContains(t, text, alloc.ID)
 
 			// The servers do interrupted work again only when the job allows it
-			told := conf.StateUpdater.(*MockStateUpdater).Last()
+			var told *structs.Allocation
+			must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
+				told = conf.StateUpdater.(*MockStateUpdater).Last()
+				return told != nil && told.ClientStatus == structs.AllocClientStatusFailed
+			}), wait.Timeout(10*time.Second), wait.Gap(5*time.Millisecond)))
 			after := alloc.Copy()
 			after.ClientStatus, after.TaskStates = told.ClientStatus, told.TaskStates
 			must.True(t, after.Interrupted(alloc.Job))
@@ -203,6 +227,89 @@ func TestAllocRunner_StateLost_NotSure(t *testing.T) {
 			must.SliceEmpty(t, m.called("start"))
 		})
 	}
+}
+
+// The machine was started after the allocation: nothing of it is left, also when the driver
+// cannot tell. What a driver can tell counts more.
+func TestAllocRunner_StateLost_MachineStarted(t *testing.T) {
+	ci.Parallel(t)
+	const why = "the machine was started later"
+	notSure := func(string) (bool, error) { return false, drivers.ErrLeftoverUnknown }
+	for name, tc := range map[string]struct {
+		stop     func(string) (bool, error)
+		remote   bool // the driver runs its tasks on other machines
+		stopped  bool // by the servers
+		expected string
+		event    string
+	}{
+		"driver does not look": {expected: structs.AllocClientStatusRunning, event: why + ". The task starts again"},
+		"driver cannot look":   {stop: notSure, expected: structs.AllocClientStatusRunning, event: why + ". The task starts again"},
+		"driver can tell": {stop: func(string) (bool, error) { return false, nil },
+			expected: structs.AllocClientStatusRunning, event: "No process was left, and the task starts again"},
+		"allocation is stopped": {stop: notSure, stopped: true, expected: structs.AllocClientStatusFailed,
+			event: why + ". How the task ended is not known"},
+		"driver runs tasks elsewhere": {remote: true, expected: structs.AllocClientStatusFailed, event: "is not known"},
+		"a process of the task was there": {stop: func(string) (bool, error) { return true, drivers.ErrLeftoverUnknown },
+			expected: structs.AllocClientStatusFailed, event: "is not known"},
+		"another task still ran": {
+			stop: func(task string) (bool, error) {
+				if task == "side" {
+					return true, nil
+				}
+				return false, drivers.ErrLeftoverUnknown
+			},
+			expected: structs.AllocClientStatusFailed, event: "is not known"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ci.Parallel(t)
+			alloc := lostAlloc()
+			tg := alloc.Job.TaskGroups[0]
+			side := tg.Tasks[0].Copy()
+			side.Name = "side"
+			tg.Tasks = append(tg.Tasks, side)
+			alloc.AllocatedResources.Tasks["side"] = alloc.AllocatedResources.Tasks["web"].Copy()
+			alloc.TaskStates["side"] = alloc.TaskStates["web"].Copy()
+			if tc.stopped {
+				alloc.DesiredStatus = structs.AllocDesiredStatusStop
+			}
+			conf, cleanup := testAllocRunnerConfig(t, alloc)
+			t.Cleanup(cleanup)
+			m := &lookingDrivers{Manager: conf.DriverManager, stop: tc.stop,
+				caps: func(caps *drivers.Capabilities) { caps.RemoteTasks = tc.remote }}
+			conf.DriverManager, conf.StateDB = m, cstate.NewMemDB(conf.Logger)
+			conf.StateLost, conf.EndedWithMachine = true, why
+			runner, err := NewAllocRunner(conf)
+			must.NoError(t, err)
+			ar := runner.(*allocRunner)
+
+			go ar.Run()
+			if tc.expected == structs.AllocClientStatusRunning {
+				WaitForClientState(t, ar, tc.expected)
+				must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool { return len(m.called("start")) == 2 }),
+					wait.Timeout(20*time.Second), wait.Gap(5*time.Millisecond)))
+			} else {
+				waitForEnd(t, ar)
+				must.Eq(t, tc.expected, ar.AllocState().ClientStatus)
+				must.SliceEmpty(t, m.called("start"))
+			}
+			must.StrContains(t, restoreText(ar, "web"), tc.event)
+			ar.Destroy()
+			<-ar.DestroyCh()
+		})
+	}
+}
+
+// The start of the machine says nothing of a process that is known and could not be stopped.
+func TestAllocRunner_StateLost_MachineStarted_Errors(t *testing.T) {
+	ci.Parallel(t)
+	ar, _, _ := lostRunner(t, lostAlloc(), nil)
+	ar.endedWithMachine = "the machine was started later"
+	failed := map[string]error{"web": errors.New("no answer of the daemon")}
+	ar.dropEnded(failed)
+	must.MapLen(t, 1, failed)
+	failed = map[string]error{"web": fmt.Errorf("driver: %w", drivers.ErrLeftoverUnknown)}
+	ar.dropEnded(failed)
+	must.MapEmpty(t, failed)
 }
 
 // One task that may still run keeps the others from a start too.
