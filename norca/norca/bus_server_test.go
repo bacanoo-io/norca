@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -35,7 +36,10 @@ func enableBus(t *testing.T) func(*Config) {
 		must.NoError(t, err)
 		t.Cleanup(func() {
 			_ = os.RemoveAll(store)
-			_ = os.RemoveAll(store + ".standalone")
+			stores, _ := filepath.Glob(store + ".standalone*")
+			for _, dir := range stores {
+				_ = os.RemoveAll(dir)
+			}
 		})
 		ports := ci.PortAllocator.Grab(2)
 		c.Bus.Enabled = true

@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -90,7 +91,10 @@ func testConfig(t *testing.T, name string) *Config {
 	must.NoError(t, err)
 	t.Cleanup(func() {
 		_ = os.RemoveAll(store)
-		_ = os.RemoveAll(store + ".standalone")
+		stores, _ := filepath.Glob(store + ".standalone*")
+		for _, dir := range stores {
+			_ = os.RemoveAll(dir)
+		}
 	})
 	c.StoreDir = store
 	c.MaxMemory = 32 << 20

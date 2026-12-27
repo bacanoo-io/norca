@@ -9,8 +9,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -186,10 +184,6 @@ const (
 	// consulKVMigrateTimeout bounds a migration of the Consul KV.
 	consulKVMigrateTimeout = 5 * time.Minute
 
-	// busCarriedOverMarker marks a standalone store whose Consul KV keys
-	// were carried over into the clustered bus.
-	busCarriedOverMarker = "consul-kv-carried-over"
-
 	// busCarryOverInterval is how often the server checks for a standalone
 	// store to carry over, and retries a failed carry-over.
 	busCarryOverInterval = 5 * time.Second
@@ -294,27 +288,30 @@ func (s *Server) migrateConsulKV(ctx context.Context, aclObj *acl.ACL, namespace
 	return result, nil
 }
 
-// busCarryOverLoop carries the Consul KV keys of a standalone bus over into
-// the clustered bus: after the bus became clustered, or when it started
-// clustered while the standalone store of an earlier run is still aside. It
-// is retried every busCarryOverInterval until it is done. A failure that
-// repeats is logged at warning level only now and then (repeatedFailure).
+// busCarryOverLoop carries the Consul KV keys of the stores of a standalone
+// bus that were put aside over into the running bus, the newest store first:
+// after the bus became clustered, or after a start with a store of an earlier
+// run still aside, also when the bus runs standalone again. It is retried
+// every busCarryOverInterval until it is done; a standalone bus may put its
+// store aside at any time, so the loop goes on until the bus is clustered. A
+// failure that repeats is logged at warning level only now and then
+// (repeatedFailure).
 func (s *Server) busCarryOverLoop() {
 	ticker := time.NewTicker(busCarryOverInterval)
 	defer ticker.Stop()
 	var failure repeatedFailure
+	copied := map[string]bool{}
 	for {
-		if s.bus.Clustered() {
-			done, err := s.carryOverConsulKV(s.shutdownCtx)
-			if err != nil {
-				s.logger.Log(failure.level(err, time.Now()),
-					"system bus: carrying the Consul KV of the standalone bus over failed, retrying", "error", err)
-			} else {
-				failure.reset()
-			}
-			if done {
-				return
-			}
+		clustered := s.bus.Clustered()
+		done, err := s.carryOverConsulKV(s.shutdownCtx, copied)
+		if err != nil {
+			s.logger.Log(failure.level(err, time.Now()),
+				"system bus: carrying the Consul KV of the standalone bus over failed, retrying", "error", err)
+		} else {
+			failure.reset()
+		}
+		if done && clustered {
+			return
 		}
 		select {
 		case <-s.shutdownCtx.Done():
@@ -406,37 +403,58 @@ func (r *repeatedFailure) reset() {
 	*r = repeatedFailure{}
 }
 
-// carryOverConsulKV copies the keys of the Consul KV bucket of the
-// standalone store into the clustered bucket once the leader created it.
-// Keys written on the cluster meanwhile are kept. The values are copied as
-// stored, under the same NATS keys: a sealed one stays sealed with its root
-// key, a clear one is sealed by its next write. done is true when there is
+// carryOverConsulKV copies the keys of the Consul KV bucket of the stores put
+// aside into the bucket of the running bus once the leader created it, and
+// marks each store. Keys that are in the bucket are kept. The values are
+// copied as stored, under the same NATS keys: a sealed one stays sealed with
+// its root key, a clear one is sealed by its next write. copied remembers the
+// stores that were copied but not marked yet. done is true when there is
 // nothing (more) to carry over.
-func (s *Server) carryOverConsulKV(ctx context.Context) (bool, error) {
-	aside := s.bus.StandaloneStoreDir()
-	if aside == "" {
-		return true, nil
+func (s *Server) carryOverConsulKV(ctx context.Context, copied map[string]bool) (done bool, err error) {
+	stores, err := s.bus.AsideStores()
+	if err != nil || len(stores) == 0 {
+		return err == nil, err
 	}
-	if _, err := os.Stat(aside); os.IsNotExist(err) {
-		return true, nil
-	}
-	marker := filepath.Join(aside, busCarriedOverMarker)
-	if _, err := os.Stat(marker); err == nil {
-		return true, nil
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, consulKVMigrateTimeout)
-	defer cancel()
-	kv, done, err := s.consulKVBucket(ctx)
+	kv, closeBucket, err := s.consulKVBucket(ctx)
 	if err != nil || kv == nil {
 		return false, err // nil, nil: the leader has not created the bucket yet
 	}
-	defer done()
+	defer closeBucket()
 
-	entries, err := bus.ReadStoreKV(ctx, aside, bus.ConsulKVBucket, s.config.Bus.MaxStorage, s.logger)
-	if err != nil {
-		return false, err
+	for _, dir := range stores {
+		if !copied[dir] {
+			if err := s.copyStoredConsulKV(ctx, dir, kv); err != nil {
+				return false, err
+			}
+			copied[dir] = true
+		}
 	}
+
+	// A marked store is not read again. The cluster may keep the only copy of
+	// the bucket on another server, which can be removed: until it is on more
+	// than one server, the stores stay what this server would start from.
+	if s.bus.Clustered() {
+		replicated, err := bucketReplicated(ctx, kv)
+		if err != nil || !replicated {
+			return false, err
+		}
+	}
+	for _, dir := range stores {
+		if err := bus.MarkCarriedOver(dir); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// copyStoredConsulKV copies the keys of one store put aside into kv.
+func (s *Server) copyStoredConsulKV(ctx context.Context, dir string, kv jetstream.KeyValue) error {
+	entries, err := bus.ReadStoreKV(ctx, dir, bus.ConsulKVBucket, s.config.Bus.MaxStorage, s.logger)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, consulKVMigrateTimeout)
+	defer cancel()
 	copied := 0
 	for _, e := range entries {
 		revision, err := kv.Create(ctx, e.Key, e.Value)
@@ -444,17 +462,30 @@ func (s *Server) carryOverConsulKV(ctx context.Context) (bool, error) {
 			continue
 		}
 		if err != nil {
-			return false, fmt.Errorf("writing %q: %w", e.Key, err)
+			return fmt.Errorf("writing %q: %w", e.Key, err)
 		}
 		// Published by this server, which need not be the leader: a
 		// subscription served by the leader misses it (Norca).
 		s.publishConsulKVNATSEvent(structs.TypeConsulKVKeySet, e.Key, revision)
 		copied++
 	}
-	if err := os.WriteFile(marker, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600); err != nil {
+	s.logger.Info("system bus: carried the Consul KV of the standalone bus over",
+		"store", dir, "keys", len(entries), "copied", copied, "kept", len(entries)-copied)
+	return nil
+}
+
+// bucketReplicated reports whether a second server holds everything the
+// bucket holds.
+func bucketReplicated(ctx context.Context, kv jetstream.KeyValue) (bool, error) {
+	status, err := kv.Status(ctx)
+	if err != nil {
 		return false, err
 	}
-	s.logger.Info("system bus: carried the Consul KV of the standalone bus over",
-		"keys", len(entries), "copied", copied, "kept", len(entries)-copied)
-	return true, nil
+	bucket, ok := status.(*jetstream.KeyValueBucketStatus)
+	if !ok || bucket.StreamInfo().Cluster == nil {
+		return false, nil
+	}
+	return slices.ContainsFunc(bucket.StreamInfo().Cluster.Replicas, func(p *jetstream.PeerInfo) bool {
+		return p.Current && !p.Offline
+	}), nil
 }

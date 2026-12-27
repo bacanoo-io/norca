@@ -297,6 +297,7 @@ BUG FIXES:
 * api: Every endpoint, the Task API and the Consul API of the clients answer a token that is not valid, not known or expired, and the workload identity of an ended allocation, with status 403. Before, many answered 500, and the agent logged each such request as an error.
 
 * api: `/v1/agent/monitor` answers a refused token with status 403. Before, a server answered 200 with an empty body. A refused `alloc exec` closes its websocket with code 1008 (policy violation) in every case. Before, it was 1011 when a server refused it.
+* bus: The keys of the Consul KV of a single server are kept until they are in the bucket of the region. Before, they could be deleted when a second server could not be reached, was removed, and was joined again, or when the first server stopped while the second one joined. A server that is started alone after a failed join gets its keys back by itself. The store of the bus from before the join stays in `<data_dir>/bus.standalone` (with a number behind it when there is more than one) until its keys are on two servers and the next join.
 
 * csi: A volume stays claimed until the client of the allocation that used it has unmounted it, or its node is down or removed. Before, the claim was released as soon as the allocation had to stop, or when the unmount failed, so another allocation could write to the volume while the first one still did.
 

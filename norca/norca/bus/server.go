@@ -13,9 +13,9 @@
 // A clustered JetStream needs a route to another server before it runs, so
 // the bus of a region with a single server runs a standalone JetStream. When
 // a second server appears, the bus restarts clustered; the standalone store
-// is kept aside (StandaloneStoreDir). Its streams are not carried over by
-// NATS: the Norca server copies the Consul KV bucket from it (ReadStoreKV),
-// the other streams are rebuilt.
+// is put aside (StandaloneStoreDir) and stays until its Consul KV is carried
+// over. Its streams are not carried over by NATS: the Norca server copies the
+// Consul KV bucket from it (ReadStoreKV), the other streams are rebuilt.
 package bus
 
 import (
@@ -26,7 +26,6 @@ import (
 	"fmt"
 	"net"
 	"net/url"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -63,10 +62,6 @@ type Server struct {
 	// routes were not all made again. Both are guarded by routesLock.
 	redialledAt   time.Time
 	redialPending bool
-
-	// storeAside is set once the standalone store was moved aside, so a
-	// retried restart does not replace it with the store of the failed one.
-	storeAside bool
 
 	// nsLock guards the embedded server, replaced when the bus becomes
 	// clustered. ns, opts, clustered and the TLS of config change only under
@@ -181,9 +176,19 @@ func New(config *Config, logger hclog.Logger, authz Authorizer) (*Server, error)
 	return s, nil
 }
 
-// start creates and starts an embedded server.
+// start creates and starts an embedded server. A clustered one never gets the
+// store of a standalone bus: NATS would delete its streams.
 func (s *Server) start(clustered bool, routes []string) (*natsserver.Server, *natsserver.Options, error) {
 	config := s.config
+	if clustered {
+		if err := s.putStoreAside(); err != nil {
+			return nil, nil, err
+		}
+	} else if config.StoreDir != "" {
+		if err := writeMarker(config.StoreDir, standaloneMarker); err != nil {
+			return nil, nil, err
+		}
+	}
 	accounts, err := newAccounts()
 	if err != nil {
 		return nil, nil, err
@@ -292,7 +297,7 @@ func (s *Server) Clustered() bool {
 // SetRoutes replaces the routes to the other servers of the region
 // ("host:port" of their cluster listeners). A clustered bus reloads them in
 // place. A standalone bus that gets its first route restarts clustered: its
-// standalone store is moved to StandaloneStoreDir. An unchanged list is
+// store is put aside (StandaloneStoreDir). An unchanged list is
 // ignored.
 func (s *Server) SetRoutes(addrs []string) error {
 	addrs = slices.Clone(addrs)
@@ -435,23 +440,12 @@ func (s *Server) tlsEnabled() bool {
 // becomeClustered restarts the standalone server clustered with the given
 // routes. Connections are closed and reconnect.
 func (s *Server) becomeClustered(routes []string) error {
-	s.logger.Warn("another server joined the region: restarting the system bus clustered; the Consul KV of the standalone bus is carried over, its other streams are rebuilt",
-		"standalone_store", s.StandaloneStoreDir())
+	s.logger.Warn("another server joined the region: restarting the system bus clustered; the Consul KV of the standalone bus is carried over, its other streams are rebuilt")
 
 	old := s.server()
 	old.Shutdown()
 	old.WaitForShutdown()
 
-	if s.config.StoreDir != "" && !s.storeAside {
-		aside := s.StandaloneStoreDir()
-		if err := os.RemoveAll(aside); err != nil {
-			return fmt.Errorf("bus: removing %s: %w", aside, err)
-		}
-		if err := os.Rename(s.config.StoreDir, aside); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("bus: moving the standalone store aside: %w", err)
-		}
-		s.storeAside = true
-	}
 	s.l.Lock()
 	clear(s.clients)
 	s.l.Unlock()
@@ -464,15 +458,6 @@ func (s *Server) becomeClustered(routes []string) error {
 	s.ns, s.opts, s.clustered = ns, opts, true
 	s.nsLock.Unlock()
 	return nil
-}
-
-// StandaloneStoreDir is where the store of a standalone bus is kept when it
-// becomes clustered.
-func (s *Server) StandaloneStoreDir() string {
-	if s.config.StoreDir == "" {
-		return ""
-	}
-	return s.config.StoreDir + ".standalone"
 }
 
 // routeURLs returns the route URLs of the cluster addresses of the other

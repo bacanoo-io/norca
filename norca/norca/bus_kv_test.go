@@ -6,8 +6,6 @@ package norca
 import (
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -15,6 +13,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/consulkv"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
+	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/norca/backup/s3fake"
 	"github.com/bacanoo-io/norca/norca/norca/bus"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
@@ -354,8 +353,74 @@ func TestBusKV_CarryOver(t *testing.T) {
 	export, err := s2.exportConsulKV(t.Context())
 	must.NoError(t, err)
 	must.Eq(t, "postgres://db", string(export.Entry("default", consulkv.DefaultPath, "app/db.url").Value))
-	_, err = os.Stat(filepath.Join(s1.bus.StandaloneStoreDir(), busCarriedOverMarker))
+
+	// The store is done once the keys are on both servers.
+	waitBus(t, func() (bool, error) {
+		stores, err := s1.bus.AsideStores()
+		if err != nil || len(stores) > 0 {
+			return false, fmt.Errorf("not carried over: %v, %v", stores, err)
+		}
+		return true, nil
+	})
+	kv, done, err := s2.consulKVBucket(t.Context())
 	must.NoError(t, err)
+	defer done()
+	replicated, err := bucketReplicated(t.Context(), kv)
+	must.NoError(t, err)
+	must.True(t, replicated)
+}
+
+// TestBusKV_CarryOverAlone checks that a server that is started alone after a
+// failed join gets the Consul KV keys back from the store put aside at the
+// join, and keeps the values written since.
+func TestBusKV_CarryOverAlone(t *testing.T) {
+	ci.Parallel(t)
+
+	var store string
+	s, cleanup := TestServer(t, func(c *Config) {
+		enableBus(t)(c)
+		c.NumSchedulers = 0
+		store = c.Bus.StoreDir
+
+		// An earlier run: alone, then with a server it never reached.
+		cfg := c.Bus.Copy()
+		cfg.ServerName, cfg.Region, cfg.BindAddr = "earlier", "global", "127.0.0.1"
+		b, err := bus.New(cfg, testlog.HCLogger(t), func(bus.Credentials) (*bus.Grant, error) {
+			return nil, errors.New("denied")
+		})
+		must.NoError(t, err)
+		defer b.Shutdown()
+		nc, err := b.Connect()
+		must.NoError(t, err)
+		defer nc.Close()
+		js, err := jetstream.New(nc)
+		must.NoError(t, err)
+		kv, err := js.CreateKeyValue(t.Context(), jetstream.KeyValueConfig{Bucket: bus.ConsulKVBucket})
+		must.NoError(t, err)
+		_, err = kv.Put(t.Context(), testConsulKVKey("app/config"), []byte("v1"))
+		must.NoError(t, err)
+		must.NoError(t, b.SetRoutes([]string{"127.0.0.1:1"}))
+	})
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	must.False(t, s.bus.Clustered())
+	must.Eq(t, store+".standalone", s.bus.StandaloneStoreDir())
+
+	waitBus(t, func() (bool, error) {
+		export, err := s.exportConsulKV(t.Context())
+		if err != nil || export == nil {
+			return false, fmt.Errorf("no bucket yet: %v", err)
+		}
+		e := export.Entry("default", consulkv.DefaultPath, "app/config")
+		if e == nil || string(e.Value) != "v1" {
+			return false, fmt.Errorf("the key is missing: %+v", export)
+		}
+		return true, nil
+	})
+	waitBus(t, func() (bool, error) {
+		stores, err := s.bus.AsideStores()
+		return err == nil && len(stores) == 0, fmt.Errorf("not marked: %v, %v", stores, err)
+	})
 }
 
 // openStoredConsulKV returns the value of a value of the bucket as stored
