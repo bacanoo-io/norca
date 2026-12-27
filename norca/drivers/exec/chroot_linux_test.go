@@ -35,6 +35,11 @@ type testTask struct {
 
 func newTask(t *testing.T, config *Config) *testTask {
 	ci.Parallel(t)
+	return newSerialTask(t, config)
+}
+
+// newSerialTask is newTask for a test that sets the environment.
+func newSerialTask(t *testing.T, config *Config) *testTask {
 	ctestutils.ExecCompatible(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -149,7 +154,7 @@ done`)
 func TestExecDriver_ChrootHidesAllocations(t *testing.T) {
 	ctestutils.RequireCgroupsWritable(t)
 	t.Setenv("TMPDIR", t.TempDir()) // whose parent no other test mounts something in
-	task := newTask(t, nil)
+	task := newSerialTask(t, nil)
 	data := filepath.Dir(task.AllocDir)
 	must.NoError(t, os.WriteFile(filepath.Join(data, "other"), nil, 0o644))
 	task.addHost(t, map[string]string{filepath.Dir(data): "/opt/host"})
