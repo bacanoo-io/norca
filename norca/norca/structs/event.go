@@ -258,7 +258,7 @@ type ACLRoleStreamEvent struct {
 }
 
 // ACLAuthMethodEvent holds a newly updated or deleted ACL auth method to be
-// used as an event in the event stream.
+// used as an event in the event stream. It has no client secret.
 type ACLAuthMethodEvent struct {
 	AuthMethod *ACLAuthMethod
 }

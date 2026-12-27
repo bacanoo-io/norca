@@ -194,6 +194,10 @@ SECURITY:
 
 * bus: A connection to the system bus whose token is malformed is refused. Before, it could end the server. A panic in the authentication of a connection, of a client, a reader of the change streams or a leaf node, refuses that connection now, and the server logs it with its stack.
 
+* event stream, bus: The events of an ACL auth method no longer have the client secret of the identity provider: `OIDCClientSecret` is empty in them. The events are stored on the servers when the bus exports them.
+
+* bus: The events of the link CA of a region (`MTLSLinkCA`) are for tokens with the right `operator:read` on the bus too, as in the event stream. They have no key in them.
+
 * event stream: A subscription to all namespaces (`namespace=*`) gets the events of the namespaces that its token may read, and a `deny` rule of a namespace holds. The right is checked for each event of every topic. Before, it was checked for the subscription only.
 
 * api: The prefix search and the list of the CSI volumes show for all namespaces (`namespace=*`) only what lies in the namespaces that the token may read, and so does the fuzzy search for evaluations, deployments and volumes. Before, the answer could name objects of other namespaces.

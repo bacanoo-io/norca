@@ -868,6 +868,16 @@ func (a *ACLAuthMethod) Copy() *ACLAuthMethod {
 	return c
 }
 
+// WithoutSecret returns a copy without the client secret of the identity provider, for events:
+// these are stored and passed on.
+func (a *ACLAuthMethod) WithoutSecret() *ACLAuthMethod {
+	c := a.Copy()
+	if c != nil && c.Config != nil {
+		c.Config.OIDCClientSecret = ""
+	}
+	return c
+}
+
 // Canonicalize performs basic canonicalization on the ACL auth method object.
 func (a *ACLAuthMethod) Canonicalize() {
 	t := time.Now().UTC()

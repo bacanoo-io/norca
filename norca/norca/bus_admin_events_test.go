@@ -6,6 +6,9 @@ package norca
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +19,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/testutil"
+	"github.com/hashicorp/go-set"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/shoenig/test/must"
@@ -37,6 +41,8 @@ func TestBusAdminEvent(t *testing.T) {
 		{name: "acl token", event: structs.Event{Topic: structs.TopicACLToken}, expected: true},
 		{name: "node", event: structs.Event{Topic: structs.TopicNode}, expected: true},
 		{name: "secret access audit", event: structs.Event{Topic: structs.TopicSecretAccess}, expected: true},
+		{name: "mtls link ca", event: structs.Event{Topic: structs.TopicMTLSLinkCA}, expected: true},
+		{name: "mtls root", event: structs.Event{Topic: structs.TopicMTLSRoot}},
 		{name: "server", event: structs.Event{Topic: structs.TopicServer}, expected: true},
 		{name: "scheduler config", event: structs.Event{Topic: structs.TopicSchedulerConfig}, expected: true},
 		{name: "autopilot config", event: structs.Event{Topic: structs.TopicAutopilotConfig}, expected: true},
@@ -59,6 +65,51 @@ func TestBusAdminEvent(t *testing.T) {
 			must.Eq(t, tt.expected, busAdminEvent(&tt.event))
 		})
 	}
+}
+
+// TestBusAdminTopics_All has every topic either in the list of the admin topics or below, so
+// that nobody adds one whose events reach each token with a bus rule for the region.
+func TestBusAdminTopics_All(t *testing.T) {
+	ci.Parallel(t)
+
+	// Their events have a namespace, or everybody may see them
+	others := set.From([]structs.Topic{
+		structs.TopicAll,
+		structs.TopicAllocation,
+		structs.TopicCSIVolume,
+		structs.TopicConsulKV,
+		structs.TopicCustomObject,
+		structs.TopicDeployment,
+		structs.TopicEvaluation,
+		structs.TopicJob,
+		structs.TopicMTLSRoot,
+		structs.TopicNamespace,
+		structs.TopicRiggerStack,
+		structs.TopicScaling,
+		structs.TopicSecret,
+		structs.TopicService,
+		structs.TopicServiceIntention,
+		structs.TopicVariables,
+	})
+	admin := set.New[structs.Topic](0)
+	for _, topic := range busAdminTopics {
+		admin.Insert(topic.topic)
+	}
+
+	files, err := filepath.Glob("structs/*.go")
+	must.NoError(t, err)
+	declared := regexp.MustCompile(`(?m)^\s+Topic\w+\s+Topic = "(.+)"`)
+	found := 0
+	for _, file := range files {
+		text, err := os.ReadFile(file)
+		must.NoError(t, err)
+		for _, m := range declared.FindAllSubmatch(text, -1) {
+			found++
+			topic := structs.Topic(m[1])
+			must.True(t, admin.Contains(topic) != others.Contains(topic), must.Sprintf("topic %q", topic))
+		}
+	}
+	must.Eq(t, admin.Size()+others.Size(), found)
 }
 
 // subjects collects the subjects a subscription receives.
