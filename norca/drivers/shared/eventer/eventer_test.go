@@ -97,10 +97,16 @@ func TestEventer_iterateConsumers(t *testing.T) {
 		Timestamp: time.Now(),
 	}
 
+	consumers := func() int {
+		e.consumersLock.RLock()
+		defer e.consumersLock.RUnlock()
+		return len(e.consumers)
+	}
+
 	ctx1, cancel1 := context.WithCancel(context.Background())
 	consumer, err := e.TaskEvents(ctx1)
 	require.NoError(err)
-	require.Equal(1, len(e.consumers))
+	require.Equal(1, consumers())
 
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -120,7 +126,7 @@ func TestEventer_iterateConsumers(t *testing.T) {
 	ev1, ok := <-consumer
 	require.False(ok)
 	require.Nil(ev1)
-	require.Equal(0, len(e.consumers))
+	require.Equal(0, consumers())
 }
 
 // TestEventer_gcConsumersCloses asserts that garbage collecting a consumer
