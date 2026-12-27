@@ -146,7 +146,8 @@ type TaskState struct {
 
 // Config is the driver configuration set by SetConfig RPC call
 type Config struct {
-	// ImagePaths is an allow-list of paths qemu is allowed to load an image from
+	// ImagePaths is an allow-list of paths qemu is allowed to load an image from. With it, a
+	// task has args only when there is an ArgsAllowList too.
 	ImagePaths []string `codec:"image_paths"`
 
 	// ArgsAllowList is an allow-list of arguments the jobspec can
@@ -514,6 +515,10 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 	handle := drivers.NewTaskHandle(taskHandleVersion)
 	handle.Config = cfg
 
+	if len(driverConfig.Args) > 0 && len(d.config.ImagePaths) > 0 && len(d.config.ArgsAllowList) == 0 {
+		return nil, nil, errors.New("args is not allowed, because this node has image_paths but no args_allowlist, and args could name another image: " +
+			"remove args, or let the operator set args_allowlist in the configuration of the plugin")
+	}
 	if err := validateArgs(d.config.ArgsAllowList, driverConfig.Args); err != nil {
 		return nil, nil, err
 	}
