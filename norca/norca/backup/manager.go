@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/helper/panics"
 	"github.com/bacanoo-io/norca/norca/norca/admission"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -30,6 +31,9 @@ import (
 
 // cleanupTimeout bounds the removal of what a failed backup uploaded.
 const cleanupTimeout = time.Minute
+
+// lookInterval is the time between two looks whether a scheduled backup is due.
+const lookInterval = 10 * time.Second
 
 // lookTimeout bounds a look whether a backup is there.
 const lookTimeout = 10 * time.Second
@@ -318,72 +322,30 @@ func (m *Manager) leaderContext() (context.Context, error) {
 	return m.ctx, nil
 }
 
+// scheduler is what the scheduler loop of a leader remembers.
+type scheduler struct {
+	// cleaned is set when the leftovers were removed, or that was tried.
+	cleaned bool
+
+	// checked is the configuration whose destinations were checked last.
+	checked *Config
+
+	notReadyLogged   bool
+	datedAheadLogged string
+}
+
 // run is the scheduler loop of the leader.
 func (m *Manager) run(ctx context.Context) {
-	cleaned := false
-	notReadyLogged := false
-	datedAheadLogged := ""
-	var checked *Config
+	var s scheduler
 	for {
-		wait := 10 * time.Second
-		cfg := m.Config()
-
-		if checked != cfg && cfg.Configured() {
-			m.checkSharedStorage(ctx)
-			checked = cfg
-		}
-
-		switch {
-		case !cfg.Enabled || !cfg.Configured():
-		case m.destinationsError() != nil:
-			// SetConfig reported it; a save would fail at once, without a
-			// record, and stay due.
-		case !m.deps.ServersReady():
-			if !notReadyLogged {
-				m.logger.Warn("scheduled backups wait until all servers run a Norca version that supports them")
-				notReadyLogged = true
-			}
-		case cfg.IncludeKeyring && m.deps.KeyringReady != nil && !m.deps.KeyringReady():
-			wait = time.Second
-		default:
-			if !cleaned {
-				m.removeLeftovers(ctx, cfg)
-				cleaned = true
-			}
-			records, err := m.deps.State().BackupsList(nil)
-			if err != nil {
-				m.logger.Error("failed to read backup records", "error", err)
-				break
-			}
-			now := time.Now()
-			m.emitAgeMetric(records, now)
-			st := cfg.schedule(records, m.deps.Region, now)
-			if st.datedAhead != nil && st.datedAhead.ID != datedAheadLogged {
-				datedAheadLogged = st.datedAhead.ID
-				m.logger.Warn("the time of a backup is still to come: the clock of this server or of the one that took it is wrong; "+
-					"the backup does not count for the schedule", "backup_id", st.datedAhead.ID, "taken_by", st.datedAhead.TakenBy)
-			}
-			if st.due.IsZero() {
-				// The schedule has no next time.
-				break
-			}
-			if !now.Before(st.due) {
-				_, err := m.save(ctx, SaveOptions{Trigger: structs.BackupTriggerSchedule})
-				if ctx.Err() != nil {
-					return
-				}
-				if err != nil {
-					// A failure may have left no record (the configuration
-					// changed, the Raft write failed): the backup is still
-					// due then, so wait before the next look.
-					m.logger.Error("scheduled backup failed", "error", err)
-					break
-				}
-				continue
-			}
-			if d := time.Until(st.due); d < wait {
-				wait = d
-			}
+		wait := lookInterval
+		err := panics.Pass(m.logger, "backup", func() error {
+			wait = m.runDue(ctx, &s)
+			return nil
+		})
+		if err != nil {
+			// The backup may have no record and still be due: it is not taken all the time.
+			wait = max(wait, m.Config().RetryInterval)
 		}
 
 		timer := time.NewTimer(wait)
@@ -396,6 +358,69 @@ func (m *Manager) run(ctx context.Context) {
 		case <-timer.C:
 		}
 	}
+}
+
+// runDue takes the scheduled backup when it is due, and returns how long to wait until the
+// next look.
+func (m *Manager) runDue(ctx context.Context, s *scheduler) time.Duration {
+	for ctx.Err() == nil {
+		cfg := m.Config()
+
+		if s.checked != cfg && cfg.Configured() {
+			s.checked = cfg
+			m.checkSharedStorage(ctx)
+		}
+
+		switch {
+		case !cfg.Enabled || !cfg.Configured():
+		case m.destinationsError() != nil:
+			// SetConfig reported it; a save would fail at once, without a
+			// record, and stay due.
+		case !m.deps.ServersReady():
+			if !s.notReadyLogged {
+				m.logger.Warn("scheduled backups wait until all servers run a Norca version that supports them")
+				s.notReadyLogged = true
+			}
+		case cfg.IncludeKeyring && m.deps.KeyringReady != nil && !m.deps.KeyringReady():
+			return time.Second
+		default:
+			if !s.cleaned {
+				s.cleaned = true
+				m.removeLeftovers(ctx, cfg)
+			}
+			records, err := m.deps.State().BackupsList(nil)
+			if err != nil {
+				m.logger.Error("failed to read backup records", "error", err)
+				break
+			}
+			now := time.Now()
+			m.emitAgeMetric(records, now)
+			st := cfg.schedule(records, m.deps.Region, now)
+			if st.datedAhead != nil && st.datedAhead.ID != s.datedAheadLogged {
+				s.datedAheadLogged = st.datedAhead.ID
+				m.logger.Warn("the time of a backup is still to come: the clock of this server or of the one that took it is wrong; "+
+					"the backup does not count for the schedule", "backup_id", st.datedAhead.ID, "taken_by", st.datedAhead.TakenBy)
+			}
+			if st.due.IsZero() {
+				// The schedule has no next time.
+				break
+			}
+			if !now.Before(st.due) {
+				_, err := m.save(ctx, SaveOptions{Trigger: structs.BackupTriggerSchedule})
+				if err != nil && ctx.Err() == nil {
+					// A failure may have left no record (the configuration
+					// changed, the Raft write failed): the backup is still
+					// due then, so wait before the next look.
+					m.logger.Error("scheduled backup failed", "error", err)
+					break
+				}
+				continue
+			}
+			return min(time.Until(st.due), lookInterval)
+		}
+		return lookInterval
+	}
+	return 0
 }
 
 // removeLeftovers removes what a leader that is gone left behind of a backup it did not
@@ -762,6 +787,7 @@ func (m *Manager) take(ctx context.Context, cfg *Config, dests []Destination, op
 	}
 	start := time.Now().UTC()
 	record := &structs.BackupRecord{
+		ID:           id,
 		Region:       m.deps.Region,
 		Trigger:      opts.Trigger,
 		StartedAt:    start,
@@ -771,30 +797,37 @@ func (m *Manager) take(ctx context.Context, cfg *Config, dests []Destination, op
 		Labels:       maps.Clone(opts.Labels),
 		Pinned:       opts.Pin,
 	}
-	failed := func(err error) *structs.BackupRecord {
+	if id == "" {
+		index, _ := m.deps.State().LatestIndex()
+		record.ID = NewID(start, index) // until the snapshot is there
+	}
+	record.Path, _ = PathFor(record.ID)
+
+	err := panics.Pass(m.logger, "backup", func() error {
+		return m.fill(ctx, cfg, dests, opts, record, id == "")
+	})
+	if err != nil {
 		record.Status = structs.BackupStatusFailed
 		record.StatusDescription = err.Error()
 		record.CompletedAt = time.Now().UTC()
-		return record
+		record.Panicked = record.Panicked || errors.Is(err, panics.ErrPass)
 	}
+	return record
+}
 
+// fill is the work of take. The record has its ID already; with newID it gets that of the
+// snapshot.
+func (m *Manager) fill(ctx context.Context, cfg *Config, dests []Destination, opts SaveOptions, record *structs.BackupRecord, newID bool) error {
 	snap, err := m.deps.Snapshot()
 	if err != nil {
-		if id == "" {
-			index, _ := m.deps.State().LatestIndex()
-			id = NewID(start, index)
-		}
-		record.ID = id
-		record.Path, _ = PathFor(record.ID)
-		return failed(fmt.Errorf("failed to take the snapshot: %w", err))
+		return fmt.Errorf("failed to take the snapshot: %w", err)
 	}
 	defer snap.Close()
 
-	if id == "" {
-		id = NewID(start, snap.Index())
+	if newID {
+		record.ID = NewID(record.StartedAt, snap.Index())
+		record.Path, _ = PathFor(record.ID)
 	}
-	record.ID = id
-	record.Path, _ = PathFor(record.ID)
 	record.RaftIndex = snap.Index()
 	record.RaftTerm = snap.Term()
 	if opts.Started != nil {
@@ -806,7 +839,7 @@ func (m *Manager) take(ctx context.Context, cfg *Config, dests []Destination, op
 	var keyring []byte
 	if cfg.IncludeKeyring {
 		if keyring, record.KeyIDs, record.MissingKeys, err = m.rootKeys(); err != nil {
-			return failed(err)
+			return err
 		}
 	}
 	var coreKey []byte
@@ -829,20 +862,30 @@ func (m *Manager) take(ctx context.Context, cfg *Config, dests []Destination, op
 	if m.deps.ConsulKV != nil {
 		var err error
 		if consulKV, err = m.deps.ConsulKV(ctx); err != nil {
-			return failed(fmt.Errorf("failed to export the Consul KV: %w", err))
+			return fmt.Errorf("failed to export the Consul KV: %w", err)
 		}
 	}
 
 	// Upload to every destination in parallel; one failing destination does
 	// not stop the others.
 	statuses := make([]*structs.BackupDestinationStatus, len(dests))
+	uploadErrs := make([]error, len(dests))
 	var wg sync.WaitGroup
 	for i, d := range dests {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			statuses[i] = m.upload(ctx, cfg, d, record, snap, keyring, coreKey, consulKV)
-		}()
+		wg.Go(func() {
+			uploadErrs[i] = panics.Pass(m.logger, "backup", func() (err error) {
+				statuses[i], err = m.upload(ctx, cfg, d, record, snap, keyring, coreKey, consulKV)
+				return err
+			})
+			if statuses[i] == nil { // it panicked
+				statuses[i] = &structs.BackupDestinationStatus{
+					Name:     d.Name(),
+					Location: d.Location(record.Path + "/"),
+					Status:   structs.BackupDestinationStatusFailed,
+					Error:    uploadErrs[i].Error(),
+				}
+			}
+		})
 	}
 	wg.Wait()
 	record.Destinations = statuses
@@ -855,14 +898,15 @@ func (m *Manager) take(ctx context.Context, cfg *Config, dests []Destination, op
 		if st.Status != structs.BackupDestinationStatusVerified {
 			continue
 		}
-		var err error
-		if key != nil {
-			err = key.writeSignature(ctx, dests[i], record, NewManifest(record, st))
-		}
-		if err == nil {
-			err = m.writeManifest(ctx, dests[i], record, st, true)
-		}
-		if err != nil {
+		uploadErrs[i] = panics.Pass(m.logger, "backup", func() error {
+			if key != nil {
+				if err := key.writeSignature(ctx, dests[i], record, NewManifest(record, st)); err != nil {
+					return err
+				}
+			}
+			return m.writeManifest(ctx, dests[i], record, st, true)
+		})
+		if err := uploadErrs[i]; err != nil {
 			st.Status = structs.BackupDestinationStatusFailed
 			st.Error = err.Error()
 		}
@@ -886,7 +930,8 @@ func (m *Manager) take(ctx context.Context, cfg *Config, dests []Destination, op
 	}
 
 	if verified == 0 {
-		return failed(errors.New(joinErrors(errs)))
+		record.Panicked = slices.ContainsFunc(uploadErrs, func(err error) bool { return errors.Is(err, panics.ErrPass) })
+		return errors.New(joinErrors(errs))
 	}
 	record.Status = structs.BackupStatusComplete
 	var problems []string
@@ -900,7 +945,7 @@ func (m *Manager) take(ctx context.Context, cfg *Config, dests []Destination, op
 		record.Status = structs.BackupStatusPartial
 		record.StatusDescription = joinErrors(problems)
 	}
-	return record
+	return nil
 }
 
 // rootKeys returns the keyring object of a backup, the IDs of its keys, and the keys that
@@ -1014,9 +1059,9 @@ func (m *Manager) finishFailed(record *structs.BackupRecord, err error) (*struct
 }
 
 // upload encrypts and uploads the objects of a backup to a destination and
-// verifies them.
+// verifies them. When that failed the status says so, and the error is returned as well.
 func (m *Manager) upload(ctx context.Context, cfg *Config, dest Destination, record *structs.BackupRecord,
-	snap Snapshot, keyring, coreKey, consulKV []byte) *structs.BackupDestinationStatus {
+	snap Snapshot, keyring, coreKey, consulKV []byte) (*structs.BackupDestinationStatus, error) {
 
 	start := time.Now()
 	st := &structs.BackupDestinationStatus{
@@ -1024,12 +1069,12 @@ func (m *Manager) upload(ctx context.Context, cfg *Config, dest Destination, rec
 		Location: dest.Location(record.Path + "/"),
 		Objects:  make(map[string]*structs.BackupObject),
 	}
-	fail := func(err error) *structs.BackupDestinationStatus {
+	fail := func(err error) (*structs.BackupDestinationStatus, error) {
 		st.Status = structs.BackupDestinationStatusFailed
 		st.Error = err.Error()
 		st.Duration = time.Since(start)
 		m.logger.Warn("backup upload failed", "backup_id", record.ID, "destination", st.Name, "error", err)
-		return st
+		return st, err
 	}
 
 	enc, err := NewEncryptor(cfg.EncryptionFor(cfg.Destination(dest.Name())))
@@ -1043,7 +1088,7 @@ func (m *Manager) upload(ctx context.Context, cfg *Config, dest Destination, rec
 	if err != nil {
 		return fail(err)
 	}
-	obj, err := putEncrypted(ctx, dest, path.Join(record.Path, StateKey), r, enc, cfg.VerifyChecksum)
+	obj, err := putEncrypted(ctx, m.logger, dest, path.Join(record.Path, StateKey), r, enc, cfg.VerifyChecksum)
 	if err != nil {
 		return fail(err)
 	}
@@ -1051,7 +1096,7 @@ func (m *Manager) upload(ctx context.Context, cfg *Config, dest Destination, rec
 	st.Objects[structs.BackupObjectState] = obj
 
 	if keyring != nil {
-		obj, err := putEncrypted(ctx, dest, path.Join(record.Path, KeyringKey), bytes.NewReader(keyring), enc, cfg.VerifyChecksum)
+		obj, err := putEncrypted(ctx, m.logger, dest, path.Join(record.Path, KeyringKey), bytes.NewReader(keyring), enc, cfg.VerifyChecksum)
 		if err != nil {
 			return fail(err)
 		}
@@ -1059,7 +1104,7 @@ func (m *Manager) upload(ctx context.Context, cfg *Config, dest Destination, rec
 		st.Objects[structs.BackupObjectKeyring] = obj
 	}
 	if coreKey != nil {
-		obj, err := putEncrypted(ctx, dest, path.Join(record.Path, SecretStoreKeyKey), bytes.NewReader(coreKey), enc, cfg.VerifyChecksum)
+		obj, err := putEncrypted(ctx, m.logger, dest, path.Join(record.Path, SecretStoreKeyKey), bytes.NewReader(coreKey), enc, cfg.VerifyChecksum)
 		if err != nil {
 			return fail(err)
 		}
@@ -1067,7 +1112,7 @@ func (m *Manager) upload(ctx context.Context, cfg *Config, dest Destination, rec
 		st.Objects[structs.BackupObjectSecretStoreKey] = obj
 	}
 	if consulKV != nil {
-		obj, err := putEncrypted(ctx, dest, path.Join(record.Path, ConsulKVKey), bytes.NewReader(consulKV), enc, cfg.VerifyChecksum)
+		obj, err := putEncrypted(ctx, m.logger, dest, path.Join(record.Path, ConsulKVKey), bytes.NewReader(consulKV), enc, cfg.VerifyChecksum)
 		if err != nil {
 			return fail(err)
 		}
@@ -1077,7 +1122,7 @@ func (m *Manager) upload(ctx context.Context, cfg *Config, dest Destination, rec
 
 	st.Status = structs.BackupDestinationStatusVerified
 	st.Duration = time.Since(start)
-	return st
+	return st, nil
 }
 
 type countingWriter struct{ n int64 }
@@ -1090,27 +1135,31 @@ func (c *countingWriter) Write(p []byte) (int, error) {
 // putEncrypted streams src through the encryptor into a multipart upload,
 // then verifies the stored size (and with verify, the SHA-256 of a fresh
 // download). Memory use is bounded by the part buffers.
-func putEncrypted(ctx context.Context, dest Destination, key string, src io.Reader, enc Encryptor, verify bool) (*structs.BackupObject, error) {
+func putEncrypted(ctx context.Context, logger hclog.Logger, dest Destination, key string, src io.Reader, enc Encryptor, verify bool) (*structs.BackupObject, error) {
 	pr, pw := io.Pipe()
 	hash := sha256.New()
 	counter := &countingWriter{}
 	done := make(chan error, 1)
 	go func() {
-		w, err := enc.Encrypt(io.MultiWriter(pw, hash, counter))
-		if err == nil {
-			_, err = io.Copy(w, src)
-			if err == nil {
-				err = w.Close()
+		err := panics.Pass(logger, "backup", func() error {
+			w, err := enc.Encrypt(io.MultiWriter(pw, hash, counter))
+			if err != nil {
+				return err
 			}
-		}
+			if _, err := io.Copy(w, src); err != nil {
+				return err
+			}
+			return w.Close()
+		})
 		pw.CloseWithError(err)
 		done <- err
 	}()
 
+	defer pr.Close() // also when Put panics, or the encryption would wait for ever
 	putErr := dest.Put(ctx, key, pr, -1, "application/octet-stream")
 	pr.CloseWithError(errors.New("upload aborted"))
 	encErr := <-done
-	if putErr != nil {
+	if putErr != nil && !errors.Is(encErr, panics.ErrPass) {
 		return nil, putErr
 	}
 	if encErr != nil {

@@ -104,16 +104,21 @@ type Backup struct {
 	Trigger           string
 	Status            string
 	StatusDescription string
-	StartedAt         time.Time
-	CompletedAt       time.Time
-	NorcaVersion      string
-	NomadVersion      string
-	RaftIndex         uint64
-	RaftTerm          uint64
-	TakenBy           string
-	Path              string
-	Destinations      []*BackupDestinationStatus
-	KeyIDs            []string
+
+	// Panicked says of a failed backup that the server panicked: the schedule goes on
+	// with its next time and not after the retry interval.
+	Panicked bool
+
+	StartedAt    time.Time
+	CompletedAt  time.Time
+	NorcaVersion string
+	NomadVersion string
+	RaftIndex    uint64
+	RaftTerm     uint64
+	TakenBy      string
+	Path         string
+	Destinations []*BackupDestinationStatus
+	KeyIDs       []string
 
 	// MissingKeys are the keys that the state of the backup needs and that are not in it.
 	MissingKeys []*BackupMissingKey

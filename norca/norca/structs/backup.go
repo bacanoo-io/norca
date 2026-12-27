@@ -185,6 +185,10 @@ type BackupRecord struct {
 	Status            string
 	StatusDescription string
 
+	// Panicked says of a failed backup that the server panicked. The schedule goes on with
+	// its next time then and not after the retry interval: the same would happen again.
+	Panicked bool
+
 	// StartedAt is when the backup started, CompletedAt when its last object
 	// was verified (or it failed).
 	StartedAt   time.Time

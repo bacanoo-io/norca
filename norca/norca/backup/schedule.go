@@ -91,7 +91,8 @@ type scheduleState struct {
 // backups count: the next one follows the slot of the last successful one,
 // so a new leader neither repeats nor skips a slot. Without any successful
 // scheduled backup the first one is due immediately. A failed attempt is
-// retried after RetryInterval. A zero due time means that the schedule (a
+// retried after RetryInterval, but one that panicked only at the next time of
+// the schedule. A zero due time means that the schedule (a
 // cron expression) has no time after the last successful backup: no backup
 // is due any more.
 //
@@ -133,6 +134,10 @@ func (c *Config) schedule(records []*structs.BackupRecord, region string, now ti
 		}
 	}
 	if st.lastFailed != nil && (st.lastTaken == nil || st.lastFailed.StartedAt.After(st.lastTaken.StartedAt)) {
+		if st.lastFailed.Panicked {
+			st.due = c.NextScheduled(st.lastFailed.StartedAt, offset)
+			return st
+		}
 		if retry := st.lastFailed.StartedAt.Add(c.RetryInterval); retry.After(st.due) {
 			st.due = retry
 		}
