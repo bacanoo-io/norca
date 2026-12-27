@@ -238,6 +238,10 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* raw_exec, exec, java: A script check or a `change_script` that runs into its timeout ends together with what it started, and is reported as timed out. Before, a check of `raw_exec` went on as long as a process that the script had started, and that process stayed.
+
+* exec, java: A script check or a `change_script` that runs into its timeout no longer ends the supervision of its task. Before, the task counted as failed and was started again, while its first process went on.
+
 * api: Reading a network policy whose name ends in `/status` through the HTTP API answers that there is none; before, it answered with the status of the policy named by the rest.
 
 * api: The methods of `Event` in the Go client that return the object of an event (`Job`, `Node`, `Allocation` and the others) return what a read of the object returns. Before, many fields were left empty without an error, the drain strategy of a node and most blocks of a job among them, times in nanoseconds were rounded, and `AutopilotConfig` always failed.

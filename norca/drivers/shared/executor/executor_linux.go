@@ -458,8 +458,8 @@ func (l *LibcontainerExecutor) Exec(deadline time.Time, cmd string, args []strin
 		return nil, 0, err
 	}
 
-	waitCh := make(chan *waitResult)
-	defer close(waitCh)
+	// The end of the process may come after the deadline, when nobody waits for it any more
+	waitCh := make(chan *waitResult, 1)
 	go l.handleExecWait(waitCh, process)
 
 	select {
@@ -479,7 +479,11 @@ func (l *LibcontainerExecutor) Exec(deadline time.Time, cmd string, args []strin
 		return buf.Bytes(), exitCode, nil
 
 	case <-time.After(time.Until(deadline)):
-		process.Signal(os.Kill)
+		// The process leads a session of its own, with all that it started
+		if pid, err := process.Pid(); err == nil {
+			_ = unix.Kill(-pid, unix.SIGKILL)
+		}
+		_ = process.Signal(os.Kill)
 		return nil, 0, context.DeadlineExceeded
 	}
 

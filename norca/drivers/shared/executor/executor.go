@@ -6,6 +6,7 @@ package executor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -378,6 +379,9 @@ func (e *UniversalExecutor) Exec(deadline time.Time, name string, args []string)
 	return ExecScript(ctx, e.childCmd.Dir, e.commandCfg.Env, e.childCmd.SysProcAttr, e.commandCfg.NetworkIsolation, name, args)
 }
 
+// scriptOutputTimeout is how long the output of a script that has ended may stay open.
+const scriptOutputTimeout = time.Second
+
 // ExecScript executes cmd with args and returns the output, exit code, and
 // error. Output is truncated to drivers/shared/structs.CheckBufSize
 func ExecScript(ctx context.Context, dir string, env []string, attrs *syscall.SysProcAttr,
@@ -385,8 +389,13 @@ func ExecScript(ctx context.Context, dir string, env []string, attrs *syscall.Sy
 
 	cmd := exec.CommandContext(ctx, name, args...)
 
+	// A process that the script started can go on, and has its output open. It ends with a
+	// script that takes too long, and one that ended does not wait for it.
+	cmd.Cancel = func() error { return killScript(cmd.Process) }
+	cmd.WaitDelay = scriptOutputTimeout
+
 	// Copy runtime environment from the main command
-	cmd.SysProcAttr = attrs
+	cmd.SysProcAttr = scriptAttrs(attrs)
 	cmd.Dir = dir
 	cmd.Env = env
 
@@ -395,7 +404,11 @@ func ExecScript(ctx context.Context, dir string, env []string, attrs *syscall.Sy
 	cmd.Stdout = buf
 	cmd.Stderr = buf
 
-	if err := withNetworkIsolation(cmd.Run, netSpec); err != nil {
+	err := withNetworkIsolation(cmd.Run, netSpec)
+	if err != nil && ctx.Err() != nil {
+		return nil, 0, ctx.Err()
+	}
+	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		exitErr, ok := err.(*exec.ExitError)
 		if !ok {
 			// Non-exit error, return it and let the caller treat
