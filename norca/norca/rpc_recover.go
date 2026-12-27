@@ -69,7 +69,7 @@ func (c *requestCodec) serve(server *rpc.Server, logger hclog.Logger) (err error
 		if r == nil {
 			return
 		}
-		logPanic(logger, c.request.ServiceMethod, r)
+		logPanic(logger, "recovered a panic of an RPC request", r, "rpc_method", c.request.ServiceMethod)
 		if !c.handling {
 			// It happened while the request was read or the answer
 			// written: what is on the connection is not known.
@@ -90,7 +90,7 @@ func recoverStreaming(handler structs.StreamingRpcHandler, method string, logger
 	return func(conn io.ReadWriteCloser) {
 		defer func() {
 			if r := recover(); r != nil {
-				logPanic(logger, method, r)
+				logPanic(logger, "recovered a panic of an RPC request", r, "rpc_method", method)
 				conn.Close()
 			}
 		}()
@@ -98,10 +98,11 @@ func recoverStreaming(handler structs.StreamingRpcHandler, method string, logger
 	}
 }
 
-// logPanic logs the panic of a request with its stack. The value of the
-// panic is logged only when it is an error of the Go runtime, such as a nil
-// pointer: another one may hold a sensitive value of the request.
-func logPanic(logger hclog.Logger, method string, value any) {
+// logPanic logs the panic of a request with its stack, and args as the other
+// fields. The value of the panic is logged only when it is an error of the Go
+// runtime, such as a nil pointer: another one may hold a sensitive value of the
+// request.
+func logPanic(logger hclog.Logger, msg string, value any, args ...any) {
 	what := fmt.Sprintf("panic of type %T", value)
 	if err, ok := value.(error); ok {
 		var runtimeErr runtime.Error
@@ -109,6 +110,5 @@ func logPanic(logger hclog.Logger, method string, value any) {
 			what = runtimeErr.Error()
 		}
 	}
-	logger.Error("recovered a panic of an RPC request", "rpc_method", method, "error", what,
-		"stack_trace", string(debug.Stack()))
+	logger.Error(msg, append(args, "error", what, "stack_trace", string(debug.Stack()))...)
 }

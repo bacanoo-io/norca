@@ -477,6 +477,42 @@ func TestEncrypter_VerifyClaim_Refusal(t *testing.T) {
 	must.Nil(t, structs.RefusalOf(err))
 }
 
+// TestEncrypter_VerifyClaim_KeyID checks that a token is refused with an error
+// whatever its header holds as the ID of the key: anyone can write the header,
+// it is read before the signature is verified.
+func TestEncrypter_VerifyClaim_KeyID(t *testing.T) {
+	ci.Parallel(t)
+
+	srv, shutdown := TestServer(t, func(c *Config) { c.NumSchedulers = 0 })
+	defer shutdown()
+
+	cases := map[string]string{
+		"absent":  "",
+		"null":    `,"kid":null`,
+		"unknown": `,"kid":"unknown"`,
+		"empty":   `,"kid":""`,
+		"number":  `,"kid":1`,
+		"bool":    `,"kid":true`,
+		"list":    `,"kid":["a"]`,
+		"object":  `,"kid":{"a":"b"}`,
+	}
+	for name, kid := range cases {
+		t.Run(name, func(t *testing.T) {
+			claims, err := srv.encrypter.VerifyClaim(unsignedToken(`{"alg":"EdDSA","typ":"JWT"` + kid + `}`))
+			must.ErrorContains(t, err, "failed to verify token")
+			must.Nil(t, claims)
+		})
+	}
+}
+
+// unsignedToken returns a token with a header, no claims and a signature that
+// no key made.
+func unsignedToken(header string) string {
+	enc := base64.RawURLEncoding
+	return enc.EncodeToString([]byte(header)) + "." + enc.EncodeToString([]byte(`{}`)) + "." +
+		enc.EncodeToString(make([]byte, ed25519.SignatureSize))
+}
+
 // TestEncrypter_SignClaims_WaitsForKey checks that signing waits for the
 // active root key to become available and then returns a token, instead of
 // spinning until the timeout and returning an empty token with no error.

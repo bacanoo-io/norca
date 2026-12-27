@@ -269,9 +269,10 @@ func (e *Encrypter) VerifyClaim(tokenString string) (*structs.IdentityClaims, er
 		if _, ok := token.Method.(*jwt.SigningMethodEd25519); !ok {
 			return nil, fmt.Errorf("unexpected signing method: %v", token.Method.Alg())
 		}
+		// Anyone can write the header: the signature is not verified yet.
 		keyID, ok := token.Header[keyIDHeader].(string)
 		if !ok {
-			return nil, fmt.Errorf("missing key ID header")
+			return nil, fmt.Errorf("missing or malformed key ID header")
 		}
 
 		e.lock.RLock()

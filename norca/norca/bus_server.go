@@ -300,7 +300,24 @@ func verifyBusPeer(cs tls.ConnectionState, pool *x509.CertPool, checks tlsutil.C
 // secret, anyone else with an ACL token or a workload identity whose
 // policies have a bus rule; a leaf node with an ACL token whose cdc rule
 // allows a leaf (busLeafGrant).
-func (s *Server) busAuthorize(c bus.Credentials) (*bus.Grant, error) {
+//
+// A panic refuses the connection: it runs on a goroutine of nats-server, where
+// it would end the server, and it reads what anyone may send.
+func (s *Server) busAuthorize(c bus.Credentials) (grant *bus.Grant, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			logPanic(s.logger, "recovered a panic of the authentication of a bus connection", r, "leaf", c.Leaf)
+			grant, err = nil, errBusAuthorizePanic
+		}
+	}()
+	return s.busGrant(c)
+}
+
+// errBusAuthorizePanic refuses a bus connection whose authentication panicked.
+var errBusAuthorizePanic = errors.New("internal error: the authentication failed, see the log of the server")
+
+// busGrant is busAuthorize without its recover.
+func (s *Server) busGrant(c bus.Credentials) (*bus.Grant, error) {
 	if c.Leaf {
 		return s.busLeafGrant(c)
 	}
