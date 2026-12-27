@@ -115,6 +115,28 @@ module('Unit | Service | event-stream', function (hooks) {
     );
   });
 
+  test('what the garbage collection deletes reaches the subscribers, but is no recent event', async function (assert) {
+    stubRequests(this.service, [
+      '{"Index":10,"Events":[{"Topic":"Allocation","Key":"a1","Type":"AllocationUpdated"}]}\n' +
+        '{"Index":11,"Events":[{"Topic":"Allocation","Key":"a2","Type":"AllocationDeleted"},{"Topic":"Evaluation","Key":"e2","Type":"EvaluationDeleted"},{"Topic":"Deployment","Key":"d2","Type":"DeploymentDeleted"}]}\n',
+    ]);
+    const events = [];
+    this.service.subscribe({
+      topics: ['*'],
+      onEvents: (e) => events.push(...e),
+    });
+    await flush();
+
+    assert.deepEqual(
+      events.map((e) => e.Key),
+      ['a1', 'a2', 'e2', 'd2']
+    );
+    assert.deepEqual(
+      this.service.recentEvents.map((e) => e.Key),
+      ['a1']
+    );
+  });
+
   test('resync asks every subscriber to refetch and continues after the oldest state', async function (assert) {
     this.service.enabled = false; // no connection needed for this one
     this.service.subscribe({

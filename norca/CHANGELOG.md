@@ -224,6 +224,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* event stream: The deletion of evaluations, allocations and deployments has events, `EvaluationDeleted`, `AllocationDeleted` and `DeploymentDeleted`, also when the garbage collection deletes them. A consumer that keeps a copy of them never learned that they are gone. The payload of the first two has only the fields that tell which object it was, since the garbage collection deletes thousands at once. The web UI does not show these events among the latest events and the notifications.
+
 * acl: A one-time token can be exchanged after the servers restarted. The tokens were missing in the snapshots, so a server that started from one and became the leader refused them.
 
 * scheduler: A plan that updates several deployments updates all that are still active. When the first of them had ended or was deleted since the plan was made, the others were left as they were, without a word in the log.

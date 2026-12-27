@@ -16,6 +16,7 @@ var MsgTypeEvents = map[structs.MessageType]string{
 	structs.NodePoolUpsertRequestType:                    structs.TypeNodePoolUpserted,
 	structs.NodePoolDeleteRequestType:                    structs.TypeNodePoolDeleted,
 	structs.EvalUpdateRequestType:                        structs.TypeEvalUpdated,
+	structs.EvalDeleteRequestType:                        structs.TypeEvalUpdated, // of the job; what is deleted has its own type
 	structs.AllocClientUpdateRequestType:                 structs.TypeAllocationUpdated,
 	structs.JobRegisterRequestType:                       structs.TypeJobRegistered,
 	structs.NodeUpdateStatusRequestType:                  structs.TypeNodeEvent,
@@ -28,6 +29,7 @@ var MsgTypeEvents = map[structs.MessageType]string{
 	structs.DeploymentStatusUpdateRequestType:            structs.TypeDeploymentUpdate,
 	structs.DeploymentPromoteRequestType:                 structs.TypeDeploymentPromotion,
 	structs.DeploymentAllocHealthRequestType:             structs.TypeDeploymentAllocHealth,
+	structs.DeploymentDeleteRequestType:                  structs.TypeDeploymentDeleted,
 	structs.ApplyPlanResultsRequestType:                  structs.TypePlanResult,
 	structs.ACLTokenDeleteRequestType:                    structs.TypeACLTokenDeleted,
 	structs.ACLTokenUpsertRequestType:                    structs.TypeACLTokenUpserted,
@@ -201,6 +203,8 @@ func eventFromChange(change memdb.Change) (structs.Event, bool) {
 					ACLBindingRule: before,
 				},
 			}, true
+		case "evals", "allocs", "deployment":
+			return deletionEventFromChange(change)
 		case "jobs":
 			// A purged (or garbage collected) job: the event carries the
 			// last known version of the job.

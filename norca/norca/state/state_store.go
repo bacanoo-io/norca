@@ -875,7 +875,7 @@ func (s *StateStore) LatestDeploymentByJobID(ws memdb.WatchSet, namespace, jobID
 
 // DeleteDeployment is used to delete a set of deployments by ID
 func (s *StateStore) DeleteDeployment(index uint64, deploymentIDs []string) error {
-	txn := s.db.WriteTxn(index)
+	txn := s.db.WriteTxnMsgT(structs.DeploymentDeleteRequestType, index)
 	defer txn.Abort()
 
 	if len(deploymentIDs) == 0 {
@@ -3712,7 +3712,7 @@ func isEvalDeleteSafe(allocs []*structs.Allocation, job *structs.Job) bool {
 
 // DeleteEval is used to delete an evaluation
 func (s *StateStore) DeleteEval(index uint64, evals, allocs []string, userInitiated bool) error {
-	txn := s.db.WriteTxn(index)
+	txn := s.db.WriteTxnMsgT(structs.EvalDeleteRequestType, index)
 	defer txn.Abort()
 
 	// If this deletion has been initiated by an operator, ensure the eval

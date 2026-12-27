@@ -58,10 +58,13 @@ const (
 	TypeDeploymentUpdate              = "DeploymentStatusUpdate"
 	TypeDeploymentPromotion           = "DeploymentPromotion"
 	TypeDeploymentAllocHealth         = "DeploymentAllocHealth"
+	TypeDeploymentDeleted             = "DeploymentDeleted"
 	TypeAllocationCreated             = "AllocationCreated"
 	TypeAllocationUpdated             = "AllocationUpdated"
 	TypeAllocationUpdateDesiredStatus = "AllocationUpdateDesiredStatus"
+	TypeAllocationDeleted             = "AllocationDeleted"
 	TypeEvalUpdated                   = "EvaluationUpdated"
+	TypeEvalDeleted                   = "EvaluationDeleted"
 	TypeJobRegistered                 = "JobRegistered"
 	TypeJobDeregistered               = "JobDeregistered"
 	TypeJobBatchDeregistered          = "JobBatchDeregistered"
@@ -145,6 +148,47 @@ type EvaluationEvent struct {
 // Allocs embedded Job has been removed to reduce size.
 type AllocationEvent struct {
 	Allocation *Allocation
+}
+
+// EvaluationDeletedEvent holds what tells which evaluation is gone (Norca). In JSON its
+// fields are those of an EvaluationEvent. It is a type of its own for its size: the garbage
+// collection deletes thousands of evaluations and allocations at once.
+type EvaluationDeletedEvent struct {
+	Evaluation DeletedEvaluation
+}
+
+// DeletedEvaluation is the part of an evaluation in an EvaluationDeletedEvent.
+type DeletedEvaluation struct {
+	ID           string
+	Namespace    string
+	JobID        string
+	DeploymentID string
+	TriggeredBy  string
+	Status       string
+	CreateIndex  uint64
+	ModifyIndex  uint64
+}
+
+// AllocationDeletedEvent holds what tells which allocation is gone (Norca), as an
+// EvaluationDeletedEvent does for an evaluation.
+type AllocationDeletedEvent struct {
+	Allocation DeletedAllocation
+}
+
+// DeletedAllocation is the part of an allocation in an AllocationDeletedEvent.
+type DeletedAllocation struct {
+	ID            string
+	Namespace     string
+	Name          string
+	JobID         string
+	TaskGroup     string
+	EvalID        string
+	DeploymentID  string
+	NodeID        string
+	DesiredStatus string
+	ClientStatus  string
+	CreateIndex   uint64
+	ModifyIndex   uint64
 }
 
 // DeploymentEvent holds a newly updated Deployment.

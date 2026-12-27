@@ -10,6 +10,7 @@ import config from 'nomad-ui/config/environment';
 import EventStreamConnection, {
   STATES,
 } from 'nomad-ui/utils/event-stream-connection';
+import { isCleanup } from 'nomad-ui/utils/event-summary';
 
 const RECENT_LIMIT = 50;
 
@@ -38,7 +39,10 @@ export default class EventStreamService extends Service {
   /** namespace -> connection state */
   @tracked states = {};
 
-  /** the latest events of all connections, newest first */
+  /**
+   * the latest events of all connections, newest first; what the garbage
+   * collection deletes would push all others out
+   */
   @tracked recentEvents = [];
 
   subscriptions = new Set();
@@ -137,7 +141,7 @@ export default class EventStreamService extends Service {
   dispatch(key, { Index, Events }) {
     if (this.isDestroying || this.isDestroyed) return;
     this.recentEvents = [
-      ...Events.slice().reverse(),
+      ...Events.filter((e) => !isCleanup(e)).reverse(),
       ...this.recentEvents,
     ].slice(0, RECENT_LIMIT);
 
