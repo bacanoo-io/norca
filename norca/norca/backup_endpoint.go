@@ -286,6 +286,10 @@ func (b *Backup) Delete(args *structs.BackupDeleteRequest, reply *structs.Generi
 			return structs.NewErrRPCCodedf(http.StatusBadRequest, "%v", err)
 		}
 		index, err := b.srv.backup.Delete(record)
+		var inUse *backup.InUseError
+		if errors.As(err, &inUse) {
+			return structs.NewErrRPCCodedf(http.StatusConflict, "%v", err)
+		}
 		if err != nil {
 			return err
 		}

@@ -218,6 +218,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* backup: A backup is not deleted while a restore of it waits for approval or runs, neither by the retention nor by `norca operator backup delete`, which names the restore. The backup that a full restore takes before it starts runs no retention. Before, the retention after that backup could delete the one that was being restored, and the restore failed.
+
 * deployments: The leader no longer crashes when an allocation of a task group is replaced that the version of the job which waits for its approval does not have. The allocations of the version that runs get the workload identities of the tasks of that version; before, they got those of the version that waits.
 
 * deployments: The leader no longer crashes when a job is registered without a task group, or with the group renamed, while a deployment of the version before is watched by a server that has just become the leader. The deployment is judged by the version of the job that it is for, also by the reschedule policy of that version.

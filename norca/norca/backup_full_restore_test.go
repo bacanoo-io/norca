@@ -383,6 +383,39 @@ func TestBackupEndpoint_FullRestoreRejectExpire(t *testing.T) {
 	must.Len(t, 1, records)
 }
 
+// The oldest of as many backups as the retention keeps is restored. It is there until
+// the restore is done, and as long as the restore waits it is not deleted by hand either.
+func TestBackupEndpoint_FullRestoreOfTheOldest(t *testing.T) {
+	ci.Parallel(t)
+
+	ft, cleanup := newFullRestoreTest(t, 0)
+	defer cleanup()
+	var saved []string
+	for range backup.DefaultRetention().MinKeep {
+		ft.registerJob(mock.Job())
+		saved = append(saved, ft.save().ID)
+	}
+	deleteOldest := func() error {
+		return ft.call("Backup.Delete", &structs.BackupDeleteRequest{IDs: saved[:1], WriteRequest: ft.write(ft.root)}, &structs.GenericResponse{})
+	}
+
+	requested, err := ft.request(saved[0], ft.root, "global", false)
+	must.NoError(t, err)
+	// One more, so that min_keep does not protect it.
+	ft.save()
+	must.ErrorContains(t, deleteOldest(), requested.Restore.ID)
+
+	approved, err := ft.approve(requested.Restore.ID, ft.second, ft.identity.String())
+	must.NoError(t, err)
+	must.Eq(t, structs.BackupRestoreStatusComplete, approved.Restore.Status)
+	for _, id := range saved {
+		record, err := ft.srv.fsm.State().BackupByID(nil, id)
+		must.NoError(t, err)
+		must.NotNil(t, record)
+	}
+	must.NoError(t, deleteOldest())
+}
+
 func TestBackupEndpoint_FullRestoreNeedsACLs(t *testing.T) {
 	ci.Parallel(t)
 

@@ -127,6 +127,10 @@ type Manager struct {
 	// runLock serializes backups and retention runs.
 	runLock sync.Mutex
 
+	// recordsLock is held from the look at the records that allows the deletion of a
+	// backup until it is gone, and while a restore of a backup is recorded.
+	recordsLock sync.Mutex
+
 	// failures counts consecutive failures per destination.
 	failures map[string]int
 
@@ -769,7 +773,8 @@ func (m *Manager) take(ctx context.Context, cfg *Config, dests []Destination, op
 }
 
 // finish writes the record of a backup to Raft, counts the outcome per
-// destination and applies the retention. A failed backup is recorded and
+// destination and applies the retention, but not for the backup before a
+// restore: that one must not cost any other. A failed backup is recorded and
 // returned with its error.
 func (m *Manager) finish(ctx context.Context, cfg *Config, dests []Destination, record *structs.BackupRecord) (*structs.BackupRecord, error) {
 	for _, st := range record.Destinations {
@@ -801,6 +806,9 @@ func (m *Manager) finish(ctx context.Context, cfg *Config, dests []Destination, 
 	m.logger.Info("backup completed", "backup_id", record.ID, "status", record.Status, "taken_by", record.TakenBy,
 		"destinations", record.VerifiedDestinations(), "duration", record.CompletedAt.Sub(record.StartedAt))
 
+	if record.Trigger == structs.BackupTriggerPreRestore {
+		return record, nil
+	}
 	pctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()
 	if err := m.prune(pctx, cfg, dests); err != nil {
@@ -1019,6 +1027,7 @@ func (m *Manager) Update(record *structs.BackupRecord) (uint64, error) {
 
 // Delete deletes the objects of a backup on the destinations that allow
 // pruning, then its record. The record stays if an object can't be deleted.
+// A backup that a restore needs is refused with an InUseError.
 func (m *Manager) Delete(record *structs.BackupRecord) (uint64, error) {
 	ctx, err := m.leaderContext()
 	if err != nil {
@@ -1042,6 +1051,11 @@ func (m *Manager) deleteLocked(ctx context.Context, cfg *Config, dests []Destina
 	expected, err := PathFor(record.ID)
 	if err != nil || record.Path != expected {
 		return 0, fmt.Errorf("backup %s has an unexpected path %q", record.ID, record.Path)
+	}
+	m.recordsLock.Lock()
+	defer m.recordsLock.Unlock()
+	if err := m.checkUnused(record.ID); err != nil {
+		return 0, err
 	}
 	// The destinations to delete from: those that allow pruning. A backup
 	// missing on a directory destination is checked before anything is
@@ -1096,7 +1110,11 @@ func (m *Manager) prune(ctx context.Context, cfg *Config, dests []Destination) e
 	}
 	var errs []string
 	for _, record := range Expired(records, retention) {
-		if _, err := m.deleteLocked(ctx, cfg, dests, record, false); err != nil {
+		var inUse *InUseError
+		if _, err := m.deleteLocked(ctx, cfg, dests, record, false); errors.As(err, &inUse) {
+			m.logger.Info("backup kept by the retention", "backup_id", record.ID, "reason", err.Error())
+			continue
+		} else if err != nil {
 			errs = append(errs, err.Error())
 			continue
 		}

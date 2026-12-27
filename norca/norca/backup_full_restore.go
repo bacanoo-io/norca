@@ -142,7 +142,7 @@ func (b *Backup) requestFullRestore(args *structs.BackupRestoreRequest, reply *s
 		CreateTime:      now,
 		ModifyTime:      now,
 	}
-	index, err := b.writeRestoreRecord(record)
+	index, err := b.srv.backup.UseForRestore(loaded.Record, func() (uint64, error) { return b.writeRestoreRecord(record) })
 	if err != nil {
 		return err
 	}
@@ -389,7 +389,8 @@ func (b *Backup) ApproveRestore(args *structs.BackupRestoreApproveRequest, reply
 	record.Approvals = append(record.Approvals, identity)
 	record.ApprovedAt = time.Now().UTC()
 	record.ModifyTime = record.ApprovedAt
-	if _, err := b.writeRestoreRecord(record); err != nil {
+	// The request may have run out since it was read, and the backup been deleted.
+	if _, err := b.srv.backup.UseForRestore(backupRecord, func() (uint64, error) { return b.writeRestoreRecord(record) }); err != nil {
 		return err
 	}
 	b.logger.Info("full restore approved", "restore_id", record.ID, "backup_id", record.BackupID,
