@@ -55,29 +55,33 @@ func WaitForResult(test testFn, error errorFn) {
 	WaitForResultRetries(500*TestMultiplier(), test, error)
 }
 
-func WaitForResultRetries(retries int64, test testFn, error errorFn) {
-	for retries > 0 {
+// WaitForResultRetries runs the test up to the given number of times until it
+// passes. Otherwise it calls errorFunc once, always with an error: many callers
+// check it only with require.NoError.
+func WaitForResultRetries(retries int64, test testFn, errorFunc errorFn) {
+	var err error
+	for range retries {
 		time.Sleep(10 * time.Millisecond)
-		retries--
 
-		success, err := test()
+		var success bool
+		success, err = test()
 		if success {
 			return
 		}
-
-		if retries == 0 {
-			error(err)
-		}
 	}
+	if err == nil {
+		err = fmt.Errorf("the condition did not become true in %d tries", retries)
+	}
+	errorFunc(err)
 }
 
-// WaitForResultUntil waits the duration for the test to pass.
-// Otherwise error is called after the deadline expires.
+// WaitForResultUntil waits the duration for the test to pass. Otherwise it
+// calls errorFunc after the deadline, always with an error.
 func WaitForResultUntil(until time.Duration, test testFn, errorFunc errorFn) {
-	var success bool
 	var err error
 	deadline := time.Now().Add(until)
 	for time.Now().Before(deadline) {
+		var success bool
 		success, err = test()
 		if success {
 			return
@@ -85,17 +89,23 @@ func WaitForResultUntil(until time.Duration, test testFn, errorFunc errorFn) {
 		// Sleep some arbitrary fraction of the deadline
 		time.Sleep(until / 30)
 	}
+	if err == nil {
+		err = fmt.Errorf("the condition did not become true in %v", until)
+	}
 	errorFunc(err)
 }
 
 // AssertUntil asserts the test function passes throughout the given duration.
-// Otherwise error is called on failure.
-func AssertUntil(until time.Duration, test testFn, error errorFn) {
-	deadline := time.Now().Add(until)
-	for time.Now().Before(deadline) {
+// At the first failure it calls errorFunc, always with an error.
+func AssertUntil(until time.Duration, test testFn, errorFunc errorFn) {
+	start := time.Now()
+	for time.Since(start) < until {
 		success, err := test()
 		if !success {
-			error(err)
+			if err == nil {
+				err = fmt.Errorf("the condition became false after %v", time.Since(start))
+			}
+			errorFunc(err)
 			return
 		}
 		// Sleep some arbitrary fraction of the deadline
