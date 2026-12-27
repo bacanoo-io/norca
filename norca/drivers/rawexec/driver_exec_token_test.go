@@ -77,7 +77,6 @@ func TestRawExec_ExecTaskStreaming_SeesWorkloadIdentityToken(t *testing.T) {
 		AllocID: uuid.Generate(),
 		ID:      uuid.Generate(),
 		Name:    "sleep",
-		Env:     defaultEnv(),
 	}
 	cleanup := harness.MkAllocDir(task, false)
 	defer cleanup()

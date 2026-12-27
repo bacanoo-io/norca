@@ -655,6 +655,9 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 		StderrPath:         cfg.StderrPath,
 		NetworkIsolation:   cfg.NetworkIsolation,
 	}
+	if execCmd.BasicProcessCgroup {
+		execCmd.Resources = executor.CgroupResources(cfg)
+	}
 	ps, err := execImpl.Launch(execCmd)
 	if err != nil {
 		pluginClient.Kill()

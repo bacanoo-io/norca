@@ -72,7 +72,7 @@ func TestExecDriver_DevicesBesideOthers(t *testing.T) {
 	start := func(name string, task *deviceTask) {
 		t.Helper()
 		manager.AddAlloc(task.alloc)
-		task.start(t, manager, parent)
+		task.start(t, manager)
 		running[name] = task
 		check("the start of " + name)
 	}
@@ -139,7 +139,7 @@ func newDeviceTask(t *testing.T, rawExec bool) *deviceTask {
 }
 
 // start starts the task in the cgroup that the manager made for it.
-func (d *deviceTask) start(t *testing.T, manager cgutil.CpusetManager, parent string) {
+func (d *deviceTask) start(t *testing.T, manager cgutil.CpusetManager) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -148,9 +148,6 @@ func (d *deviceTask) start(t *testing.T, manager cgutil.CpusetManager, parent st
 	d.config.Resources.LinuxResources.CpusetCgroupPath = path
 
 	if d.config.AllocDir == "" {
-		if d.rawExec {
-			d.config.Env = map[string]string{"NORCA_PARENT_CGROUP": parent}
-		}
 		must.NoError(t, d.config.EncodeConcreteDriverConfig(map[string]any{
 			"command": "/bin/sleep",
 			"args":    []string{"600"},

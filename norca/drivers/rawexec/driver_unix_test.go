@@ -74,7 +74,6 @@ func TestRawExecDriver_Signal(t *testing.T) {
 		AllocID: uuid.Generate(),
 		ID:      uuid.Generate(),
 		Name:    "signal",
-		Env:     defaultEnv(),
 	}
 
 	cleanup := harness.MkAllocDir(task, true)
@@ -217,7 +216,6 @@ func TestRawExecDriver_DestroyKillsAll(t *testing.T) {
 		AllocID: uuid.Generate(),
 		ID:      uuid.Generate(),
 		Name:    "test",
-		Env:     defaultEnv(),
 	}
 
 	cleanup := harness.MkAllocDir(task, true)
@@ -319,7 +317,6 @@ func TestRawExec_ExecTaskStreaming(t *testing.T) {
 		AllocID: uuid.Generate(),
 		ID:      uuid.Generate(),
 		Name:    "sleep",
-		Env:     defaultEnv(),
 	}
 
 	cleanup := harness.MkAllocDir(task, false)

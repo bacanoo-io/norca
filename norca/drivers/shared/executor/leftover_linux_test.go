@@ -21,7 +21,6 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/client/lib/cgutil"
-	"github.com/bacanoo-io/norca/norca/client/taskenv"
 	"github.com/bacanoo-io/norca/norca/client/testutil"
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
@@ -44,7 +43,6 @@ func launchAndLose(t *testing.T, isolated bool) (start *drivers.TaskStart, task 
 	t.Cleanup(func() { _ = test.allocDir.Destroy() })
 	start = &drivers.TaskStart{AllocID: filepath.Base(filepath.Dir(taskDir)), Name: filepath.Base(taskDir), TaskDir: taskDir}
 	if cgutil.UseV2 {
-		command.Env = append(command.Env, taskenv.CgroupParent+"=testing.scope")
 		start.CgroupPath = command.Resources.LinuxResources.CpusetCgroupPath
 		must.NoError(t, os.MkdirAll(start.CgroupPath, 0o755))
 		t.Cleanup(func() {

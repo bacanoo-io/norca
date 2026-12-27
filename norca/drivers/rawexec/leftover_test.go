@@ -13,7 +13,6 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/client/lib/cgutil"
-	"github.com/bacanoo-io/norca/norca/client/taskenv"
 	"github.com/bacanoo-io/norca/norca/helper/testtask"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -31,9 +30,7 @@ func TestRawExecDriver_StopLeftover(t *testing.T) {
 		t.Cleanup(harness.Kill)
 		task := &drivers.TaskConfig{
 			AllocID: allocID, ID: uuid.Generate(), Name: "sleep-" + uuid.Short(),
-			Env: map[string]string{taskenv.AllocID: allocID, taskenv.CgroupParent: "testing.slice"},
 		}
-		task.Env[taskenv.TaskName] = task.Name
 		task.Resources = &drivers.Resources{
 			NomadResources: &structs.AllocatedTaskResources{},
 			LinuxResources: &drivers.LinuxResources{

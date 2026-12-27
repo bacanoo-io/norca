@@ -4,24 +4,40 @@
 package executor
 
 import (
+	"os"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/client/lib/cgutil"
+	"github.com/bacanoo-io/norca/norca/helper/testlog"
+	"github.com/bacanoo-io/norca/norca/plugins/drivers"
 	"github.com/opencontainers/cgroups"
 	"github.com/shoenig/test/must"
 )
 
-func TestEnvValue(t *testing.T) {
+// The cgroup of a task is what the client says, whatever is in its environment.
+func TestCgroupResources(t *testing.T) {
 	ci.Parallel(t)
+	cfg := &drivers.TaskConfig{AllocID: "id", Name: "web", Env: map[string]string{"NORCA_PARENT_CGROUP": "other.slice"}}
+	var exp string
+	if cgutil.UseV2 {
+		exp = cgutil.CgroupRoot + "/" + cgutil.DefaultCgroupParentV2 + "/id.web.scope"
+	}
+	must.Eq(t, exp, CgroupResources(cfg).LinuxResources.CpusetCgroupPath)
+	cfg.Resources = &drivers.Resources{LinuxResources: &drivers.LinuxResources{CpusetCgroupPath: "/sys/fs/cgroup/a/b", CPUShares: 5}}
+	must.Eq(t, &drivers.LinuxResources{CpusetCgroupPath: "/sys/fs/cgroup/a/b"}, CgroupResources(cfg).LinuxResources)
+}
 
-	env := []string{"NORCA_TASK_NAME_X=x", "NORCA_TASK_NAME=NORCA=API", "EMPTY=", "NORCA_TASK_NAME=second"}
-	must.Eq(t, "NORCA=API", envValue(env, "NORCA_TASK_NAME"))
-	must.Eq(t, "", envValue(env, "EMPTY"))
-	must.Eq(t, "", envValue(env, "NORCA_TASK"))
-
-	// Every letter of these names is one of the variable, too.
-	for _, name := range []string{"API", "STORE", "_", "TASK_NAME"} {
-		must.Eq(t, name, envValue([]string{"NORCA_TASK_NAME=" + name}, "NORCA_TASK_NAME"))
+// Without a cgroup in the request the task does not start in that of the executor.
+func TestUniversalExecutor_CgroupMissing(t *testing.T) {
+	ci.Parallel(t)
+	if !cgutil.UseV2 {
+		t.Skip("cgroups v1: the executor makes the cgroup")
+	}
+	for _, path := range []string{"", cgutil.CgroupRoot, cgutil.CgroupRoot + "/../x", "/etc"} {
+		e := NewExecutor(testlog.HCLogger(t), 0).(*UniversalExecutor)
+		e.commandCfg = &ExecCommand{Resources: &drivers.Resources{LinuxResources: &drivers.LinuxResources{CpusetCgroupPath: path}}}
+		must.ErrorContains(t, e.configureResourceContainer(os.Getpid()), "no cgroup for the task")
 	}
 }
 

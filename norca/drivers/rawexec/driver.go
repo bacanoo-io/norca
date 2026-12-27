@@ -393,6 +393,7 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 	}
 	if useCgroups {
 		execCmd.Devices = d.config.taskDevices(cfg)
+		execCmd.Resources = executor.CgroupResources(cfg)
 	}
 
 	ps, err := exec.Launch(execCmd)
