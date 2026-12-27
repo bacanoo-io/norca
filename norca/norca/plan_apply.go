@@ -434,8 +434,16 @@ func updateAllocTimestamps(allocations []*structs.Allocation, timestamp int64) {
 	}
 }
 
-func signAllocIdentities(signer claimSigner, job *structs.Job, allocations []*structs.Allocation) error {
+// signAllocIdentities signs an identity for each task of the allocations that has none.
+// An allocation without a job is of the job of the plan. (Norca) One that brings its own
+// runs another version, for example while the newer one waits for its approval: that one
+// can have other tasks, or not have the group.
+func signAllocIdentities(signer claimSigner, planJob *structs.Job, allocations []*structs.Allocation) error {
 	for _, alloc := range allocations {
+		job := planJob
+		if alloc.Job != nil {
+			job = alloc.Job
+		}
 		if alloc.SignedIdentities == nil {
 			alloc.SignedIdentities = map[string]string{}
 		}
