@@ -1001,7 +1001,7 @@ func TestDockerDriver_SecurityOptFromFile(t *testing.T) {
 	cfg.SecurityOpt = []string{"seccomp=" + string(profile)}
 	require.NoError(t, task.EncodeConcreteDriverConfig(cfg))
 
-	client, d, handle, cleanup := dockerSetup(t, task, nil)
+	client, d, handle, cleanup := dockerSetup(t, task, map[string]interface{}{"allow_privileged": true})
 	defer cleanup()
 	require.NoError(t, d.WaitUntilStarted(task.ID, 5*time.Second))
 
