@@ -76,6 +76,10 @@ type Server struct {
 	launching chan struct{}
 	startErr  error
 
+	// problem says which part of the store NATS gave up after a write failed
+	// (healthLoop), empty for none; guarded by nsLock.
+	problem string
+
 	// reloadedClientTLS is the TLS configuration of the client listener after
 	// the last reload, nil before the first one (clientAuth.authorize).
 	reloadedClientTLS atomic.Pointer[tls.Config]
@@ -179,6 +183,7 @@ func New(config *Config, logger hclog.Logger, authz Authorizer) (*Server, error)
 	}
 	go s.leafWatchLoop()
 	go s.readerSweepLoop()
+	go s.healthLoop()
 	return s, nil
 }
 
@@ -561,7 +566,7 @@ func (s *Server) NotReady() error {
 		return fmt.Errorf("the JetStream state of the system bus: %w", err)
 	}
 	if jsz.Disabled {
-		return errors.New("JetStream does not run in the system bus")
+		return errors.New("JetStream of the system bus stopped: a write to its store failed")
 	}
 	if jsz.Meta == nil {
 		return nil

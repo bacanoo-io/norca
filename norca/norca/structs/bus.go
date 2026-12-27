@@ -78,6 +78,7 @@ type BusStatusResponse struct {
 const (
 	BusStateStarting = "starting"
 	BusStateRunning  = "running"
+	BusStateDegraded = "degraded"
 	BusStateFailed   = "failed"
 )
 
@@ -88,9 +89,10 @@ type BusStatus struct {
 	Enabled bool
 
 	// State is what the bus does: BusStateStarting while it opens its store,
-	// which may take minutes after a crash, BusStateRunning, or
-	// BusStateFailed while its start fails and is tried again. Error says why
-	// it does not run.
+	// which may take minutes after a crash, BusStateRunning, BusStateDegraded
+	// while a part of it is stopped because a write to the disk failed, or
+	// BusStateFailed while its start fails and is tried again. Error says
+	// what is wrong.
 	State string
 	Error string
 

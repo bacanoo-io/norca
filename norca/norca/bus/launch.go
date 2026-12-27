@@ -186,7 +186,7 @@ func (s *Server) handOver(l *launch) error {
 		stop(l.ns)
 		return errStopped
 	}
-	s.ns, s.opts, s.startErr = l.ns, l.opts, nil
+	s.ns, s.opts, s.startErr, s.problem = l.ns, l.opts, nil, ""
 	s.nsLock.Unlock()
 	s.logger.Info("system bus started", "server", s.config.ServerName, "address", s.address(),
 		"clustered", l.clustered, "cluster_port", s.config.ClusterPort, "tls", s.config.ClientTLS != nil,

@@ -301,6 +301,8 @@ BUG FIXES:
 
 * bus: A server starts also when its bus needs long to open its store, for example a big one after a crash. Before, the server ended with an error after 10 seconds, at every start again. Until the bus runs, what needs it answers with an error that says so, and `norca operator bus status` shows the new `State` (`starting`, `running` or `failed`) with the reason. A restart of the bus that fails when a second server joins is tried again.
 
+* bus: The bus works again by itself after the disk was full: it notices the streams that stopped after a failed write, `norca operator bus status` shows the state `degraded` with the streams, and the bus is restarted once the disk takes writes again. Before, these streams, or all of JetStream in a region with several servers, stood still until the server was restarted, and the bus looked healthy.
+
 * csi: A volume stays claimed until the client of the allocation that used it has unmounted it, or its node is down or removed. Before, the claim was released as soon as the allocation had to stop, or when the unmount failed, so another allocation could write to the volume while the first one still did.
 
 * csi: The controller plugin detaches a volume from a node only when no other allocation has it mounted there. Before, an allocation that was stopping or whose unmount had failed was not counted.

@@ -36,6 +36,11 @@ func (s *Server) Status() (*structs.BusStatus, error) {
 		}
 		return st, nil
 	}
+	s.nsLock.RLock()
+	if s.problem != "" {
+		st.State, st.Error = structs.BusStateDegraded, s.problem
+	}
+	s.nsLock.RUnlock()
 	varz, err := ns.Varz(nil)
 	if err != nil {
 		return nil, err

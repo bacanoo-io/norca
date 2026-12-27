@@ -14,9 +14,10 @@ type BusStatus struct {
 	// Enabled is false when the server runs without a bus.
 	Enabled bool
 
-	// State is "starting" while the bus opens its store, "running", or
-	// "failed" while its start fails and is tried again; Error says why it
-	// does not run.
+	// State is "starting" while the bus opens its store, "running",
+	// "degraded" while a part of it is stopped because a write to the disk
+	// failed, or "failed" while its start fails and is tried again; Error
+	// says what is wrong.
 	State string
 	Error string
 
