@@ -140,6 +140,10 @@ FEATURES:
 
 IMPROVEMENTS:
 
+* agent: An agent does not start when fewer than 256 MiB are free on the disk of its server or client state, and names the directory. While it runs it warns below 1 GiB, once and then every hour. The new gauge `norca.agent.state_disk.free_bytes` has the free bytes, with the label `part` (`server` or `client`). A dev agent does not check.
+
+* servers: The Raft store frees the space of deleted entries that are larger than 4 KB soon after a snapshot. Before, almost all of it stayed on the disk. With entries of 20 KB the disk use at its peak is half of what it was. Appends wait for a moment meanwhile, at most 41 ms in our measurement; the new summary `norca.badger.raft.reclaim_blocked` has these times.
+
 * metrics: The metrics store has a new storage layer. A point in memory takes about 18 bytes instead of 100, an interval of 50,000 series is written in 8 ms instead of 42 ms, and a query of one series over 14 days reads only this series from disk, in 1.5 ms instead of 176 ms. Metrics that were stored in the old format (the directories `p-*` and `wal` of `tsdb` and `tsdb-hosts`) are not read: they stay where they are, with a warning in the log, until you remove them.
 
 * metrics: `norca.server.metrics_store.wal_errors`, `flush_errors`, `damaged_files` and `remove_errors` count the errors of the metrics store that it goes on after, with the label `database` (`main` or `hosts`).
@@ -179,6 +183,14 @@ IMPROVEMENTS:
 * audit: The record of a refused `norca alloc move` or `norca operator rebalancer move` has the kind of the refusal as `refused`, such as `refused=not_opted_in`. Its `result` stays `success`: the request was answered.
 
 BUG FIXES:
+
+* agent: A write to the Raft log or to the client state on a full disk returns an error, and the agent goes on when there is space again. Before, it ended the agent, and the next start ended the same way. On Windows a write is on the disk when it is confirmed.
+
+* servers: The Raft log is cut quickly after a restore that left a large gap in its indexes. Before, this took minutes.
+
+* servers: Negative sizes in the `badger` configuration are refused, and so is a `value_log_file_size_mb` below 64 for a server or 16 for a client.
+
+* servers: A snapshot that did not fit on the disk gives its space back at once.
 
 * metrics: The metrics store loses no points when a server is killed or stopped, whatever it was writing. Before, points were lost after two crashes in a row and when a recovered partition was written to disk, and a crash between two steps of a write stored them twice. A power loss costs at most the points since the last stop that were not in a file of a partition yet.
 
