@@ -609,6 +609,86 @@ func TestService_Hash(t *testing.T) {
 	})
 }
 
+// A change that is not in the hash is not registered in Consul: the update of an
+// allocation leaves a service alone whose hash is the same.
+func TestService_Hash_EveryConnectField(t *testing.T) {
+	ci.Parallel(t)
+
+	service := &Service{Name: "api", Connect: &ConsulConnect{
+		Native: true,
+		SidecarService: &ConsulSidecarService{
+			Tags: []string{"tag"},
+			Port: "proxy",
+			Meta: map[string]string{"owner": "team"},
+			Proxy: &ConsulProxy{
+				LocalServiceAddress: "127.0.0.1",
+				LocalServicePort:    8080,
+				Config:              map[string]any{"protocol": "http"},
+				Expose: &ConsulExposeConfig{Paths: []ConsulExposePath{
+					{Path: "/health", Protocol: "http", LocalPathPort: 8080, ListenerPort: "health"},
+				}},
+				Upstreams: []ConsulUpstream{{
+					DestinationName:      "db",
+					DestinationNamespace: "data",
+					DestinationPeer:      "other",
+					DestinationType:      "service",
+					LocalBindPort:        5432,
+					Datacenter:           "dc2",
+					LocalBindAddress:     "127.0.0.2",
+					LocalBindSocketPath:  "/run/db.sock",
+					LocalBindSocketMode:  "0600",
+					MeshGateway:          ConsulMeshGateway{Mode: "local"},
+					Config:               map[string]any{"connect_timeout_ms": 500},
+				}},
+			},
+		},
+		SidecarTask: &SidecarTask{},
+		Gateway: &ConsulGateway{
+			Proxy: &ConsulGatewayProxy{
+				ConnectTimeout:            pointer.Of(5 * time.Second),
+				EnvoyGatewayBindAddresses: map[string]*ConsulGatewayBindAddress{"lan": {Address: "10.0.0.1", Port: 8443}},
+				EnvoyDNSDiscoveryType:     "STRICT_DNS",
+				Config:                    map[string]any{"protocol": "http"},
+			},
+			Ingress:     &ConsulIngressConfigEntry{},
+			Terminating: &ConsulTerminatingConfigEntry{},
+			Mesh:        &ConsulMeshConfigEntry{},
+		},
+	}}
+	skip := []string{
+		// the task of the proxy is no part of the registration
+		"SidecarTask",
+		// the servers write these as config entries; the kind of the gateway
+		// counts, see below
+		"Gateway.Ingress", "Gateway.Terminating", "Gateway.Mesh",
+	}
+
+	hash := func() string { return service.Hash("alloc", "group", false) }
+	before := hash()
+	forEachChange(t, reflect.ValueOf(service.Connect).Elem(), "", skip, func(path string) {
+		if hash() == before {
+			t.Errorf("a change of %s does not change the hash", path)
+		}
+	})
+	must.Eq(t, before, hash())
+
+	kind := func(g *ConsulGateway) string {
+		return (&Service{Name: "gw", Connect: &ConsulConnect{Gateway: g}}).Hash("alloc", "group", false)
+	}
+	kinds := map[string]bool{
+		kind(&ConsulGateway{Ingress: &ConsulIngressConfigEntry{}}):         true,
+		kind(&ConsulGateway{Terminating: &ConsulTerminatingConfigEntry{}}): true,
+		kind(&ConsulGateway{Mesh: &ConsulMeshConfigEntry{}}):               true,
+	}
+	must.MapLen(t, 3, kinds)
+
+	// a text that moves to the next field, and an entry to the next list
+	var a, b ConsulConnect
+	a.SidecarService = &ConsulSidecarService{Port: "ab"}
+	b.SidecarService = &ConsulSidecarService{Port: "a", Tags: []string{"b"}}
+	must.NotEq(t, (&Service{Connect: &a}).Hash("", "", false), (&Service{Connect: &b}).Hash("", "", false))
+}
+
 func TestConsulConnect_Validate(t *testing.T) {
 	ci.Parallel(t)
 

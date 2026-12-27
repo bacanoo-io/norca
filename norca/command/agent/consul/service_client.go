@@ -452,6 +452,12 @@ type ServiceClient struct {
 	explicitlyDeregisteredServices *set.Set[string]
 	explicitlyDeregisteredChecks   *set.Set[string]
 
+	// changedConnectServices are the services with a Connect block that were
+	// handed over since the last successful sync. They are registered without
+	// a look at what Consul has: the comparison does not cover the whole block,
+	// and Consul does not show all of it.
+	changedConnectServices *set.Set[string]
+
 	// allocRegistrations stores the services and checks that are registered
 	// with Consul by allocation ID.
 	allocRegistrations     map[string]*serviceregistration.AllocRegistration
@@ -528,6 +534,7 @@ func NewServiceClient(agentAPI AgentAPI, namespacesClient *NamespacesClient, log
 		checks:                         make(map[string]*api.AgentCheckRegistration),
 		explicitlyDeregisteredServices: set.New[string](0),
 		explicitlyDeregisteredChecks:   set.New[string](0),
+		changedConnectServices:         set.New[string](0),
 		allocRegistrations:             make(map[string]*serviceregistration.AllocRegistration),
 		agentServices:                  set.New[string](4),
 		agentChecks:                    set.New[string](0),
@@ -664,8 +671,7 @@ INIT:
 				failures = 0
 			}
 
-			// on successful sync, clear deregistered consul entities
-			c.clearExplicitlyDeregistered()
+			c.clearSynced()
 
 			// Reset timer to periodic interval to periodically
 			// reconile with Consul
@@ -720,15 +726,21 @@ func (c *ServiceClient) commit(ops *operations) {
 	}
 }
 
-func (c *ServiceClient) clearExplicitlyDeregistered() {
+// clearSynced forgets which services and checks were handed over or removed; it
+// is called after a successful sync.
+func (c *ServiceClient) clearSynced() {
 	c.explicitlyDeregisteredServices = set.New[string](0)
 	c.explicitlyDeregisteredChecks = set.New[string](0)
+	c.changedConnectServices = set.New[string](0)
 }
 
 // merge registrations into state map prior to sync'ing with Consul
 func (c *ServiceClient) merge(ops *operations) {
 	for _, s := range ops.regServices {
 		c.services[s.ID] = s
+		if s.Connect != nil || s.Proxy != nil {
+			c.changedConnectServices.Insert(s.ID)
+		}
 	}
 	for _, check := range ops.regChecks {
 		c.checks[check.ID] = check
@@ -837,7 +849,8 @@ func (c *ServiceClient) sync(reason syncReason) error {
 		serviceInConsul, exists := servicesInConsul[id]
 		sidecarInConsul := getNomadSidecar(id, servicesInConsul)
 
-		if !exists || c.agentServiceUpdateRequired(reason, serviceInNomad, serviceInConsul, sidecarInConsul) {
+		if !exists || c.agentServiceUpdateRequired(reason, serviceInNomad, serviceInConsul, sidecarInConsul) ||
+			c.changedConnectServices.Contains(id) {
 			c.logger.Trace("must register service", "service_id", id, "exists", exists, "reason", reason)
 			if err = c.agentAPI.ServiceRegister(serviceInNomad); err != nil {
 				metrics.IncrCounter([]string{"client", "consul", "sync_failure"}, 1)
@@ -1027,6 +1040,10 @@ func (c *ServiceClient) serviceRegs(
 		CheckIDs:      make(map[string]struct{}, len(service.Checks)),
 		CheckOnUpdate: make(map[string]string, len(service.Checks)),
 	}
+
+	// The registration fills in ports and settings of the proxy. The service of
+	// the workload stays as it is: the next update is compared with it.
+	service = service.Copy()
 
 	// Service address modes default to auto
 	addrMode := service.AddressMode

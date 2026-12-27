@@ -113,7 +113,7 @@ func (t *testFakeCtx) syncOnce(reason syncReason) error {
 	case syncPeriodic:
 		err := t.ServiceClient.sync(syncPeriodic)
 		if err == nil {
-			t.ServiceClient.clearExplicitlyDeregistered()
+			t.ServiceClient.clearSynced()
 		}
 		return err
 
@@ -123,7 +123,7 @@ func (t *testFakeCtx) syncOnce(reason syncReason) error {
 			t.ServiceClient.merge(ops)
 			err := t.ServiceClient.sync(syncNewOps)
 			if err == nil {
-				t.ServiceClient.clearExplicitlyDeregistered()
+				t.ServiceClient.clearSynced()
 			}
 			return err
 		default:

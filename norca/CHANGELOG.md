@@ -202,6 +202,8 @@ BUG FIXES:
 
 * scheduler: A job is not placed on a CSI volume that does not allow its `access_mode` and `attachment_mode`, and the plan and the evaluation name the reason. The servers refuse such a claim too. Before, the job was placed and could use the volume in a mode that it was not registered for. A writer is not placed on another node than the reader of a volume of one node either.
 
+* connect: A change of the `meta`, the exposed paths, `disable_default_tcp_check` or the `mesh_gateway` mode of an upstream of a sidecar, which updates the allocation in place, reaches Consul. Before, the running allocations kept the old settings. After a start of the agent, services with a `connect` block are registered in Consul once more.
+
 * acl: An update of a token that does not name its expiration time or TTL keeps it. Before, the token was valid for good after such an update.
 
 * acl: Every update of a role, an auth method or a binding rule is written. Before, an update was dropped, with a success as the answer, when the joined texts of its fields were the same as before. The `Hash` of ACL policies, tokens, roles, auth methods and binding rules has another value now.

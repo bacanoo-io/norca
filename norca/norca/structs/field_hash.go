@@ -4,6 +4,7 @@
 package structs
 
 import (
+	"fmt"
 	"hash"
 	"io"
 	"sort"
@@ -49,4 +50,14 @@ func (h fieldHash) mapping(m map[string]string) {
 		h.text(k)
 		h.text(m[k])
 	}
+}
+
+// config writes a configuration that is passed on as it is. The format has the
+// types of the values and the keys in their order.
+func (h fieldHash) config(c map[string]any) {
+	if len(c) == 0 {
+		h.text("")
+		return
+	}
+	h.text(fmt.Sprintf("%#v", c))
 }

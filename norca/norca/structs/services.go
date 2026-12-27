@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"net"
 	"net/url"
 	"reflect"
 	"regexp"
@@ -979,28 +980,89 @@ func (s *Service) Hash(allocID, taskName string, canary bool) string {
 	return b32.EncodeToString(h.Sum(nil))
 }
 
-func hashConnect(h hash.Hash, connect *ConsulConnect) {
-	if connect != nil && connect.SidecarService != nil {
-		hashString(h, connect.SidecarService.Port)
-		hashTags(h, connect.SidecarService.Tags)
-		if p := connect.SidecarService.Proxy; p != nil {
-			hashString(h, p.LocalServiceAddress)
-			hashString(h, strconv.Itoa(p.LocalServicePort))
-			hashConfig(h, p.Config)
-			for _, upstream := range p.Upstreams {
-				hashString(h, upstream.DestinationName)
-				hashString(h, upstream.DestinationNamespace)
-				hashString(h, strconv.Itoa(upstream.LocalBindPort))
-				hashStringIfNonEmpty(h, upstream.Datacenter)
-				hashStringIfNonEmpty(h, upstream.LocalBindAddress)
-				hashString(h, upstream.DestinationPeer)
-				hashString(h, upstream.DestinationType)
-				hashString(h, upstream.LocalBindSocketPath)
-				hashString(h, upstream.LocalBindSocketMode)
-				hashConfig(h, upstream.Config)
-			}
+// hashConnect writes everything of connect that a registration in Consul sends.
+// The sidecar task and the config entries of a gateway are not in it.
+func hashConnect(sum hash.Hash, connect *ConsulConnect) {
+	h := fieldHash{sum}
+	h.flag(connect != nil)
+	if connect == nil {
+		return
+	}
+
+	h.flag(connect.Native)
+
+	h.flag(connect.SidecarService != nil)
+	if s := connect.SidecarService; s != nil {
+		h.text(s.Port)
+		h.list(s.Tags)
+		h.mapping(s.Meta)
+		h.flag(s.DisableDefaultTCPCheck)
+		h.flag(s.Proxy != nil)
+		if s.Proxy != nil {
+			hashConnectProxy(h, s.Proxy)
 		}
 	}
+
+	// the kind of the service
+	h.flag(connect.IsIngress())
+	h.flag(connect.IsTerminating())
+	h.flag(connect.IsMesh())
+
+	hasProxy := connect.IsGateway() && connect.Gateway.Proxy != nil
+	h.flag(hasProxy)
+	if hasProxy {
+		hashConnectGatewayProxy(h, connect.Gateway.Proxy)
+	}
+}
+
+func hashConnectProxy(h fieldHash, p *ConsulProxy) {
+	h.text(p.LocalServiceAddress)
+	h.number(p.LocalServicePort)
+	h.config(p.Config)
+
+	h.number(len(p.Upstreams))
+	for _, u := range p.Upstreams {
+		h.text(u.DestinationName)
+		h.text(u.DestinationNamespace)
+		h.text(u.DestinationPeer)
+		h.text(u.DestinationType)
+		h.number(u.LocalBindPort)
+		h.text(u.Datacenter)
+		h.text(u.LocalBindAddress)
+		h.text(u.LocalBindSocketPath)
+		h.text(u.LocalBindSocketMode)
+		h.text(u.MeshGateway.Mode)
+		h.config(u.Config)
+	}
+
+	var paths []ConsulExposePath
+	if p.Expose != nil {
+		paths = p.Expose.Paths
+	}
+	h.number(len(paths))
+	for _, path := range paths {
+		h.text(path.Path)
+		h.text(path.Protocol)
+		h.number(path.LocalPathPort)
+		h.text(path.ListenerPort)
+	}
+}
+
+func hashConnectGatewayProxy(h fieldHash, p *ConsulGatewayProxy) {
+	h.flag(p.ConnectTimeout != nil)
+	if p.ConnectTimeout != nil {
+		h.text(p.ConnectTimeout.String())
+	}
+	h.flag(p.EnvoyGatewayBindTaggedAddresses)
+	h.flag(p.EnvoyGatewayNoDefaultBind)
+	h.text(p.EnvoyDNSDiscoveryType)
+	h.config(p.Config)
+
+	binds := make(map[string]string, len(p.EnvoyGatewayBindAddresses))
+	for name, bind := range p.EnvoyGatewayBindAddresses {
+		binds[name] = net.JoinHostPort(bind.Address, strconv.Itoa(bind.Port))
+	}
+	h.mapping(binds)
 }
 
 func hashString(h hash.Hash, s string) {
@@ -1021,10 +1083,6 @@ func hashTags(h hash.Hash, tags []string) {
 
 func hashMeta(h hash.Hash, m map[string]string) {
 	_, _ = fmt.Fprintf(h, "%v", m)
-}
-
-func hashConfig(h hash.Hash, c map[string]interface{}) {
-	_, _ = fmt.Fprintf(h, "%v", c)
 }
 
 // Equal returns true if the structs are recursively equal.
