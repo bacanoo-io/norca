@@ -482,7 +482,7 @@ func TestObjectKindMigration_DryRunChecksResult(t *testing.T) {
 	must.NoError(t, err)
 
 	for status, want := range map[string]string{
-		`{"conditions": "ready"}`:   "conditions must be a list",
+		`{"conditions": "ready"}`:  "conditions must be a list",
 		`{"text": self.spec.text}`: "larger than",
 	} {
 		v2 := kind.Copy()
