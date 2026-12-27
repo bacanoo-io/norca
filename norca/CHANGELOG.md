@@ -2,6 +2,8 @@
 
 BREAKING CHANGES:
 
+* jobs: The `env` of a task cannot set the variables that tell a task which one it is and where its files are: `NORCA_ALLOC_DIR`, `NORCA_TASK_DIR`, `NORCA_SECRETS_DIR`, `NORCA_ALLOC_ID`, `NORCA_SHORT_ALLOC_ID`, `NORCA_ALLOC_NAME`, `NORCA_ALLOC_INDEX`, `NORCA_TASK_NAME`, `NORCA_GROUP_NAME`, `NORCA_JOB_ID`, `NORCA_JOB_NAME`, `NORCA_JOB_PARENT_ID` and `NORCA_PARENT_CGROUP`. The servers refuse such a job. Where they cannot see it, as in a template with `env = true`, the task has the value of the client and a task event names the variable. All other `NORCA_` variables can be set as before.
+
 * exec, java: `pid_mode = "host"` and `ipc_mode = "host"` of a job are refused, unless the operator allows them with the new options `allow_host_pid_mode` and `allow_host_ipc_mode` in the configuration of the plugin, or has set the default mode of the plugin to `host`. Before, the operator could not forbid it, and a task with such a mode sees the processes of the host.
 
 * exec2: A task cannot run as `root`, unless the operator allows it: `exec2` is one of the default `user.checked_drivers`, as `exec`, `java` and `qemu` are.

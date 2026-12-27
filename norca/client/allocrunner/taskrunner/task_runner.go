@@ -1079,6 +1079,11 @@ func (tr *TaskRunner) runDriver() error {
 		return nil
 	}
 
+	if names := tr.envBuilder.Build().Refused(); len(names) > 0 {
+		tr.EmitEvent(structs.NewTaskEvent(structs.TaskSetup).SetMessage(fmt.Sprintf(
+			"Only the client sets %s: what the job gives for it has no effect", strings.Join(names, ", "))))
+	}
+
 	if tr.driverCapabilities.FSIsolation == drivers.FSIsolationChroot {
 		mounts, err := tr.chrootMounts()
 		if err != nil {
