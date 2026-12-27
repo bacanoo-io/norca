@@ -77,7 +77,7 @@ func (d *Driver) CreateNetwork(allocID string, createSpec *drivers.NetworkCreate
 
 	// The reconciliation only looks at containers that run
 	remove := func() {
-		opts := docker.RemoveContainerOptions{ID: container.ID, Force: true}
+		opts := removeOptions(container.ID)
 		if err := dockerClient.RemoveContainer(opts); err != nil {
 			d.logger.Warn("failed to remove pause container", "container_id", opts.ID, "error", err)
 		}
@@ -145,10 +145,7 @@ func (d *Driver) DestroyNetwork(allocID string, spec *drivers.NetworkIsolationSp
 		d.logger.Warn("failed to stop pause container", "container_id", id, "error", err)
 	}
 
-	if err := dockerClient.RemoveContainer(docker.RemoveContainerOptions{
-		Force: true,
-		ID:    id,
-	}); err != nil {
+	if err := dockerClient.RemoveContainer(removeOptions(id)); err != nil {
 		return fmt.Errorf("failed to remove pause container: %w", err)
 	}
 

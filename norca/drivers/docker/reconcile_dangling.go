@@ -125,11 +125,9 @@ func (r *containerReconciler) removeDanglingContainersIteration() error {
 
 	for _, id := range untracked.Slice() {
 		ctx, cancel := r.dockerAPIQueryContext()
-		err := dockerClient.RemoveContainer(docker.RemoveContainerOptions{
-			Context: ctx,
-			ID:      id,
-			Force:   true,
-		})
+		opts := removeOptions(id)
+		opts.Context = ctx
+		err := dockerClient.RemoveContainer(opts)
 		cancel()
 		if err != nil {
 			r.logger.Warn("failed to remove untracked container", "container_id", id, "error", err)

@@ -284,9 +284,10 @@ func (d *Driver) RecoverTask(handle *drivers.TaskHandle) error {
 		}
 	}
 
-	d.tasks.Set(handle.Config.ID, h)
+	// The image is removed after the last task that is known to use it (Norca)
+	d.coordinator.IncrementImageReference(container.Image, container.Image, handle.Config.ID)
 
-	// find a pause container?
+	d.tasks.Set(handle.Config.ID, h)
 
 	go h.run()
 
@@ -411,10 +412,7 @@ CREATE:
 	container, err := d.createContainer(dockerClient, containerCfg, driverConfig.Image)
 	if err != nil {
 		d.logger.Error("failed to create container", "error", err)
-		dockerClient.RemoveContainer(docker.RemoveContainerOptions{
-			ID:    containerCfg.Name,
-			Force: true,
-		})
+		dockerClient.RemoveContainer(removeOptions(containerCfg.Name))
 		return nil, nil, nstructs.WrapRecoverable(fmt.Sprintf("failed to create container: %v", err), err)
 	}
 
@@ -427,10 +425,7 @@ CREATE:
 		// Start the container
 		if err := d.startContainer(container); err != nil {
 			d.logger.Error("failed to start container", "container_id", container.ID, "error", err)
-			dockerClient.RemoveContainer(docker.RemoveContainerOptions{
-				ID:    container.ID,
-				Force: true,
-			})
+			dockerClient.RemoveContainer(removeOptions(container.ID))
 			// Some sort of docker race bug, recreating the container usually works
 			if strings.Contains(err.Error(), "OCI runtime create failed: container with id exists:") && startAttempts < 5 {
 				startAttempts++
@@ -446,16 +441,9 @@ CREATE:
 			ID: container.ID,
 		})
 		if err != nil {
-			dockerClient.RemoveContainer(docker.RemoveContainerOptions{
-				ID:    container.ID,
-				Force: true,
-			})
 			msg := "failed to inspect started container"
 			d.logger.Error("failed to inspect started container", "error", err)
-			dockerClient.RemoveContainer(docker.RemoveContainerOptions{
-				ID:    container.ID,
-				Force: true,
-			})
+			dockerClient.RemoveContainer(removeOptions(container.ID))
 			return nil, nil, nstructs.NewRecoverableError(fmt.Errorf("%s %s: %s", msg, container.ID, err), true)
 		}
 		container = runningContainer
@@ -469,8 +457,9 @@ CREATE:
 		// This does not apply to cgroups.v2, which only allows setting the PID
 		// into exactly 1 group. For cgroups.v2, we use the cpuset fixer to reconcile
 		// the cpuset value into the cgroups created by docker in the background.
-		if containerCfg.HostConfig.CPUSet == "" && cfg.Resources.LinuxResources.CpusetCgroupPath != "" {
+		if containerCfg.HostConfig.CPUSetCPUs == "" && cfg.Resources.LinuxResources.CpusetCgroupPath != "" {
 			if err := setCPUSetCgroup(cfg.Resources.LinuxResources.CpusetCgroupPath, container.State.Pid); err != nil {
+				dockerClient.RemoveContainer(removeOptions(container.ID))
 				return nil, nil, fmt.Errorf("failed to set the cpuset cgroup for container: %v", err)
 			}
 		}
@@ -485,7 +474,7 @@ CREATE:
 		dlogger, pluginClient, err = d.setupNewDockerLogger(container, cfg, time.Unix(0, 0))
 		if err != nil {
 			d.logger.Error("an error occurred after container startup, terminating container", "container_id", container.ID)
-			dockerClient.RemoveContainer(docker.RemoveContainerOptions{ID: container.ID, Force: true})
+			dockerClient.RemoveContainer(removeOptions(container.ID))
 			return nil, nil, err
 		}
 	}
@@ -518,7 +507,7 @@ CREATE:
 
 	if err := handle.SetDriverState(h.buildState()); err != nil {
 		d.logger.Error("error encoding container occurred after startup, terminating container", "container_id", container.ID, "error", err)
-		dockerClient.RemoveContainer(docker.RemoveContainerOptions{ID: container.ID, Force: true})
+		dockerClient.RemoveContainer(removeOptions(container.ID))
 		if collectingLogs {
 			// after the container: the logger waits for the end of its output
 			dlogger.Stop()
@@ -541,6 +530,12 @@ type createContainerClient interface {
 	InspectContainer(id string) (*docker.Container, error)
 	ListContainers(docker.ListContainersOptions) ([]docker.APIContainers, error)
 	RemoveContainer(opts docker.RemoveContainerOptions) error
+}
+
+// removeOptions are those of every removal of a container by the driver: with the
+// anonymous volumes that Docker has made for it, which nothing else removes (Norca).
+func removeOptions(id string) docker.RemoveContainerOptions {
+	return docker.RemoveContainerOptions{ID: id, RemoveVolumes: true, Force: true}
 }
 
 // createContainer creates the container given the passed configuration. It
@@ -586,10 +581,7 @@ CREATE:
 		// deleted in our check here, so retry again.
 		if container != nil {
 			// Delete matching containers
-			err = client.RemoveContainer(docker.RemoveContainerOptions{
-				ID:    container.ID,
-				Force: true,
-			})
+			err = client.RemoveContainer(removeOptions(container.ID))
 			if err != nil {
 				d.logger.Error("failed to purge container", "container_id", container.ID)
 				return nil, recoverableErrTimeouts(fmt.Errorf("Failed to purge container %s: %s", container.ID, err))
@@ -1698,7 +1690,7 @@ func (d *Driver) DestroyTask(taskID string, force bool) error {
 		}
 
 		if h.removeContainerOnExit {
-			if err := dockerClient.RemoveContainer(docker.RemoveContainerOptions{ID: h.containerID, RemoveVolumes: true, Force: true}); err != nil {
+			if err := dockerClient.RemoveContainer(removeOptions(h.containerID)); err != nil {
 				h.logger.Error("error removing container", "error", err)
 			}
 		} else {

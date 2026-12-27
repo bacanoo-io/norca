@@ -1538,6 +1538,12 @@ BUG FIXES:
 
 * docker: Each container of a task and each pause container carries the ID of the node in the label `com.hashicorp.nomad.node_id`, also without `extra_labels`. The removal of dangling containers only removes containers with the ID of its own node. Before, it removed those of another client that used the same Docker daemon, and any container that looked like one of a task.
 
+* docker: With `gc.image`, the image of a task that ran while the client was restarted is removed after the task as well.
+
+* docker: A container that does not start is removed with the anonymous volumes that Docker has made for it, as one that ran is. So are dangling containers.
+
+* docker: On a node with cgroups v1, a task with `cpuset_cpus` runs on these CPUs. When the container of a task cannot be put on its CPUs, it is removed.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.
