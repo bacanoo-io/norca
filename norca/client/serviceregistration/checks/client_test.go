@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -615,4 +616,37 @@ func TestChecker_Do_UnknownType(t *testing.T) {
 			must.Positive(t, result.Timestamp)
 		})
 	}
+}
+
+// localContext returns the context of a check of a service whose address, that
+// of l, the client has worked out itself.
+func localContext(l net.Listener) *QueryContext {
+	return &QueryContext{
+		ServicePortLabel: "p",
+		NetworkStatus:    mock.NewNetworkStatus("127.0.0.1"),
+		Ports: structs.AllocatedPorts{{
+			Label: "p", Value: l.Addr().(*net.TCPAddr).Port, HostIP: "127.0.0.1",
+		}},
+	}
+}
+
+// A TCP check closes its connection. The test isn't parallel, as it turns the
+// garbage collector off, which closes a lost connection too.
+func TestChecker_Do_TCP_ClosesConnection(t *testing.T) {
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))
+
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	must.NoError(t, err)
+	defer l.Close()
+
+	result := New(testlog.HCLogger(t)).Do(context.Background(), localContext(l),
+		&Query{Type: structs.ServiceCheckTCP, Timeout: time.Second})
+	must.Eq(t, structs.CheckSuccess, result.Status)
+
+	conn, err := l.Accept()
+	must.NoError(t, err)
+	defer conn.Close()
+	must.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+	_, err = conn.Read(make([]byte, 1))
+	must.ErrorIs(t, err, io.EOF)
 }
