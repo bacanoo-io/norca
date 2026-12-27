@@ -145,6 +145,15 @@ func (b *batchStop) report(a *structs.Allocation, status string, states map[stri
 	must.NoError(b.t, err)
 	up := stored.Copy()
 	up.ClientStatus, up.TaskStates, up.ModifyTime = status, states, time.Now().UnixNano()
+	if status == structs.AllocClientStatusUnknown {
+		// The servers say this of an allocation whose node is away. Its task states are
+		// what the client reported last.
+		up.ClientStatus = structs.AllocClientStatusRunning
+		must.NoError(b.t, b.h.State.UpdateAllocsFromClient(structs.MsgTypeTestSetup, b.h.NextIndex(), []*structs.Allocation{up.Copy()}))
+		up.ClientStatus = status
+		must.NoError(b.t, b.h.State.UpsertAllocs(structs.MsgTypeTestSetup, b.h.NextIndex(), []*structs.Allocation{up}))
+		return
+	}
 	must.NoError(b.t, b.h.State.UpdateAllocsFromClient(structs.MsgTypeTestSetup, b.h.NextIndex(), []*structs.Allocation{up}))
 }
 

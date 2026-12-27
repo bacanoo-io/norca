@@ -143,7 +143,14 @@ func TestStateStore_CSIVolumeDenormalize_StoppingAlloc(t *testing.T) {
 			must.NoError(t, s.UpsertAllocs(structs.MsgTypeTestSetup, 203, []*structs.Allocation{a}))
 			a = a.Copy()
 			a.ClientStatus = tc.client
-			must.NoError(t, s.UpdateAllocsFromClient(structs.MsgTypeTestSetup, 203, []*structs.Allocation{a}))
+			if tc.client == structs.AllocClientStatusUnknown { // the servers say that
+				must.NoError(t, s.UpsertAllocs(structs.MsgTypeTestSetup, 203, []*structs.Allocation{a}))
+			} else {
+				must.NoError(t, s.UpdateAllocsFromClient(structs.MsgTypeTestSetup, 203, []*structs.Allocation{a}))
+			}
+			stored, err := s.AllocByID(nil, a.ID)
+			must.NoError(t, err)
+			must.Eq(t, tc.client, stored.ClientStatus)
 			must.NoError(t, s.UpdateNodeStatus(structs.MsgTypeTestSetup, 204, node.ID, tc.node, 0, nil))
 
 			past := csiVolumeAsRead(t, s).PastClaims[a.ID]
@@ -153,7 +160,7 @@ func TestStateStore_CSIVolumeDenormalize_StoppingAlloc(t *testing.T) {
 				want.State = structs.CSIVolumeClaimStateUnpublishing
 				must.Eq(t, &want, past)
 			}
-			err := s.CSIVolumeDeregister(205, "default", []string{"v"}, true)
+			err = s.CSIVolumeDeregister(205, "default", []string{"v"}, true)
 			if tc.past {
 				must.NoError(t, err)
 			} else {
