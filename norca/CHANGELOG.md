@@ -62,6 +62,8 @@ SECURITY:
 
 * backup: The new optional block `signing` in the `backup` block of the server configuration signs every backup with a private key (`key_file`). With `trusted_keys` a backup that has no record in the region is only read when one of these keys signed it and nothing was changed; `norca operator backup restore-bootstrap` has the option `-trusted-keys` for it. Without them, a restore from such a backup says that its origin was not checked. The status of the backups warns when a server has no signing key while others have one.
 
+* backup: The approval of a full restore is for the backup that was requested. The request keeps the checksum of the manifest of the backup (`ManifestChecksum`), without its labels and pin, and the approval reads the manifest again: when the backup in the store is another one, the approval is refused with the status 409 and nothing is changed. Reject the request and make a new one. A request is refused too when the manifest in the store is missing or is not the one of the record of the backup.
+
 * backup: Before a backup is browsed or restored, the region, the Norca version, the Raft index and the time in its manifest are compared with those in its state, and a difference is refused. So is a manifest that does not name a region or a version: the checks of both were left out then.
 
 * api: The Go client and the CLI do not follow a redirect to another host, or from `https` to `http`, with a request that has a token or another secret in its headers. The error names the target, which is the address to use then.

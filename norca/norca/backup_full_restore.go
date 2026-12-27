@@ -66,6 +66,18 @@ func (b *Backup) checkFullRestore(record *structs.BackupRecord) error {
 	return nil
 }
 
+// manifestError returns the coded error of a manifest that can't be compared.
+func manifestError(err error) error {
+	code := http.StatusBadRequest
+	switch {
+	case errors.Is(err, backup.ErrOtherManifest):
+		code = http.StatusConflict
+	case errors.Is(err, backup.ErrNotFound):
+		code = http.StatusNotFound
+	}
+	return structs.NewErrRPCCodedf(code, "%v", err)
+}
+
 // requestFullRestore previews a full restore, or with a confirmation creates
 // the pending request that a second administrator approves.
 func (b *Backup) requestFullRestore(args *structs.BackupRestoreRequest, reply *structs.BackupRestoreResponse) error {
@@ -85,6 +97,14 @@ func (b *Backup) requestFullRestore(args *structs.BackupRestoreRequest, reply *s
 	}
 	if err := b.checkFullRestore(loaded.Record); err != nil {
 		return err
+	}
+	dest, st, err := b.srv.backup.ReadDestination(loaded.Record, loaded.Destination)
+	if err != nil {
+		return structs.NewErrRPCCodedf(http.StatusBadRequest, "%v", err)
+	}
+	checksum, err := backup.ManifestChecksum(ctx, dest, loaded.Record, st)
+	if err != nil {
+		return manifestError(err)
 	}
 	preview, err := b.fullRestorePreview(loaded)
 	if err != nil {
@@ -130,17 +150,18 @@ func (b *Backup) requestFullRestore(args *structs.BackupRestoreRequest, reply *s
 		stored.Truncated = true
 	}
 	record := &structs.BackupRestore{
-		ID:              uuid.Generate(),
-		BackupID:        loaded.Record.ID,
-		Mode:            structs.BackupRestoreModeFull,
-		Status:          structs.BackupRestoreStatusPending,
-		RequestedBy:     identity,
-		RequestedByName: tokenName,
-		Destination:     loaded.Destination,
-		ExpiresAt:       now.Add(b.srv.backup.Config().ApprovalTTL),
-		Preview:         &stored,
-		CreateTime:      now,
-		ModifyTime:      now,
+		ID:               uuid.Generate(),
+		BackupID:         loaded.Record.ID,
+		Mode:             structs.BackupRestoreModeFull,
+		Status:           structs.BackupRestoreStatusPending,
+		RequestedBy:      identity,
+		RequestedByName:  tokenName,
+		Destination:      loaded.Destination,
+		ManifestChecksum: checksum,
+		ExpiresAt:        now.Add(b.srv.backup.Config().ApprovalTTL),
+		Preview:          &stored,
+		CreateTime:       now,
+		ModifyTime:       now,
 	}
 	index, err := b.srv.backup.UseForRestore(loaded.Record, func() (uint64, error) { return b.writeRestoreRecord(record) })
 	if err != nil {
@@ -369,14 +390,25 @@ func (b *Backup) ApproveRestore(args *structs.BackupRestoreApproveRequest, reply
 	if err != nil {
 		return err
 	}
+	dest, st, err := b.srv.backup.ReadDestination(backupRecord, record.Destination)
+	if err != nil {
+		return structs.NewErrRPCCodedf(http.StatusBadRequest, "%v", err)
+	}
+	// What the requester saw is what is approved. From here on only backupRecord and st say
+	// what is restored: nothing reads the manifest again.
+	checksum, err := backup.ManifestChecksum(ctx, dest, backupRecord, st)
+	if err != nil && !errors.Is(err, backup.ErrOtherManifest) {
+		return manifestError(err)
+	}
+	if err != nil || checksum != record.ManifestChecksum {
+		return structs.NewErrRPCCodedf(http.StatusConflict,
+			"backup %s on destination %q is not the one that was requested: it was changed since; reject restore %s and make a new request",
+			record.BackupID, dest.Name(), record.ID)
+	}
 	if err := b.checkFullRestore(backupRecord); err != nil {
 		return err
 	}
 	ids, err := backup.ParseIdentities(args.AgeIdentity)
-	if err != nil {
-		return structs.NewErrRPCCodedf(http.StatusBadRequest, "%v", err)
-	}
-	dest, st, err := b.srv.backup.ReadDestination(backupRecord, record.Destination)
 	if err != nil {
 		return structs.NewErrRPCCodedf(http.StatusBadRequest, "%v", err)
 	}

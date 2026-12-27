@@ -441,6 +441,7 @@ type BackupRestore struct {
 	ApprovedAt         time.Time
 	RejectedBy         string
 	Destination        string
+	ManifestChecksum   string
 	ExpiresAt          time.Time
 	PreRestoreBackupID string
 	Preview            *BackupRestorePreview

@@ -915,6 +915,10 @@ type BackupRestore struct {
 	// Destination the backup of a full restore is read from.
 	Destination string
 
+	// ManifestChecksum is the SHA-256 of the manifest that a full restore was requested
+	// for, without the labels and the pin. Another manifest is not approved.
+	ManifestChecksum string
+
 	// ExpiresAt is the end of the approval period of a full restore.
 	ExpiresAt time.Time
 

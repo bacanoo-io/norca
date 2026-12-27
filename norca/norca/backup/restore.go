@@ -4,7 +4,11 @@
 package backup
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 
@@ -27,6 +31,38 @@ func CheckRestorable(record *structs.BackupRecord, region string, allowRegionCha
 			record.ID, record.Region, region)
 	}
 	return checkBackupVersion(record, version.NorcaVersion)
+}
+
+// ErrOtherManifest is returned for a backup with a record whose manifest in the store says
+// something else than the record.
+var ErrOtherManifest = errors.New("the manifest in the store is not the one of its record")
+
+// ManifestChecksum returns the SHA-256 of the manifest of the backup that is restored from st,
+// a destination of record. The labels and the pin are not in it: they change afterwards and say
+// nothing about the content. The manifest of a backup that has a record in the region is read
+// from dest for it, and must say the same as the record; the record of any other one was made
+// from its manifest.
+func ManifestChecksum(ctx context.Context, dest Destination, record *structs.BackupRecord, st *structs.BackupDestinationStatus) (string, error) {
+	content, err := NewManifest(record, st).signedPart()
+	if err != nil {
+		return "", err
+	}
+	if record.ModifyIndex != 0 {
+		// The record tells its origin, so no signature is needed.
+		found, err := ReadRecord(ctx, dest, record.ID, nil)
+		if err != nil {
+			return "", fmt.Errorf("failed to read the manifest of backup %s from destination %q: %w", record.ID, dest.Name(), err)
+		}
+		inStore, err := NewManifest(found, found.Destinations[0]).signedPart()
+		if err != nil {
+			return "", err
+		}
+		if !bytes.Equal(inStore, content) {
+			return "", fmt.Errorf("backup %s, destination %q: %w", record.ID, dest.Name(), ErrOtherManifest)
+		}
+	}
+	sum := sha256.Sum256(content)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 // checkBackupVersion returns an error if a backup was taken by a newer Norca
