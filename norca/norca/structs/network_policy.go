@@ -4,6 +4,7 @@
 package structs
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"net/netip"
@@ -579,12 +580,12 @@ func validateNetworkPolicyRules(mErr *multierror.Error, direction string, rules 
 			}
 			var blocks []netip.Prefix
 			for _, cidr := range peer.CIDR {
-				p, err := netip.ParsePrefix(cidr)
+				p, err := parseNetworkPolicyPrefix(cidr)
 				if err != nil {
-					mErr = multierror.Append(mErr, fmt.Errorf("%s peer %d: invalid CIDR %q", prefix, j, cidr))
+					mErr = multierror.Append(mErr, fmt.Errorf("%s peer %d: invalid CIDR %q: %w", prefix, j, cidr, err))
 					continue
 				}
-				blocks = append(blocks, p.Masked())
+				blocks = append(blocks, p)
 			}
 			if len(peer.Except) > 0 && len(peer.CIDR) == 0 {
 				mErr = multierror.Append(mErr, fmt.Errorf("%s peer %d: except needs cidr", prefix, j))
@@ -593,12 +594,11 @@ func validateNetworkPolicyRules(mErr *multierror.Error, direction string, rules 
 				mErr = multierror.Append(mErr, fmt.Errorf("%s peer %d: at most %d except prefixes are allowed", prefix, j, maxNetworkPolicyCIDRs))
 			}
 			for _, ex := range peer.Except {
-				p, err := netip.ParsePrefix(ex)
+				p, err := parseNetworkPolicyPrefix(ex)
 				if err != nil {
-					mErr = multierror.Append(mErr, fmt.Errorf("%s peer %d: invalid except prefix %q", prefix, j, ex))
+					mErr = multierror.Append(mErr, fmt.Errorf("%s peer %d: invalid except prefix %q: %w", prefix, j, ex, err))
 					continue
 				}
-				p = p.Masked()
 				if len(blocks) > 0 && !slices.ContainsFunc(blocks, func(b netip.Prefix) bool {
 					return b.Bits() <= p.Bits() && b.Contains(p.Addr())
 				}) {
@@ -627,6 +627,20 @@ func validateNetworkPolicyRules(mErr *multierror.Error, direction string, rules 
 		}
 	}
 	return mErr
+}
+
+// parseNetworkPolicyPrefix parses an address prefix. An IPv4 prefix in the form
+// of an IPv6 one is refused: IPv4 traffic does not match it.
+func parseNetworkPolicyPrefix(s string) (netip.Prefix, error) {
+	p, err := netip.ParsePrefix(s)
+	if err != nil {
+		return p, errors.New("not an address prefix")
+	}
+	p = p.Masked()
+	if p.Addr().Is4In6() {
+		return p, fmt.Errorf("write the IPv4 prefix %q as %q", s, netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96))
+	}
+	return p, nil
 }
 
 func validateNetworkPolicyPrefixes(mErr *multierror.Error, directions ...[]*NetworkPolicyRule) *multierror.Error {

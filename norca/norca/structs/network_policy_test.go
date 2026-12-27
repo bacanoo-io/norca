@@ -175,6 +175,26 @@ func TestNetworkPolicy_ValidatePrefixes(t *testing.T) {
 	}
 }
 
+// IPv4 traffic never has an address in the IPv6 form, so such a prefix would
+// match nothing.
+func TestNetworkPolicy_ValidateMappedPrefix(t *testing.T) {
+	ci.Parallel(t)
+
+	validate := func(cidr string, except ...string) error {
+		p := &AdminNetworkPolicy{Name: "p", Egress: []*NetworkPolicyRule{{
+			Action: NetworkPolicyActionDeny,
+			Peers:  []*NetworkPolicyPeer{{CIDR: []string{cidr}, Except: except}},
+		}}}
+		p.Canonicalize()
+		return p.Validate()
+	}
+	must.ErrorContains(t, validate("::ffff:10.0.0.0/104"), `write the IPv4 prefix "::ffff:10.0.0.0/104" as "10.0.0.0/8"`)
+	must.ErrorContains(t, validate("::ffff:0:0/96"), `as "0.0.0.0/0"`)
+	must.ErrorContains(t, validate("::/0", "::ffff:10.1.2.3/128"), `as "10.1.2.3/32"`)
+	must.NoError(t, validate("::/0", "::/64"))
+	must.NoError(t, validate("10.0.0.0/8"))
+}
+
 func TestNetworkPolicy_Selects(t *testing.T) {
 	ci.Parallel(t)
 

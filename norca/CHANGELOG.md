@@ -224,6 +224,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* network policies: An IPv4 prefix in the form of an IPv6 one, such as `::ffff:10.0.0.0/104`, is refused in `cidr` and `except`. It was accepted and matched nothing, also in a rule that denies.
+
 * external services: A client follows its external services after the servers were restored from a snapshot or built anew. It kept the services and checks from before until the servers had passed the index of that time, or the client was restarted.
 
 * dns: A service with thousands of instances is resolved. The answer over TCP was larger than a DNS message can be, and none was sent. An answer has 1000 records at most now, a random part of the instances, and fewer when the names are long.
