@@ -1014,6 +1014,9 @@ func (d *Driver) createContainerConfig(task *drivers.TaskConfig, driverConfig *T
 			return c, fmt.Errorf("conflicting runtime requests: gpu runtime %q conflicts with task runtime %q", d.config.GPURuntimeName, containerRuntime)
 		}
 		containerRuntime = d.config.GPURuntimeName
+	} else if containerRuntime != "" && containerRuntime == d.config.GPURuntimeName {
+		// The scheduler counts who has which GPU, and this runtime does not know that (Norca)
+		return c, fmt.Errorf("runtime %q gives a container the GPUs of the node, and the scheduler gave this task no GPU: ask for one with a device block in the resources of the task", containerRuntime)
 	}
 	if _, ok := d.config.allowRuntimes[containerRuntime]; !ok && containerRuntime != "" {
 		return c, fmt.Errorf("requested runtime %q is not allowed", containerRuntime)

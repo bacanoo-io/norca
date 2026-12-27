@@ -1081,6 +1081,48 @@ func TestDockerDriver_CreateContainerConfig_RuntimeConflict(t *testing.T) {
 	require.Contains(t, err.Error(), "conflicting runtime requests")
 }
 
+// TestDockerDriver_CreateContainerConfig_GPURuntimeWithoutGPU checks that only a task with
+// a GPU of the scheduler gets the runtime that gives the container its GPUs.
+func TestDockerDriver_CreateContainerConfig_GPURuntimeWithoutGPU(t *testing.T) {
+	ci.Parallel(t)
+	for _, c := range []struct {
+		name       string
+		gpuRuntime string
+		runtime    string
+		device     map[string]string // the environment from the device plugin
+		err        string
+	}{
+		{name: "no GPU", gpuRuntime: "nvidia", runtime: "nvidia", err: "no GPU"},
+		{name: "GPU", gpuRuntime: "nvidia", runtime: "nvidia", device: map[string]string{nvidiaVisibleDevices: "GPU-1"}},
+		{name: "another device", gpuRuntime: "nvidia", runtime: "nvidia", device: map[string]string{"FPGA": "1"}, err: "no GPU"},
+		{name: "other name of the runtime", gpuRuntime: "gpu", runtime: "gpu", err: "no GPU"},
+		{name: "not the runtime of the plugin", gpuRuntime: "gpu", runtime: "nvidia"},
+		{name: "other runtime", gpuRuntime: "nvidia", runtime: "runc"},
+		{name: "no runtime", gpuRuntime: "nvidia"},
+		{name: "no GPU runtime in the plugin"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			task, cfg, _ := dockerTask(t)
+			task.DeviceEnv = c.device
+			cfg.Runtime = c.runtime
+			driver := dockerDriverHarness(t, map[string]any{
+				"allow_runtimes": []string{"runc", "nvidia", "gpu"},
+				"nvidia_runtime": c.gpuRuntime,
+			}).Impl().(*Driver)
+			driver.gpuRuntime.Store(true)
+
+			got, err := driver.createContainerConfig(task, cfg, "org/repo:0.1")
+			if c.err != "" {
+				require.ErrorContains(t, err, c.err)
+				require.False(t, structs.IsRecoverable(err))
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, c.runtime, got.HostConfig.Runtime)
+		})
+	}
+}
+
 func TestDockerDriver_CreateContainerConfig_ChecksAllowRuntimes(t *testing.T) {
 	ci.Parallel(t)
 
