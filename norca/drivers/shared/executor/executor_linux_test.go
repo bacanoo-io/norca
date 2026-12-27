@@ -178,7 +178,6 @@ func TestExecutor_Isolation_PID_and_IPC_hostMode(t *testing.T) {
 func TestExecutor_IsolationAndConstraints(t *testing.T) {
 	ci.Parallel(t)
 	testutil.ExecCompatible(t)
-	testutil.CgroupsCompatibleV1(t) // todo(shoenig): hard codes cgroups v1 lookup
 
 	r := require.New(t)
 
@@ -211,6 +210,11 @@ func TestExecutor_IsolationAndConstraints(t *testing.T) {
 	r.NoError(err)
 
 	memLimits := filepath.Join(state.CgroupPaths["memory"], "memory.limit_in_bytes")
+	if cgutil.UseV2 {
+		// one cgroup for all controllers, that the client made for the task
+		r.Equal(execCmd.Resources.LinuxResources.CpusetCgroupPath, state.CgroupPaths[""])
+		memLimits = filepath.Join(state.CgroupPaths[""], "memory.max")
+	}
 	data, err := os.ReadFile(memLimits)
 	r.NoError(err)
 
