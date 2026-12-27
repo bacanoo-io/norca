@@ -2012,6 +2012,8 @@ BUG FIXES:
 
 * docker: A Docker daemon that takes connections but does not answer makes the driver unhealthy after 10 seconds instead of 5 minutes. A GPU runtime that Docker does not have any more is not used until the client is restarted.
 
+* docker: Tasks that wait for the same image at the same time have their own `image_pull_timeout` each. The pull goes on as long as one of them waits for it. Before, the limit of the first one ended it for all.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

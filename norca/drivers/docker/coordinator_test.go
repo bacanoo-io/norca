@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
@@ -350,4 +351,70 @@ func TestCoordinator_PullTagAndDigest(t *testing.T) {
 	must.NoError(t, err)
 	must.Eq(t, "i1", id)
 	must.Eq(t, any("reg.example/app|"+digest[1:]), pulled.Load())
+}
+
+// slowImageClient takes five minutes for a pull.
+type slowImageClient struct {
+	*mockImageClient
+	started, ended atomic.Int32
+}
+
+func (c *slowImageClient) PullImage(opts docker.PullImageOptions, _ docker.AuthConfiguration) error {
+	c.started.Add(1)
+	defer c.ended.Add(1)
+	select {
+	case <-time.After(5 * time.Minute):
+		return nil
+	case <-opts.Context.Done():
+		return opts.Context.Err()
+	}
+}
+
+// Callers that share a pull have a time limit each. The pull goes on as long as one of
+// them waits for it.
+func TestDockerCoordinator_SharedPull_TimeLimits(t *testing.T) {
+	ci.Parallel(t)
+	synctest.Test(t, func(t *testing.T) {
+		client := &slowImageClient{mockImageClient: newMockImageClient(map[string]string{"foo:latest": "i1"}, 0)}
+		coordinator := newDockerCoordinator(&dockerCoordinatorConfig{
+			ctx: t.Context(), logger: testlog.HCLogger(t), cleanup: true, client: client,
+		})
+		begin := time.Now()
+		// pull starts a caller after a time, and returns its error and when it got it
+		pull := func(caller string, after, limit time.Duration) func() (error, time.Duration) {
+			var err error
+			var took time.Duration
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				time.Sleep(after)
+				_, err = coordinator.PullImage("foo", nil, caller, noopLogEventFn, limit, time.Hour)
+				took = time.Since(begin)
+			}()
+			return func() (error, time.Duration) { <-done; return err, took }
+		}
+
+		short := pull("short", 0, time.Minute)
+		long := pull("long", 30*time.Second, 10*time.Minute)
+		err, took := short()
+		must.ErrorContains(t, err, context.DeadlineExceeded.Error())
+		must.Eq(t, time.Minute, took)
+		err, took = long()
+		must.NoError(t, err)
+		must.Eq(t, 5*time.Minute, took)
+		must.Eq(t, 1, client.started.Load())
+		must.MapLen(t, 1, coordinator.imageRefCount["i1"])
+
+		// Nobody waits any more: the pull ends, and the next caller begins a new one.
+		begin = time.Now()
+		first, second := pull("first", 0, time.Minute), pull("second", 0, 2*time.Minute)
+		_, _ = first()
+		err, took = second()
+		must.ErrorContains(t, err, context.DeadlineExceeded.Error())
+		must.Eq(t, 2*time.Minute, took)
+		synctest.Wait()
+		must.Eq(t, 2, client.ended.Load())
+		must.MapEmpty(t, coordinator.pullFutures)
+		must.MapEmpty(t, coordinator.pullLoggers)
+	})
 }

@@ -29,25 +29,23 @@ var (
 type pullFuture struct {
 	waitCh chan struct{}
 
+	waiters int                // waiters is guarded by the imageLock of the coordinator
+	cancel  context.CancelFunc // cancel ends the pull
+
 	err     error
 	imageID string
 }
 
 // newPullFuture returns a new pull future
-func newPullFuture() *pullFuture {
+func newPullFuture(cancel context.CancelFunc) *pullFuture {
 	return &pullFuture{
 		waitCh: make(chan struct{}),
+		cancel: cancel,
 	}
 }
 
-// wait waits till the future has a result
-func (p *pullFuture) wait() *pullFuture {
-	<-p.waitCh
-	return p
-}
-
 // result returns the results of the future and should only ever be called after
-// wait returns.
+// waitCh is closed.
 func (p *pullFuture) result() (imageID string, err error) {
 	return p.imageID, p.err
 }
@@ -137,7 +135,8 @@ func newDockerCoordinator(config *dockerCoordinatorConfig) *dockerCoordinator {
 }
 
 // PullImage is used to pull an image. It returns the pulled imaged ID or an
-// error that occurred during the pull
+// error that occurred during the pull. Callers that share a pull wait for it as
+// long as their own pullTimeout says, and the last one that gives up ends it.
 func (d *dockerCoordinator) PullImage(image string, authOptions *docker.AuthConfiguration, callerID string,
 	emitFn LogEventFn, pullTimeout, pullActivityTimeout time.Duration) (imageID string, err error) {
 	// clean room bugfix: share a pull only between callers with the same credentials, so one caller's bad or missing auth cannot fail (or serve) another's pull.
@@ -149,17 +148,35 @@ func (d *dockerCoordinator) PullImage(image string, authOptions *docker.AuthConf
 	d.registerPullLogger(key, emitFn)
 	if !ok {
 		// Make the future
-		future = newPullFuture()
+		ctx, cancel := context.WithCancel(context.Background())
+		future = newPullFuture(cancel)
 		d.pullFutures[key] = future
-		go d.pullImageImpl(key, image, authOptions, pullTimeout, pullActivityTimeout, future)
+		go d.pullImageImpl(ctx, key, image, authOptions, pullActivityTimeout, future)
 	}
+	future.waiters++
 	d.imageLock.Unlock()
 
 	// We unlock while we wait since this can take a while
-	id, err := future.wait().result()
+	timeout := time.NewTimer(pullTimeout)
+	defer timeout.Stop()
+	timedOut := false
+	select {
+	case <-future.waitCh:
+		imageID, err = future.result()
+	case <-timeout.C:
+		d.logger.Error("timeout pulling container", "image_ref", image)
+		timedOut = true
+		err = recoverablePullError(context.DeadlineExceeded, image)
+	}
 
 	d.imageLock.Lock()
 	defer d.imageLock.Unlock()
+
+	future.waiters--
+	if timedOut && future.waiters > 0 {
+		return "", err
+	}
+	future.cancel()
 
 	// Delete the future since we don't need it and we don't want to cache an
 	// image being there if it has possibly been manually deleted (outside of
@@ -172,23 +189,20 @@ func (d *dockerCoordinator) PullImage(image string, authOptions *docker.AuthConf
 
 	// If we are cleaning up, we increment the reference count on the image
 	if err == nil && d.cleanup {
-		d.incrementImageReferenceImpl(id, image, callerID)
+		d.incrementImageReferenceImpl(imageID, image, callerID)
 	}
 
-	return id, err
+	return imageID, err
 }
 
 // pullImageImpl is the implementation of pulling an image. The results are
 // returned via the passed future
-func (d *dockerCoordinator) pullImageImpl(key, image string, authOptions *docker.AuthConfiguration,
-	pullTimeout, pullActivityTimeout time.Duration, future *pullFuture) {
+func (d *dockerCoordinator) pullImageImpl(ctx context.Context, key, image string, authOptions *docker.AuthConfiguration,
+	pullActivityTimeout time.Duration, future *pullFuture) {
 
 	// Parse the repo and tag
 	repo, tag := parseDockerImage(image)
-	ctx, cancel := context.WithTimeout(context.Background(), pullTimeout)
-	defer cancel()
-
-	pm := newImageProgressManager(image, cancel, pullActivityTimeout, d.handlePullInactivity,
+	pm := newImageProgressManager(image, future.cancel, pullActivityTimeout, d.handlePullInactivity,
 		d.handlePullProgressReport, d.handleSlowPullProgressReport(key))
 	defer pm.stop()
 
@@ -207,12 +221,6 @@ func (d *dockerCoordinator) pullImageImpl(key, image string, authOptions *docker
 	}
 
 	err := d.client.PullImage(pullOptions, auth)
-
-	if ctxErr := ctx.Err(); ctxErr == context.DeadlineExceeded {
-		d.logger.Error("timeout pulling container", "image_ref", dockerImageRef(repo, tag))
-		future.set("", recoverablePullError(ctxErr, image))
-		return
-	}
 
 	if err != nil {
 		d.logger.Error("failed pulling container", "image_ref", dockerImageRef(repo, tag),

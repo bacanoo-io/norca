@@ -90,7 +90,7 @@ func TestDockerCoordinator_PullImage_KeepsNewerFuture(t *testing.T) {
 	})
 
 	// a pull already in flight, joined by the caller below
-	old := newPullFuture()
+	old := newPullFuture(func() {})
 	coordinator.pullFutures[image] = old
 
 	done := make(chan struct{})
@@ -109,7 +109,7 @@ func TestDockerCoordinator_PullImage_KeepsNewerFuture(t *testing.T) {
 
 	// finish the old pull and, before the caller wakes, have a new pull of the
 	// same image registered
-	newer := newPullFuture()
+	newer := newPullFuture(func() {})
 	coordinator.imageLock.Lock()
 	old.set("id", nil)
 	coordinator.pullFutures[image] = newer
