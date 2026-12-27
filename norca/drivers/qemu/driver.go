@@ -490,13 +490,28 @@ func validateArgs(pluginConfigAllowList, args []string) error {
 
 // processEnv returns the environment of the QEMU process, which the guest does not see. The
 // environment can tell a process to load code or a configuration, so where the operator limits
-// the options, the job sets none of it.
-func (d *Driver) processEnv(cfg *drivers.TaskConfig) []string {
+// the images or the options, QEMU gets only the variables that the client sets, and the log
+// names the others.
+func (d *Driver) processEnv(logger hclog.Logger, cfg *drivers.TaskConfig) []string {
 	env := cfg.EnvList()
-	if len(d.config.ArgsAllowList) == 0 {
+	if len(d.config.ImagePaths) == 0 && len(d.config.ArgsAllowList) == 0 {
 		return env
 	}
-	return slices.DeleteFunc(env, func(v string) bool { return !strings.HasPrefix(v, "NORCA_") })
+	var leftOut []string
+	env = slices.DeleteFunc(env, func(v string) bool {
+		if strings.HasPrefix(v, "NORCA_") {
+			return false
+		}
+		name, _, _ := strings.Cut(v, "=")
+		leftOut = append(leftOut, name)
+		return true
+	})
+	if len(leftOut) > 0 {
+		slices.Sort(leftOut)
+		logger.Info("QEMU gets only the variables that begin with NORCA_, because the plugin has image_paths or args_allowlist",
+			"left_out", strings.Join(leftOut, ", "))
+	}
+	return env
 }
 
 func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drivers.DriverNetwork, error) {
@@ -694,9 +709,8 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 		LogLevel: "debug",
 	}
 
-	execImpl, pluginClient, err := executor.CreateExecutor(
-		d.logger.With("task", handle.Config.Name, "alloc_id", handle.Config.AllocID),
-		d.nomadConfig, executorConfig)
+	logger := d.logger.With("task", handle.Config.Name, "alloc_id", handle.Config.AllocID)
+	execImpl, pluginClient, err := executor.CreateExecutor(logger, d.nomadConfig, executorConfig)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -707,7 +721,7 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 	execCmd := &executor.ExecCommand{
 		Cmd:                args[0],
 		Args:               args[1:],
-		Env:                d.processEnv(cfg),
+		Env:                d.processEnv(logger, cfg),
 		User:               cfg.User,
 		BasicProcessCgroup: runtime.GOOS == "linux" && os.Geteuid() == 0,
 		TaskDir:            cfg.TaskDir().Dir,

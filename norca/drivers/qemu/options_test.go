@@ -14,11 +14,14 @@ import (
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/client/taskenv"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
+	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
 	dtestutil "github.com/bacanoo-io/norca/norca/plugins/drivers/testutils"
 	"github.com/bacanoo-io/norca/norca/testutil"
+	"github.com/hashicorp/go-hclog"
 	"github.com/shoenig/test/must"
 )
 
@@ -36,13 +39,19 @@ func TestIsAllowedAccelerator(t *testing.T) {
 // script and its environment, or the error of the start.
 func startScript(t *testing.T, conf Config, tc *TaskConfig, change func(*drivers.TaskConfig)) (args, env []string, err error) {
 	t.Helper()
+	logger, log := dtestutil.NewLog()
+	return startScriptLog(t, logger, log, conf, tc, change)
+}
+
+func startScriptLog(t *testing.T, logger hclog.Logger, log *dtestutil.Log, conf Config, tc *TaskConfig,
+	change func(*drivers.TaskConfig)) (args, env []string, err error) {
+	t.Helper()
 	bin, out := t.TempDir(), t.TempDir()
 	script := "#!/bin/sh\nfor a in \"$@\"; do echo \"$a\"; done > " + out + "/args\nenv > " + out + "/env\n" +
 		"touch " + out + "/done\n"
 	must.NoError(t, os.WriteFile(filepath.Join(bin, "qemu-system-x86_64"), []byte(script), 0o755))
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 
-	logger, log := dtestutil.NewLog()
 	d := NewQemuDriver(context.Background(), logger).(*Driver)
 	d.config = conf
 	h := dtestutil.NewDriverHarness(t, d)
@@ -151,6 +160,48 @@ func TestQemuDriver_ArgsWithImagePaths(t *testing.T) {
 			}
 			must.ErrorContains(t, err, "image_paths")
 			must.ErrorContains(t, err, "args_allowlist")
+		})
+	}
+}
+
+// Where the operator limits the images or the options, no variable of the job reaches QEMU, from
+// wherever the job sets it, and the log names what it does not get.
+func TestQemuDriver_Environment(t *testing.T) {
+	alloc := mock.Alloc()
+	alloc.Job.Meta = map[string]string{"KEY": "dispatched"}
+	task := alloc.Job.TaskGroups[0].Tasks[0]
+	task.Env = map[string]string{"OF_BLOCK": "secret"}
+	ofJob := []string{"OF_BLOCK=secret", "OF_TEMPLATE=secret", "OF_HOOK=secret", "OF_DEVICE=secret"}
+	const note = "QEMU gets only the variables"
+
+	for _, tc := range []struct {
+		name    string
+		conf    Config
+		limited bool
+	}{
+		{"image_paths", Config{ImagePaths: []string{"/srv/images"}}, true},
+		{"args_allowlist", Config{ArgsAllowList: []string{"-nodefaults"}}, true},
+		{"both", Config{ImagePaths: []string{"/srv/images"}, ArgsAllowList: []string{"-nodefaults"}}, true},
+		{"none", Config{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logger, log := dtestutil.NewLog()
+			_, env, err := startScriptLog(t, logger, log, tc.conf, &TaskConfig{ImagePath: "local/x.img", Format: "raw"}, func(cfg *drivers.TaskConfig) {
+				cfg.Env = taskenv.NewBuilder(mock.Node(), alloc, task, "global").
+					SetTemplateEnv(map[string]string{"OF_TEMPLATE": "secret"}).
+					SetHookEnv("secrets", map[string]string{"OF_HOOK": "secret"}).
+					SetDeviceHookEnv("devices", map[string]string{"OF_DEVICE": "secret"}).
+					Build().Map()
+			})
+			must.NoError(t, err)
+			must.SliceContains(t, env, "NORCA_META_KEY=dispatched")
+			must.SliceContains(t, env, "NORCA_ALLOC_ID="+alloc.ID)
+			for _, v := range ofJob {
+				must.Eq(t, tc.limited, !slices.Contains(env, v), must.Sprint(v))
+			}
+			must.Eq(t, tc.limited, strings.Contains(log.String(), note))
+			must.Eq(t, tc.limited, strings.Contains(log.String(), "OF_BLOCK, OF_DEVICE, OF_HOOK, OF_TEMPLATE"))
+			must.StrNotContains(t, log.String(), "secret")
 		})
 	}
 }
