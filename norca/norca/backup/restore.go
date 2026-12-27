@@ -24,6 +24,12 @@ func CheckRestorable(record *structs.BackupRecord, region string, allowRegionCha
 		return fmt.Errorf("backup %s is of region %q, not %q; the region references of its jobs are not rewritten",
 			record.ID, record.Region, region)
 	}
+	return checkBackupVersion(record, version.NorcaVersion)
+}
+
+// checkBackupVersion returns an error if a backup was taken by a newer Norca
+// than server. A pre-release is older than its version.
+func checkBackupVersion(record *structs.BackupRecord, server string) error {
 	if record.NorcaVersion == "" {
 		return nil
 	}
@@ -31,10 +37,13 @@ func CheckRestorable(record *structs.BackupRecord, region string, allowRegionCha
 	if err != nil {
 		return fmt.Errorf("backup %s has an invalid Norca version %q", record.ID, record.NorcaVersion)
 	}
-	current := goversion.Must(goversion.NewVersion(version.NorcaVersion))
-	if backupVersion.Core().GreaterThan(current.Core()) {
+	current, err := goversion.NewVersion(server)
+	if err != nil {
+		return fmt.Errorf("invalid Norca version %q of this server", server)
+	}
+	if backupVersion.GreaterThan(current) {
 		return fmt.Errorf("backup %s was taken by Norca %s and can't be restored by the older Norca %s",
-			record.ID, record.NorcaVersion, version.NorcaVersion)
+			record.ID, record.NorcaVersion, server)
 	}
 	return nil
 }

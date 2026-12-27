@@ -1,8 +1,9 @@
 # SPDX-FileCopyrightText: 2026 Norca contributors
 # SPDX-License-Identifier: MPL-2.0
 #
-# Release pipeline, started by pushing a tag v<NorcaVersion>, e.g. v0.1.0 or
-# v0.1.0-rc.1. It builds norca for the release platforms,
+# Release pipeline, started by pushing a tag v<NorcaVersion>, e.g. v0.1.0, or
+# the tag of a pre-release of it, v0.1.0-rc.1, whose binaries, SBOMs and image
+# all name the full version. It builds norca for the release platforms,
 # writes a CycloneDX SBOM per binary, packages the binaries with LICENSE,
 # NOTICE and THIRD_PARTY_NOTICES.md, builds and pushes the container image to
 # GHCR and creates a draft GitHub release with the archives, checksums, SBOMs
@@ -67,6 +68,13 @@ jobs:
           version="${TAG#v}"
           if [ "${version%%-*}" != "$norca" ]; then
             echo "::error::tag $TAG does not match NorcaVersion $norca in norca/version/version.go"
+            exit 1
+          fi
+          # The binaries call themselves by this version, and servers, Rigger
+          # and backups parse it as strict semver: no 0.1.0-rc.01, no 0.1.0-.
+          id='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+          if ! grep -qxE "[0-9]+\.[0-9]+\.[0-9]+(-$id(\.$id)*)?" <<<"$version"; then
+            echo "::error::the version $version of the tag is not semver"
             exit 1
           fi
           {
@@ -171,7 +179,8 @@ jobs:
           if [ "$GOOS" = windows ]; then ext=".exe"; fi
           out="$GITHUB_WORKSPACE/dist/bin/$TARGET"
           mkdir -p "$out"
-          ldflags="-X github.com/bacanoo-io/norca/norca/version.GitCommit=$GITHUB_SHA -X github.com/bacanoo-io/norca/norca/version.BuildDate=$BUILD_DATE"
+          pkg=github.com/bacanoo-io/norca/norca/version
+          ldflags="-X $pkg.NorcaVersion=$VERSION -X $pkg.GitCommit=$GITHUB_SHA -X $pkg.BuildDate=$BUILD_DATE"
           CGO_ENABLED="$CGO" go -C norca build -trimpath -tags "$TAGS" -ldflags "$ldflags" -o "$out/norca$ext" .
           go version -m "$out/norca$ext" | sed -n '1,20p'
       - name: Build norca against musl
@@ -181,7 +190,8 @@ jobs:
         run: |
           out="$GITHUB_WORKSPACE/dist/bin/$TARGET"
           mkdir -p "$out"
-          ldflags="-X github.com/bacanoo-io/norca/norca/version.GitCommit=$GITHUB_SHA -X github.com/bacanoo-io/norca/norca/version.BuildDate=$BUILD_DATE"
+          pkg=github.com/bacanoo-io/norca/norca/version
+          ldflags="-X $pkg.NorcaVersion=$VERSION -X $pkg.GitCommit=$GITHUB_SHA -X $pkg.BuildDate=$BUILD_DATE"
           # The toolchain of setup-go, mounted into the alpine image (the
           # modules are downloaded there: root must not own directories of
           # the module cache of the runner user); git there trusts the
@@ -199,6 +209,13 @@ jobs:
               go -C norca build -trimpath -tags "$TAGS" -ldflags "$LDFLAGS" -o "/w/dist/bin/$TARGET/norca" .
               chown -R "$(stat -c %u:%g /w)" /w/dist'
           go version -m "$out/norca" | sed -n '1,20p'
+      - name: The binary names the version of the tag
+        # The runner can't run the others; they have the same flags.
+        if: matrix.goos == 'darwin' || (matrix.goos == 'linux' && matrix.goarch == 'amd64' && matrix.libc != 'musl')
+        run: |
+          got="$("dist/bin/$TARGET/norca" version)"
+          echo "$got"
+          grep -qxF "Norca v$VERSION" <<<"$got"
       - name: Required glibc version
         if: matrix.goos == 'linux' && matrix.libc != 'musl'
         run: |
@@ -209,7 +226,9 @@ jobs:
         run: |
           # The interpreter of the binary is the dynamic loader of musl.
           readelf -l "dist/bin/$TARGET/norca" | grep -o '/lib/ld-musl-[a-z0-9_]*\.so\.1'
-          docker run --rm -v "$GITHUB_WORKSPACE/dist:/d:ro" "$MUSL_IMAGE" "/d/bin/$TARGET/norca" version
+          got="$(docker run --rm -v "$GITHUB_WORKSPACE/dist:/d:ro" "$MUSL_IMAGE" "/d/bin/$TARGET/norca" version)"
+          echo "$got"
+          grep -qxF "Norca v$VERSION" <<<"$got"
       - name: SBOMs
         env:
           SOURCE_URL: ${{ github.server_url }}/${{ github.repository }}/tree/${{ github.ref_name }}
@@ -219,7 +238,7 @@ jobs:
           mkdir -p dist/sbom
           for b in norca; do
             go -C norca/tools run ./thirdparty sbom -root "$GITHUB_WORKSPACE" -strict -name "$b" \
-              -binary "$GITHUB_WORKSPACE/dist/bin/$TARGET/$b$ext" -source-url "$SOURCE_URL" \
+              -version "$VERSION" -binary "$GITHUB_WORKSPACE/dist/bin/$TARGET/$b$ext" -source-url "$SOURCE_URL" \
               -out "$GITHUB_WORKSPACE/dist/sbom/${b}_${VERSION}_${TARGET}.cdx.json"
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

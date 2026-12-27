@@ -34,6 +34,10 @@ var (
 	// version of the Nomad code base Norca derives from, because the
 	// internal feature gates inherited from it compare against it; it is not
 	// a compatibility promise. Norca-specific features gate on NorcaVersion.
+	//
+	// The build of a pre-release (the tag v0.3.0-rc.1) sets it to the full
+	// version with -ldflags -X, so whatever compares it must take 0.3.0-rc.1,
+	// which comes before 0.3.0.
 	NorcaVersion = "0.3.0"
 )
 

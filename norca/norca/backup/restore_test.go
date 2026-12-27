@@ -39,6 +39,35 @@ func TestCheckRestorable(t *testing.T) {
 	must.ErrorContains(t, CheckRestorable(&invalid, "eu", false), "invalid Norca version")
 }
 
+// A pre-release comes before its version: what a newer candidate, or the final
+// version, wrote to the Raft state may be unknown to an older one.
+func TestCheckBackupVersion(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tc := range []struct {
+		backup, server string
+		older          bool
+	}{
+		{backup: "0.3.0", server: "0.3.0"},
+		{backup: "0.3.0-rc.1", server: "0.3.0"},
+		{backup: "0.3.0-rc.1", server: "0.3.0-rc.1"},
+		{backup: "0.3.0-rc.2", server: "0.3.0-rc.10"},
+		{backup: "0.2.9", server: "0.3.0-rc.1"},
+		{backup: "0.3.0", server: "0.3.0-rc.1", older: true},
+		{backup: "0.3.0-rc.2", server: "0.3.0-rc.1", older: true},
+		{backup: "0.4.0-rc.1", server: "0.3.0", older: true},
+	} {
+		t.Run(tc.backup+" on "+tc.server, func(t *testing.T) {
+			err := checkBackupVersion(&structs.BackupRecord{ID: "b", NorcaVersion: tc.backup}, tc.server)
+			if !tc.older {
+				must.NoError(t, err)
+				return
+			}
+			must.EqError(t, err, "backup b was taken by Norca "+tc.backup+" and can't be restored by the older Norca "+tc.server)
+		})
+	}
+}
+
 func TestConfig_Approval(t *testing.T) {
 	ci.Parallel(t)
 

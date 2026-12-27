@@ -250,6 +250,28 @@ func writeFiles(t *testing.T, dir string, files map[string]string) {
 	}
 }
 
+func TestSBOMVersion(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		"norca/version/version.go": "package version\n\nvar (\n\tVersion = \"1.6.5\"\n\n\tNorcaVersion = \"0.3.0\"\n)\n",
+	})
+	for _, tt := range []struct {
+		flag, want, err string
+	}{
+		{flag: "", want: "0.3.0"},
+		{flag: "0.3.0", want: "0.3.0"},
+		{flag: "0.3.0-rc.1", want: "0.3.0-rc.1"},
+		{flag: "0.3.1", err: "not 0.3.0"},
+		{flag: "0.3.01", err: "not 0.3.0"},
+		{flag: "0.4.0-rc.1", err: "not 0.3.0"},
+	} {
+		got, err := sbomVersion(root, tt.flag)
+		if got != tt.want || (err != nil) != (tt.err != "") || err != nil && !strings.Contains(err.Error(), tt.err) {
+			t.Errorf("sbomVersion(%q) = %q, %v; want %q, %q", tt.flag, got, err, tt.want, tt.err)
+		}
+	}
+}
+
 // The musl builds (for Alpine Linux) link the same Go packages as the glibc
 // builds of their architecture: the modules are listed once per Go
 // platform, and the notices name each Go platform once.

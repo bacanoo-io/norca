@@ -6,7 +6,7 @@
 // the shipped Norca binaries.
 //
 //	thirdparty notices -root <repo> [-out FILE | -check FILE]
-//	thirdparty sbom -root <repo> -binary <path> [-name norca] -out FILE
+//	thirdparty sbom -root <repo> -binary <path> [-name norca] [-version VERSION] -out FILE
 //
 // The notices cover the Go modules linked into the shipped binaries on every
 // release platform (see binaries and platforms below), found with
@@ -171,7 +171,7 @@ func setOf(s ...string) map[string]bool {
 func usage() {
 	fmt.Fprint(os.Stderr, `usage:
   thirdparty notices -root <repo> [-out FILE | -check FILE] [flags]
-  thirdparty sbom -root <repo> -binary <path> [-name NAME] -out FILE [flags]
+  thirdparty sbom -root <repo> -binary <path> [-name NAME] [-version VERSION] -out FILE [flags]
 `)
 	os.Exit(2)
 }

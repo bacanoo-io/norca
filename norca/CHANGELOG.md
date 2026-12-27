@@ -282,6 +282,10 @@ BUG FIXES:
 
 * autoscaler: The log line that names what holds a node group has the keys of the other log lines: `node_name`, `alloc_id` and `job_id` instead of `node`, `allocation` and `job`.
 
+* build: A pre-release calls itself by its whole version, such as `0.3.0-rc.1`: in `norca version`, in the node attribute `norca.version` and the version of the servers, in its SBOMs and in the backups that it takes. Before, each of them said `0.3.0`, as the final version does. A `version` constraint on `norca.version` that names no pre-release does not match a node that runs one; `semver` does.
+
+* backups: A server that runs a pre-release refuses to restore a backup that a later pre-release of its version, or the final version, took, as it does for a later version.
+
 * csi: A volume stays claimed until the client of the allocation that used it has unmounted it, or its node is down or removed. Before, the claim was released as soon as the allocation had to stop, or when the unmount failed, so another allocation could write to the volume while the first one still did.
 
 * csi: The controller plugin detaches a volume from a node only when no other allocation has it mounted there. Before, an allocation that was stopping or whose unmount had failed was not counted.

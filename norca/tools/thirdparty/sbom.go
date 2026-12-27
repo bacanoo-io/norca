@@ -26,6 +26,7 @@ func runSBOM(args []string) error {
 	c.register(fs)
 	bin := fs.String("binary", "", "the built binary")
 	name := fs.String("name", "", "the name of the binary (default: the file name without .exe)")
+	version := fs.String("version", "", "the version of the build, NorcaVersion with the suffix of a pre-release (default: NorcaVersion of norca/version/version.go)")
 	out := fs.String("out", "", "write the SBOM to this file (default: standard output)")
 	source := fs.String("source-url", "", "URL of the source code of this build (e.g. the release tag), recorded as a VCS reference")
 	_ = fs.Parse(args)
@@ -35,7 +36,7 @@ func runSBOM(args []string) error {
 	if *name == "" {
 		*name = strings.TrimSuffix(filepath.Base(*bin), ".exe")
 	}
-	doc, err := buildSBOM(c, *bin, *name, *source)
+	doc, err := buildSBOM(c, *bin, *name, *version, *source)
 	if err != nil {
 		return err
 	}
@@ -154,7 +155,24 @@ func norcaVersion(root string) (string, error) {
 	return string(m[1]), nil
 }
 
-func buildSBOM(c commonFlags, binPath, name, sourceURL string) ([]byte, error) {
+// sbomVersion returns the version of the build: flag, or NorcaVersion of the
+// source without one. A release sets the version of the binary at link time,
+// where it can't be read back.
+func sbomVersion(root, flag string) (string, error) {
+	source, err := norcaVersion(root)
+	if err != nil {
+		return "", err
+	}
+	if flag == "" {
+		return source, nil
+	}
+	if core, _, _ := strings.Cut(flag, "-"); core != source {
+		return "", fmt.Errorf("the version %s is not %s of norca/version/version.go, nor a pre-release of it", flag, source)
+	}
+	return flag, nil
+}
+
+func buildSBOM(c commonFlags, binPath, name, version, sourceURL string) ([]byte, error) {
 	var b *binary
 	for i := range binaries {
 		if binaries[i].Name == name {
@@ -163,6 +181,10 @@ func buildSBOM(c commonFlags, binPath, name, sourceURL string) ([]byte, error) {
 	}
 	if b == nil {
 		return nil, fmt.Errorf("unknown binary %q", name)
+	}
+	version, err := sbomVersion(c.root, version)
+	if err != nil {
+		return nil, err
 	}
 	data, err := os.ReadFile(binPath)
 	if err != nil {
@@ -230,10 +252,6 @@ func buildSBOM(c commonFlags, binPath, name, sourceURL string) ([]byte, error) {
 		return nil, err
 	}
 
-	version, err := norcaVersion(c.root)
-	if err != nil {
-		return nil, err
-	}
 	sum := sha256.Sum256(data)
 	mainRef := "norca:" + name + "@" + version
 	main := cdxComponent{
