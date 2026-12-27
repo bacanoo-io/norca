@@ -60,6 +60,8 @@ BREAKING CHANGES:
 
 SECURITY:
 
+* exec2: The programs that build the sandbox of a task are found in the `PATH` of the agent and run with a fixed environment, and the directories that are unveiled for each task come from its configuration on the client. The environment of the task is used for its command only, once the sandbox is on. Before, variables in the `env` of a job had a part in both. A task with `logs { disabled = true }` starts, and an empty variable is set instead of missing.
+
 * api: The Go client and the CLI do not follow a redirect to another host, or from `https` to `http`, with a request that has a token or another secret in its headers. The error names the target, which is the address to use then.
 
 * acl: A policy with a key that its block does not have, with a value given twice in one block, or with a block without its label is refused when it is written, with the name of the key and the block. A block in JSON that has nothing but blocks inside is refused too, because it can't be read as it is written: add `"capabilities": []` to it, or write the policy in HCL. Before, a misspelled key was passed over, and the policy granted something other than what it says. Policies that are stored already keep working; a policy of this kind is refused when it is written again, also when it is restored from a backup.

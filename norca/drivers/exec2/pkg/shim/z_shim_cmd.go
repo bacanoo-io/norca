@@ -7,6 +7,7 @@
 package shim
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -14,6 +15,8 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
+	"syscall"
 
 	"github.com/bacanoo-io/norca/norca/drivers/exec2/pkg/util"
 	"github.com/bacanoo-io/norca/norca/helper/subproc"
@@ -23,6 +26,10 @@ const (
 	// SubCommand is the first argument to the clone of the nomad agent process
 	// for invoking the exec2 driver sandbox shim.
 	SubCommand = "exec2-shim"
+
+	// environmentFD is the open file with the environment variables of the
+	// command, a JSON list.
+	environmentFD = 3
 
 	// ExitWrongArgs indicates the shim has terminated early due to recieving
 	// the wrong expected arguments. We use a special return code here since logs
@@ -45,6 +52,10 @@ const (
 // 4. <stderr path>    <- path to named pipe for standard error
 // 5. [mode:path, ...] <- list of additional unveil paths
 // 6. --               <- sentinel between following commands
+//
+// The environment variables of the command come in an open file
+// (environmentFD). The shim itself has a fixed environment: none of them may
+// change what it does before the sandbox is on.
 func init() {
 	subproc.Do(SubCommand, func() int {
 		// we need to ignore the stop signal (which is sent to the entire
@@ -61,6 +72,19 @@ func init() {
 			return ExitWrongArgs
 		}
 
+		// nothing of the shim is for the command
+		syscall.CloseOnExec(environmentFD)
+		vars, err := readEnvironment(os.NewFile(environmentFD, "environment"))
+		if err != nil {
+			subproc.Print("failed to read the environment of the task: %v", err)
+			return ExitWrongArgs
+		}
+		taskDir, err := os.Getwd()
+		if err != nil {
+			subproc.Print("failed to get the task directory: %v", err)
+			return ExitWrongArgs
+		}
+
 		// get the unveil paths and the rest of the command(s) to run
 		// from our command arguments
 		args := os.Args[5:] // chop off 'nomad exec2-shim <defaults>'
@@ -68,8 +92,11 @@ func init() {
 		outPipePath := os.Args[3]
 		errPipePath := os.Args[4]
 		paths, commands := split(args)
-		paths = append(paths, "w:"+outPipePath)
-		paths = append(paths, "w:"+errPipePath)
+		if len(commands) == 0 {
+			subproc.Print("failed to invoke exec2-shim without a command")
+			return ExitWrongArgs
+		}
+		paths = append(paths, unveilOutput(outPipePath), unveilOutput(errPipePath))
 
 		stdout, stderr, err := util.OpenPipes(outPipePath, errPipePath)
 		if err != nil {
@@ -91,6 +118,9 @@ func init() {
 
 		// locate the absolute path for the task command, as this must be
 		// the first argument to the execve(2) call that follows
+		//
+		// this is the first use of the environment of the task: the sandbox is on
+		setPath(vars)
 		cmdpath, err := exec.LookPath(commands[0])
 		if err != nil {
 			debug("failed to locate command %q: %v", commands[0], err)
@@ -98,8 +128,8 @@ func init() {
 		}
 
 		// invoke the task command with its args
-		// the environment has already been set for us by the exec2 driver
 		cmd := exec.Command(cmdpath, commands[1:]...)
+		cmd.Env = vars
 		cmd.Stdout = stdout
 		cmd.Stderr = stderr
 
@@ -114,8 +144,38 @@ func init() {
 
 		// retrieve the exit status of the task process and write it to a
 		// known location in case the plugin driver needs to read it back
-		destination := filepath.Join(os.Getenv("NORCA_TASK_DIR"), ".exit_status.txt")
+		destination := filepath.Join(taskDir, "local", ".exit_status.txt")
 		_ = os.WriteFile(destination, []byte(strconv.Itoa(code)), 0o644)
 		return code
 	})
+}
+
+// readEnvironment reads and closes the file with the environment variables of the command.
+func readEnvironment(f *os.File) ([]string, error) {
+	if f == nil {
+		return nil, os.ErrInvalid
+	}
+	defer func() { _ = f.Close() }()
+	vars := []string{} // nil would be the environment of the shim
+	err := json.NewDecoder(f).Decode(&vars)
+	return vars, err
+}
+
+// setPath makes the PATH of the task the one in which its command is looked up.
+func setPath(vars []string) {
+	_ = os.Unsetenv("PATH")
+	for _, v := range vars {
+		if path, ok := strings.CutPrefix(v, "PATH="); ok {
+			_ = os.Setenv("PATH", path)
+		}
+	}
+}
+
+// unveilOutput returns the path of an output of the task with its mode. The null device, the
+// output of a task without logs, is also one that programs read.
+func unveilOutput(path string) string {
+	if path == os.DevNull {
+		return "rw:" + path
+	}
+	return "w:" + path
 }

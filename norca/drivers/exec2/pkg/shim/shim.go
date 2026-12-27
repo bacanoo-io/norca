@@ -9,10 +9,12 @@ package shim
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,6 +24,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/client/allocdir"
 	"github.com/bacanoo-io/norca/norca/client/lib/fifo"
 	"github.com/bacanoo-io/norca/norca/drivers/exec2/pkg/resources"
 	"github.com/bacanoo-io/norca/norca/drivers/exec2/pkg/resources/process"
@@ -45,7 +48,7 @@ type Environment struct {
 	User         string            // user the command will run as (may be empty / synthetic)
 	OutPipe      string            // io pipe path for stdout
 	ErrPipe      string            // io pipe path for stderr
-	Env          map[string]string // environment variables
+	Env          map[string]string // environment variables of the command, not of what starts it
 	TaskDir      string            // task directory
 	Cgroup       string            // task cgroup path
 	Net          string            // allocation network namespace path
@@ -146,7 +149,15 @@ func (e *exe) Start(ctx context.Context) error {
 	}
 
 	// create sandbox using nsenter, unshare, and our cgroup
-	cmd := e.prepare(ctx, home, fd, uid, gid)
+	vars, err := environmentFile(e.environ(home))
+	if err != nil {
+		return fmt.Errorf("failed to hand over the environment: %w", err)
+	}
+	defer func() { _ = vars.Close() }()
+	cmd, err := e.prepare(ctx, vars, fd, uid, gid)
+	if err != nil {
+		return err
+	}
 	if err = cmd.Start(); err != nil {
 		return fmt.Errorf("failed to start command: %w", err)
 	}
@@ -254,8 +265,10 @@ func (e *exe) writeCG(file, content string) error {
 	return f.Close()
 }
 
-func flatten(user, home string, env map[string]string) []string {
-	result := make([]string, 0, len(env))
+// environ returns the environment variables of the command of the task.
+func (e *exe) environ(home string) []string {
+	env := make(map[string]string, len(e.env.Env)+3)
+	maps.Copy(env, e.env.Env)
 
 	// override and remove some variables
 	ignoredEnv := set.From([]string{
@@ -267,27 +280,46 @@ func flatten(user, home string, env map[string]string) []string {
 		"MAIL",
 	})
 
-	env["USER"] = user
+	env["USER"] = e.env.User
 	env["HOME"] = home
 
 	// set the tmp directory to the one made for the task
-	parent := filepath.Dir(env["NORCA_TASK_DIR"])
-	tmp := filepath.Join(parent, "tmp")
-	env["TMPDIR"] = tmp
+	env["TMPDIR"] = filepath.Join(e.env.TaskDir, allocdir.TmpDirName)
 
 	// copy environment variables into list form
+	result := make([]string, 0, len(env))
 	for k, v := range env {
-		switch {
-		case ignoredEnv.Contains(k) || strings.HasPrefix(k, "LD_"):
+		if ignoredEnv.Contains(k) || strings.HasPrefix(k, "LD_") {
 			continue // skip setting ignored or dynamic linker variables
-		case v == "":
-			result = append(result, k)
-		default:
-			result = append(result, k+"="+v)
 		}
+		result = append(result, k+"="+v)
 	}
 
 	return result
+}
+
+// helperEnv is the whole environment of the programs that build the sandbox. They begin as
+// root, so nothing of the environment of the task may reach them.
+var helperEnv = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
+
+// environmentFile returns a file in memory with the environment variables of the command. The
+// shim gets it open (environmentFD), so that they are neither in the environment nor in the
+// arguments of the programs before it.
+func environmentFile(vars []string) (*os.File, error) {
+	fd, err := unix.MemfdCreate("environment", unix.MFD_CLOEXEC)
+	if err != nil {
+		return nil, err
+	}
+	f := os.NewFile(uintptr(fd), "environment")
+	if err := json.NewEncoder(f).Encode(vars); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
 }
 
 func self() string {
@@ -311,14 +343,25 @@ func self() string {
 	return executable
 }
 
-func (e *exe) parameters(uid, gid int) []string {
+// parameters returns the command line that starts the task. The programs in it are found in the
+// PATH of the agent, and named by their full path also where one of them runs the next.
+func (e *exe) parameters(uid, gid int) ([]string, error) {
 	var result []string
+
+	unshare, err := exec.LookPath("unshare")
+	if err != nil {
+		return nil, fmt.Errorf("failed to find unshare: %w", err)
+	}
 
 	// setup nsenter if task was assigned a network namespace
 	if net := e.env.Net; net != "" {
+		nsenter, err := exec.LookPath("nsenter")
+		if err != nil {
+			return nil, fmt.Errorf("failed to find nsenter: %w", err)
+		}
 		result = append(
 			result,
-			"nsenter",
+			nsenter,
 			"--no-fork",
 			fmt.Sprintf("--net=%s", net),
 			"--",
@@ -327,7 +370,7 @@ func (e *exe) parameters(uid, gid int) []string {
 
 	// setup unshare for ipc, pid namespaces
 	result = append(result,
-		"unshare",
+		unshare,
 		"--ipc",
 		"--pid",
 		"--mount-proc",
@@ -353,23 +396,27 @@ func (e *exe) parameters(uid, gid int) []string {
 	}
 
 	// craft complete result
-	return result
+	return result, nil
 }
 
 // create an exec.Cmd to run our process tree
-func (e *exe) prepare(ctx context.Context, home string, fd, uid, gid int) *exec.Cmd {
-	params := e.parameters(uid, gid)
+func (e *exe) prepare(ctx context.Context, vars *os.File, fd, uid, gid int) (*exec.Cmd, error) {
+	params, err := e.parameters(uid, gid)
+	if err != nil {
+		return nil, err
+	}
 	cmd := exec.CommandContext(ctx, params[0], params[1:]...)
 	cmd.Stdout = nil // nsenter and unshare do not log
 	cmd.Stderr = nil // nsenter and unshare do not log
-	cmd.Env = flatten(e.env.User, home, e.env.Env)
+	cmd.Env = helperEnv
+	cmd.ExtraFiles = []*os.File{vars} // environmentFD
 	cmd.Dir = e.env.TaskDir
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		UseCgroupFD: true, // clone directly into cgroup
 		CgroupFD:    fd,   // cgroup file descriptor
 		Setpgid:     true, // ignore signals sent to nomad
 	}
-	return cmd
+	return cmd, nil
 }
 
 // set resource constraints via cgroups

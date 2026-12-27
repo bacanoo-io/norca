@@ -16,6 +16,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/client/allocdir"
 	"github.com/bacanoo-io/norca/norca/client/lib/cpustats"
 	cstructs "github.com/bacanoo-io/norca/norca/client/structs"
 	"github.com/bacanoo-io/norca/norca/drivers/exec2/pkg/resources"
@@ -189,15 +190,6 @@ func failure(state drivers.HealthState, desc string) *drivers.Fingerprint {
 	}
 }
 
-func (p *Plugin) pipePaths(stdout, stderr string, env map[string]string) (string, string) {
-	mountsTaskDir := env["NORCA_ALLOC_DIR"]
-	outFilename := filepath.Base(stdout)
-	errFilename := filepath.Base(stderr)
-	outPath := filepath.Join(mountsTaskDir, "logs", outFilename)
-	errPath := filepath.Join(mountsTaskDir, "logs", errFilename)
-	return outPath, errPath
-}
-
 // StartTask will setup the environment for and then launch the actual unix
 // process of the task. This information will be encoded into, stored as, and
 // returned as a task handle.
@@ -236,13 +228,6 @@ func (p *Plugin) StartTask(config *drivers.TaskConfig) (*drivers.TaskHandle, *dr
 	// with cgroups v2 this is just the task cgroup
 	cgroup := config.Resources.LinuxResources.CpusetCgroupPath
 
-	// locate the stdout/stderr fifo paths relative to the mounts task directory
-	outPipe, errPipe := p.pipePaths(
-		handle.Config.StdoutPath,
-		handle.Config.StderrPath,
-		config.Env,
-	)
-
 	// set the task execution runtime options
 	opts, err := p.setOptions(config)
 	if err != nil {
@@ -253,8 +238,8 @@ func (p *Plugin) StartTask(config *drivers.TaskConfig) (*drivers.TaskHandle, *dr
 	// set the task execution environment
 	// no task logging yet; that is setup in the shim
 	env := &shim.Environment{
-		OutPipe:      outPipe,
-		ErrPipe:      errPipe,
+		OutPipe:      config.StdoutPath,
+		ErrPipe:      config.StderrPath,
 		Env:          config.Env,
 		TaskDir:      config.TaskDir().Dir,
 		User:         config.User,
@@ -546,13 +531,16 @@ func (p *Plugin) setOptions(driverTaskConfig *drivers.TaskConfig) (*shim.Options
 	unveil := slices.Clone(p.config.UnveilPaths)
 
 	// if the plugin config.unveil_defaults value is set to true (very common)
-	// then automatically unveil the sandbox directories
+	// then automatically unveil the sandbox directories; a job can set the
+	// environment variables that name them, so they are not taken from there
 	if p.config.UnveilDefaults {
-		unveil = append(unveil, "rwxc:"+driverTaskConfig.Env["NORCA_TASK_DIR"])
-		unveil = append(unveil, "rwxc:"+driverTaskConfig.Env["NORCA_ALLOC_DIR"])
-		unveil = append(unveil, "rwxc:"+driverTaskConfig.Env["NORCA_SECRETS_DIR"])
-		parent := filepath.Dir(driverTaskConfig.Env["NORCA_TASK_DIR"])
-		unveil = append(unveil, "rwxc:"+filepath.Join(parent, "tmp"))
+		dir := driverTaskConfig.TaskDir()
+		unveil = append(unveil,
+			"rwxc:"+dir.LocalDir,
+			"rwxc:"+dir.SharedAllocDir,
+			"rwxc:"+dir.SecretsDir,
+			"rwxc:"+filepath.Join(dir.Dir, allocdir.TmpDirName),
+		)
 	}
 
 	if len(taskConfig.Unveil) > 0 {
