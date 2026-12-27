@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -495,6 +496,98 @@ func TestJobEndpoint_KeptCounts_QuotaLifecycle(t *testing.T) {
 	beside := withImage(job, "app:3")
 	beside.TaskGroups[0].Tasks[1].Lifecycle = nil
 	k.refused(beside, `exceeds quota "small"`, "the job as a whole asks for more of the quota than the running version")
+}
+
+// A revert keeps the count of a scaled group too. Its texts speak of the version
+// that the job goes back to, and name only what helps a revert.
+func TestJobEndpoint_KeptCounts_Revert(t *testing.T) {
+	ci.Parallel(t)
+	var closed atomic.Bool
+	hook := newTestWebhook(t, func(*admission.ReviewRequest) *admission.ReviewResponse {
+		return &admission.ReviewResponse{Allowed: !closed.Load(), Message: "not now"}
+	})
+	webhook := &config.AdmissionWebhookConfig{Name: "check", URL: hook.URL}
+
+	// start returns a job that runs with a count of 10, and has the older
+	// version 0 with 2.
+	start := func(t *testing.T, older, running *structs.Job) *keptCountTest {
+		s, cleanup := admissionServer(t, webhook)
+		t.Cleanup(cleanup)
+		k := &keptCountTest{t: t, s: s}
+		_, err := k.register(older)
+		must.NoError(t, err)
+		k.scaledUp(running, 10)
+		return k
+	}
+	revert := func(k *keptCountTest, job *structs.Job) (string, error) {
+		var resp structs.JobRegisterResponse
+		err := msgpackrpc.CallWithCodec(rpcClient(k.t, k.s), "Job.Revert", &structs.JobRevertRequest{
+			JobID: job.ID, JobVersion: 0,
+			WriteRequest: structs.WriteRequest{Region: "global", Namespace: job.Namespace},
+		}, &resp)
+		return resp.Warnings, err
+	}
+	check := func(t *testing.T, text string, parts ...string) {
+		t.Helper()
+		for _, part := range append(parts, `group "web" keeps its count of 10`, "for its scaling policy",
+			"the version that the job goes back to says 2") {
+			must.StrContains(t, text, part)
+		}
+		for _, other := range []string{"-reset-counts", "-preserve-counts", "job file", "the new version"} {
+			must.StrNotContains(t, text, other)
+		}
+	}
+	few := testAdmissionPolicy("few", nil, "deny", `job.TaskGroups.all(g, g.Count <= 5)`)
+	older := keptCountJob(true)
+
+	t.Run("policy", func(t *testing.T) {
+		k := start(t, older, withMemory(older, 128))
+		upsertAdmissionPolicies(t, k.s, few)
+		_, err := revert(k, older)
+		must.ErrorContains(t, err, "few violated")
+		check(t, err.Error(), "memory 256 MB instead of 128 MB",
+			`Ways out: lower the count first with "norca job scale", or change the policy`)
+		must.Eq(t, 10, k.stored(older).TaskGroups[0].Count)
+
+		// It helps.
+		_, err = k.scale(older, 5)
+		must.NoError(t, err)
+		_, err = revert(k, older)
+		must.NoError(t, err)
+		must.Eq(t, 5, k.stored(older).TaskGroups[0].Count)
+	})
+	t.Run("policy met by the running version", func(t *testing.T) {
+		k := start(t, older, withImage(older, "trusted/app"))
+		upsertAdmissionPolicies(t, k.s, testAdmissionPolicy("trusted", nil, "deny",
+			`job.TaskGroups.all(g, g.Count <= 3 || g.Tasks.all(t, t.Config.image.startsWith("trusted/")))`))
+		_, err := revert(k, older)
+		must.ErrorContains(t, err, "trusted violated")
+		check(t, err.Error(), `the running version meets policy "trusted" and the version that the job goes back to does not`,
+			`Ways out: lower the count first with "norca job scale", or change the policy`)
+	})
+	t.Run("quota", func(t *testing.T) {
+		k := start(t, older, withMemory(older, 128))
+		submitQuota(t, k.s, 5*256)
+		_, err := revert(k, older)
+		must.ErrorContains(t, err, `exceeds quota "small"`)
+		check(t, err.Error(), `Ways out: lower the count first with "norca job scale", or change the quota`)
+	})
+	t.Run("warning", func(t *testing.T) {
+		k := start(t, older, withImage(older, "app:2"))
+		upsertAdmissionPolicies(t, k.s, few)
+		warnings, err := revert(k, older)
+		must.NoError(t, err)
+		check(t, warnings, "few violated", "the job goes on with 10 allocations")
+		must.Eq(t, "app:1", k.stored(older).TaskGroups[0].Tasks[0].Config["image"].(string))
+		must.Eq(t, 10, k.stored(older).TaskGroups[0].Count)
+	})
+	t.Run("webhook", func(t *testing.T) {
+		k := start(t, older, withImage(older, "app:2"))
+		closed.Store(true)
+		_, err := revert(k, older)
+		must.ErrorContains(t, err, "not now")
+		check(t, err.Error())
+	})
 }
 
 func TestKeepScaledCounts_AsksForMore(t *testing.T) {

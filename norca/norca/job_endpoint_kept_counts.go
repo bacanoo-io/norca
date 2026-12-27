@@ -48,6 +48,10 @@ type keptCounts struct {
 
 	// more is what the other groups ask for above the running version.
 	more []string
+
+	// revert is set for a job that goes back to an older version (Job.Revert),
+	// for the texts: there is no job file, and no flag for the counts.
+	revert bool
 }
 
 // atMostRunning reports whether the job goes on as it runs: it is not stopped, and
@@ -74,14 +78,18 @@ func (k keptCounts) String() string {
 	if k.running != nil && k.running.Stopped() {
 		from = "from the stopped job"
 	}
+	other := "the job file"
+	if k.revert {
+		other = "the version that the job goes back to"
+	}
 	out := make([]string, len(k.groups))
 	for i, c := range k.groups {
 		why := "for its scaling policy"
 		if c.preserved {
 			why = "with -preserve-counts"
 		}
-		out[i] = fmt.Sprintf("group %q keeps its count of %d %s %s, the job file says %d",
-			c.group, c.count, from, why, c.fileCount)
+		out[i] = fmt.Sprintf("group %q keeps its count of %d %s %s, %s says %d",
+			c.group, c.count, from, why, other, c.fileCount)
 		if len(c.more) > 0 {
 			out[i] += ", and each allocation asks for more than in the running version: " + strings.Join(c.more, ", ")
 		}
@@ -167,16 +175,30 @@ func (k keptCounts) refusal(limit string, before runningVersion) string {
 	reasons := append([]string{k.String()}, k.more...)
 	names := func(of []string) string { return strings.Join(slices.Compact(slices.Clone(of)), " and ") }
 	if len(before.meets) > 0 {
-		reasons = append(reasons, fmt.Sprintf("the running version meets %s and the new version does not", names(before.meets)))
+		updated := "the new version"
+		if k.revert {
+			updated = "the version that the job goes back to"
+		}
+		reasons = append(reasons, fmt.Sprintf("the running version meets %s and %s does not", names(before.meets), updated))
 	}
 	if len(before.unknown) > 0 {
 		reasons = append(reasons, names(before.unknown)+" could not be evaluated for the running version")
 	}
 
-	var help, ways []string
 	if k.running.Stopped() {
 		reasons = append(reasons, "the job is stopped, so the allocations would all start again")
-	} else {
+	}
+	ways := append(k.waysOut(limit, before), "change the "+limit)
+	return fmt.Sprintf("%s. Ways out: %s", strings.Join(reasons, "; "), strings.Join(ways, ", or "))
+}
+
+// waysOut names what helps besides a change of the limit.
+func (k keptCounts) waysOut(limit string, before runningVersion) []string {
+	if k.revert {
+		return []string{`lower the count first with "norca job scale"`}
+	}
+	var help, ways []string
+	if !k.running.Stopped() {
 		if len(before.meets) > 0 {
 			help = append(help, "keep what the "+limit+" asks for, as the running version does")
 		}
@@ -200,8 +222,7 @@ func (k keptCounts) refusal(limit string, before runningVersion) string {
 	default:
 		ways = append(ways, "submit the job without -preserve-counts to take the count of the job file")
 	}
-	ways = append(ways, "change the "+limit)
-	return fmt.Sprintf("%s. Ways out: %s", strings.Join(reasons, "; "), strings.Join(ways, ", or "))
+	return ways
 }
 
 // enforceKeptQuota checks the demand of a job with its kept counts against a quota
@@ -235,12 +256,13 @@ func (j *Job) enforceKeptQuota(job *structs.Job, kept keptCounts) (error, error)
 
 // keepJobCounts writes the counts that the job keeps from the stored one into it
 // (keepScaledCounts), and checks the quota with them. It returns them, and the
-// warning of the quota.
-func (j *Job) keepJobCounts(existing, job *structs.Job, preserve, reset bool) (keptCounts, error, error) {
+// warning of the quota. revert is set for Job.Revert.
+func (j *Job) keepJobCounts(existing, job *structs.Job, preserve, reset, revert bool) (keptCounts, error, error) {
 	if preserve && reset {
 		return keptCounts{}, nil, structs.NewErrRPCCoded(http.StatusBadRequest, "PreserveCounts and ResetCounts can't both be set")
 	}
 	kept := keepScaledCounts(existing, job, preserve, reset)
+	kept.revert = revert
 	warning, err := j.enforceKeptQuota(job, kept)
 	return kept, warning, err
 }

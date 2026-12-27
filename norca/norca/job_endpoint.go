@@ -475,7 +475,7 @@ func (j *Job) register(args *structs.JobRegisterRequest, reply *structs.JobRegis
 	// They decide on the job as it will be stored: with the task group counts
 	// that are not the job file's to set, those of the groups an enabled
 	// scaling policy scales, or all if so requested.
-	kept, quotaWarning, err := j.keepJobCounts(existingJob, args.Job, args.PreserveCounts, args.ResetCounts)
+	kept, quotaWarning, err := j.keepJobCounts(existingJob, args.Job, args.PreserveCounts, args.ResetCounts, !gate)
 	if err != nil {
 		return err
 	}
@@ -2231,7 +2231,7 @@ func (j *Job) planJob(args *structs.JobPlanRequest, reply *structs.JobPlanRespon
 	}
 
 	// The counts as Job.Register would store them.
-	kept, quotaWarning, err := j.keepJobCounts(oldJob, args.Job, args.PreserveCounts, args.ResetCounts)
+	kept, quotaWarning, err := j.keepJobCounts(oldJob, args.Job, args.PreserveCounts, args.ResetCounts, false)
 	if err != nil {
 		return err
 	}
