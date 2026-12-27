@@ -244,7 +244,9 @@ func TestWaits_RefusedByOwnNodes(t *testing.T) {
 	}
 }
 
-// One check looks at five nodes. The first seven cannot go, so the second check finds one.
+// One check looks at five nodes, and seven of the twelve cannot go. One leader finds another one
+// with its second check. A new leader does not know which nodes were checked and begins with any
+// of them, so one check in 38 finds none: there is time for six of these in a row.
 func TestWaits_ChecksGoOn(t *testing.T) {
 	ci.Parallel(t)
 	for name, each := range leaders {
@@ -252,7 +254,11 @@ func TestWaits_ChecksGoOn(t *testing.T) {
 			m, scaler, _ := heldCluster(t, 7, knowsList)
 			c := &raisedCluster{t: t, h: m.h, objects: scaler.fakeObjectScaler}
 			took := c.looksUntil(120, each, func() bool { return c.scale("workers-a") == 11 })
-			must.LessEq(t, 20*time.Minute, took)
+			limit := 20 * time.Minute
+			if each > 0 {
+				limit = 45 * time.Minute
+			}
+			must.LessEq(t, limit, took)
 		})
 	}
 }
