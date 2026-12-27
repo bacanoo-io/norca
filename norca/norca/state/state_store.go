@@ -2085,11 +2085,11 @@ func (s *StateStore) DeleteJobTxn(index uint64, namespace, jobID string, txn Txn
 				modified := false
 				switch job.Status {
 				case structs.JobStatusPending:
-					pSummary.Children.Pending--
+					pSummary.Children.Pending = max(0, pSummary.Children.Pending-1)
 					pSummary.Children.Dead++
 					modified = true
 				case structs.JobStatusRunning:
-					pSummary.Children.Running--
+					pSummary.Children.Running = max(0, pSummary.Children.Running-1)
 					pSummary.Children.Dead++
 					modified = true
 				case structs.JobStatusDead:
@@ -5719,15 +5719,16 @@ func (s *StateStore) setJobSummary(txn *txn, updated *structs.Job, index uint64,
 		// Determine the transition and update the correct fields
 		children := pSummary.Children
 
-		// Decrement old status
+		// Decrement old status. (Norca) A parent that was purged and registered again
+		// has not counted the children from before: no number gets below 0.
 		if oldStatus != "" {
 			switch oldStatus {
 			case structs.JobStatusPending:
-				children.Pending--
+				children.Pending = max(0, children.Pending-1)
 			case structs.JobStatusRunning:
-				children.Running--
+				children.Running = max(0, children.Running-1)
 			case structs.JobStatusDead:
-				children.Dead--
+				children.Dead = max(0, children.Dead-1)
 			default:
 				return fmt.Errorf("unknown old job status %q", oldStatus)
 			}

@@ -11824,3 +11824,42 @@ func TestStateStore_ReconcileJobSummaries_ParentsOfTwoNamespaces(t *testing.T) {
 	must.NoError(t, err)
 	must.Eq(t, 13, summary.ModifyIndex)
 }
+
+// A parent that was purged and registered again counts its children from 0. The end of
+// a child from before must not make a number negative.
+func TestStateStore_JobSummary_ChildrenOfReplacedParent(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tc := range []struct {
+		name string
+		end  func(s *StateStore, index uint64, child *structs.Job, alloc *structs.Allocation) error
+	}{
+		{"child ends", func(s *StateStore, index uint64, _ *structs.Job, alloc *structs.Allocation) error {
+			done := alloc.Copy()
+			done.ClientStatus = structs.AllocClientStatusComplete
+			return s.UpdateAllocsFromClient(structs.MsgTypeTestSetup, index, []*structs.Allocation{done})
+		}},
+		{"child is purged", func(s *StateStore, index uint64, child *structs.Job, _ *structs.Allocation) error {
+			return s.DeleteJob(index, child.Namespace, child.ID)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := testStateStore(t)
+			parent := mock.PeriodicJob()
+			must.NoError(t, s.UpsertJob(structs.MsgTypeTestSetup, 10, nil, parent.Copy()))
+			child := mock.Job()
+			child.ParentID = parent.ID
+			must.NoError(t, s.UpsertJob(structs.MsgTypeTestSetup, 11, nil, child))
+			alloc := mock.Alloc()
+			alloc.Job, alloc.JobID, alloc.Namespace = child, child.ID, child.Namespace
+			must.NoError(t, s.UpsertAllocs(structs.MsgTypeTestSetup, 12, []*structs.Allocation{alloc}))
+			must.NoError(t, s.DeleteJob(13, parent.Namespace, parent.ID))
+			must.NoError(t, s.UpsertJob(structs.MsgTypeTestSetup, 14, nil, parent.Copy()))
+
+			must.NoError(t, tc.end(s, 15, child, alloc))
+			summary, err := s.JobSummaryByID(nil, parent.Namespace, parent.ID)
+			must.NoError(t, err)
+			must.Eq(t, &structs.JobChildrenSummary{Dead: 1}, summary.Children)
+		})
+	}
+}

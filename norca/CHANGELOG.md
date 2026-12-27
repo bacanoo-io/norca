@@ -220,6 +220,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* jobs: The numbers of the children of a periodic or parameterized job do not get below 0. A job that was purged and registered again while a child ran counted the end of a child that it did not have.
+
 * event stream: The bootstrap of the ACL system publishes the event `ACLTokenUpserted` for the first management token, and for a new one after a reset of the bootstrap. The secret of the token is not in the event.
 
 * jobs: The version of a job is counted by the servers only. A client of the RPC interface could send one with a registration, and a very high one was followed by version 0. The HTTP API never passed it on.
