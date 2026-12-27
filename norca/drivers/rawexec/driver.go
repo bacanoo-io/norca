@@ -492,6 +492,13 @@ func (d *Driver) StopTask(taskID string, timeout time.Duration, signal string) e
 	return nil
 }
 
+// StopLeftover stops what an interrupted start of a task has left running.
+func (d *Driver) StopLeftover(ctx context.Context, start *drivers.TaskStart, timeout time.Duration, signal string) (bool, error) {
+	return executor.StopLeftover(ctx, d.logger, start, timeout, signal)
+}
+
+var _ drivers.LeftoverStopper = (*Driver)(nil)
+
 func (d *Driver) DestroyTask(taskID string, force bool) error {
 	handle, ok := d.tasks.Get(taskID)
 	if !ok {

@@ -23,6 +23,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/drivers/exec2/pkg/task"
 	"github.com/bacanoo-io/norca/norca/drivers/exec2/pkg/util"
 	"github.com/bacanoo-io/norca/norca/drivers/shared/eventer"
+	"github.com/bacanoo-io/norca/norca/drivers/shared/leftover"
 	"github.com/bacanoo-io/norca/norca/helper"
 	"github.com/bacanoo-io/norca/norca/plugins/base"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
@@ -378,6 +379,18 @@ func (p *Plugin) StopTask(taskID string, timeout time.Duration, signal string) e
 	}
 	return h.Stop(signal, timeout)
 }
+
+// StopLeftover stops what an interrupted start of a task has left running. The driver starts
+// all of it in the cgroup of the task.
+func (p *Plugin) StopLeftover(ctx context.Context, start *drivers.TaskStart, timeout time.Duration, signal string) (bool, error) {
+	logger := p.logger.With("alloc_id", start.AllocID, "task", start.Name)
+	return leftover.Search{
+		Cgroup:    leftover.TaskCgroup(start),
+		SignalAll: true, // as StopTask, which signals the process group
+	}.Stop(ctx, logger, timeout, signal)
+}
+
+var _ drivers.LeftoverStopper = (*Plugin)(nil)
 
 // DestroyTask will stop the given task if necessary and remove its state from
 // memory. If the task is currently running it will only be stopped and removed
