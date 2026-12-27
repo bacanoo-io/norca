@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"sync"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/stream"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/hashicorp/go-msgpack/codec"
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 )
@@ -362,11 +364,11 @@ func (s *Server) publishBusEvents(ctx context.Context, js jetstream.JetStream) e
 	}
 }
 
-// busEventMessages builds the messages of the events of one Raft index,
-// without the events whose deduplication ID is in skip: those the stream
-// has from before, when the batch of this index ended half way.
-func (s *Server) busEventMessages(prefix string, events *structs.Events, skip map[string]bool) []*nats.Msg {
-	msgs := make([]*nats.Msg, 0, len(events.Events))
+// busEvents returns the events of one Raft index as the bus gets them, without
+// the events whose deduplication ID is in skip: those the stream has from
+// before, when the batch of this index ended half way.
+func (s *Server) busEvents(events *structs.Events, skip map[string]bool) []*bus.Event {
+	out := make([]*bus.Event, 0, len(events.Events))
 	for i := range events.Events {
 		// Norca: the secrets a job may hold stay out of the bus.
 		redacted, isRedacted := busRedactEvent(&events.Events[i])
@@ -391,39 +393,113 @@ func (s *Server) busEventMessages(prefix string, events *structs.Events, skip ma
 		if skip[bus.EventMsgID(s.config.Region, busEvent)] {
 			continue
 		}
-		msgs = append(msgs, bus.EventMessage(prefix, s.config.Region, busEvent))
+		out = append(out, busEvent)
 	}
-	return msgs
+	return out
 }
 
 // publishEventBatch publishes the events of one Raft index and waits for
 // their acknowledgements. Republishing after a failure is safe: the stream
 // drops duplicates by Nats-Msg-Id within its duplicate window, and skip are
 // the IDs of the events of this index that the stream has from before.
+//
+// An event that the bus refuses for itself, as one that is too large, would be
+// refused each time again and hold up the events after it, until the broker has
+// them no more. A short message without the payload takes its place.
 func (s *Server) publishEventBatch(ctx context.Context, js jetstream.JetStream, prefix string, events *structs.Events, skip map[string]bool) error {
-	msgs := s.busEventMessages(prefix, events, skip)
-	futures := make([]jetstream.PubAckFuture, 0, len(msgs))
-	for _, msg := range msgs {
-		f, err := js.PublishMsgAsync(msg)
-		if err != nil {
-			return fmt.Errorf("publishing the events of index %d: %w", events.Index, err)
-		}
-		futures = append(futures, f)
-	}
 	timeout := time.NewTimer(busPublishTimeout)
 	defer timeout.Stop()
-	for _, f := range futures {
-		select {
-		case <-f.Ok():
-		case err := <-f.Err():
-			return fmt.Errorf("publishing the events of index %d: %w", events.Index, err)
-		case <-timeout.C:
-			return fmt.Errorf("publishing the events of index %d: no acknowledgement within %s", events.Index, busPublishTimeout)
-		case <-ctx.Done():
-			return nil
+	// publish sends the messages, waits for their acknowledgements and
+	// returns the errors of the messages that were refused by their place.
+	publish := func(msgs []*nats.Msg) (map[int]error, error) {
+		refused := map[int]error{}
+		futures := make([]jetstream.PubAckFuture, len(msgs))
+		for i, msg := range msgs {
+			f, err := js.PublishMsgAsync(msg)
+			switch {
+			case err == nil:
+				futures[i] = f
+			case busMessageRefused(err):
+				refused[i] = err
+			default:
+				return nil, err
+			}
+		}
+		for i, f := range futures {
+			if f == nil {
+				continue
+			}
+			select {
+			case <-f.Ok():
+			case err := <-f.Err():
+				if !busMessageRefused(err) {
+					return nil, err
+				}
+				refused[i] = err
+			case <-timeout.C:
+				return nil, fmt.Errorf("no acknowledgement within %s", busPublishTimeout)
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return refused, nil
+	}
+
+	batch := s.busEvents(events, skip)
+	msgs := make([]*nats.Msg, len(batch))
+	for i, ev := range batch {
+		msgs[i] = bus.EventMessage(prefix, s.config.Region, ev)
+	}
+	refused, err := publish(msgs)
+	if err == nil && len(refused) > 0 {
+		msgs = msgs[:0]
+		for i, ev := range batch {
+			cause, ok := refused[i]
+			if !ok {
+				continue
+			}
+			reason := bus.OmittedRefused
+			if busMessageTooLarge(cause) {
+				reason = bus.OmittedTooLarge
+			}
+			s.logger.Warn("system bus: an event was refused, publishing it without its payload",
+				"topic", ev.Topic, "type", ev.Type, "namespace", ev.Namespace, "key", ev.Key, "index", ev.Index,
+				"size", len(ev.JSON), "error", cause)
+			msgs = append(msgs, bus.OmittedMessage(prefix, s.config.Region, ev, reason))
+		}
+		// These are refused only if the stream takes nothing at all: the
+		// batch is tried again then, and nothing is lost.
+		refused, err = publish(msgs)
+		for _, cause := range refused {
+			err = cause
 		}
 	}
+	if ctx.Err() != nil {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("publishing the events of index %d: %w", events.Index, err)
+	}
 	return nil
+}
+
+// busMessageRefused reports whether err is about the message that was published,
+// so that the same message will be refused again, and not about the state of the
+// bus: a stream without a leader or without space answers with other codes.
+func busMessageRefused(err error) bool {
+	var apiErr *jetstream.APIError
+	return busMessageTooLarge(err) || errors.As(err, &apiErr) && apiErr.Code == http.StatusBadRequest
+}
+
+// busMessageTooLarge reports whether err says that a message is larger than the
+// connection or the stream takes.
+func busMessageTooLarge(err error) bool {
+	if errors.Is(err, nats.ErrMaxPayload) {
+		return true
+	}
+	var apiErr *jetstream.APIError
+	return errors.As(err, &apiErr) && (apiErr.ErrorCode == jetstream.ErrorCode(natsserver.JSStreamMessageExceedsMaximumErr) ||
+		apiErr.ErrorCode == jetstream.ErrorCode(natsserver.JSStreamHeaderExceedsMaximumErr))
 }
 
 // encodeEventJSON encodes an event as the event stream API does.

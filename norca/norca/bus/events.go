@@ -5,6 +5,8 @@ package bus
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -44,7 +46,21 @@ const (
 	// HeaderRedacted is set ("true") on an event whose payload left out
 	// parts that may hold secrets (Norca): the Job events.
 	HeaderRedacted = "Norca-Redacted"
+
+	// HeaderOmitted is set on an event whose payload the bus did not take
+	// (Norca), to the reason: OmittedTooLarge or OmittedRefused.
+	HeaderOmitted = "Norca-Omitted"
 )
+
+// The reasons of HeaderOmitted.
+const (
+	OmittedTooLarge = "too-large"
+	OmittedRefused  = "refused"
+)
+
+// maxOmittedKey bounds the key of an event without its payload, in bytes: a
+// message must not be refused for the size of its headers either.
+const maxOmittedKey = 1024
 
 const (
 	// GapTopic and GapType mark a gap: events may be missing from the
@@ -77,6 +93,14 @@ type GapPayload struct {
 	FromIndex uint64
 	Reason    string
 	Time      time.Time
+}
+
+// OmittedPayload is the payload of an event whose own payload the bus did not
+// take.
+type OmittedPayload struct {
+	Reason string
+	// Size is the size of the JSON of the event in bytes.
+	Size int
 }
 
 // Event is an event of the broker to publish: its metadata and its JSON as
@@ -292,6 +316,43 @@ func EventMessage(prefix, region string, ev *Event) *nats.Msg {
 		msg.Header.Set(HeaderJob, ev.Job)
 	}
 	return msg
+}
+
+// OmittedMessage builds the message that takes the place of an event that the bus
+// refused: the event with its metadata, and in the place of its payload the
+// reason and the size of the JSON. It is short whatever the event is.
+func OmittedMessage(prefix, region string, ev *Event, reason string) *nats.Msg {
+	short := *ev
+	short.Key = shortKey(ev.Key)
+	short.Job = shortKey(ev.Job)
+	short.JSON, _ = json.Marshal(struct {
+		Topic     string
+		Type      string
+		Key       string
+		Namespace string
+		Index     uint64
+		Payload   map[string]OmittedPayload
+	}{
+		Topic:     ev.Topic,
+		Type:      ev.Type,
+		Key:       short.Key,
+		Namespace: ev.Namespace,
+		Index:     ev.Index,
+		Payload:   map[string]OmittedPayload{"Omitted": {Reason: reason, Size: len(ev.JSON)}},
+	})
+	msg := EventMessage(prefix, region, &short)
+	msg.Header.Set(HeaderOmitted, reason)
+	return msg
+}
+
+// shortKey cuts a key that is too long and ends it with its hash, which keeps two
+// of them apart.
+func shortKey(key string) string {
+	if len(key) <= maxOmittedKey {
+		return key
+	}
+	sum := sha256.Sum256([]byte(key))
+	return strings.ToValidUTF8(key[:maxOmittedKey], "") + "~" + hex.EncodeToString(sum[:8])
 }
 
 // withRegion adds a "Region" field to a JSON object, keeping the rest of it

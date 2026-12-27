@@ -351,6 +351,8 @@ func TestEventPayload(t *testing.T) {
 	must.Eq(t, `{"Job":{"ID":"web"}}`, string(eventPayload([]byte(`{"Region":"global","Topic":"Job","Payload":{"Job":{"ID":"web"}}}`))))
 	must.Eq(t, `{"Topic":"Job"}`, string(eventPayload([]byte(`{"Topic":"Job"}`))))
 	must.Eq(t, `not json`, string(eventPayload([]byte(`not json`))))
+	omitted := bus.OmittedMessage("norca", "global", &bus.Event{Topic: "Job", JSON: []byte(`{"Payload":{}}`)}, bus.OmittedTooLarge)
+	must.Eq(t, `{"Omitted":{"Reason":"too-large","Size":14}}`, string(eventPayload(omitted.Data)))
 }
 
 // fakeMsg is a jetstream.Msg with data only.

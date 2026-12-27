@@ -71,10 +71,10 @@ func TestBusEvents_HalfBatch(t *testing.T) {
 		{Index: 11, Topic: "Job", Type: "JobRegistered", Namespace: "default", Key: "b"},
 		{Index: 11, Topic: "Job", Type: "JobRegistered", Namespace: "default", Key: "c"},
 	}}
-	msgs := s1.busEventMessages("halfbatch", batch, stored)
-	must.Len(t, 1, msgs)
-	must.Eq(t, bus.EventMsgID("global", event(11, "c")), msgs[0].Header.Get(bus.HeaderMsgID))
-	must.Len(t, 3, s1.busEventMessages("halfbatch", batch, nil))
+	rest := s1.busEvents(batch, stored)
+	must.Len(t, 1, rest)
+	must.Eq(t, "c", rest[0].Key)
+	must.Len(t, 3, s1.busEvents(batch, nil))
 
 	// The index helper of before still names the newest index.
 	last, found, err := bus.LastEventIndex(ctx, stream)
