@@ -380,7 +380,7 @@ func (i *instance) launch(config map[string]string) (*plugin.Client, plugins.Bas
 		Cmd:              cmd,
 		AllowedProtocols: []plugin.Protocol{plugin.ProtocolGRPC},
 		Logger:           i.logger,
-		StartTimeout:     startTimeout,
+		StartTimeout:     2 * startTimeout, // ctx ends the start before
 	})
 
 	fail := func(err error) (*plugin.Client, plugins.Base, error) {
