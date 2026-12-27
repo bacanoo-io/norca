@@ -218,6 +218,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* backup: While every destination is down, the records of failed backups are limited to `keep_failed`. A backup that is not in the table of the region is looked for on the next destination when the first one can not be reached.
+
 * operator framework: The collector of the dependents of a deleted object looks at the current state before every deletion. Before, it could delete the dependents of an owner that was created again during a pass, stop a job that had no such owner any more, and go on after the server had lost the leadership.
 
 * backup: A restore stops before it changes anything when the store lacks an object that the backup had, such as its keyring. Before, it went on as if the backup had been taken without a keyring, and the restored Variables, secrets and workload identities could not be read.

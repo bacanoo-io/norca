@@ -859,7 +859,14 @@ func (m *Manager) finish(ctx context.Context, cfg *Config, dests []Destination, 
 		}
 	}
 	if record.Status == structs.BackupStatusFailed {
-		return m.finishFailed(record, errors.New(record.StatusDescription))
+		_, err := m.finishFailed(record, errors.New(record.StatusDescription))
+		// While the stores are down only failed backups come.
+		pctx, cancel := context.WithTimeout(ctx, cleanupTimeout)
+		defer cancel()
+		if perr := m.prune(pctx, cfg, dests, true); perr != nil {
+			m.logger.Warn("retention of the failed backups failed", "error", perr)
+		}
+		return record, err
 	}
 
 	if _, err := m.upsert(record); err != nil {
@@ -874,7 +881,7 @@ func (m *Manager) finish(ctx context.Context, cfg *Config, dests []Destination, 
 	}
 	pctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()
-	if err := m.prune(pctx, cfg, dests); err != nil {
+	if err := m.prune(pctx, cfg, dests, false); err != nil {
 		m.logger.Warn("backup retention failed", "error", err)
 	}
 	return record, nil
@@ -1160,10 +1167,16 @@ func (m *Manager) deleteLocked(ctx context.Context, cfg *Config, dests []Destina
 	if err != nil {
 		return 0, err
 	}
+	failed := record.Status == structs.BackupStatusFailed
 	m.manifestLock.Lock()
 	defer m.manifestLock.Unlock()
 	for _, d := range targets {
-		if err := d.DeletePrefix(ctx, record.Path+"/"); err != nil {
+		err := d.DeletePrefix(ctx, record.Path+"/")
+		if err != nil && failed {
+			// Its objects were removed when it failed. The next leader removes what was not
+			// (see removeUnfinished), and the records do not grow while the store is down.
+			m.logger.Warn("failed to delete the objects of a failed backup", "backup_id", record.ID, "destination", d.Name(), "error", err)
+		} else if err != nil {
 			return 0, fmt.Errorf("failed to delete backup %s from %s: %w", record.ID, d.Name(), err)
 		}
 	}
@@ -1220,7 +1233,8 @@ func (m *Manager) startDeletion(ctx context.Context, cfg *Config, dests []Destin
 		}
 		targets = append(targets, dests[i])
 	}
-	if !started {
+	// A failed one is no backup that anybody could use.
+	if record.Usable() {
 		record.Status = structs.BackupStatusDeleting
 		if _, err := m.upsert(record); err != nil {
 			return nil, nil, err
@@ -1253,14 +1267,18 @@ func (m *Manager) missingOnShared(ctx context.Context, dest Destination, record 
 }
 
 // prune deletes the backups the retention expires, and those whose deletion was stopped.
-// Only the leader of the region deletes, and only within its own prefix.
-func (m *Manager) prune(ctx context.Context, cfg *Config, dests []Destination) error {
+// Only the leader of the region deletes, and only within its own prefix. With onlyFailed the
+// records of failed backups are deleted, and nothing else.
+func (m *Manager) prune(ctx context.Context, cfg *Config, dests []Destination, onlyFailed bool) error {
 	records, err := m.deps.State().BackupsList(nil)
 	if err != nil {
 		return err
 	}
 	var errs []string
 	for _, record := range Expired(records, cfg.Retention, time.Now()) {
+		if onlyFailed && record.Status != structs.BackupStatusFailed {
+			continue
+		}
 		var inUse *InUseError
 		var protected *ProtectedError
 		_, err := m.deleteLocked(ctx, cfg, dests, record.ID, false)
@@ -1316,26 +1334,25 @@ func (m *Manager) LoadRecord(ctx context.Context, id, destName string) (*structs
 	if destName != "" {
 		names = []string{destName}
 	}
-	var lastErr error
+	// A store that is down does not hide the backup on another one.
+	var errs []error
 	for _, name := range names {
 		dest, err := m.Destination(name)
 		if err != nil {
 			return nil, err
 		}
 		record, err := ReadRecord(ctx, dest, id)
-		if errors.Is(err, ErrNotFound) {
-			lastErr = err
-			continue
+		if err == nil {
+			return record, nil
 		}
-		if err != nil {
-			return nil, err
+		if !errors.Is(err, ErrNotFound) {
+			errs = append(errs, fmt.Errorf("destination %q: %w", name, err))
 		}
-		return record, nil
 	}
-	if errors.Is(lastErr, ErrNotFound) {
-		return nil, fmt.Errorf("backup %s not found", id)
+	if len(errs) > 0 {
+		return nil, errors.Join(errs...)
 	}
-	return nil, lastErr
+	return nil, fmt.Errorf("backup %s not found", id)
 }
 
 // ReadRecord reads the manifest of a backup from a destination and returns

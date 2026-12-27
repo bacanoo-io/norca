@@ -7,11 +7,13 @@ import (
 	"context"
 	"io"
 	"testing"
+	"time"
 
 	"github.com/shoenig/test/must"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/consulkv"
+	"github.com/bacanoo-io/norca/norca/norca/backup/s3fake"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
@@ -68,4 +70,48 @@ func TestReadObjects_Missing(t *testing.T) {
 			must.NoError(t, err)
 		})
 	}
+}
+
+// The first store is down, and the second one has the backup.
+func TestManager_LoadRecord_StoreIsDown(t *testing.T) {
+	ci.Parallel(t)
+	env := newTestEnv(t, 1024)
+	down := s3fake.New()
+	t.Cleanup(down.Close)
+	cfg := env.config("primary", "dr")
+	m := lead(t, New(cfg, env.deps))
+	record, err := m.Save(SaveOptions{})
+	must.NoError(t, err)
+
+	cfg.Destinations[0].Endpoint = down.Endpoint()
+	down.SetFailing(true)
+	must.NoError(t, m.SetConfig(cfg))
+	loaded, err := m.LoadRecord(t.Context(), record.ID, "")
+	must.NoError(t, err)
+	must.Eq(t, "dr", loaded.Destinations[0].Name)
+
+	// Not on the second one: the backup may still be on the first.
+	_, err = m.LoadRecord(t.Context(), NewID(time.Now(), 9), "")
+	must.ErrorContains(t, err, `destination "primary"`)
+}
+
+// Failed backups do not pile up while every store is down.
+func TestManager_FailedRecordsWhileTheStoreIsDown(t *testing.T) {
+	ci.Parallel(t)
+	env := newTestEnv(t, 1024)
+	cfg := env.config("primary")
+	cfg.Retention = &RetentionConfig{KeepFailed: 2}
+	m := lead(t, New(cfg, env.deps))
+	good, err := m.Save(SaveOptions{Pin: true})
+	must.NoError(t, err)
+	_, err = m.Update(good.ID, func(r *structs.BackupRecord) error { r.Pinned = false; return nil })
+	must.NoError(t, err)
+
+	env.s3.SetFailing(true)
+	for range 5 {
+		_, err := m.Save(SaveOptions{})
+		must.Error(t, err)
+	}
+	must.Len(t, 3, env.backupIDs(t))
+	must.Eq(t, structs.BackupStatusComplete, env.record(t, good.ID).Status) // only failed ones go
 }
