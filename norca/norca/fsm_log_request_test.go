@@ -544,3 +544,23 @@ func TestFSM_Apply_RaisesIndexOfTables(t *testing.T) {
 		}
 	})
 }
+
+// A server that starts from its snapshot has the rows of the servers that ran on.
+func TestFSM_SnapshotRestore_EachTable(t *testing.T) {
+	ci.Parallel(t)
+
+	eachLogRequestRound(t, func(t *testing.T, seeded bool, entries []*raft.Log, names []string) {
+		fsm := logRequestFSM(t, seeded)
+		missing := map[string]bool{}
+		for i, entry := range entries {
+			fsm.Apply(entry)
+			restored := state.TestAllRows(t, testSnapshotRestore(t, fsm).State())
+			for table, rows := range state.TestAllRows(t, fsm.State()) {
+				if len(rows) != len(restored[table]) && !missing[table] {
+					missing[table] = true
+					t.Errorf("after %s the table %s has %d rows, and %d after a restore", names[i], table, len(rows), len(restored[table]))
+				}
+			}
+		}
+	})
+}

@@ -70,6 +70,9 @@ const (
 	ACLBindingRuleSnapshot               SnapshotType = 27
 	NodePoolSnapshot                     SnapshotType = 28
 
+	// (Norca) like the message type that writes a one-time token
+	OneTimeTokenSnapshot SnapshotType = 44
+
 	// Namespace appliers were moved from enterprise and therefore start at 64
 	NamespaceSnapshot SnapshotType = 64
 
@@ -2203,6 +2206,17 @@ func (n *nomadFSM) restoreImpl(old io.ReadCloser, filter *FSMFilter) error {
 				}
 			}
 
+		case OneTimeTokenSnapshot:
+			token := new(structs.OneTimeToken)
+			if err := dec.Decode(token); err != nil {
+				return err
+			}
+			if filter.Include(token) {
+				if err := restore.OneTimeTokenRestore(token); err != nil {
+					return err
+				}
+			}
+
 		case SchedulerConfigSnapshot:
 			schedConfig := new(structs.SchedulerConfiguration)
 			if err := dec.Decode(schedConfig); err != nil {
@@ -2936,6 +2950,10 @@ func (s *nomadSnapshot) Persist(sink raft.SnapshotSink) error {
 		sink.Cancel()
 		return err
 	}
+	if err := s.persistOneTimeTokens(sink, encoder); err != nil {
+		sink.Cancel()
+		return err
+	}
 	if err := s.persistNamespaces(sink, encoder); err != nil {
 		sink.Cancel()
 		return err
@@ -3400,6 +3418,23 @@ func (s *nomadSnapshot) persistACLTokens(sink raft.SnapshotSink,
 		// Write out a token registration
 		sink.Write([]byte{byte(ACLTokenSnapshot)})
 		if err := encoder.Encode(token); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// persistOneTimeTokens persists the one-time tokens (Norca).
+func (s *nomadSnapshot) persistOneTimeTokens(sink raft.SnapshotSink, encoder *codec.Encoder) error {
+	tokens, err := s.snap.OneTimeTokens(nil)
+	if err != nil {
+		return err
+	}
+	for raw := tokens.Next(); raw != nil; raw = tokens.Next() {
+		if _, err := sink.Write([]byte{byte(OneTimeTokenSnapshot)}); err != nil {
+			return err
+		}
+		if err := encoder.Encode(raw.(*structs.OneTimeToken)); err != nil {
 			return err
 		}
 	}

@@ -224,6 +224,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* acl: A one-time token can be exchanged after the servers restarted. The tokens were missing in the snapshots, so a server that started from one and became the leader refused them.
+
 * scheduler: A plan that updates several deployments updates all that are still active. When the first of them had ended or was deleted since the plan was made, the others were left as they were, without a word in the log.
 
 * jobs: The numbers of the children of a periodic or parameterized job do not get below 0. A job that was purged and registered again while a child ran counted the end of a child that it did not have.

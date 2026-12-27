@@ -2939,6 +2939,23 @@ func TestFSM_SnapshotRestore_ACLTokens(t *testing.T) {
 	assert.Equal(t, tk2, out2)
 }
 
+// A server that restarts and becomes the leader can still exchange a one-time token.
+func TestFSM_SnapshotRestore_OneTimeTokens(t *testing.T) {
+	ci.Parallel(t)
+	fsm := testFSM(t)
+	token := &structs.OneTimeToken{OneTimeSecretID: uuid.Generate(), AccessorID: uuid.Generate(),
+		ExpiresAt: time.Now().Add(10 * time.Minute).UTC()}
+	must.NoError(t, fsm.State().UpsertOneTimeToken(structs.MsgTypeTestSetup, 1000, token))
+
+	restored := testSnapshotRestore(t, fsm).State()
+	out, err := restored.OneTimeTokenBySecret(nil, token.OneTimeSecretID)
+	must.NoError(t, err)
+	must.Eq(t, token, out)
+	index, err := restored.Index("one_time_token")
+	must.NoError(t, err)
+	must.Eq(t, 1000, index)
+}
+
 func TestFSM_SnapshotRestore_SchedulerConfiguration(t *testing.T) {
 	ci.Parallel(t)
 	// Add some state

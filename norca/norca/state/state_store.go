@@ -6881,6 +6881,16 @@ func (s *StateStore) OneTimeTokenBySecret(ws memdb.WatchSet, secret string) (*st
 	return nil, nil
 }
 
+// OneTimeTokens returns an iterator over the one-time tokens, also the expired ones.
+func (s *StateStore) OneTimeTokens(ws memdb.WatchSet) (memdb.ResultIterator, error) {
+	iter, err := s.db.ReadTxn().Get("one_time_token", "id")
+	if err != nil {
+		return nil, fmt.Errorf("one-time token lookup failed: %v", err)
+	}
+	ws.Add(iter.WatchCh())
+	return iter, nil
+}
+
 // expiredOneTimeTokenFilter returns a filter function that returns only
 // expired one-time tokens
 func expiredOneTimeTokenFilter(now time.Time) func(interface{}) bool {
