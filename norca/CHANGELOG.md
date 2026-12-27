@@ -218,6 +218,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* backup: A restore stops before it changes anything when the store lacks an object that the backup had, such as its keyring. Before, it went on as if the backup had been taken without a keyring, and the restored Variables, secrets and workload identities could not be read.
+
 * backup: A directory destination that does not answer, such as a network mount whose server is gone, does not stop the backups and deletions on the other destinations any more. Its calls end with the time limit of the backup, and it counts as failed until it answers again.
 
 * backup: One leader with a clock that is ahead does not stop the scheduled backups any more until that time comes. A backup that is dated in the future counts neither for the schedule nor for the age metric nor against the newer backups in the retention, and `norca operator backup status` names it.

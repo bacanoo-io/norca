@@ -5,7 +5,6 @@ package backup
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 
@@ -67,16 +66,29 @@ func DownloadState(ctx context.Context, dest Destination, record *structs.Backup
 	return n, nil
 }
 
+// openOptional opens an object that not every backup has. It returns nil and no error only
+// when the backup was taken without it: one that its record names, and that is not in the
+// store, is an error, because a restore without it would lose what the backup had.
+func openOptional(ctx context.Context, dest Destination, record *structs.BackupRecord,
+	st *structs.BackupDestinationStatus, object string, ids Identities) (io.ReadCloser, error) {
+
+	if st.Objects[object] == nil {
+		return nil, nil
+	}
+	rc, err := OpenObject(ctx, dest, record, st, object, ids)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the %s object of backup %s: %w", object, record.ID, err)
+	}
+	return rc, nil
+}
+
 // ReadKeys decrypts the keyring object of a backup. It returns nil keys
 // and no error if the backup has no keyring.
 func ReadKeys(ctx context.Context, dest Destination, record *structs.BackupRecord,
 	st *structs.BackupDestinationStatus, ids Identities) ([]*structs.RootKey, error) {
 
-	rc, err := OpenObject(ctx, dest, record, st, structs.BackupObjectKeyring, ids)
-	if errors.Is(err, ErrNotFound) {
-		return nil, nil
-	}
-	if err != nil {
+	rc, err := openOptional(ctx, dest, record, st, structs.BackupObjectKeyring, ids)
+	if rc == nil || err != nil {
 		return nil, err
 	}
 	defer rc.Close()
@@ -97,11 +109,8 @@ func ReadKeys(ctx context.Context, dest Destination, record *structs.BackupRecor
 func ReadSecretStoreKey(ctx context.Context, dest Destination, record *structs.BackupRecord,
 	st *structs.BackupDestinationStatus, ids Identities) ([]byte, error) {
 
-	rc, err := OpenObject(ctx, dest, record, st, structs.BackupObjectSecretStoreKey, ids)
-	if errors.Is(err, ErrNotFound) {
-		return nil, nil
-	}
-	if err != nil {
+	rc, err := openOptional(ctx, dest, record, st, structs.BackupObjectSecretStoreKey, ids)
+	if rc == nil || err != nil {
 		return nil, err
 	}
 	defer rc.Close()
@@ -117,11 +126,8 @@ func ReadSecretStoreKey(ctx context.Context, dest Destination, record *structs.B
 func ReadConsulKV(ctx context.Context, dest Destination, record *structs.BackupRecord,
 	st *structs.BackupDestinationStatus, ids Identities) (*consulkv.Export, error) {
 
-	rc, err := OpenObject(ctx, dest, record, st, structs.BackupObjectConsulKV, ids)
-	if errors.Is(err, ErrNotFound) {
-		return nil, nil
-	}
-	if err != nil {
+	rc, err := openOptional(ctx, dest, record, st, structs.BackupObjectConsulKV, ids)
+	if rc == nil || err != nil {
 		return nil, err
 	}
 	defer rc.Close()
