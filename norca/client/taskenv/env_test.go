@@ -1035,3 +1035,55 @@ func TestEnvironment_Interpolate_NodePool(t *testing.T) {
 	must.Eq(t, "gpu", env.Map()["POOL"])
 	must.Eq(t, "gpu", env.ReplaceEnv("${node.pool}"))
 }
+
+// buildTaskEnv returns the environment of a task with env and meta, on a host
+// whose environment has HOST_VAR and PATH.
+func buildTaskEnv(t *testing.T, env, meta map[string]string) map[string]string {
+	t.Setenv("HOST_VAR", "host")
+	t.Setenv("PATH", "/bin")
+	alloc := mock.Alloc()
+	alloc.Job.Meta, alloc.Job.TaskGroups[0].Meta = nil, nil
+	task := alloc.Job.TaskGroups[0].Tasks[0]
+	task.Env, task.Meta = env, meta
+	return NewBuilder(mock.Node(), alloc, task, "global").SetHostEnvvars(nil).Build().EnvMap
+}
+
+// The variables of an env block are interpolated with what was there before the
+// block, never with each other. Many builds, as the order of a map is random.
+func TestEnvironment_Env_NotInterpolatedWithItself(t *testing.T) {
+	for range 100 {
+		env := buildTaskEnv(t, map[string]string{
+			"A":        "${B}",
+			"B":        "b",
+			"PATH":     "${PATH}:/app/bin",
+			"P":        "${PATH}",
+			"HOST_VAR": "task",
+			"H":        "${HOST_VAR}",
+			"TASK":     "${NORCA_TASK_NAME}-${node.datacenter}-${NORCA_META_owner}",
+		}, map[string]string{"owner": "ops"})
+		must.Eq(t, "${B}", env["A"])
+		must.Eq(t, "/bin:/app/bin", env["PATH"])
+		must.Eq(t, "/bin", env["P"])
+		must.Eq(t, "task", env["HOST_VAR"])
+		must.Eq(t, "host", env["H"])
+		must.Eq(t, "web-dc1-ops", env["TASK"])
+	}
+}
+
+// Keys of meta that give one variable give the same value in each build.
+func TestEnvironment_Meta_KeysOfOneVariable(t *testing.T) {
+	for range 100 {
+		env := buildTaskEnv(t, nil, map[string]string{
+			"a-b": "dash", "a_b": "underscore", // the name of the variable itself
+			"c-d": "dash", "c+d": "plus", // none is: the last in alphabetical order
+			"foo": "small", "FOO": "capitals",
+			"x": "${NORCA_META_foo}",
+		})
+		must.Eq(t, "underscore", env["NORCA_META_a_b"])
+		must.Eq(t, "underscore", env["NORCA_META_A_B"])
+		must.Eq(t, "dash", env["NORCA_META_c_d"])
+		must.Eq(t, "small", env["NORCA_META_foo"])
+		must.Eq(t, "capitals", env["NORCA_META_FOO"])
+		must.Eq(t, "${NORCA_META_foo}", env["NORCA_META_x"])
+	}
+}

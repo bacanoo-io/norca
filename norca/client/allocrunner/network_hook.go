@@ -9,6 +9,7 @@ import (
 	"fmt"
 
 	"github.com/bacanoo-io/norca/norca/client/taskenv"
+	"github.com/bacanoo-io/norca/norca/drivers/shared/hostnames"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
 	hclog "github.com/hashicorp/go-hclog"
@@ -96,6 +97,10 @@ type networkHook struct {
 	// networkIsNew is set when Prerun configured the network: nothing that was
 	// in an earlier namespace of the alloc is in this one.
 	networkIsNew bool
+
+	// allocDir is the directory of the alloc, with the hosts file that the
+	// drivers mount into the tasks.
+	allocDir string
 
 	logger hclog.Logger
 }
@@ -205,6 +210,7 @@ func (h *networkHook) Prerun() error {
 
 	if created {
 		h.networkIsNew = true
+		earlier := h.networkStatusSetter.NetworkStatus()
 		status, err := h.networkConfigurator.Setup(context.TODO(), h.alloc, spec)
 		if err != nil {
 			return fmt.Errorf("failed to configure networking for alloc: %v", err)
@@ -221,6 +227,12 @@ func (h *networkHook) Prerun() error {
 		}
 
 		h.setHostsConfig(spec, status)
+		if earlier != nil {
+			// the drivers write the hosts file only once
+			if err := hostnames.UpdateEtcHosts(h.allocDir, earlier.Address, spec.HostsConfig); err != nil {
+				h.logger.Warn("failed to update the hosts file of the alloc with its new address", "error", err)
+			}
+		}
 		h.networkStatusSetter.SetNetworkStatus(status)
 		return nil
 	}

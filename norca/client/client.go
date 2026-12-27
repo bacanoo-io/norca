@@ -2507,7 +2507,7 @@ func (c *Client) updateNodeStatus() error {
 		}
 	}
 	if heartbeatRestoredNode(resp.Index, haveHeartbeated) {
-		go c.reassertServices()
+		c.reassertServices()
 	}
 
 	// Check heartbeat response for information about the server-side scheduling

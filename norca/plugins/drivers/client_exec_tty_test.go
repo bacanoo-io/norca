@@ -5,9 +5,11 @@ package drivers
 
 import (
 	"context"
+	"errors"
 	"io"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/plugins/drivers/proto"
 	"github.com/shoenig/test/must"
@@ -69,5 +71,43 @@ func TestExecTaskStreamingRaw_HalfCloseOnlyWithoutTTY(t *testing.T) {
 		must.NoError(t, d.ExecTaskStreamingRaw(context.Background(), "task", []string{"sh"}, tty,
 			&callerInput{done: stream.inputDone}))
 		must.Eq(t, !tty, stream.closedSend.Load(), must.Sprintf("tty %v", tty))
+	}
+}
+
+// quietExecClient is the plugin's side of a command that writes nothing: its
+// stream ends with the context of the call.
+type quietExecClient struct {
+	proto.DriverClient
+	grpc.ClientStream
+	ctx context.Context
+}
+
+func (c *quietExecClient) ExecTaskStreaming(ctx context.Context, _ ...grpc.CallOption) (proto.Driver_ExecTaskStreamingClient, error) {
+	c.ctx = ctx
+	return c, nil
+}
+func (c *quietExecClient) Send(*proto.ExecTaskStreamingRequest) error { return nil }
+func (c *quietExecClient) CloseSend() error                           { return nil }
+func (c *quietExecClient) Recv() (*proto.ExecTaskStreamingResponse, error) {
+	<-c.ctx.Done()
+	return nil, c.ctx.Err()
+}
+
+// A session ends with an error of the caller's stream, also when the command
+// writes nothing.
+func TestExecTaskStreamingRaw_EndsWithCaller(t *testing.T) {
+	for _, tty := range []bool{false, true} {
+		gone := errors.New("connection reset by peer")
+		d := &driverPluginClient{client: &quietExecClient{}, doneCtx: context.Background()}
+		done := make(chan error, 1)
+		go func() {
+			done <- d.ExecTaskStreamingRaw(context.Background(), "task", []string{"sh"}, tty, endedStream{gone})
+		}()
+		select {
+		case err := <-done:
+			must.ErrorIs(t, err, gone)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("the session goes on without its caller, tty %v", tty)
+		}
 	}
 }

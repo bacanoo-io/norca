@@ -104,21 +104,24 @@ func (h *DriverHandle) ExecStreaming(ctx context.Context,
 		ctx, command, tty, stream)
 
 	result, err := d.ExecTaskStreaming(ctx, h.taskID, execOpts)
-	if err != nil {
-		return err
-	}
 
 	execOpts.Stdout.Close()
 	execOpts.Stderr.Close()
 
+	// The caller writes to the stream next, so the copying of the output ends
+	// before that. It may be stuck when the user is gone.
+	var copyErr error
 	select {
-	case err = <-doneCh:
+	case copyErr = <-doneCh:
 	case <-ctx.Done():
-		err = fmt.Errorf("exec task timed out: %v", ctx.Err())
+		return fmt.Errorf("the exec session was ended: %w", ctx.Err())
 	}
 
 	if err != nil {
 		return err
+	}
+	if copyErr != nil {
+		return copyErr
 	}
 
 	return stream.Send(drivers.NewExecStreamingResponseExit(result.ExitCode))

@@ -6,6 +6,7 @@ package drivers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -137,6 +138,10 @@ func (b *driverPluginServer) StartTask(ctx context.Context, req *proto.StartTask
 		return nil, err
 	}
 
+	if handle == nil {
+		return nil, errors.New("the driver started the task but returned no handle for it")
+	}
+
 	var pbNet *proto.NetworkOverride
 	if net != nil {
 		pbNet = &proto.NetworkOverride{
@@ -166,13 +171,12 @@ func (b *driverPluginServer) WaitTask(ctx context.Context, req *proto.WaitTaskRe
 		return nil, err
 	}
 
-	var ok bool
 	var result *ExitResult
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
-	case result, ok = <-ch:
-		if !ok {
+	case result = <-ch:
+		if result == nil {
 			return &proto.WaitTaskResponse{
 				Err: "channel closed",
 			}, nil
@@ -203,7 +207,7 @@ func (b *driverPluginServer) StopTask(ctx context.Context, req *proto.StopTaskRe
 	}
 
 	if err := b.impl.StopTask(req.TaskId, timeout, req.Signal); err != nil {
-		return nil, err
+		return nil, taskErrToGrpc(err)
 	}
 	return &proto.StopTaskResponse{}, nil
 }
@@ -211,7 +215,7 @@ func (b *driverPluginServer) StopTask(ctx context.Context, req *proto.StopTaskRe
 func (b *driverPluginServer) DestroyTask(ctx context.Context, req *proto.DestroyTaskRequest) (*proto.DestroyTaskResponse, error) {
 	err := b.impl.DestroyTask(req.TaskId, req.Force)
 	if err != nil {
-		return nil, err
+		return nil, taskErrToGrpc(err)
 	}
 	return &proto.DestroyTaskResponse{}, nil
 }
@@ -219,7 +223,7 @@ func (b *driverPluginServer) DestroyTask(ctx context.Context, req *proto.Destroy
 func (b *driverPluginServer) InspectTask(ctx context.Context, req *proto.InspectTaskRequest) (*proto.InspectTaskResponse, error) {
 	status, err := b.impl.InspectTask(req.TaskId)
 	if err != nil {
-		return nil, err
+		return nil, taskErrToGrpc(err)
 	}
 
 	protoStatus, err := taskStatusToProto(status)
@@ -295,7 +299,10 @@ func (b *driverPluginServer) ExecTask(ctx context.Context, req *proto.ExecTaskRe
 
 	result, err := b.impl.ExecTask(req.TaskId, req.Command, timeout)
 	if err != nil {
-		return nil, err
+		return nil, taskErrToGrpc(err)
+	}
+	if result == nil {
+		return nil, errors.New("the driver ran the command but returned no result of it")
 	}
 	resp := &proto.ExecTaskResponse{
 		Stdout: result.Stdout,
@@ -363,7 +370,7 @@ func (b *driverPluginServer) ExecTaskStreaming(server proto.Driver_ExecTaskStrea
 func (b *driverPluginServer) SignalTask(ctx context.Context, req *proto.SignalTaskRequest) (*proto.SignalTaskResponse, error) {
 	err := b.impl.SignalTask(req.TaskId, req.Signal)
 	if err != nil {
-		return nil, err
+		return nil, taskErrToGrpc(err)
 	}
 
 	resp := &proto.SignalTaskResponse{}

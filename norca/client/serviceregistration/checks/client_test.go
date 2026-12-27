@@ -11,7 +11,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"runtime/debug"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -84,6 +88,7 @@ func TestChecker_Do_HTTP(t *testing.T) {
 		return &QueryContext{
 			ID:               "abc123",
 			CustomAddress:    addr,
+			HostNetwork:      true,
 			ServicePortLabel: port,
 			Networks:         nil,
 			NetworkStatus:    mock.NewNetworkStatus(addr),
@@ -336,6 +341,7 @@ func TestChecker_Do_HTTP_extras(t *testing.T) {
 		qc := &QueryContext{
 			ID:               "abc123",
 			CustomAddress:    addr,
+			HostNetwork:      true,
 			ServicePortLabel: port,
 			Networks:         nil,
 			NetworkStatus:    mock.NewNetworkStatus(addr),
@@ -402,6 +408,7 @@ func TestChecker_Do_TCP(t *testing.T) {
 		return &QueryContext{
 			ID:               "abc123",
 			CustomAddress:    address,
+			HostNetwork:      true,
 			ServicePortLabel: fmt.Sprintf("%d", port),
 			Networks:         nil,
 			NetworkStatus:    mock.NewNetworkStatus(address),
@@ -554,6 +561,7 @@ func TestChecker_Do_HTTPS_TLSSkipVerify(t *testing.T) {
 	qc := &QueryContext{
 		ID:               "abc123",
 		CustomAddress:    addr,
+		HostNetwork:      true,
 		ServicePortLabel: port,
 		NetworkStatus:    mock.NewNetworkStatus(addr),
 	}
@@ -614,5 +622,191 @@ func TestChecker_Do_UnknownType(t *testing.T) {
 			must.Eq(t, structs.Healthiness, result.Mode)
 			must.Positive(t, result.Timestamp)
 		})
+	}
+}
+
+// A TCP check closes its connection. The test isn't parallel, as it turns the
+// garbage collector off, which closes a lost connection too.
+func TestChecker_Do_TCP_ClosesConnection(t *testing.T) {
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))
+
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	must.NoError(t, err)
+	defer l.Close()
+
+	result := New(testlog.HCLogger(t)).Do(context.Background(), ownContext(l.Addr().(*net.TCPAddr).Port),
+		&Query{Type: structs.ServiceCheckTCP, Timeout: time.Second})
+	must.Eq(t, structs.CheckSuccess, result.Status)
+
+	conn, err := l.Accept()
+	must.NoError(t, err)
+	defer conn.Close()
+	must.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+	_, err = conn.Read(make([]byte, 1))
+	must.ErrorIs(t, err, io.EOF)
+}
+
+// A check asks its service, whatever proxy the environment of the agent names.
+func TestChecker_Do_HTTP_NoProxy(t *testing.T) {
+	ci.Parallel(t)
+	c := New(testlog.HCLogger(t)).(*checker)
+	must.MapLen(t, 6, c.httpClients)
+	for _, client := range c.httpClients {
+		must.True(t, client.Transport.(*http.Transport).Proxy == nil)
+	}
+}
+
+// answers starts a server for checks that answers with f, and returns the port
+// it listens on and the number of its requests.
+func answers(t *testing.T, secure bool, f http.HandlerFunc) (int, *atomic.Int32) {
+	t.Helper()
+	requests := new(atomic.Int32)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		f(w, r)
+	}))
+	if secure {
+		srv.StartTLS()
+	} else {
+		srv.Start()
+	}
+	t.Cleanup(srv.Close)
+	return srv.Listener.Addr().(*net.TCPAddr).Port, requests
+}
+
+func ok(http.ResponseWriter, *http.Request) {}
+
+// ownContext is that of a service at an address that the client has worked out
+// itself, which is a loopback one on a node in development mode.
+func ownContext(port int) *QueryContext {
+	return &QueryContext{
+		ServicePortLabel: "p",
+		NetworkStatus:    mock.NewNetworkStatus("127.0.0.1"),
+		Ports:            structs.AllocatedPorts{{Label: "p", Value: port, HostIP: "127.0.0.1"}},
+	}
+}
+
+func httpQuery(path string) *Query {
+	return &Query{Type: structs.ServiceCheckHTTP, Protocol: "http", Method: "GET", Path: path,
+		Timeout: 5 * time.Second, TLSSkipVerify: true}
+}
+
+// A path that names another target after its interpolation fails the check, and
+// the target is not asked.
+func TestChecker_Do_HTTP_PathNamesTarget(t *testing.T) {
+	ci.Parallel(t)
+	service, _ := answers(t, false, ok)
+	other, asked := answers(t, false, ok)
+	c := New(testlog.HCLogger(t))
+
+	for _, path := range []string{
+		fmt.Sprintf("//127.0.0.1:%d/", other),
+		fmt.Sprintf("http://127.0.0.1:%d/", other),
+		fmt.Sprintf("//user@127.0.0.1:%d/", other),
+		"mailto:x",
+	} {
+		result := c.Do(context.Background(), ownContext(service), httpQuery(path))
+		must.Eq(t, structs.CheckFailure, result.Status, must.Sprint(path))
+		must.StrContains(t, result.Output, "names a scheme or a host")
+	}
+	must.Zero(t, asked.Load())
+
+	result := c.Do(context.Background(), ownContext(service), httpQuery("health?full=http://x/"))
+	must.Eq(t, structs.CheckSuccess, result.Status)
+}
+
+// A redirect is followed within the service, and is the answer to the check if
+// it leads elsewhere.
+func TestChecker_Do_HTTP_Redirect(t *testing.T) {
+	ci.Parallel(t)
+	unhealthy := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }
+	otherPort, askedPort := answers(t, false, unhealthy)
+	securePort, askedSecure := answers(t, true, unhealthy)
+
+	service, _ := answers(t, false, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/unhealthy":
+			unhealthy(w, r)
+		case "/loop":
+			http.Redirect(w, r, "/loop", http.StatusFound)
+		default:
+			w.Header().Set("Location", r.URL.Query().Get("to"))
+			w.WriteHeader(http.StatusFound)
+		}
+	})
+	c := New(testlog.HCLogger(t))
+	check := func(to string) *structs.CheckQueryResult {
+		return c.Do(context.Background(), ownContext(service), httpQuery("/?to="+url.QueryEscape(to)))
+	}
+
+	for _, to := range []string{
+		"/unhealthy",
+		fmt.Sprintf("http://127.0.0.1:%d/unhealthy", service),
+		fmt.Sprintf("https://127.0.0.1:%d/", securePort),
+	} {
+		result := check(to)
+		must.Eq(t, http.StatusServiceUnavailable, result.StatusCode, must.Sprint("followed to ", to))
+		must.Eq(t, structs.CheckFailure, result.Status)
+	}
+	must.Eq(t, 1, askedSecure.Load())
+
+	for _, to := range []string{
+		fmt.Sprintf("http://localhost:%d/unhealthy", service),
+		fmt.Sprintf("https://localhost:%d/", securePort),
+		fmt.Sprintf("http://127.0.0.1:%d/", otherPort),
+		"http://127.0.0.1/",
+		"https://login.example.com/",
+	} {
+		result := check(to)
+		must.Eq(t, http.StatusFound, result.StatusCode, must.Sprint("not followed to ", to))
+		must.Eq(t, structs.CheckSuccess, result.Status)
+	}
+	must.Zero(t, askedPort.Load())
+	must.Eq(t, 1, askedSecure.Load())
+
+	result := check("/loop")
+	must.Eq(t, structs.CheckFailure, result.Status)
+	must.StrContains(t, result.Output, "stopped after 10 redirects")
+}
+
+// The address that a job gives its service is checked where the client
+// connects to it: it may come from an interpolation or a host name.
+func TestChecker_Do_CustomAddress(t *testing.T) {
+	ci.Parallel(t)
+	c := New(testlog.HCLogger(t))
+	port, asked := answers(t, false, ok)
+
+	for _, kind := range []string{structs.ServiceCheckHTTP, structs.ServiceCheckTCP} {
+		do := func(address string, hostNetwork bool) *structs.CheckQueryResult {
+			query := httpQuery("/")
+			query.Type = kind
+			return c.Do(context.Background(), &QueryContext{
+				CustomAddress:    address,
+				HostNetwork:      hostNetwork,
+				ServicePortLabel: strconv.Itoa(port),
+				NetworkStatus:    mock.NewNetworkStatus("172.26.64.2"),
+			}, query)
+		}
+
+		// The first ones leave open connections, which the others must not use.
+		must.Eq(t, structs.CheckSuccess, c.Do(context.Background(), ownContext(port), httpQuery("/")).Status)
+		for _, address := range []string{"127.0.0.1", "localhost"} {
+			must.Eq(t, structs.CheckSuccess, do(address, true).Status, must.Sprint(kind, address))
+		}
+		before := asked.Load()
+		for _, address := range []string{"127.0.0.1", "localhost", "::ffff:127.0.0.1", "0.0.0.0"} {
+			result := do(address, false)
+			must.Eq(t, structs.CheckFailure, result.Status, must.Sprint(kind, address))
+			must.StrContains(t, result.Output, "is that of the host itself")
+		}
+		must.Eq(t, before, asked.Load())
+
+		for _, address := range []string{"169.254.169.254", "::ffff:169.254.169.254"} {
+			for _, hostNetwork := range []bool{true, false} {
+				result := do(address, hostNetwork)
+				must.Eq(t, structs.CheckFailure, result.Status)
+				must.StrContains(t, result.Output, "is link-local")
+			}
+		}
 	}
 }

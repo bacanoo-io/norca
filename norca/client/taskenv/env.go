@@ -6,9 +6,11 @@ package taskenv
 
 import (
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -117,7 +119,7 @@ const (
 	HostPortPrefix = "NORCA_HOST_PORT_"
 
 	// MetaPrefix is the prefix for passing task meta data.
-	MetaPrefix = "NORCA_META_"
+	MetaPrefix = structs.MetaVariablePrefix
 
 	// UpstreamPrefix is the prefix for passing upstream IP and ports to the alloc
 	UpstreamPrefix = "NORCA_UPSTREAM_"
@@ -614,39 +616,44 @@ func (b *Builder) buildEnv(allocDir, localDir, secretsDir string,
 		envMap[WorkloadToken] = b.workloadToken
 	}
 
-	// Copy and interpolate task meta
-	for k, v := range b.taskMeta {
-		envMap[hargs.ReplaceEnv(k, nodeAttrs, envMap)] = hargs.ReplaceEnv(v, nodeAttrs, envMap)
+	// interpolate returns the values of one source of variables. They are
+	// interpolated with what the earlier sources gave, never with each other:
+	// the result would depend on the order of the map.
+	interpolate := func(source map[string]string) map[string]string {
+		values := make(map[string]string, len(source))
+		for k, v := range source {
+			values[k] = hargs.ReplaceEnv(v, nodeAttrs, envMap)
+		}
+		return values
 	}
+
+	// Copy and interpolate task meta, whose keys may be interpolated too
+	meta := make(map[string]string, len(b.taskMeta))
+	values := interpolate(b.taskMeta)
+	for _, k := range slices.Sorted(maps.Keys(values)) {
+		meta[hargs.ReplaceEnv(k, nodeAttrs, envMap)] = values[k]
+	}
+	maps.Copy(envMap, meta)
 
 	// Interpolate and add environment variables from the host. Only do this if
 	// the variable is not present in the map; we do not want to override task
 	// variables in favour of the same variable found within the host OS env
 	// vars.
-	for k, v := range b.hostEnv {
+	for k, v := range interpolate(b.hostEnv) {
 		if _, ok := envMap[k]; !ok {
-			envMap[k] = hargs.ReplaceEnv(v, nodeAttrs, envMap)
+			envMap[k] = v
 		}
 	}
 
 	// Copy interpolated task env vars second as they override host env vars
-	for k, v := range b.envvars {
-		envMap[k] = hargs.ReplaceEnv(v, nodeAttrs, envMap)
-	}
+	maps.Copy(envMap, interpolate(b.envvars))
 
 	// Copy hook env vars in the order the hooks were run
 	for _, h := range b.hookNames {
-		for k, v := range b.hookEnvs[h] {
-			e := hargs.ReplaceEnv(v, nodeAttrs, envMap)
-			envMap[k] = e
-
-			if h == b.deviceHookName {
-				if deviceEnvs == nil {
-					deviceEnvs = make(map[string]string, len(b.hookEnvs[h]))
-				}
-
-				deviceEnvs[k] = e
-			}
+		hookEnv := interpolate(b.hookEnvs[h])
+		maps.Copy(envMap, hookEnv)
+		if h == b.deviceHookName && len(hookEnv) > 0 {
+			deviceEnvs = hookEnv
 		}
 	}
 
@@ -656,19 +663,7 @@ func (b *Builder) buildEnv(allocDir, localDir, secretsDir string,
 	}
 
 	// Clean keys (see #2405)
-	prefixesToClean := [...]string{AddrPrefix, IpPrefix, PortPrefix, HostPortPrefix, MetaPrefix}
-	cleanedEnv := make(map[string]string, len(envMap))
-	for k, v := range envMap {
-		cleanedK := k
-		for i := range prefixesToClean {
-			if strings.HasPrefix(k, prefixesToClean[i]) {
-				cleanedK = helper.CleanEnvVar(k, '_')
-			}
-		}
-		cleanedEnv[cleanedK] = v
-	}
-
-	return cleanedEnv, deviceEnvs
+	return structs.CleanVariables(envMap, AddrPrefix, IpPrefix, PortPrefix, HostPortPrefix, MetaPrefix), deviceEnvs
 }
 
 // Build must be called after all the tasks environment values have been set.
@@ -774,27 +769,17 @@ func (b *Builder) setAlloc(alloc *structs.Allocation) *Builder {
 	b.namespace = alloc.Namespace
 
 	// Set meta
-	combined := alloc.Job.CombinedTaskMeta(alloc.TaskGroup, b.taskName)
-	// taskMetaSize is double to total meta keys to account for given and upper
-	// cased values
-	taskMetaSize := len(combined) * 2
+	b.taskMeta = structs.MetaVariables(alloc.Job.CombinedTaskMeta(alloc.TaskGroup, b.taskName))
 
 	// if job is parameterized initialize optional meta to empty strings
 	if alloc.Job.Dispatched {
-		optionalMetaCount := len(alloc.Job.ParameterizedJob.MetaOptional)
-		b.taskMeta = make(map[string]string, taskMetaSize+optionalMetaCount*2)
-
 		for _, k := range alloc.Job.ParameterizedJob.MetaOptional {
-			b.taskMeta[fmt.Sprintf("%s%s", MetaPrefix, strings.ToUpper(k))] = ""
-			b.taskMeta[fmt.Sprintf("%s%s", MetaPrefix, k)] = ""
+			for _, name := range []string{MetaPrefix + strings.ToUpper(k), MetaPrefix + k} {
+				if _, ok := b.taskMeta[name]; !ok {
+					b.taskMeta[name] = ""
+				}
+			}
 		}
-	} else {
-		b.taskMeta = make(map[string]string, taskMetaSize)
-	}
-
-	for k, v := range combined {
-		b.taskMeta[fmt.Sprintf("%s%s", MetaPrefix, strings.ToUpper(k))] = v
-		b.taskMeta[fmt.Sprintf("%s%s", MetaPrefix, k)] = v
 	}
 
 	tg := alloc.Job.LookupTaskGroup(alloc.TaskGroup)

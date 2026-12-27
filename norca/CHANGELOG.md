@@ -90,6 +90,8 @@ SECURITY:
 
 * logs: The user and the password of the URLs of the configuration are removed from error texts also when the password has an `@` that is not escaped. When a configured URL can't be parsed, the whole text is replaced by a short one.
 
+* jobs: The `address` of a service can't be a link-local address, and a loopback address only in a group with the network of the host. A literal address is refused when the job is registered or planned. For host names and interpolated values the client looks at the address that it connects to, and the check fails with the reason.
+
 * jobs: Admission policies see every secret that an embedded template of a job reads, however the call is written: with the path in backquotes or parentheses, or from a pipeline. A call whose path is not a constant text, or a template that does not parse, has the new field `computed` set in `request.secrets`, with an empty `path`, `provider` and `effective_provider`, so a rule that asks for a path or a provider refuses the job. Before, only a path in double quotes right behind the function was seen.
 
 * acl: A client refuses an ACL token as soon as a server refuses it. Before, it could go on with what it had in its cache. While no server answers, a known token keeps the rights that it had at the last answer, without those of policies and roles that were deleted before.
@@ -135,6 +137,8 @@ SECURITY:
 * acl: Numbers in the claims of a login keep all their digits in `value` and `list`, for the selectors and the bind names of the binding rules. Before, numbers above 2^53 were rounded, so two users with long numeric IDs could get the rights of each other. A fraction stays as it is, such as `0.9`; before, it lost its digits after the point.
 
 * jobs: The numbers of a job have largest values, so their sums stay in range: `cpu` 67108864 MHz, `cores` 65535, `memory` and `memory_max` 268435456 MB, the `size` of `ephemeral_disk` 1073741824 MB, the `count` of a `device` 65536, `mbits` of a `network` 67108864, `max_files` and `max_file_size` of a `logs` block 1073741824, and 100000 for the `count` of a group, `min` and `max` of its `scaling` block, its `canary` count and the count of `norca job scale`. A job with a larger value, a negative `mbits`, or a negative `cpu` beside `cores` is refused, also when a server fills the value in, and so is a quota whose `task_defaults` are larger. A `scaling` block that wrote a larger `max` to mean no limit needs a lower one. Allocations, jobs and nodes that are already in the state with other values are counted within the limits, and a node that does not report the MHz of its cores takes no task with `cores`. Before, a job could ask for so much that the sum wrapped to a small or negative number: it passed the quota of its namespace, lowered the usage the quota showed, and was placed on any node. A usage that went wrong this way is counted again when a server restores a snapshot.
+
+* client: The checks that the client runs for a service ask that service only. A `path` of an HTTP check that names a host is refused when the job is registered, and fails the check when an interpolation makes it one. A redirect is followed within the service, also from `http` to `https`; one to another host or port is the answer to the check itself, which counts as healthy like any status below 400.
 
 * client: The client that receives the data of a previous allocation (`ephemeral_disk { migrate = true }`) writes it only into the data dir and the task local dirs of the new allocation: an entry with another name, an absolute name, or one that leaves the alloc dir fails the migration, writes go through an `os.Root` so a symlink of the snapshot cannot lead them out, setuid, setgid and sticky bits are dropped, and the error message of the previous node is read up to 64 KiB. Before, a node that sent a crafted snapshot could write files as root anywhere on the receiving node. A data or local dir that is a symlink is no longer moved into a new allocation either.
 
@@ -318,6 +322,12 @@ BUG FIXES:
 
 * api: No call of the Go client changes the `QueryOptions` or `WriteOptions` that it gets, so a program can use one value for several calls, also at the same time. Before, the prefix, path or node of one call stayed in the options and went with the next ones, and the secrets of a CSI volume too. `Client.ACLOIDC()` returns a value that works.
 
+* exec: An exec session ends with the connection of its user, with and without a terminal. It went on in the agent, the client and the driver until the task ended, with the command that it had started. The end of the input alone still does not end the command.
+
+* jobs: Two services of a task or a group whose names and ports give the same ID are refused, such as `web` with the port `http-admin` and `web-http` with the port `admin`. Before, the second took the place of the first in the catalog.
+
+* jobs: The `meta`, `canary_meta` and `address` of a service with the `consul` provider are checked against the rules of Consul when the job is registered or planned, and the error names the service and the field. Before, the job was taken, and Consul refused the service on the client. Interpolated values are still left to the client.
+
 * jobs: A `restart` block of a task is validated as that of the group is: an unknown `mode`, an `interval` below 5 seconds, `mode = "delay"` with no `attempts`, and more attempts than fit into the interval are refused. Before, only a negative value was, and the task could be restarted without an end.
 
 * jobs: A group with more than one `network` block is refused; put all ports into one block. Before, the job was accepted, but only the first block was used, so the ports of the others did not exist.
@@ -329,6 +339,24 @@ BUG FIXES:
 * jobs: Another order of the arguments of a check is a change of the check. Before, the check went on with the old arguments.
 
 * jobs: Constraints and affinities on attributes of devices compare numbers with units exactly, also very large ones and those of different units. A value that is not a number (`NaN`) is compared as a text, and a device plugin that reports one gets an error.
+
+* client: The log names both files when two files in `plugin_dir` have the same version of a plugin, and has a warning for a `plugin` block whose plugin does not exist.
+
+* client: While Consul can't be reached, the client logs one error for the checks that restart tasks, and no longer a warning for each of them every few seconds. The checks that the client runs itself go on to restart their tasks from the first moment of an outage.
+
+* client: The variables of an `env` block are interpolated with what the task has without the block, such as `PATH` and the `NORCA_` variables, and never with each other. Before, a reference to another variable of the same block worked or not from one start of the task to the next. The same holds for `meta`, and keys of `meta` that give one environment variable give the same value at each start. `job run`, `job plan` and `job validate` warn about both.
+
+* client: The checks of Norca services ask the service itself. With `HTTP_PROXY` or `HTTPS_PROXY` in the environment of the agent they went through the proxy, which got their headers, and whose answer decided whether a service was healthy.
+
+* client: A TCP check of a Norca service closes its connection. It stayed open until the garbage collector found it, on a quiet client for minutes, so checks with a short interval could use up the connections of a service.
+
+* client: The `/etc/hosts` file of an allocation gets the new address and hostname when its network is made again, for example after a restart of the machine. Before, the hostname of its containers resolved to the old address, which another allocation may have. Lines that tasks have added stay.
+
+* client: A service with `address_mode = "driver"`, or `auto` where the driver advertises its address, is registered with the port number of a port that has no `to`. Before, it was registered with port 0.
+
+* client: After an update of a job in place exactly the checks of its new version can restart a task. Before, a check whose interval, timeout or path had changed was looked for on and on, with a warning each second in the log of the client, and a check whose `check_restart` block was removed went on restarting the task.
+
+* client: A Norca service whose registration or removal the servers did not answer is sent again until they have it. Before, a task that started or restarted while the servers were away ran on without its services in the catalog, and an allocation with services of its group failed; that hit running allocations when their client restarted in this time. An old removal that was tried again could also take the new registration of a restarted task away. The start and the stop of a task no longer wait for the registration of another one, and a registration that the servers refuse holds up no others.
 
 * client: A reload of the agent takes the CNI networks of the node from the files that are in `cni_config_dir` then. Before, a reload added the networks to the node a second time, and one whose file was gone stayed until the agent was restarted. The node has all CNI networks in its `NodeNetworks` now, not only the last one.
 
@@ -1104,6 +1132,12 @@ BUG FIXES:
 
 * connect: A native Connect service must name a port.
 
+* consul: After an update of a job in place each check of a service keeps its own `on_update`. All checks had the one of the last check, so a deployment could succeed with a failing check, or wait for one that it should ignore.
+
+* consul: A stopped service whose port label ends with `sidecar-proxy` is removed from Consul, and one is no longer removed together with a service that has the first part of its label.
+
+* consul: A service or check that Consul refuses, for example because the token of the agent may not write its name, holds up no other. Before, each pass of the client ended at the first error, so checks that other jobs of the node added or removed in place never came to Consul, and new services came late. The log names the service.
+
 * consul: A service can register the IPv4 or the IPv6 address of the allocation network with `address_family = "ipv4"` or `"ipv6"` and `address_mode = "alloc"`.
 
 * csi: The mount directory of a CSI plugin is checked by path, not by text prefix.
@@ -1129,6 +1163,12 @@ BUG FIXES:
 * drain: A node drain no longer stays in progress for good after a change of leader. The drainer of the new leader could miss a job it began to watch while its first query ran, so the allocations of that job on the draining node were never marked for migration, and a drain without a deadline, such as a drain of the rebalancer, never completed.
 
 * drain: A drain no longer stops more allocations of a group at once than `migrate.max_parallel` allows. An allocation marked for migration counted as healthy until the scheduler stopped it, so a change of another draining job in that moment released the next one; a group of 2 could lose both at once.
+
+* drivers: The client no longer keeps a goroutine for each ended stream of fingerprints, statistics and events of an external driver.
+
+* drivers: An external driver gets the ID of the parent job of a task. An external driver that returns no handle, no result or no CPU usage fails that call with an error. Before, its process ended with a panic, and all of its tasks lost their driver.
+
+* drivers: The client knows it when an external driver answers that it does not have a task. Before, it tried to kill a task that was gone again and again, and logged a warning at the cleanup.
 
 * drivers: The CPU share of a task is kept within the range of the kernel.
 

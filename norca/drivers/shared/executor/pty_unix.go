@@ -7,6 +7,7 @@
 package executor
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -17,11 +18,24 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// sessionCmdAttr makes the command the leader of a group of processes, which
+// killSession ends. tty is the terminal of the command, nil without one.
 func sessionCmdAttr(tty *os.File) *syscall.SysProcAttr {
+	if tty == nil {
+		return &syscall.SysProcAttr{Setpgid: true}
+	}
 	return &syscall.SysProcAttr{
 		Setsid:  true,
 		Setctty: true,
 	}
+}
+
+// killSession kills a command and the processes of its group.
+func killSession(pid int) error {
+	if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+		return err
+	}
+	return nil
 }
 
 func setTTYSize(w io.Writer, height, width int32) error {

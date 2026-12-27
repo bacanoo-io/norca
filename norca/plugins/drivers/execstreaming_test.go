@@ -64,3 +64,77 @@ func TestStreamToExecOptions_EndOfInput(t *testing.T) {
 		})
 	}
 }
+
+// brokenStream is a stream whose caller is gone: nothing can be sent, and the
+// end of the input is not noticed.
+type brokenStream struct{ ctx context.Context }
+
+func (s brokenStream) Recv() (*ExecTaskStreamingRequestMsg, error) {
+	<-s.ctx.Done()
+	return nil, s.ctx.Err()
+}
+func (brokenStream) Send(*ExecTaskStreamingResponseMsg) error { return errors.New("broken pipe") }
+
+// The driver's write of output returns with an error when nobody takes the
+// output any more.
+func TestStreamToExecOptions_OutputAfterSendError(t *testing.T) {
+	ci.Parallel(t)
+	opts, _ := StreamToExecOptions(t.Context(), []string{"yes"}, false, brokenStream{t.Context()})
+	for name, w := range map[string]io.Writer{"stdout": opts.Stdout, "stderr": opts.Stderr} {
+		done := make(chan error, 1)
+		go func() {
+			var err error
+			for i := 0; i < 10 && err == nil; i++ {
+				_, err = w.Write([]byte("y"))
+			}
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			must.Error(t, err)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("the write to %s waits", name)
+		}
+	}
+}
+
+// silentStream is a stream that nothing arrives from, and that blocks what is
+// sent to it.
+type silentStream struct{ block chan struct{} }
+
+func (s silentStream) Recv() (*ExecTaskStreamingRequestMsg, error) {
+	<-s.block
+	return nil, io.EOF
+}
+func (s silentStream) Send(*ExecTaskStreamingResponseMsg) error { <-s.block; return nil }
+
+// The end of the context ends the reads and writes of the driver.
+func TestStreamToExecOptions_EndOfContext(t *testing.T) {
+	ci.Parallel(t)
+	stream := silentStream{make(chan struct{})}
+	defer close(stream.block)
+	ctx, cancel := context.WithCancel(context.Background())
+	opts, _ := StreamToExecOptions(ctx, []string{"sh"}, true, stream)
+
+	done := make(chan error, 2)
+	go func() {
+		_, err := opts.Stdin.Read(make([]byte, 1))
+		done <- err
+	}()
+	go func() {
+		var err error
+		for err == nil { // the first write is taken
+			_, err = opts.Stdout.Write([]byte("y"))
+		}
+		done <- err
+	}()
+	cancel()
+	for range 2 {
+		select {
+		case err := <-done:
+			must.ErrorIs(t, err, context.Canceled)
+		case <-time.After(5 * time.Second):
+			t.Fatal("the driver still waits")
+		}
+	}
+}

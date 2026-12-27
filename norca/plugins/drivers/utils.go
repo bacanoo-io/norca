@@ -58,6 +58,7 @@ func taskConfigFromProto(pb *proto.TaskConfig) *TaskConfig {
 		JobName:          pb.JobName,
 		JobID:            pb.JobId,
 		TaskGroupName:    pb.TaskGroupName,
+		ParentJobID:      pb.ParentJobId,
 		Name:             pb.Name,
 		Namespace:        pb.Namespace,
 		NodeName:         pb.NodeName,
@@ -87,6 +88,7 @@ func taskConfigToProto(cfg *TaskConfig) *proto.TaskConfig {
 		JobName:              cfg.JobName,
 		JobId:                cfg.JobID,
 		TaskGroupName:        cfg.TaskGroupName,
+		ParentJobId:          cfg.ParentJobID,
 		Name:                 cfg.Name,
 		Namespace:            cfg.Namespace,
 		NodeName:             cfg.NodeName,
@@ -363,6 +365,9 @@ func taskHandleFromProto(pb *proto.TaskHandle) *TaskHandle {
 }
 
 func taskHandleToProto(handle *TaskHandle) *proto.TaskHandle {
+	if handle == nil {
+		return nil
+	}
 	return &proto.TaskHandle{
 		Version:     int32(handle.Version),
 		Config:      taskConfigToProto(handle.Config),
@@ -480,32 +485,37 @@ func TaskStatsFromProto(pb *proto.TaskStats) (*TaskResourceUsage, error) {
 	return stats, nil
 }
 
+// resourceUsageToProto leaves out what the driver did not measure, which the
+// other side reads as an empty usage.
 func resourceUsageToProto(ru *ResourceUsage) *proto.TaskResourceUsage {
-	cpu := &proto.CPUUsage{
-		MeasuredFields:   cpuUsageMeasuredFieldsToProto(ru.CpuStats.Measured),
-		SystemMode:       ru.CpuStats.SystemMode,
-		UserMode:         ru.CpuStats.UserMode,
-		TotalTicks:       ru.CpuStats.TotalTicks,
-		ThrottledPeriods: ru.CpuStats.ThrottledPeriods,
-		ThrottledTime:    ru.CpuStats.ThrottledTime,
-		Percent:          ru.CpuStats.Percent,
+	pb := &proto.TaskResourceUsage{}
+	if ru == nil {
+		return pb
 	}
-
-	memory := &proto.MemoryUsage{
-		MeasuredFields: memoryUsageMeasuredFieldsToProto(ru.MemoryStats.Measured),
-		Rss:            ru.MemoryStats.RSS,
-		Cache:          ru.MemoryStats.Cache,
-		Swap:           ru.MemoryStats.Swap,
-		Usage:          ru.MemoryStats.Usage,
-		MaxUsage:       ru.MemoryStats.MaxUsage,
-		KernelUsage:    ru.MemoryStats.KernelUsage,
-		KernelMaxUsage: ru.MemoryStats.KernelMaxUsage,
+	if cpu := ru.CpuStats; cpu != nil {
+		pb.Cpu = &proto.CPUUsage{
+			MeasuredFields:   cpuUsageMeasuredFieldsToProto(cpu.Measured),
+			SystemMode:       cpu.SystemMode,
+			UserMode:         cpu.UserMode,
+			TotalTicks:       cpu.TotalTicks,
+			ThrottledPeriods: cpu.ThrottledPeriods,
+			ThrottledTime:    cpu.ThrottledTime,
+			Percent:          cpu.Percent,
+		}
 	}
-
-	return &proto.TaskResourceUsage{
-		Cpu:    cpu,
-		Memory: memory,
+	if memory := ru.MemoryStats; memory != nil {
+		pb.Memory = &proto.MemoryUsage{
+			MeasuredFields: memoryUsageMeasuredFieldsToProto(memory.Measured),
+			Rss:            memory.RSS,
+			Cache:          memory.Cache,
+			Swap:           memory.Swap,
+			Usage:          memory.Usage,
+			MaxUsage:       memory.MaxUsage,
+			KernelUsage:    memory.KernelUsage,
+			KernelMaxUsage: memory.KernelMaxUsage,
+		}
 	}
+	return pb
 }
 
 func resourceUsageFromProto(pb *proto.TaskResourceUsage) *ResourceUsage {

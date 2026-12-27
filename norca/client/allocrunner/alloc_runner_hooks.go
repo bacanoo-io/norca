@@ -121,6 +121,7 @@ func (ar *allocRunner) initRunnerHooks(config *clientconfig.Config) error {
 	alloc := ar.Alloc()
 	netHook := newNetworkHook(hookLogger, ns, alloc, nm, nc, ar, builtTaskEnv)
 	netHook.namespaceCreated = ar.noteNamespaceCreated
+	netHook.allocDir = ar.allocDir.AllocDir
 	ar.runnerHooks = []interfaces.RunnerHook{
 		newAllocDirHook(hookLogger, ar.allocDir),
 		newCgroupHook(ar.Alloc(), ar.cpusetManager),

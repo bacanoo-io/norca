@@ -5324,6 +5324,7 @@ func (j *Job) Warnings() error {
 	}
 
 	mErr.Errors = append(mErr.Errors, j.warnBlocksWithoutEffect()...)
+	mErr.Errors = append(mErr.Errors, j.warnVariables()...)
 	mErr.Errors = append(mErr.Errors, j.warnVolumesOfOneNode()...)
 
 	// cron -> crons
@@ -7817,6 +7818,22 @@ func (tg *TaskGroup) validateServices() error {
 	// Accumulate IDs that are duplicates
 	idDuplicateSet := set.New[unique](0)
 
+	// The parts are joined with "-" to the ID, so different parts may give the
+	// same one: the second service would replace the first
+	joined := make(map[string]unique)
+	insertJoined := func(owner string, id unique) {
+		key := owner + "-" + id.name + "-" + id.port
+		other, ok := joined[key]
+		if !ok {
+			joined[key] = id
+		} else if other != id {
+			mErr.Errors = append(mErr.Errors, fmt.Errorf(
+				"Services %q with the port %q and %q with the port %q have the same ID, as it joins the names of the task, "+
+					"the service and the port with \"-\": rename one of the services or ports",
+				other.name, other.port, id.name, id.port))
+		}
+	}
+
 	// Accumulate the providers used for this task group. Currently, Nomad only
 	// allows the use of a single service provider within a task group.
 	providerSet := set.New[string](1)
@@ -7848,8 +7865,13 @@ func (tg *TaskGroup) validateServices() error {
 				}
 			}
 
+			if err := service.validateAddress(tg.HasHostNetwork()); err != nil {
+				mErr.Errors = append(mErr.Errors, err)
+			}
+
 			// Track that we have seen this service id
 			id := unique{service.Name, task.Name, service.PortLabel}
+			insertJoined(task.Name, id)
 			if !idSet.Insert(id) {
 				// accumulate duplicates for a single error later on
 				idDuplicateSet.Insert(id)
@@ -7861,9 +7883,13 @@ func (tg *TaskGroup) validateServices() error {
 	}
 
 	for i, service := range tg.Services {
+		if err := service.validateAddress(tg.HasHostNetwork()); err != nil {
+			mErr.Errors = append(mErr.Errors, err)
+		}
 
 		// Track that we have seen this service id
 		id := unique{service.Name, "group", service.PortLabel}
+		insertJoined("group-"+tg.Name, id)
 		if !idSet.Insert(id) {
 			// accumulate duplicates for a single error later on
 			idDuplicateSet.Insert(id)

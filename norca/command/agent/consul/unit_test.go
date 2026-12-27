@@ -111,21 +111,13 @@ func (t *testFakeCtx) syncOnce(reason syncReason) error {
 	switch reason {
 
 	case syncPeriodic:
-		err := t.ServiceClient.sync(syncPeriodic)
-		if err == nil {
-			t.ServiceClient.clearSynced()
-		}
-		return err
+		return t.ServiceClient.sync(syncPeriodic)
 
 	case syncNewOps:
 		select {
 		case ops := <-t.ServiceClient.opCh:
 			t.ServiceClient.merge(ops)
-			err := t.ServiceClient.sync(syncNewOps)
-			if err == nil {
-				t.ServiceClient.clearSynced()
-			}
-			return err
+			return t.ServiceClient.sync(syncNewOps)
 		default:
 			return errNoOps
 		}
@@ -1315,4 +1307,43 @@ func TestConsul_ServiceDeregistration_InProbation(t *testing.T) {
 	require.Contains(ctx.FakeConsul.checks["default"], MakeCheckID(remainingWorkloadServiceID, remainingWorkload.Services[0].Checks[0]))
 	require.NotContains(ctx.FakeConsul.checks["default"], MakeCheckID(outofbandWorkloadServiceID, outofbandWorkload.Services[0].Checks[0]))
 	require.NotContains(ctx.FakeConsul.checks["default"], MakeCheckID(explicitlyRemovedWorkloadServiceID, explicitlyRemovedWorkload.Services[0].Checks[0]))
+}
+
+// After an update in place each check has its own on_update.
+func TestConsul_ChangeChecks_OnUpdate(t *testing.T) {
+	ci.Parallel(t)
+	ctx := setupFake(t)
+	service := ctx.Workload.Services[0]
+	service.Checks = []*structs.ServiceCheck{
+		{Name: "a", Type: structs.ServiceCheckTCP, PortLabel: "x", Interval: time.Second, Timeout: time.Second,
+			OnUpdate: structs.OnUpdateRequireHealthy},
+		{Name: "b", Type: structs.ServiceCheckTCP, PortLabel: "x", Interval: time.Second, Timeout: time.Second,
+			OnUpdate: structs.OnUpdateIgnore},
+	}
+	must.NoError(t, ctx.ServiceClient.RegisterWorkload(ctx.Workload))
+	must.NoError(t, ctx.syncOnce(syncNewOps))
+
+	updated := ctx.Workload.Copy()
+	updated.Services[0].Checks[1].Interval = 2 * time.Second
+	must.NoError(t, ctx.ServiceClient.UpdateWorkload(ctx.Workload, updated))
+
+	reg, err := ctx.ServiceClient.AllocRegistrations(ctx.Workload.AllocInfo.AllocID)
+	must.NoError(t, err)
+	service = updated.Services[0]
+	id := serviceregistration.MakeAllocServiceID(updated.AllocInfo.AllocID, updated.Name(), service)
+	must.Eq(t, map[string]string{
+		MakeCheckID(id, service.Checks[0]): structs.OnUpdateRequireHealthy,
+		MakeCheckID(id, service.Checks[1]): structs.OnUpdateIgnore,
+	}, reg.Tasks[updated.Name()].Services[id].CheckOnUpdate)
+}
+
+// A path that names another target after its interpolation is not registered.
+func TestCreateCheckReg_HTTP_PathNamesTarget(t *testing.T) {
+	ci.Parallel(t)
+	for _, path := range []string{"//example.com/", "http://example.com/"} {
+		_, err := createCheckReg("service", "check", &structs.ServiceCheck{
+			Name: "alive", Type: structs.ServiceCheckHTTP, Path: path,
+		}, "10.0.0.1", 8080, "default")
+		must.ErrorContains(t, err, "names a scheme or a host")
+	}
 }

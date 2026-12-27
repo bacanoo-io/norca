@@ -5,66 +5,22 @@ package nsd
 
 import (
 	"net/http"
-	"sync"
-	"time"
 
 	"github.com/bacanoo-io/norca/norca/client/serviceregistration"
-	"github.com/bacanoo-io/norca/norca/client/serviceregistration/checks/checkstore"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
-	"github.com/hashicorp/go-hclog"
 )
 
-const (
-	// readinessInterval is how often the health of the tracked registrations
-	// is recomputed. Changes found in one pass are sent to the servers in a
-	// single upsert.
-	readinessInterval = 1 * time.Second
-
-	// reassertInterval is how often the health of every tracked registration
-	// is sent to the servers even if it did not change, so a change the
-	// servers lost (e.g. one held back by the flapping protection of a leader
-	// that lost its leadership) is corrected. Servers skip the Raft write of
-	// registrations that did not change.
-	reassertInterval = 1 * time.Minute
-)
-
-// readinessTracker maintains the health of the Nomad service registrations of
-// the client: the Ready state, the aggregate Health and the states of the
-// checks of every registration.
+// readyEntry computes the health of one registration: its Ready state, its
+// aggregate Health and the states of the checks of its service.
 //
 // A registration is ready once the startup check of its workload (task or
 // group) has passed, and while all the readiness checks of its service pass.
 // Its Health is critical until the startup check has passed, and then the
 // worst state of the readiness and role-less checks of its service. Liveness
 // checks restart the task and do not count toward health. Registrations
-// without checks are always ready and passing, which is how they behaved
-// before check roles existed.
-//
-// The health is sent to the servers only when it changes.
-type readinessTracker struct {
-	log      hclog.Logger
-	shim     checkstore.Shim
-	upsert   func([]*structs.ServiceRegistration) error
-	interval time.Duration
-
-	// reassert is the number of passes between two re-assertions
-	reassert int
-	passes   int
-
-	// lock protects entries, and is held while tracked registrations are
-	// sent to the servers, so an outdated state never overwrites a newer
-	// one.
-	lock    sync.Mutex
-	entries map[string]*readyEntry
-
-	// failed is set when the last update failed, to avoid repeated logging
-	failed bool
-}
-
-// readyEntry is the health of one registration, along with the checks it
-// depends on.
+// without checks have no entry: they are always ready and passing, which is how
+// they behaved before check roles existed.
 type readyEntry struct {
-	reg       *structs.ServiceRegistration
 	allocID   string
 	startup   structs.CheckID
 	readiness []structs.CheckID
@@ -83,18 +39,6 @@ type healthCheck struct {
 	id   structs.CheckID
 	name string
 	role string
-}
-
-func newReadinessTracker(log hclog.Logger, shim checkstore.Shim,
-	upsert func([]*structs.ServiceRegistration) error) *readinessTracker {
-	return &readinessTracker{
-		log:      log.Named("readiness"),
-		shim:     shim,
-		upsert:   upsert,
-		interval: readinessInterval,
-		reassert: int(reassertInterval / readinessInterval),
-		entries:  make(map[string]*readyEntry),
-	}
 }
 
 // newReadyEntry returns the entry of the registration of service, which
@@ -209,168 +153,4 @@ func (e *readyEntry) apply(reg *structs.ServiceRegistration, results map[structs
 	reg.Ready = ready
 	reg.Health = health
 	reg.Checks = checks
-}
-
-// track sets the health of registrations, which are generated from the
-// services of workload in the same order, and starts following the ones with
-// checks.
-//
-// The returned function must be called with the result of sending the
-// registrations to the servers. If any registration is followed, the tracker
-// stays locked until then.
-func (r *readinessTracker) track(workload *serviceregistration.WorkloadServices,
-	registrations []*structs.ServiceRegistration) func(error) {
-
-	if r == nil {
-		for _, reg := range registrations {
-			reg.Ready = true
-			reg.Health = structs.ServiceHealthPassing
-		}
-		return func(error) {}
-	}
-
-	r.lock.Lock()
-
-	var tracked []string
-	var results map[structs.CheckID]*structs.CheckQueryResult
-
-	for i, service := range workload.Services {
-		reg := registrations[i]
-
-		e := newReadyEntry(workload, service)
-		if e == nil {
-			reg.Ready = true
-			reg.Health = structs.ServiceHealthPassing
-			delete(r.entries, reg.ID)
-			continue
-		}
-
-		// keep the startup latch across updates of a running workload
-		if previous, exists := r.entries[reg.ID]; exists {
-			e.started = previous.started
-		}
-
-		if results == nil {
-			results = r.shim.List(e.allocID)
-		}
-		e.apply(reg, results)
-		e.reg = reg.Copy()
-
-		r.entries[reg.ID] = e
-		tracked = append(tracked, reg.ID)
-	}
-
-	if len(tracked) == 0 {
-		r.lock.Unlock()
-		return func(error) {}
-	}
-
-	return func(err error) {
-		defer r.lock.Unlock()
-		if err != nil {
-			// the registrations did not make it to the servers; do not
-			// update them behind the back of the caller
-			for _, id := range tracked {
-				delete(r.entries, id)
-			}
-		}
-	}
-}
-
-// hold locks the tracker, so no health update is sent meanwhile, and returns
-// a lookup of the registrations it follows, as last sent with their health,
-// and the function that unlocks it.
-func (r *readinessTracker) hold() (current func(id string) (*structs.ServiceRegistration, bool), release func()) {
-	if r == nil {
-		return func(string) (*structs.ServiceRegistration, bool) { return nil, false }, func() {}
-	}
-	r.lock.Lock()
-	return func(id string) (*structs.ServiceRegistration, bool) {
-		e, ok := r.entries[id]
-		if !ok || e.reg == nil {
-			return nil, false
-		}
-		return e.reg, true
-	}, r.lock.Unlock
-}
-
-// untrack stops following the registration of the given ID.
-func (r *readinessTracker) untrack(id string) {
-	if r == nil {
-		return
-	}
-
-	r.lock.Lock()
-	defer r.lock.Unlock()
-	delete(r.entries, id)
-}
-
-// run updates the health of the tracked registrations on an interval until
-// stopCh is closed.
-func (r *readinessTracker) run(stopCh <-chan struct{}) {
-	ticker := time.NewTicker(r.interval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-stopCh:
-			return
-		case <-ticker.C:
-			r.update()
-		}
-	}
-}
-
-// update recomputes the health of every tracked registration, and sends those
-// that changed to the servers in a single upsert. Every reassert passes, it
-// sends every tracked registration.
-func (r *readinessTracker) update() {
-	r.lock.Lock()
-	defer r.lock.Unlock()
-
-	if len(r.entries) == 0 {
-		return
-	}
-
-	r.passes++
-	reassert := r.reassert > 0 && r.passes%r.reassert == 0
-
-	results := make(map[string]map[structs.CheckID]*structs.CheckQueryResult)
-	var changed []*structs.ServiceRegistration
-
-	for _, e := range r.entries {
-		allocResults, exists := results[e.allocID]
-		if !exists {
-			allocResults = r.shim.List(e.allocID)
-			results[e.allocID] = allocResults
-		}
-
-		reg := e.reg.Copy()
-		e.apply(reg, allocResults)
-		if reassert || !reg.HealthEqual(e.reg) {
-			changed = append(changed, reg)
-		}
-	}
-
-	if len(changed) == 0 {
-		return
-	}
-
-	if err := r.upsert(changed); err != nil {
-		// retried on the next interval
-		if !r.failed {
-			r.log.Warn("failed to update health of service registrations", "error", err)
-		}
-		r.failed = true
-		return
-	}
-	r.failed = false
-
-	for _, reg := range changed {
-		r.log.Trace("updated health of service registration",
-			"service_id", reg.ID, "ready", reg.Ready, "health", reg.Health)
-		if e, exists := r.entries[reg.ID]; exists {
-			e.reg = reg
-		}
-	}
 }

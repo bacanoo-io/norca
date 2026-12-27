@@ -63,6 +63,10 @@ type QueryContext struct {
 	CustomAddress    string
 	ServicePortLabel string
 
+	// HostNetwork is set if the tasks use the network of the host. Only then
+	// CustomAddress may be a loopback address.
+	HostNetwork bool
+
 	// ServiceAddressFamily is the address_family of the service: a check
 	// in address_mode "alloc" reaches the service at that address.
 	ServiceAddressFamily string

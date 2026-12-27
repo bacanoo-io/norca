@@ -1249,7 +1249,7 @@ func (tr *TaskRunner) handleKill(resultCh <-chan *drivers.ExitResult) *drivers.E
 		// The error should be nil or TaskNotFound, if it's something else then a
 		// failure in the driver or transport layer occurred
 		if err != nil {
-			if err == drivers.ErrTaskNotFound {
+			if errors.Is(err, drivers.ErrTaskNotFound) {
 				return nil
 			}
 			tr.logger.Error("failed to wait on task. Resources may have been leaked", "error", err)
@@ -1274,7 +1274,7 @@ func (tr *TaskRunner) killTask(handle *DriverHandle, resultCh <-chan *drivers.Ex
 	var err error
 	for i := 0; i < killFailureLimit; i++ {
 		if err = handle.Kill(); err != nil {
-			if err == drivers.ErrTaskNotFound {
+			if errors.Is(err, drivers.ErrTaskNotFound) {
 				tr.logger.Warn("couldn't find task to kill", "task_id", handle.ID())
 				return nil, nil
 			}
@@ -1478,7 +1478,7 @@ func (tr *TaskRunner) restoreHandle(taskHandle *drivers.TaskHandle, net *drivers
 			// Ignore ErrTaskNotFound errors as ideally
 			// this task has already been stopped and
 			// therefore doesn't exist.
-			if err != drivers.ErrTaskNotFound {
+			if !errors.Is(err, drivers.ErrTaskNotFound) {
 				tr.logger.Warn("error destroying unrecoverable task",
 					"error", err, "task_id", taskHandle.Config.ID)
 			}

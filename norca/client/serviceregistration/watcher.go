@@ -290,11 +290,12 @@ func (w *UniversalCheckWatcher) Run(ctx context.Context) {
 func (w *UniversalCheckWatcher) interval(ctx context.Context, now time.Time, watched map[string]*restarter) {
 	statuses, err := w.getter.Get()
 	if err != nil && !w.failedPreviousInterval {
-		w.failedPreviousInterval = true
+		// once for an outage
 		w.logger.Error("failed to retrieve check statuses", "error", err)
-		return
 	}
-	w.failedPreviousInterval = false
+	w.failedPreviousInterval = err != nil
+
+	// the client knows the statuses of its own checks also in an outage
 	statuses = w.mergeLocalStatuses(statuses)
 
 	// keep track of tasks restarted this interval
@@ -330,7 +331,7 @@ func (w *UniversalCheckWatcher) interval(ctx context.Context, now time.Time, wat
 		status, exists := statuses[checkID]
 		if !exists {
 			// warn only if outside grace period; avoiding race with check registration
-			if now.After(checkRestarter.graceUntil) {
+			if err == nil && now.After(checkRestarter.graceUntil) {
 				w.logger.Warn("watched check not found", "check_id", checkID)
 			}
 			continue

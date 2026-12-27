@@ -396,6 +396,10 @@ func (tc *TaskConfig) EncodeConcreteDriverConfig(t interface{}) error {
 type MemoryResources = structs.AllocatedMemoryResources
 
 type Resources struct {
+	// NomadResources are the resources that the scheduler gave the task. The
+	// reserved cores, the mode of a network, and the To and HostNetwork of its
+	// ports do not reach an external driver: they are in LinuxResources and
+	// Ports.
 	NomadResources *structs.AllocatedTaskResources
 	LinuxResources *LinuxResources
 	Ports          *structs.AllocatedPorts

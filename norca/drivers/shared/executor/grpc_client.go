@@ -216,6 +216,10 @@ func (c *grpcExecutorClient) execStreaming(ctx context.Context,
 	tty bool,
 	execStream drivers.ExecTaskStream) error {
 
+	// The stream ends with this call, also when the executor still sends.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	stream, err := c.client.ExecStreaming(ctx)
 	if err != nil {
 		return err
@@ -238,30 +242,31 @@ func (c *grpcExecutorClient) execStreaming(ctx context.Context,
 			if err == io.EOF {
 				return
 			} else if err != nil {
+				// The caller is gone. The command may write nothing for a
+				// long time, so do not wait for its next output.
 				errCh <- err
+				cancel()
 				return
 			}
 
 			if err := stream.Send(m); err != nil {
-				errCh <- err
-				return
+				return // Recv below has the reason
 			}
 
 		}
 	}()
 
 	for {
-		select {
-		case err := <-errCh:
-			return err
-		default:
-		}
-
 		m, err := stream.Recv()
 		if err == io.EOF {
 			return nil
 		} else if err != nil {
-			return err
+			select {
+			case inputErr := <-errCh:
+				return inputErr
+			default:
+				return err
+			}
 		}
 
 		if err := execStream.Send(m); err != nil {

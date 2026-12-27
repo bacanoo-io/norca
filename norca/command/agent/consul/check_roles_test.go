@@ -181,3 +181,31 @@ func TestConsul_CheckRoles_LivenessRestart_AfterUpdate(t *testing.T) {
 		})
 	}
 }
+
+// A task is not restarted for a check whose check_restart block was removed.
+func TestConsul_CheckRestart_RemovedByUpdate(t *testing.T) {
+	ci.Parallel(t)
+	ctx := setupFake(t)
+	service := ctx.Workload.Services[0]
+	service.Checks = []*structs.ServiceCheck{{
+		Name: "alive", Type: structs.ServiceCheckTCP, PortLabel: "x", Interval: time.Second, Timeout: time.Second,
+		CheckRestart: &structs.CheckRestart{Limit: 1},
+	}}
+	restarter := new(restartRecorder)
+	ctx.Workload.Restarter = restarter
+	ctx.FakeConsul.SetStatus("critical")
+	runCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go ctx.ServiceClient.checkWatcher.Run(runCtx)
+	must.NoError(t, ctx.ServiceClient.RegisterWorkload(ctx.Workload))
+	must.NoError(t, ctx.syncOnce(syncNewOps))
+
+	updated := ctx.Workload.Copy()
+	updated.Services[0].Checks[0].CheckRestart = nil
+	must.NotNil(t, service.Checks[0].CheckRestart)
+	must.NoError(t, ctx.ServiceClient.UpdateWorkload(ctx.Workload, updated))
+	must.NoError(t, ctx.syncOnce(syncNewOps))
+
+	time.Sleep(3 * time.Second)
+	must.Zero(t, atomic.LoadInt64(&restarter.restarts))
+}

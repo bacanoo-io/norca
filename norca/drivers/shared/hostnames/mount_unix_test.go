@@ -10,6 +10,7 @@ package hostnames
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
@@ -117,4 +118,38 @@ func TestGenerateEtcHostsMount(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The hosts file follows the network of the allocation when that is made
+// again, and keeps what the tasks have added.
+func TestUpdateEtcHosts(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "hosts")
+	conf := func(address, hostname string) *drivers.HostsConfig {
+		return &drivers.HostsConfig{Address: address, Hostname: hostname}
+	}
+
+	// no driver has written one
+	require.NoError(t, UpdateEtcHosts(dir, "172.26.0.2", conf("172.26.0.9", "new")))
+	require.NoFileExists(t, path)
+
+	_, err := GenerateEtcHostsMount(dir, &drivers.NetworkIsolationSpec{
+		Mode:        drivers.NetIsolationModeGroup,
+		HostsConfig: conf("172.26.0.2", "old"),
+	}, []string{"db:10.0.0.1"})
+	require.NoError(t, err)
+	generated, err := os.ReadFile(path)
+	require.NoError(t, err)
+	added := "172.26.0.2\talias other\n172.26.0.20 neighbour\n"
+	require.NoError(t, os.WriteFile(path, append(generated, added...), 0o644))
+
+	require.NoError(t, UpdateEtcHosts(dir, "172.26.0.2", conf("172.26.0.9", "new")))
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, strings.Replace(string(generated), "172.26.0.2 old", "172.26.0.9 new", 1)+
+		"172.26.0.9\talias other\n172.26.0.20 neighbour\n", string(got))
+
+	// a file that a task has blown up is left alone
+	require.NoError(t, os.Truncate(path, maxHostsFile+1))
+	require.Error(t, UpdateEtcHosts(dir, "172.26.0.9", conf("172.26.0.2", "new")))
 }

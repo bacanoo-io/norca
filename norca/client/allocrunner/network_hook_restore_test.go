@@ -5,6 +5,8 @@ package allocrunner
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/shoenig/test/must"
@@ -171,4 +173,20 @@ func TestNetworkHook_Prerun_RestoredNoneMode(t *testing.T) {
 	must.NoError(t, hook.Prerun())
 	must.SliceEmpty(t, conf.calls)
 	must.NotNil(t, status.status) // not touched
+}
+
+// The hosts file of an alloc whose network is configured again gets the new
+// address.
+func TestNetworkHook_Prerun_RestoredHostsFile(t *testing.T) {
+	ci.Parallel(t)
+	hook, _, status := restoredHook(t, false)
+	status.status = &structs.AllocNetworkStatus{InterfaceName: "eth0", Address: "172.26.64.2"}
+	hook.allocDir = t.TempDir()
+	path := filepath.Join(hook.allocDir, "hosts")
+	must.NoError(t, os.WriteFile(path, []byte("127.0.0.1 localhost\n172.26.64.2 0123456789ab\n"), 0o644))
+
+	must.NoError(t, hook.Prerun())
+	content, err := os.ReadFile(path)
+	must.NoError(t, err)
+	must.Eq(t, "127.0.0.1 localhost\n172.26.64.9 0123456789ab\n", string(content))
 }

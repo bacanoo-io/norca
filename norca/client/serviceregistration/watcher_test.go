@@ -5,8 +5,11 @@
 package serviceregistration
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -15,6 +18,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/testutil"
+	"github.com/hashicorp/go-hclog"
 	"github.com/shoenig/test/must"
 )
 
@@ -425,4 +429,42 @@ func TestCheckWatcher_Deadlock(t *testing.T) {
 	}, func(err error) {
 		must.NoError(t, err)
 	})
+}
+
+type statusesFunc func() (map[string]string, error)
+
+func (f statusesFunc) Get() (map[string]string, error) { return f() }
+
+// An outage is logged once, and not as missing checks.
+func TestCheckWatcher_OutageLogs(t *testing.T) {
+	ci.Parallel(t)
+
+	var out bytes.Buffer
+	var outage error
+	w := NewCheckWatcher(hclog.New(&hclog.LoggerOptions{Output: &out}), statusesFunc(func() (map[string]string, error) {
+		return nil, outage
+	}))
+	watched := map[string]*restarter{}
+	for _, id := range []string{"a", "b", "c"} {
+		watched[id] = &restarter{checkID: id, taskKey: key(id), logger: w.logger}
+	}
+	run := func(intervals int) (failed, missing int) {
+		out.Reset()
+		for range intervals {
+			w.interval(context.Background(), time.Now(), watched)
+		}
+		return strings.Count(out.String(), "failed to retrieve check statuses"), strings.Count(out.String(), "watched check not found")
+	}
+
+	for range 2 { // two outages
+		outage = errors.New("connection refused")
+		failed, missing := run(60)
+		must.Eq(t, 1, failed)
+		must.Zero(t, missing)
+
+		outage = nil
+		failed, missing = run(1)
+		must.Zero(t, failed)
+		must.Eq(t, 3, missing)
+	}
 }

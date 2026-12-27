@@ -8,6 +8,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -20,6 +23,8 @@ import (
 	"github.com/hashicorp/go-msgpack/codec"
 	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 var _ drivers.DriverPlugin = (*MockDriver)(nil)
@@ -322,4 +327,104 @@ func TestBaseDriver_Fingerprint_Err(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("no fingerprint error received")
 	}
+}
+
+// A caller knows an external driver's answer that the task is unknown.
+func TestDriverPlugin_ErrTaskNotFound(t *testing.T) {
+	var answer error
+	harness := NewDriverHarness(t, &MockDriver{
+		StopTaskF:    func(string, time.Duration, string) error { return answer },
+		DestroyTaskF: func(string, bool) error { return answer },
+		SignalTaskF:  func(string, string) error { return answer },
+		InspectTaskF: func(string) (*drivers.TaskStatus, error) { return nil, answer },
+		ExecTaskF:    func(string, []string, time.Duration) (*drivers.ExecTaskResult, error) { return nil, answer },
+	})
+	defer harness.Kill()
+	calls := map[string]func() error{
+		"stop":    func() error { return harness.StopTask("t", time.Second, "") },
+		"destroy": func() error { return harness.DestroyTask("t", true) },
+		"signal":  func() error { return harness.SignalTask("t", "SIGHUP") },
+		"inspect": func() error { _, err := harness.InspectTask("t"); return err },
+		"exec":    func() error { _, err := harness.ExecTask("t", nil, time.Second); return err },
+	}
+
+	for _, answer = range []error{drivers.ErrTaskNotFound, fmt.Errorf("stop: %w", drivers.ErrTaskNotFound)} {
+		for name, call := range calls {
+			require.ErrorIs(t, call(), drivers.ErrTaskNotFound, name)
+		}
+	}
+	answer = status.Error(codes.NotFound, "no such image")
+	for name, call := range calls {
+		err := call()
+		require.ErrorContains(t, err, "no such image", name)
+		require.NotErrorIs(t, err, drivers.ErrTaskNotFound, name)
+	}
+}
+
+// An external driver that gives no result where it should fails the call, and
+// goes on.
+func TestDriverPlugin_NoResult(t *testing.T) {
+	harness := NewDriverHarness(t, &MockDriver{
+		StartTaskF: func(*drivers.TaskConfig) (*drivers.TaskHandle, *drivers.DriverNetwork, error) { return nil, nil, nil },
+		ExecTaskF:  func(string, []string, time.Duration) (*drivers.ExecTaskResult, error) { return nil, nil },
+		WaitTaskF: func(context.Context, string) (<-chan *drivers.ExitResult, error) {
+			ch := make(chan *drivers.ExitResult, 1)
+			ch <- nil
+			return ch, nil
+		},
+	})
+	defer harness.Kill()
+
+	_, _, err := harness.StartTask(&drivers.TaskConfig{ID: "t"})
+	require.ErrorContains(t, err, "no handle")
+	_, err = harness.ExecTask("t", nil, time.Second)
+	require.ErrorContains(t, err, "no result")
+	ch, err := harness.WaitTask(context.Background(), "t")
+	require.NoError(t, err)
+	require.Error(t, (<-ch).Err)
+}
+
+// A stream that has ended leaves no goroutine, though the context of its caller
+// goes on.
+func TestDriverPlugin_EndedStreams(t *testing.T) {
+	harness := NewDriverHarness(t, &MockDriver{
+		FingerprintF: func(context.Context) (<-chan *drivers.Fingerprint, error) {
+			ch := make(chan *drivers.Fingerprint)
+			close(ch)
+			return ch, nil
+		},
+		TaskStatsF: func(context.Context, string, time.Duration) (<-chan *drivers.TaskResourceUsage, error) {
+			ch := make(chan *drivers.TaskResourceUsage)
+			close(ch)
+			return ch, nil
+		},
+		TaskEventsF: func(context.Context) (<-chan *drivers.TaskEvent, error) {
+			ch := make(chan *drivers.TaskEvent)
+			close(ch)
+			return ch, nil
+		},
+	})
+	defer harness.Kill()
+
+	joined := func() int {
+		buf := make([]byte, 4<<20)
+		return strings.Count(string(buf[:runtime.Stack(buf, true)]), "joincontext.(*joinContext).run(")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	for range 10 {
+		fingerprints, err := harness.Fingerprint(ctx)
+		require.NoError(t, err)
+		for range fingerprints {
+		}
+		stats, err := harness.TaskStats(ctx, "t", time.Second)
+		require.NoError(t, err)
+		for range stats {
+		}
+		events, err := harness.TaskEvents(ctx)
+		require.NoError(t, err)
+		for range events {
+		}
+	}
+	require.Eventually(t, func() bool { return joined() == 0 }, 5*time.Second, 10*time.Millisecond)
 }

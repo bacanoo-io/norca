@@ -189,6 +189,9 @@ func (h *checksHook) observe(alloc *structs.Allocation, services []checkedServic
 		networks = alloc.AllocatedResources.Shared.Networks
 	}
 
+	group := alloc.Job.LookupTaskGroup(alloc.TaskGroup)
+	hostNetwork := group != nil && group.HasHostNetwork()
+
 	gates := startupGates(alloc, services, h.gates)
 	seen := set.New[structs.CheckID](len(h.observers))
 
@@ -230,6 +233,7 @@ func (h *checksHook) observe(alloc *structs.Allocation, services []checkedServic
 					ID:                   id,
 					CustomAddress:        service.Address,
 					ServicePortLabel:     service.PortLabel,
+					HostNetwork:          hostNetwork,
 					ServiceAddressFamily: service.AddressFamily,
 					Ports:                ports,
 					Networks:             networks,

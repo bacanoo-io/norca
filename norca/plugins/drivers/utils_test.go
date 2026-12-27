@@ -5,6 +5,7 @@
 package drivers
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
@@ -156,4 +157,68 @@ func TestLinuxCPUShares(t *testing.T) {
 	must.Eq(t, 1000, LinuxCPUShares(1000))
 	must.Eq(t, 262144, LinuxCPUShares(262144))
 	must.Eq(t, 262144, LinuxCPUShares(1_000_000))
+}
+
+// What the client gives a driver arrives at an external one. The configuration
+// has a value in each field, so that a new field is not forgotten.
+func TestTaskConfig_RoundTrip(t *testing.T) {
+	ci.Parallel(t)
+	config := &TaskConfig{
+		ID: "id", JobName: "job", JobID: "job-id", TaskGroupName: "group", ParentJobID: "parent",
+		Name: "task", Namespace: "ns", NodeName: "node", NodeID: "node-id",
+		Env:       map[string]string{"a": "1"},
+		DeviceEnv: map[string]string{"b": "2"},
+		Resources: &Resources{
+			NomadResources: &structs.AllocatedTaskResources{
+				Cpu:    structs.AllocatedCpuResources{CpuShares: 100},
+				Memory: structs.AllocatedMemoryResources{MemoryMB: 1, MemoryMaxMB: 2},
+				Networks: structs.Networks{{
+					Device: "eth0", CIDR: "10.0.0.1/32", IP: "10.0.0.1", MBits: 1,
+					ReservedPorts: []structs.Port{{Label: "r", Value: 80}},
+					DynamicPorts:  []structs.Port{{Label: "d", Value: 20000}},
+				}},
+			},
+			LinuxResources: &LinuxResources{
+				CPUPeriod: 1, CPUQuota: 2, CPUShares: 3, MemoryLimitBytes: 4, OOMScoreAdj: 5,
+				CpusetCpus: "0-1", CpusetCgroupPath: "/cg", PercentTicks: 6,
+			},
+			Ports: &structs.AllocatedPorts{{Label: "p", Value: 1, To: 2, HostIP: "10.0.0.1"}},
+		},
+		Devices:         []*DeviceConfig{{TaskPath: "/dev/a", HostPath: "/dev/b", Permissions: "rwm"}},
+		Mounts:          []*MountConfig{{TaskPath: "/a", HostPath: "/b", Readonly: true, PropagationMode: "private"}},
+		User:            "nobody",
+		AllocDir:        "/alloc",
+		rawDriverConfig: []byte{1},
+		StdoutPath:      "/out",
+		StderrPath:      "/err",
+		AllocID:         "alloc",
+		NetworkIsolation: &NetworkIsolationSpec{
+			Mode: NetIsolationModeGroup, Path: "/ns", Labels: map[string]string{"c": "3"},
+			HostsConfig: &HostsConfig{Hostname: "h", Address: "10.0.0.2"},
+		},
+		DNS: &DNSConfig{Servers: []string{"1.1.1.1"}, Searches: []string{"x"}, Options: []string{"y"}},
+	}
+	v := reflect.ValueOf(*config)
+	for i := range v.NumField() {
+		must.False(t, v.Field(i).IsZero(), must.Sprintf("the test has no value for %s", v.Type().Field(i).Name))
+	}
+	must.Eq(t, config, taskConfigFromProto(taskConfigToProto(config)))
+}
+
+// A driver measures the memory of a task alone, or nothing.
+func TestTaskStats_NotMeasured(t *testing.T) {
+	ci.Parallel(t)
+	for _, usage := range []*ResourceUsage{nil, {}, {MemoryStats: &MemoryStats{RSS: 1}}, {CpuStats: &CpuStats{Percent: 1}}} {
+		pb, err := TaskStatsToProto(&TaskResourceUsage{
+			ResourceUsage: usage, Timestamp: 1, Pids: map[string]*ResourceUsage{"1": usage},
+		})
+		must.NoError(t, err)
+		stats, err := TaskStatsFromProto(pb)
+		must.NoError(t, err)
+		must.NotNil(t, stats.ResourceUsage.CpuStats)
+		must.NotNil(t, stats.ResourceUsage.MemoryStats)
+		if usage != nil && usage.MemoryStats != nil {
+			must.Eq(t, 1, stats.ResourceUsage.MemoryStats.RSS)
+		}
+	}
 }

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
@@ -17,9 +18,9 @@ import (
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/hashicorp/go-hclog"
+	"github.com/hashicorp/go-set"
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
-	"github.com/shoenig/test/wait"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -129,7 +130,7 @@ func TestServiceRegistrationHandler_RemoveWorkload(t *testing.T) {
 			expectedRPCs:  map[string]int{structs.ServiceRegistrationDeleteByIDRPCMethod: 2},
 			expectedError: nil,
 			expWatch:      0,
-			expUnWatch:    2, // RemoveWorkload works regardless if provider is enabled
+			expUnWatch:    1, // RemoveWorkload works regardless if provider is enabled
 		},
 		{
 			name: "registration enabled multiple services",
@@ -141,7 +142,7 @@ func TestServiceRegistrationHandler_RemoveWorkload(t *testing.T) {
 			expectedRPCs:  map[string]int{structs.ServiceRegistrationDeleteByIDRPCMethod: 2},
 			expectedError: nil,
 			expWatch:      0,
-			expUnWatch:    2,
+			expUnWatch:    1,
 		},
 	}
 
@@ -232,7 +233,7 @@ func TestServiceRegistrationHandler_UpdateWorkload(t *testing.T) {
 			},
 			expectedError: nil,
 			expWatch:      1,
-			expUnWatch:    2,
+			expUnWatch:    1,
 		},
 		{
 			name: "upsert only",
@@ -302,7 +303,7 @@ func TestServiceRegistrationHandler_UpdateWorkload(t *testing.T) {
 			},
 			expectedError: nil,
 			expWatch:      3,
-			expUnWatch:    0,
+			expUnWatch:    1,
 		},
 	}
 
@@ -703,94 +704,417 @@ func TestServiceRegistrationHandler_generateNomadServiceRegistration_AddressFami
 	must.ErrorContains(t, err, "no ipv6 address")
 }
 
-// TestServiceRegistrationHandler_Reassert checks that the registrations of the
-// running workloads are sent again, and those of a removed workload are not.
-func TestServiceRegistrationHandler_Reassert(t *testing.T) {
-	ci.Parallel(t)
+// catalog is the catalog of the servers, as the requests of a handler see it.
+type catalog struct {
+	mu       sync.Mutex
+	services map[string]*structs.ServiceRegistration
 
-	var mu sync.Mutex
-	upserted := map[string]int{}
-	rpc := func(method string, args, _ interface{}) error {
-		mu.Lock()
-		defer mu.Unlock()
-		if req, ok := args.(*structs.ServiceRegistrationUpsertRequest); ok {
-			for _, reg := range req.Services {
-				upserted[reg.ID]++
-			}
-		}
-		return nil
-	}
-	count := func(id string) int {
-		mu.Lock()
-		defer mu.Unlock()
-		return upserted[id]
-	}
+	// away makes the servers fail every request
+	away bool
 
-	h := NewServiceRegistrationHandler(testlog.HCLogger(t), &ServiceRegistrationHandlerCfg{
-		Enabled: true, CheckWatcher: new(mockCheckWatcher), NodeID: "n1", Datacenter: "dc1", RPCFn: rpc,
-	}).(*ServiceRegistrationHandler)
-	t.Cleanup(h.Shutdown)
+	// refuse is the allocation whose registrations the servers do not take.
+	// As the servers do, they then take nothing of the request.
+	refuse string
 
-	// nothing registered, nothing sent
-	must.NoError(t, h.Reassert())
+	// hold keeps the registrations of this allocation waiting for release
+	hold    string
+	held    chan struct{}
+	release chan struct{}
 
-	workload := mockWorkload()
-	must.NoError(t, h.RegisterWorkload(workload))
-	ids := make([]string, 0, len(workload.Services))
-	for _, svc := range workload.Services {
-		id := serviceregistration.MakeAllocServiceID(workload.AllocInfo.AllocID, workload.Name(), svc)
-		ids = append(ids, id)
-		must.Eq(t, 1, count(id))
-	}
+	upserts int // requests, also those that failed
+	deletes int
+	log     []string // what the servers took, in order
+}
 
-	must.NoError(t, h.Reassert())
-	for _, id := range ids {
-		must.Eq(t, 2, count(id))
-	}
-
-	h.RemoveWorkload(workload)
-	must.NoError(t, h.Reassert())
-	for _, id := range ids {
-		must.Eq(t, 2, count(id), must.Sprint("a removed workload is not registered again"))
+func newCatalog() *catalog {
+	return &catalog{
+		services: make(map[string]*structs.ServiceRegistration),
+		held:     make(chan struct{}, 1),
+		release:  make(chan struct{}),
 	}
 }
 
-// TestServiceRegistrationHandler_RemoveWorkload_Retry checks that a deletion
-// the servers did not take is tried again.
-func TestServiceRegistrationHandler_RemoveWorkload_Retry(t *testing.T) {
+func (c *catalog) rpc(_ string, args, _ any) error {
+	switch req := args.(type) {
+	case *structs.ServiceRegistrationUpsertRequest:
+		c.mu.Lock()
+		hold := c.hold != "" && req.Services[0].AllocID == c.hold
+		c.mu.Unlock()
+		if hold {
+			c.held <- struct{}{}
+			<-c.release
+		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.upserts++
+		if c.away {
+			return errors.New("No cluster leader")
+		}
+		for _, reg := range req.Services {
+			if reg.AllocID == c.refuse {
+				return fmt.Errorf("rpc error: %w", structs.ErrPermissionDenied)
+			}
+		}
+		for _, reg := range req.Services {
+			c.services[reg.ID] = reg
+			c.log = append(c.log, "+"+reg.ServiceName)
+		}
+	case *structs.ServiceRegistrationDeleteByIDRequest:
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.deletes++
+		if c.away {
+			return errors.New("No cluster leader")
+		}
+		reg, ok := c.services[req.ID]
+		if !ok {
+			return errors.New("service registration not found")
+		}
+		delete(c.services, req.ID)
+		c.log = append(c.log, "-"+reg.ServiceName)
+	}
+	return nil
+}
+
+// set changes the behaviour of the servers.
+func (c *catalog) set(fn func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	fn()
+}
+
+// totals returns the number of registrations, and of the requests of each kind.
+func (c *catalog) totals() (services, upserts, deletes int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.services), c.upserts, c.deletes
+}
+
+// count returns the number of registrations of an allocation.
+func (c *catalog) count(allocID string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := 0
+	for _, reg := range c.services {
+		if reg.AllocID == allocID {
+			n++
+		}
+	}
+	return n
+}
+
+func catalogHandler(t *testing.T, c *catalog) *ServiceRegistrationHandler {
+	h := NewServiceRegistrationHandler(testlog.HCLogger(t), &ServiceRegistrationHandlerCfg{
+		Enabled: true, CheckWatcher: new(mockCheckWatcher), NodeID: "n1", Datacenter: "dc1", RPCFn: c.rpc,
+	}).(*ServiceRegistrationHandler)
+	t.Cleanup(h.Shutdown)
+	return h
+}
+
+// otherWorkload returns a workload like mockWorkload of another allocation.
+func otherWorkload(allocID string) *serviceregistration.WorkloadServices {
+	w := mockWorkload()
+	w.AllocInfo.AllocID = allocID
+	return w
+}
+
+// The servers lose the registrations of a node that they mark down. Those of
+// the running workloads are sent again when it is back, and no others.
+func TestServiceRegistrationHandler_Reassert(t *testing.T) {
+	ci.Parallel(t)
+	synctest.Test(t, func(t *testing.T) {
+		c := newCatalog()
+		h := catalogHandler(t, c)
+		h.Reassert() // nothing registered, nothing sent
+		time.Sleep(time.Minute)
+		_, upserts, _ := c.totals()
+		must.Zero(t, upserts)
+
+		running, stopped := mockWorkload(), otherWorkload("stopped")
+		must.NoError(t, h.RegisterWorkload(running))
+		must.NoError(t, h.RegisterWorkload(stopped))
+		h.RemoveWorkload(stopped)
+
+		c.set(func() { clear(c.services) })
+		h.Reassert()
+		time.Sleep(time.Second)
+		must.Eq(t, 2, c.count(running.AllocInfo.AllocID))
+		must.Zero(t, c.count("stopped"))
+	})
+}
+
+// A task that starts while the servers are away runs, and its services are in
+// the catalog when the servers are back.
+func TestServiceRegistrationHandler_RegisterWorkload_ServersAway(t *testing.T) {
+	ci.Parallel(t)
+	synctest.Test(t, func(t *testing.T) {
+		c := newCatalog()
+		h := catalogHandler(t, c)
+		c.set(func() { c.away = true })
+
+		w := mockWorkload()
+		must.NoError(t, h.RegisterWorkload(w))
+		time.Sleep(10 * time.Minute)
+
+		c.set(func() {
+			must.Between(t, 20, c.upserts, 50, must.Sprint("requests in 10 minutes"))
+			c.away = false
+			c.upserts = 0
+		})
+		must.NoError(t, h.RegisterWorkload(otherWorkload("other")))
+		time.Sleep(time.Second)
+		must.Eq(t, 2, c.count(w.AllocInfo.AllocID), must.Sprint("the servers answer, but the loop still waits"))
+		_, upserts, _ := c.totals()
+		must.Eq(t, 2, upserts)
+	})
+}
+
+// Without another request the loop finds out by itself that the servers are back.
+func TestServiceRegistrationHandler_RegisterWorkload_ServersBack(t *testing.T) {
+	ci.Parallel(t)
+	synctest.Test(t, func(t *testing.T) {
+		c := newCatalog()
+		h := catalogHandler(t, c)
+		c.set(func() { c.away = true })
+		for i := range 5 {
+			must.NoError(t, h.RegisterWorkload(otherWorkload(fmt.Sprint(i))))
+		}
+		time.Sleep(10 * time.Minute)
+		c.set(func() { c.away, c.upserts = false, 0 })
+		time.Sleep(awayRetryLimit + syncInterval)
+		services, upserts, _ := c.totals()
+		must.Eq(t, 10, services)
+		must.Eq(t, 1, upserts, must.Sprint("all in one request"))
+	})
+}
+
+// The task restarts while the servers are away: what they get at last is the
+// registration, not the removal before it.
+func TestServiceRegistrationHandler_RestartWhileServersAway(t *testing.T) {
+	ci.Parallel(t)
+	synctest.Test(t, func(t *testing.T) {
+		c := newCatalog()
+		h := catalogHandler(t, c)
+		w := mockWorkload()
+		must.NoError(t, h.RegisterWorkload(w))
+
+		c.set(func() { c.away = true })
+		h.RemoveWorkload(w)
+		c.set(func() { c.away = false })
+		must.NoError(t, h.RegisterWorkload(w))
+		time.Sleep(time.Minute)
+		must.Eq(t, 2, c.count(w.AllocInfo.AllocID))
+	})
+}
+
+// A removal that the servers did not take is sent until they have it.
+func TestServiceRegistrationHandler_RemoveWorkload_ServersAway(t *testing.T) {
+	ci.Parallel(t)
+	synctest.Test(t, func(t *testing.T) {
+		c := newCatalog()
+		h := catalogHandler(t, c)
+		w := mockWorkload()
+		must.NoError(t, h.RegisterWorkload(w))
+
+		c.set(func() { c.away = true })
+		h.RemoveWorkload(w)
+		time.Sleep(10 * time.Minute)
+		c.set(func() { c.away = false })
+		time.Sleep(awayRetryLimit + syncInterval)
+		services, _, before := c.totals()
+		must.Zero(t, services)
+
+		time.Sleep(10 * time.Minute)
+		_, _, after := c.totals()
+		must.Eq(t, before, after, must.Sprint("the servers know it, nothing is left to send"))
+	})
+}
+
+// A request that waits for the servers holds up no other workload.
+func TestServiceRegistrationHandler_WaitsForOwnRequestOnly(t *testing.T) {
+	ci.Parallel(t)
+	c := newCatalog()
+	h := catalogHandler(t, c)
+	running := otherWorkload("running")
+	must.NoError(t, h.RegisterWorkload(running))
+
+	c.set(func() { c.hold = "slow" })
+	slow := make(chan error, 1)
+	go func() { slow <- h.RegisterWorkload(otherWorkload("slow")) }()
+	<-c.held
+
+	others := make(chan error, 1)
+	go func() {
+		h.RemoveWorkload(running)
+		others <- h.RegisterWorkload(otherWorkload("started"))
+	}()
+	select {
+	case err := <-others:
+		must.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Error("the stop and the start of other workloads wait for the registration")
+	}
+	close(c.release)
+	must.NoError(t, <-slow)
+}
+
+// A workload that stops while its registration is on its way is removed after it.
+func TestServiceRegistrationHandler_RemoveWorkload_DuringRegistration(t *testing.T) {
+	ci.Parallel(t)
+	synctest.Test(t, func(t *testing.T) {
+		c := newCatalog()
+		h := catalogHandler(t, c)
+		w := mockWorkload()
+		c.set(func() { c.hold = w.AllocInfo.AllocID })
+		go func() { _ = h.RegisterWorkload(w) }()
+		<-c.held
+
+		h.RemoveWorkload(w)
+		_, _, deletes := c.totals()
+		must.Zero(t, deletes, must.Sprint("the removal overtook the registration"))
+		close(c.release)
+		synctest.Wait()
+		services, _, deletes := c.totals()
+		must.Zero(t, services)
+		must.Eq(t, 2, deletes)
+	})
+}
+
+// The servers refuse a request as a whole. The registrations of the others are
+// in the catalog all the same, and only the caller of the refused one is told.
+func TestServiceRegistrationHandler_RefusedRegistration(t *testing.T) {
+	ci.Parallel(t)
+	synctest.Test(t, func(t *testing.T) {
+		c := newCatalog()
+		h := catalogHandler(t, c)
+		c.set(func() { c.refuse = "refused" })
+		refused := otherWorkload("refused")
+		must.ErrorIs(t, h.RegisterWorkload(refused), structs.ErrPermissionDenied)
+		must.NoError(t, h.RegisterWorkload(otherWorkload("a")))
+		must.NoError(t, h.RegisterWorkload(otherWorkload("b")))
+
+		c.set(func() { clear(c.services) })
+		h.Reassert()
+		time.Sleep(time.Second)
+		must.Eq(t, 2, c.count("a"))
+		must.Eq(t, 2, c.count("b"))
+
+		c.set(func() { c.upserts = 0 })
+		time.Sleep(time.Hour)
+		_, upserts, _ := c.totals()
+		must.Between(t, 20, upserts, 70, must.Sprint("requests for the two refused registrations in an hour"))
+
+		// they are taken once nothing stands against them
+		c.set(func() { c.refuse = "" })
+		time.Sleep(refusedRetryLimit + syncInterval)
+		must.Eq(t, 2, c.count("refused"))
+	})
+}
+
+// An update registers the new services before it removes the old ones, and
+// removes those also when the servers refuse the new ones.
+func TestServiceRegistrationHandler_UpdateWorkload_Order(t *testing.T) {
 	ci.Parallel(t)
 
-	var mu sync.Mutex
-	deletes := 0
-	rpc := func(method string, _, _ interface{}) error {
-		if method != structs.ServiceRegistrationDeleteByIDRPCMethod {
+	renamed := func(w *serviceregistration.WorkloadServices) *serviceregistration.WorkloadServices {
+		w = w.Copy()
+		for _, service := range w.Services {
+			service.Name = "new-" + service.Name
+		}
+		return w
+	}
+	t.Run("taken", func(t *testing.T) {
+		c := newCatalog()
+		h := catalogHandler(t, c)
+		w := mockWorkload()
+		must.NoError(t, h.RegisterWorkload(w))
+		c.set(func() { c.log = nil })
+		must.NoError(t, h.UpdateWorkload(w, renamed(w)))
+		must.Len(t, 4, c.log)
+		must.SliceContainsAll(t, []string{"+new-redis-db", "+new-redis-http"}, c.log[:2])
+	})
+	t.Run("refused", func(t *testing.T) {
+		c := newCatalog()
+		h := catalogHandler(t, c)
+		w := mockWorkload()
+		must.NoError(t, h.RegisterWorkload(w))
+		c.set(func() { c.refuse = w.AllocInfo.AllocID })
+		must.ErrorIs(t, h.UpdateWorkload(w, renamed(w)), structs.ErrPermissionDenied)
+		services, _, _ := c.totals()
+		must.Zero(t, services)
+	})
+}
+
+// The waits double up to the limit, and are spread over their second half.
+func TestRetryWait(t *testing.T) {
+	ci.Parallel(t)
+
+	for tries, whole := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second} {
+		for range 100 {
+			must.Between(t, whole/2, retryWait(time.Minute, uint64(tries)), whole)
+		}
+	}
+	seen := make(map[time.Duration]bool)
+	for range 100 {
+		wait := retryWait(awayRetryLimit, 1000)
+		must.Between(t, awayRetryLimit/2, wait, awayRetryLimit)
+		seen[wait.Truncate(time.Second)] = true
+	}
+	must.Greater(t, 5, len(seen))
+}
+
+// watchedChecks is a check watcher that knows which checks it watches.
+type watchedChecks struct {
+	mockCheckWatcher
+	ids *set.Set[string]
+}
+
+func (w *watchedChecks) Watch(_, _, id string, _ *structs.ServiceCheck, _ serviceregistration.WorkloadRestarter) {
+	w.ids.Insert(id)
+}
+
+func (w *watchedChecks) Unwatch(id string) { w.ids.Remove(id) }
+
+// After an update in place exactly the checks of the new version are watched.
+func TestServiceRegistrationHandler_UpdateWorkload_Watches(t *testing.T) {
+	ci.Parallel(t)
+
+	workload := func(interval time.Duration, restart *structs.CheckRestart) *serviceregistration.WorkloadServices {
+		w := mockWorkload()
+		service := w.Services[0].Copy()
+		service.Checks = []*structs.ServiceCheck{{
+			Name: "alive", Type: structs.ServiceCheckTCP, PortLabel: service.PortLabel,
+			Interval: interval, Timeout: time.Second, CheckRestart: restart,
+		}}
+		w.Services = []*structs.Service{service}
+		return w
+	}
+	ids := func(w *serviceregistration.WorkloadServices) []string {
+		if !w.Services[0].Checks[0].TriggersRestarts() {
 			return nil
 		}
-		mu.Lock()
-		defer mu.Unlock()
-		deletes++
-		if deletes <= 2 {
-			return errors.New("no cluster leader")
-		}
-		return nil
+		return []string{watchID(w, w.Services[0], w.Services[0].Checks[0])}
 	}
-	h := NewServiceRegistrationHandler(testlog.HCLogger(t), &ServiceRegistrationHandlerCfg{
-		Enabled: true, CheckWatcher: new(mockCheckWatcher), NodeID: "n1", Datacenter: "dc1", RPCFn: rpc,
-	}).(*ServiceRegistrationHandler)
-	h.deleteRetry = deleteRetrySchedule{base: time.Millisecond, limit: 4 * time.Millisecond, tries: 5}
-	t.Cleanup(h.Shutdown)
 
-	workload := mockWorkload()
-	workload.Services = workload.Services[:1]
-	h.RemoveWorkload(workload)
-
-	must.Wait(t, wait.InitialSuccess(
-		wait.BoolFunc(func() bool {
-			mu.Lock()
-			defer mu.Unlock()
-			return deletes == 3
-		}),
-		wait.Timeout(5*time.Second),
-		wait.Gap(5*time.Millisecond),
-	), must.Sprint("the deletion was not tried again"))
+	restart := &structs.CheckRestart{Limit: 3, Grace: time.Second}
+	old := workload(10*time.Second, restart)
+	for name, updated := range map[string]*serviceregistration.WorkloadServices{
+		"unchanged":             workload(10*time.Second, restart),
+		"interval changed":      workload(20*time.Second, restart),
+		"check_restart removed": workload(10*time.Second, nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			watcher := &watchedChecks{ids: set.New[string](1)}
+			rpc := mockRPC{callCounts: map[string]int{}}
+			h := NewServiceRegistrationHandler(testlog.HCLogger(t), &ServiceRegistrationHandlerCfg{
+				Enabled: true, CheckWatcher: watcher, RPCFn: rpc.RPC,
+			})
+			must.NoError(t, h.RegisterWorkload(old))
+			must.SliceContainsAll(t, ids(old), watcher.ids.Slice())
+			must.NoError(t, h.UpdateWorkload(old, updated))
+			must.SliceContainsAll(t, ids(updated), watcher.ids.Slice())
+			h.RemoveWorkload(updated)
+			must.Zero(t, watcher.ids.Size())
+		})
+	}
 }
