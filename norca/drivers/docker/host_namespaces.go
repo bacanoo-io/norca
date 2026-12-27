@@ -4,8 +4,11 @@
 package docker
 
 import (
+	"errors"
 	"fmt"
 	"strings"
+
+	docker "github.com/fsouza/go-dockerclient"
 )
 
 // hostNamespaceMode is the value of a namespace option that makes the
@@ -33,10 +36,6 @@ func (c *TaskConfig) namespaceOptions() []namespaceOption {
 
 // joinsHostNamespace reports whether the value of a namespace option puts
 // the container into a namespace of the host.
-//
-// A container mode (container:<id>) joins the namespace of another
-// container. It is passed to Docker unchanged, as network_mode is: the
-// other container was started under the same plugin config.
 func (o namespaceOption) joinsHostNamespace() bool {
 	return strings.EqualFold(strings.TrimSpace(o.value), hostNamespaceMode)
 }
@@ -54,6 +53,60 @@ func checkHostNamespaces(cfg *TaskConfig, allowPrivileged bool) error {
 			return fmt.Errorf("%s = %q shares a namespace of the host; the docker plugin allows it only with allow_privileged = true",
 				opt.name, opt.value)
 		}
+	}
+	return nil
+}
+
+// containerModePrefix starts the value of an option that puts the container into a
+// namespace of the container named after it.
+const containerModePrefix = "container:"
+
+type containerInspector interface {
+	InspectContainerWithOptions(docker.InspectContainerOptions) (*docker.Container, error)
+}
+
+// resolveContainerModes puts the ID of the container into each namespace option that
+// names one, so another container that gets the name meanwhile is not joined.
+//
+// In the namespaces of a container its files, memory and environment are in reach, so a
+// job without the permission for privileged containers joins those of its own allocation
+// only. They are known by a label that the driver sets on each container and that a job
+// can't change, which also holds after a restart of the client.
+func resolveContainerModes(client containerInspector, cfg *TaskConfig, allocID string, allowPrivileged bool) error {
+	for _, opt := range []struct {
+		name  string
+		value *string
+	}{
+		{"network_mode", &cfg.NetworkMode},
+		{"ipc_mode", &cfg.IPCMode},
+		{"pid_mode", &cfg.PidMode},
+		{"uts_mode", &cfg.UTSMode},
+		{"userns_mode", &cfg.UsernsMode},
+	} {
+		value := strings.TrimSpace(*opt.value)
+		if len(value) < len(containerModePrefix) || !strings.EqualFold(value[:len(containerModePrefix)], containerModePrefix) {
+			continue
+		}
+		refused := fmt.Errorf("%s = %q names no container of this allocation; the docker plugin allows another one only with allow_privileged = true", opt.name, *opt.value)
+		name := value[len(containerModePrefix):]
+		if name == "" {
+			return refused
+		}
+		container, err := client.InspectContainerWithOptions(docker.InspectContainerOptions{ID: name})
+		if err != nil {
+			if _, ok := errors.AsType[*docker.NoSuchContainer](err); !ok {
+				return recoverableErrTimeouts(fmt.Errorf("failed to inspect the container of %s = %q: %w", opt.name, *opt.value, err))
+			}
+			if allowPrivileged {
+				return fmt.Errorf("%s = %q names no container of this node", opt.name, *opt.value)
+			}
+			return refused
+		}
+		own := allocID != "" && container.Config != nil && container.Config.Labels[dockerLabelAllocID] == allocID
+		if !own && !allowPrivileged {
+			return refused
+		}
+		*opt.value = containerModePrefix + container.ID
 	}
 	return nil
 }

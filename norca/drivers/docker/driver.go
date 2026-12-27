@@ -364,6 +364,10 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 		return nil, nil, fmt.Errorf("Failed to create long operations docker client: %v", err)
 	}
 
+	if err := resolveContainerModes(dockerClient, &driverConfig, cfg.AllocID, d.config.AllowPrivileged); err != nil {
+		return nil, nil, err
+	}
+
 	id, err := d.createImage(cfg, &driverConfig, dockerClient)
 	if err != nil {
 		return nil, nil, err

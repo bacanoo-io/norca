@@ -64,6 +64,8 @@ BREAKING CHANGES:
 
 * docker: Containers are created by the ID of their image. `docker ps` shows the ID instead of the name; the name is in the job.
 
+* docker: `container:<name>` in `network_mode`, `pid_mode`, `ipc_mode`, `uts_mode` and `userns_mode` joins only a container of the same allocation, such as `container:db-${NORCA_ALLOC_ID}`. Another container of the node needs `allow_privileged = true` in the docker plugin. The option is resolved to the ID of the container before the task starts.
+
 SECURITY:
 
 * api: The Go client and the CLI do not follow a redirect to another host, or from `https` to `http`, with a request that has a token or another secret in its headers. The error names the target, which is the address to use then.
