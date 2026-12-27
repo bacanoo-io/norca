@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
@@ -420,6 +421,9 @@ func byteSize(name string, node ast.Node) (int64, error) {
 	return n, nil
 }
 
+// thousands is a number with commas between its thousands.
+var thousands = regexp.MustCompile(`^[1-9][0-9]{0,2}(,[0-9]{3})+(\.[0-9]*)?$`)
+
 // ParseByteSize returns the bytes of a size: a number of bytes, or a number
 // and a unit, in any case ("10 MiB", "1G", "1.5GB", "2,000"). An empty text
 // is 0.
@@ -432,7 +436,13 @@ func ParseByteSize(text string) (int64, error) {
 	if end < 0 {
 		end = len(text)
 	}
-	number := strings.ReplaceAll(text[:end], ",", "")
+	number := text[:end]
+	if strings.Contains(number, ",") {
+		if !thousands.MatchString(number) {
+			return 0, fmt.Errorf("%q is not a size: a comma separates thousands, use a point for decimals", text)
+		}
+		number = strings.ReplaceAll(number, ",", "")
+	}
 	value, err := strconv.ParseFloat(number, 64)
 	if err != nil || number == "" {
 		return 0, fmt.Errorf("%q is not a size", text)

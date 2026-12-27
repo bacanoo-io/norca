@@ -10,7 +10,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/norca/helper"
-	humanize "github.com/dustin/go-humanize"
+	"github.com/bacanoo-io/norca/norca/helper/resourcespec"
 	"github.com/hashicorp/hcl"
 	"github.com/hashicorp/hcl/hcl/ast"
 	"github.com/mitchellh/mapstructure"
@@ -168,22 +168,21 @@ func csiDecodeVolume(input *ast.File) (*api.CSIVolume, error) {
 }
 
 func parseCapacityBytes(cap *ast.ObjectList) (int64, error) {
-	if len(cap.Items) > 0 {
-		for _, o := range cap.Elem().Items {
-			lit, ok := o.Val.(*ast.LiteralType)
-			if !ok {
-				break
-			}
-			literal := strings.Trim(lit.Token.Text, "\"")
-			if literal == "" {
-				return 0, nil
-			}
-			b, err := humanize.ParseBytes(literal)
-			if err != nil {
-				return 0, fmt.Errorf("could not parse value as bytes: %v", err)
-			}
-			return int64(b), err
-		}
+	items := cap.Elem().Items
+	if len(items) == 0 {
+		return 0, nil
 	}
-	return 0, nil
+	lit, ok := items[0].Val.(*ast.LiteralType)
+	if !ok {
+		return 0, nil
+	}
+	literal := strings.Trim(lit.Token.Text, "\"")
+	if literal == "" {
+		return 0, nil
+	}
+	b, err := resourcespec.ParseByteSize(literal)
+	if err != nil {
+		return 0, fmt.Errorf("could not parse value as bytes: %v", err)
+	}
+	return b, nil
 }

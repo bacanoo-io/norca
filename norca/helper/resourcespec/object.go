@@ -4,6 +4,7 @@
 package resourcespec
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -282,8 +283,19 @@ func ParseCustomObjectNoFiles(path string, content []byte, jsonInput bool) (*api
 func parseCustomObject(path string, content []byte, jsonInput, files bool) (*api.CustomObject, error) {
 	if isJSONInput(path, jsonInput) {
 		var obj api.CustomObject
-		dec := json.NewDecoder(strings.NewReader(string(content)))
-		if err := dec.Decode(&obj); err != nil {
+		if err := json.Unmarshal(content, &obj); err != nil {
+			return nil, err
+		}
+		// A wrong name is an error, as it is in HCL. The decoder of the object
+		// leaves it out, so the names are checked on their own. An answer of the
+		// servers can be such a file, and has one field more.
+		type fields api.CustomObject
+		dec := json.NewDecoder(bytes.NewReader(content))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&struct {
+			fields
+			DeletionApproved []string
+		}{}); err != nil {
 			return nil, err
 		}
 		return &obj, nil

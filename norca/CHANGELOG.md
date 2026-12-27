@@ -692,6 +692,10 @@ BUG FIXES:
 
 * objects: An integer above 2^53 in the spec or the status of an object keeps all its digits, up to 64 bits, from the file or the request through the servers, their webhooks, rules, migrations and default values to the events and the controllers. Before, it was rounded: `9007199254740993` was stored as `9007199254740992`. For users of the Go client: the numbers in `Spec` and `Status` of an `api.CustomObject` that was read, also from an event, have the type `json.Number` instead of `float64`. Code with a type assertion such as `obj.Spec["size"].(float64)` needs a change, for example to `json.Number` and its method `Int64`; decoding the spec into a struct through JSON works as before.
 
+* objects: An unknown name in an object file in JSON, such as `Sepc`, and anything after the object are errors, as they are in HCL. Before, they were ignored, and the object was stored without its spec.
+
+* csi: A comma in the `capacity_min` or `capacity_max` of a volume file must stand between thousands. `1,5GB` was 15 GB; it is an error now.
+
 * namespaces: A namespace file with an unknown key is refused, with the name of the key, and so are a second `capabilities` or `node_pool_config` block and one that is not a block. Before, a typing mistake such as `disable_task_drivers` was dropped, and the namespace had no such restriction.
 
 * jobspec: A value without quotes in `env`, `meta`, `canary_meta`, `tagged_addresses` and the `options` and `headers` of an `artifact` of an HCL 1 job file is the text that is written there. Before, `0123` became `83`, `1.10` became `1.1` and `true` became `1`. A key that is written twice in one block is an error.

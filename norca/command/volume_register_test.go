@@ -207,3 +207,19 @@ topology_request {
 
 	}
 }
+
+// The sizes are those of the volumes of a module, see resourcespec.ParseByteSize.
+func TestCSIVolumeDecode_CapacityComma(t *testing.T) {
+	ci.Parallel(t)
+	decode := func(capacity string) (*api.CSIVolume, error) {
+		ast, err := hcl.ParseString(`capacity_min = "` + capacity + `"`)
+		require.NoError(t, err)
+		return csiDecodeVolume(ast)
+	}
+	vol, err := decode("1,500 MB")
+	require.NoError(t, err)
+	require.EqualValues(t, 1_500_000_000, vol.RequestedCapacityMin)
+
+	_, err = decode("1,5GB")
+	require.ErrorContains(t, err, "a comma separates thousands")
+}

@@ -80,3 +80,28 @@ spec {
 	must.NoError(t, err)
 	must.True(t, strings.Contains(o.Spec["v"].(string), canary))
 }
+
+// A mistake in an object file in JSON is an error, as it is in HCL.
+func TestParseCustomObject_JSONMistakes(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ src, want string }{
+		"a wrong name":    {`{"Group": "g", "Kind": "K", "Name": "a", "Sepc": {"n": 1}}`, `"Sepc"`},
+		"a second object": {`{"Group": "g", "Kind": "K", "Name": "a"} {"Group": "g", "Kind": "K", "Name": "b"}`, "after top-level value"},
+		"text at the end": {`{"Group": "g", "Kind": "K", "Name": "a"} }`, "after top-level value"},
+		"a wrong owner":   {`{"Group": "g", "Kind": "K", "Name": "a", "Owners": [{"Knid": "x"}]}`, `"Knid"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseCustomObject("a.json", []byte(tc.src), false)
+			must.ErrorContains(t, err, tc.want)
+		})
+	}
+
+	// The names in a spec are those of the kind, in any case and number.
+	obj, err := ParseCustomObject("a.json", []byte(`{"group": "g", "Kind": "K", "Name": "a", "Spec": {"id": 9007199254740993}}`+"\n"), false)
+	must.NoError(t, err)
+	must.Eq(t, map[string]any{"id": json.Number("9007199254740993")}, obj.Spec)
+
+	// An answer of the servers can be saved as a file. It has each field of theirs.
+	_, err = ParseCustomObject("a.json", []byte(`{"Group": "g", "Kind": "K", "Name": "a", "DeletionApproved": null, "Generation": 3}`), false)
+	must.NoError(t, err)
+}
