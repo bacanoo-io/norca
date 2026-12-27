@@ -252,6 +252,8 @@ BUG FIXES:
 
 * jobs: Constraints and affinities on attributes of devices compare numbers with units exactly, also very large ones and those of different units. A value that is not a number (`NaN`) is compared as a text, and a device plugin that reports one gets an error.
 
+* client: A Norca service whose registration or removal the servers did not answer is sent again until they have it. Before, a task that started or restarted while the servers were away ran on without its services in the catalog, and an allocation with services of its group failed; that hit running allocations when their client restarted in this time. An old removal that was tried again could also take the new registration of a restarted task away. The start and the stop of a task no longer wait for the registration of another one, and a registration that the servers refuse holds up no others.
+
 * client: A reload of the agent takes the CNI networks of the node from the files that are in `cni_config_dir` then. Before, a reload added the networks to the node a second time, and one whose file was gone stayed until the agent was restarted. The node has all CNI networks in its `NodeNetworks` now, not only the last one.
 
 * api: Reading a file of an allocation that does not exist (`/v1/client/fs/cat`, `/v1/client/fs/readat`) gives the status 404, and a wrong request 400. Before, the status was 200 with the error as the content.

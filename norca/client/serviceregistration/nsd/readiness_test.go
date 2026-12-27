@@ -7,6 +7,7 @@ import (
 	"errors"
 	"sort"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
@@ -53,11 +54,11 @@ func roleWorkload() *serviceregistration.WorkloadServices {
 	return w
 }
 
-// readinessHarness drives a readinessTracker against a real check store.
+// readinessHarness drives a registry against a real check store.
 type readinessHarness struct {
 	t        *testing.T
 	shim     checkstore.Shim
-	tracker  *readinessTracker
+	registry *registry
 	workload *serviceregistration.WorkloadServices
 	upserts  [][]*structs.ServiceRegistration
 	fail     bool
@@ -70,13 +71,14 @@ func newReadinessHarness(t *testing.T, w *serviceregistration.WorkloadServices) 
 		shim:     checkstore.NewStore(logger, state.NewMemDB(logger)),
 		workload: w,
 	}
-	h.tracker = newReadinessTracker(logger, h.shim, func(regs []*structs.ServiceRegistration) error {
+	h.registry = newRegistry(logger, h.shim, func(regs []*structs.ServiceRegistration) error {
 		if h.fail {
 			return errors.New("rpc failed")
 		}
 		h.upserts = append(h.upserts, regs)
 		return nil
-	})
+	}, func(string, string) error { return nil })
+	h.registry.resendAt = time.Now().Add(time.Hour)
 	return h
 }
 
@@ -98,30 +100,31 @@ func (h *readinessHarness) set(name string, status structs.CheckStatus) {
 	h.t.Fatalf("no check %q", name)
 }
 
-func (h *readinessHarness) registrations() []*structs.ServiceRegistration {
-	regs := make([]*structs.ServiceRegistration, len(h.workload.Services))
+// register registers the workload, and returns the registrations as sent.
+func (h *readinessHarness) register() []*structs.ServiceRegistration {
+	wanted := make([]wantedService, len(h.workload.Services))
 	for i, service := range h.workload.Services {
-		regs[i] = &structs.ServiceRegistration{
-			ID:          serviceregistration.MakeAllocServiceID(h.workload.AllocInfo.AllocID, h.workload.Name(), service),
-			ServiceName: service.Name,
+		wanted[i] = wantedService{
+			reg: &structs.ServiceRegistration{
+				ID:          serviceregistration.MakeAllocServiceID(h.workload.AllocInfo.AllocID, h.workload.Name(), service),
+				ServiceName: service.Name,
+			},
+			health: newReadyEntry(h.workload, service),
 		}
 	}
-	return regs
+	must.NoError(h.t, h.registry.update(wanted, nil))
+	return h.upserts[len(h.upserts)-1]
 }
 
-// update runs one update pass and returns the names and Ready state of the
+// update runs one pass of the loop and returns the names and Ready state of the
 // registrations it sent.
 func (h *readinessHarness) update() map[string]bool {
 	before := len(h.upserts)
-	h.tracker.update()
+	h.registry.sync(time.Now())
 	if len(h.upserts) == before {
 		return nil
 	}
-	result := make(map[string]bool)
-	for _, reg := range h.upserts[len(h.upserts)-1] {
-		result[reg.ServiceName] = reg.Ready
-	}
-	return result
+	return readyByName(h.upserts[len(h.upserts)-1])
 }
 
 func readyByName(regs []*structs.ServiceRegistration) map[string]bool {
@@ -132,7 +135,7 @@ func readyByName(regs []*structs.ServiceRegistration) map[string]bool {
 	return result
 }
 
-func TestReadinessTracker_Lifecycle(t *testing.T) {
+func TestReadiness_Lifecycle(t *testing.T) {
 	ci.Parallel(t)
 
 	h := newReadinessHarness(t, roleWorkload())
@@ -141,8 +144,7 @@ func TestReadinessTracker_Lifecycle(t *testing.T) {
 	h.set("ready", structs.CheckPending)
 
 	// the startup check gates every service of the workload
-	regs := h.registrations()
-	h.tracker.track(h.workload, regs)(nil)
+	regs := h.register()
 	must.Eq(t, map[string]bool{"web": false, "api": false, "plain": false}, readyByName(regs))
 	must.Nil(t, h.update())
 
@@ -166,15 +168,16 @@ func TestReadinessTracker_Lifecycle(t *testing.T) {
 
 	// once removed, the registrations are no longer updated
 	for _, reg := range regs {
-		h.tracker.untrack(reg.ID)
+		must.NoError(t, h.registry.update(nil, []droppedService{{id: reg.ID}}))
 	}
+	must.MapEmpty(t, h.registry.entries)
 	h.set("ready", structs.CheckSuccess)
 	must.Nil(t, h.update())
 }
 
 // Two services with a check of the same name and settings: each has the health
 // of its own check.
-func TestReadinessTracker_SameCheckOfTwoServices(t *testing.T) {
+func TestReadiness_SameCheckOfTwoServices(t *testing.T) {
 	ci.Parallel(t)
 
 	w := mockWorkload()
@@ -193,18 +196,16 @@ func TestReadinessTracker_SameCheckOfTwoServices(t *testing.T) {
 	must.NoError(t, h.shim.Set(w.AllocInfo.AllocID, &structs.CheckQueryResult{ID: e[0].checks[0].id, Status: structs.CheckSuccess}))
 	must.NoError(t, h.shim.Set(w.AllocInfo.AllocID, &structs.CheckQueryResult{ID: e[1].checks[0].id, Status: structs.CheckFailure}))
 
-	regs := h.registrations()
-	h.tracker.track(w, regs)(nil)
+	regs := h.register()
 	must.Eq(t, structs.ServiceHealthPassing, regs[0].Health)
 	must.Eq(t, structs.ServiceHealthCritical, regs[1].Health)
 }
 
-func TestReadinessTracker_NoRoleChecks(t *testing.T) {
+func TestReadiness_NoRoleChecks(t *testing.T) {
 	ci.Parallel(t)
 
 	h := newReadinessHarness(t, mockWorkload())
-	regs := h.registrations()
-	h.tracker.track(h.workload, regs)(nil)
+	regs := h.register()
 
 	// role-less checks do not affect Ready, but they make up the health
 	for _, reg := range regs {
@@ -216,20 +217,9 @@ func TestReadinessTracker_NoRoleChecks(t *testing.T) {
 	must.Eq(t, []*structs.ServiceRegistrationCheck{
 		{Name: "check1", Status: structs.ServiceHealthCritical},
 	}, regs[1].Checks)
-	must.MapLen(t, 1, h.tracker.entries)
-
-	// a nil tracker (no check store) marks everything ready and passing
-	var tracker *readinessTracker
-	regs = h.registrations()
-	tracker.track(h.workload, regs)(nil)
-	for _, reg := range regs {
-		must.True(t, reg.Ready)
-		must.Eq(t, structs.ServiceHealthPassing, reg.Health)
-	}
-	tracker.untrack(regs[0].ID)
 }
 
-func TestReadinessTracker_Health(t *testing.T) {
+func TestReadiness_Health(t *testing.T) {
 	ci.Parallel(t)
 
 	w := roleWorkload()
@@ -245,8 +235,7 @@ func TestReadinessTracker_Health(t *testing.T) {
 	h.set("ready", structs.CheckSuccess)
 	h.set("plain-check", structs.CheckSuccess)
 
-	regs := h.registrations()
-	h.tracker.track(h.workload, regs)(nil)
+	regs := h.register()
 	byName := func(regs []*structs.ServiceRegistration) map[string]*structs.ServiceRegistration {
 		m := make(map[string]*structs.ServiceRegistration)
 		for _, reg := range regs {
@@ -267,7 +256,7 @@ func TestReadinessTracker_Health(t *testing.T) {
 		Status: structs.CheckFailure,
 		Output: "connection refused",
 	}))
-	h.tracker.update()
+	h.registry.sync(time.Now())
 	sent := byName(h.upserts[len(h.upserts)-1])
 	must.MapLen(t, 1, sent)
 	must.True(t, sent["api"].Ready)
@@ -288,7 +277,7 @@ func TestReadinessTracker_Health(t *testing.T) {
 		Status:     structs.CheckFailure,
 		StatusCode: 429,
 	}))
-	h.tracker.update()
+	h.registry.sync(time.Now())
 	sent = byName(h.upserts[len(h.upserts)-1])
 	must.Eq(t, structs.ServiceHealthWarning, sent["api"].Health)
 	must.True(t, sent["api"].Healthy())
@@ -298,39 +287,41 @@ func TestReadinessTracker_Health(t *testing.T) {
 	must.Nil(t, byName(regs)["web"].Checks)
 }
 
-func TestReadinessTracker_Reassert(t *testing.T) {
+func TestReadiness_Resend(t *testing.T) {
 	ci.Parallel(t)
 
 	h := newReadinessHarness(t, roleWorkload())
-	h.tracker.reassert = 3
-	h.tracker.track(h.workload, h.registrations())(nil)
+	h.register()
+	now := time.Now()
+	h.registry.resendAt = now.Add(healthResendInterval)
 
 	must.Nil(t, h.update())
-	must.Nil(t, h.update())
-	// every tracked registration is sent on the third pass
-	must.MapLen(t, 3, h.update())
-	must.Nil(t, h.update())
+	// all registrations with checks are sent once in each interval
+	h.registry.sync(now.Add(healthResendInterval))
+	must.Len(t, 2, h.upserts)
+	must.Len(t, 3, h.upserts[1])
+	h.registry.sync(now.Add(healthResendInterval + time.Second))
+	must.Len(t, 2, h.upserts)
 }
 
-func TestReadinessTracker_StartupGatesHealth(t *testing.T) {
+func TestReadiness_StartupGatesHealth(t *testing.T) {
 	ci.Parallel(t)
 
 	h := newReadinessHarness(t, roleWorkload())
-	regs := h.registrations()
-	h.tracker.track(h.workload, regs)(nil)
+	regs := h.register()
 	for _, reg := range regs {
 		must.Eq(t, structs.ServiceHealthCritical, reg.Health)
 		must.False(t, reg.Healthy())
 	}
 
 	h.set("started", structs.CheckSuccess)
-	h.tracker.update()
+	h.registry.sync(time.Now())
 	for _, reg := range h.upserts[len(h.upserts)-1] {
 		must.Eq(t, structs.ServiceHealthPassing, reg.Health, must.Sprint(reg.ServiceName))
 	}
 }
 
-func TestReadinessTracker_RestoredResults(t *testing.T) {
+func TestReadiness_RestoredResults(t *testing.T) {
 	ci.Parallel(t)
 
 	// results restored after a client restart make the services ready at
@@ -339,50 +330,44 @@ func TestReadinessTracker_RestoredResults(t *testing.T) {
 	h.set("started", structs.CheckSuccess)
 	h.set("ready", structs.CheckSuccess)
 
-	regs := h.registrations()
-	h.tracker.track(h.workload, regs)(nil)
+	regs := h.register()
 	must.Eq(t, map[string]bool{"web": true, "api": true, "plain": true}, readyByName(regs))
 }
 
-func TestReadinessTracker_KeepsStartupLatchOnUpdate(t *testing.T) {
+func TestReadiness_KeepsStartupLatchOnUpdate(t *testing.T) {
 	ci.Parallel(t)
 
 	h := newReadinessHarness(t, roleWorkload())
 	h.set("started", structs.CheckSuccess)
-	h.tracker.track(h.workload, h.registrations())(nil)
+	h.register()
 
 	// the running workload is updated while its startup check fails
 	h.set("started", structs.CheckFailure)
-	regs := h.registrations()
-	h.tracker.track(h.workload, regs)(nil)
+	regs := h.register()
 	must.True(t, readyByName(regs)["web"])
 }
 
-func TestReadinessTracker_RegisterFailure(t *testing.T) {
+func TestReadiness_UpdateRetries(t *testing.T) {
 	ci.Parallel(t)
 
 	h := newReadinessHarness(t, roleWorkload())
-	h.tracker.track(h.workload, h.registrations())(errors.New("rpc failed"))
-	must.MapEmpty(t, h.tracker.entries)
-}
-
-func TestReadinessTracker_UpdateRetries(t *testing.T) {
-	ci.Parallel(t)
-
-	h := newReadinessHarness(t, roleWorkload())
-	h.tracker.track(h.workload, h.registrations())(nil)
+	h.register()
 
 	h.set("started", structs.CheckSuccess)
 	h.fail = true
 	must.Nil(t, h.update())
 
 	h.fail = false
-	must.Eq(t, map[string]bool{"web": true, "plain": true}, h.update())
+	h.registry.sync(time.Now().Add(retryBase))
+	must.Eq(t, map[string]bool{"web": true, "plain": true}, readyByName(h.upserts[len(h.upserts)-1]))
 }
 
 func TestServiceRegistrationHandler_Readiness(t *testing.T) {
 	ci.Parallel(t)
+	synctest.Test(t, testHandlerReadiness)
+}
 
+func testHandlerReadiness(t *testing.T) {
 	logger := testlog.HCLogger(t)
 	shim := checkstore.NewStore(logger, state.NewMemDB(logger))
 
@@ -408,10 +393,9 @@ func TestServiceRegistrationHandler_Readiness(t *testing.T) {
 	for _, reg := range sent {
 		must.False(t, reg.Ready)
 	}
-	must.MapLen(t, 3, h.readiness.entries)
 
 	h.RemoveWorkload(w)
-	must.MapEmpty(t, h.readiness.entries)
+	must.MapEmpty(t, h.registry.entries)
 
 	// services without role checks are registered as ready
 	sent = nil

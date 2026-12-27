@@ -10,12 +10,9 @@ import (
 	"fmt"
 	"maps"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/bacanoo-io/norca/norca/client/serviceregistration"
 	"github.com/bacanoo-io/norca/norca/client/serviceregistration/checks/checkstore"
-	"github.com/bacanoo-io/norca/norca/helper"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/hashicorp/go-hclog"
 	"github.com/hashicorp/go-multierror"
@@ -36,23 +33,12 @@ type ServiceRegistrationHandler struct {
 	// registering new ones.
 	registrationEnabled bool
 
-	// shutDownCh coordinates shutting down the handler and any long-running
-	// processes, such as the RPC retry.
+	// shutDownCh ends the loop of the registry.
 	shutDownCh chan struct{}
 
-	// readiness maintains the Ready state of the registrations according to
-	// their startup and readiness checks.
-	readiness *readinessTracker
-
-	// registered are the registrations of the running workloads, as sent to
-	// the servers, by ID; Reassert sends them again. regLock is held while
-	// they are sent, so a reassertion never overtakes a newer registration
-	// or a removal of a workload.
-	regLock    sync.Mutex
-	registered map[string]*structs.ServiceRegistration
-
-	// deleteRetry bounds the retries of a failed deletion
-	deleteRetry deleteRetrySchedule
+	// registry holds what the servers should have of the running workloads,
+	// and sends it.
+	registry *registry
 }
 
 // ServiceRegistrationHandlerCfg holds critical information used during the
@@ -99,44 +85,57 @@ func NewServiceRegistrationHandler(log hclog.Logger, cfg *ServiceRegistrationHan
 		registrationEnabled: cfg.Enabled,
 		checkWatcher:        cfg.CheckWatcher,
 		shutDownCh:          make(chan struct{}),
-		registered:          make(map[string]*structs.ServiceRegistration),
-		deleteRetry:         defaultDeleteRetry,
 	}
-	if cfg.CheckStore != nil {
-		s.readiness = newReadinessTracker(s.log, cfg.CheckStore, s.upsert)
-		go s.readiness.run(s.shutDownCh)
-	}
+	s.registry = newRegistry(s.log, cfg.CheckStore, s.upsert, s.deleteRegistration)
+	go s.registry.run(s.shutDownCh)
 	return s
 }
 
+// RegisterWorkload registers the services of workload. It returns an error if
+// a registration cannot be made or the servers refuse it. When the servers do
+// not answer there is none: the registrations are sent until they have them.
 func (s *ServiceRegistrationHandler) RegisterWorkload(workload *serviceregistration.WorkloadServices) error {
+	wanted, err := s.startWorkload(workload)
+	if err != nil {
+		return err
+	}
+	return s.registry.update(wanted, nil)
+}
+
+// startWorkload returns the registrations of workload, and starts the watch of
+// its checks.
+func (s *ServiceRegistrationHandler) startWorkload(workload *serviceregistration.WorkloadServices) ([]wantedService, error) {
 	// Check whether we are enabled or not first. Hitting this likely means
 	// there is a bug within the implicit constraint, or process using it, as
 	// that should guard ever placing an allocation on this client.
 	if !s.registrationEnabled {
-		return errors.New(`service registration provider "nomad" not enabled`)
+		return nil, errors.New(`service registration provider "nomad" not enabled`)
 	}
 
 	// Collect all errors generating service registrations.
 	var mErr multierror.Error
 
-	registrations := make([]*structs.ServiceRegistration, len(workload.Services))
+	wanted := make([]wantedService, 0, len(workload.Services))
 
 	// Iterate over the services and generate a hydrated registration object for
 	// each. All services are part of a single allocation, therefore we cannot
 	// have one failure without all becoming a failure.
-	for i, serviceSpec := range workload.Services {
+	for _, serviceSpec := range workload.Services {
 		serviceRegistration, err := s.generateNomadServiceRegistration(serviceSpec, workload)
 		if err != nil {
 			mErr.Errors = append(mErr.Errors, err)
-		} else if mErr.ErrorOrNil() == nil {
-			registrations[i] = serviceRegistration
+			continue
 		}
+		service := wantedService{reg: serviceRegistration}
+		if s.cfg.CheckStore != nil {
+			service.health = newReadyEntry(workload, serviceSpec)
+		}
+		wanted = append(wanted, service)
 	}
 
 	// If we generated any errors, return this to the caller.
 	if err := mErr.ErrorOrNil(); err != nil {
-		return err
+		return nil, err
 	}
 
 	// Service registrations look ok; startup check watchers as specified. The
@@ -149,47 +148,14 @@ func (s *ServiceRegistrationHandler) RegisterWorkload(workload *serviceregistrat
 		}
 	})
 
-	s.regLock.Lock()
-	defer s.regLock.Unlock()
-
-	// Set the Ready state of the registrations, and keep it up to date for
-	// those with startup or readiness checks.
-	done := s.readiness.track(workload, registrations)
-
-	err := s.upsert(registrations)
-	done(err)
-	if err == nil {
-		for _, reg := range registrations {
-			s.registered[reg.ID] = reg.Copy()
-		}
-	}
-	return err
+	return wanted, nil
 }
 
 // Reassert sends the registrations of the running workloads to the servers
 // again. The servers delete the registrations of a node they mark down; the
 // client calls this when its heartbeat brings the node back, so the services
-// of its running allocations are found again. A registration followed by the
-// readiness tracker is sent with its current health.
-func (s *ServiceRegistrationHandler) Reassert() error {
-	s.regLock.Lock()
-	defer s.regLock.Unlock()
-
-	if len(s.registered) == 0 {
-		return nil
-	}
-	current, release := s.readiness.hold()
-	defer release()
-
-	regs := make([]*structs.ServiceRegistration, 0, len(s.registered))
-	for id, reg := range s.registered {
-		if tracked, ok := current(id); ok {
-			reg = tracked
-		}
-		regs = append(regs, reg.Copy())
-	}
-	return s.upsert(regs)
-}
+// of its running allocations are found again. It does not wait for the servers.
+func (s *ServiceRegistrationHandler) Reassert() { s.registry.resend() }
 
 // upsert sends the service registrations to the servers.
 func (s *ServiceRegistrationHandler) upsert(registrations []*structs.ServiceRegistration) error {
@@ -213,114 +179,49 @@ func (s *ServiceRegistrationHandler) upsert(registrations []*structs.ServiceRegi
 // enabled. This covers situations where the feature is disabled, yet still has
 // allocations which, when stopped need their registrations removed.
 func (s *ServiceRegistrationHandler) RemoveWorkload(workload *serviceregistration.WorkloadServices) {
-	wg := new(sync.WaitGroup)
-	wg.Add(len(workload.Services))
-
-	for _, serviceSpec := range workload.Services {
-		go s.removeWorkload(wg, workload, serviceSpec)
-	}
-
-	// wait for all workload removals to complete
-	wg.Wait()
+	// The registry logs what the servers refuse, and the caller has nothing
+	// else to do about it.
+	_ = s.registry.update(nil, s.stopWorkload(workload))
 }
 
-func (s *ServiceRegistrationHandler) removeWorkload(
-	wg *sync.WaitGroup,
-	workload *serviceregistration.WorkloadServices,
-	serviceSpec *structs.Service,
-) {
-	// unblock wait group when we are done
-	defer wg.Done()
+// stopWorkload ends the watch of the checks of workload, and returns the
+// registrations to remove.
+func (s *ServiceRegistrationHandler) stopWorkload(workload *serviceregistration.WorkloadServices) []droppedService {
+	serviceregistration.ForEachCheck(workload.Services, func(service *structs.Service, check *structs.ServiceCheck) {
+		s.checkWatcher.Unwatch(string(structs.NomadCheckID(workload.AllocInfo.AllocID, workload.AllocInfo.Group, service, check)))
+	})
 
-	// Stop check watcher
-	//
-	// todo(shoenig) - shouldn't we only unwatch checks for the given serviceSpec ?
-	for _, service := range workload.Services {
-		for _, check := range service.Checks {
-			checkID := string(structs.NomadCheckID(workload.AllocInfo.AllocID, workload.AllocInfo.Group, service, check))
-			s.checkWatcher.Unwatch(checkID)
+	dropped := make([]droppedService, len(workload.Services))
+	for i, service := range workload.Services {
+		dropped[i] = droppedService{
+			namespace: workload.ProviderNamespace,
+			id:        serviceregistration.MakeAllocServiceID(workload.AllocInfo.AllocID, workload.Name(), service),
 		}
 	}
-
-	// Generate the consistent ID for this service, so we know what to remove.
-	id := serviceregistration.MakeAllocServiceID(workload.AllocInfo.AllocID, workload.Name(), serviceSpec)
-
-	// Stop maintaining the Ready state of the registration, and leave it out
-	// of the reassertions
-	s.readiness.untrack(id)
-	s.regLock.Lock()
-	delete(s.registered, id)
-	s.regLock.Unlock()
-
-	deleteArgs := structs.ServiceRegistrationDeleteByIDRequest{
-		ID: id,
-		WriteRequest: structs.WriteRequest{
-			Region:    s.cfg.Region,
-			Namespace: workload.ProviderNamespace,
-			AuthToken: s.cfg.NodeSecret,
-		},
-	}
-
-	err := s.deleteRegistration(&deleteArgs)
-	if err == nil {
-		return
-	}
-
-	// The Nomad API exposes service registration deletion to handle
-	// orphaned service registrations. In the event a service is removed
-	// accidentally that is still running, we will hit this error when we
-	// eventually want to remove it. We therefore want to handle this,
-	// while ensuring the operator can see.
-	if strings.Contains(err.Error(), "service registration not found") {
-		s.log.Info("attempted to delete non-existent service registration",
-			"service_id", id, "namespace", workload.ProviderNamespace)
-		return
-	}
-
-	// Try again in the background, so the stop of the allocation does not
-	// wait for the servers. Should the tries run out, the leader removes the
-	// registration of the stopped allocation in its sweep.
-	s.log.Warn("failed to delete service registration, retrying",
-		"error", err, "service_id", id, "namespace", workload.ProviderNamespace)
-	go s.retryDeleteRegistration(&deleteArgs, s.deleteRetry)
+	return dropped
 }
 
 // deleteRegistration deletes a registration on the servers.
-func (s *ServiceRegistrationHandler) deleteRegistration(args *structs.ServiceRegistrationDeleteByIDRequest) error {
-	var resp structs.ServiceRegistrationDeleteByIDResponse
-	return s.cfg.RPCFn(structs.ServiceRegistrationDeleteByIDRPCMethod, args, &resp)
-}
-
-// deleteRetrySchedule bounds the retries of a failed deletion.
-type deleteRetrySchedule struct {
-	base, limit time.Duration
-	tries       int
-}
-
-// defaultDeleteRetry retries 5 times, 1, 2, 4, 8 and 16 seconds apart.
-var defaultDeleteRetry = deleteRetrySchedule{base: time.Second, limit: 16 * time.Second, tries: 5}
-
-// retryDeleteRegistration retries a deletion with a backoff until it
-// succeeds, the registration is gone, the tries run out or the handler shuts
-// down.
-func (s *ServiceRegistrationHandler) retryDeleteRegistration(args *structs.ServiceRegistrationDeleteByIDRequest, sched deleteRetrySchedule) {
-	for attempt := 0; attempt < sched.tries; attempt++ {
-		timer := time.NewTimer(helper.Backoff(sched.base, sched.limit, uint64(attempt)))
-		select {
-		case <-s.shutDownCh:
-			timer.Stop()
-			return
-		case <-timer.C:
-		}
-		err := s.deleteRegistration(args)
-		if err == nil || strings.Contains(err.Error(), "service registration not found") {
-			return
-		}
-		s.log.Warn("failed to delete service registration",
-			"error", err, "service_id", args.ID, "namespace", args.Namespace, "attempt", attempt+1)
+func (s *ServiceRegistrationHandler) deleteRegistration(namespace, id string) error {
+	args := structs.ServiceRegistrationDeleteByIDRequest{
+		ID: id,
+		WriteRequest: structs.WriteRequest{
+			Region:    s.cfg.Region,
+			Namespace: namespace,
+			AuthToken: s.cfg.NodeSecret,
+		},
 	}
-	s.log.Error("failed to delete service registration, leaving it to the servers",
-		"service_id", args.ID, "namespace", args.Namespace)
+	var resp structs.ServiceRegistrationDeleteByIDResponse
+	err := s.cfg.RPCFn(structs.ServiceRegistrationDeleteByIDRPCMethod, &args, &resp)
+
+	// The API lets an operator delete orphaned registrations. One of a running
+	// service may be deleted by accident, or an earlier request may have
+	// reached the servers though its answer was lost: it is gone as wanted.
+	if err != nil && strings.Contains(err.Error(), "service registration not found") {
+		s.log.Info("attempted to delete non-existent service registration", "service_id", id, "namespace", namespace)
+		return nil
+	}
+	return err
 }
 
 func (s *ServiceRegistrationHandler) UpdateWorkload(old, new *serviceregistration.WorkloadServices) error {
@@ -328,21 +229,15 @@ func (s *ServiceRegistrationHandler) UpdateWorkload(old, new *serviceregistratio
 	// Overwrite the workload with the deduplicated versions.
 	old, new = s.dedupUpdatedWorkload(old, new)
 
-	// Use the register error as an update protection and only ever deregister
-	// when this has completed successfully. In the event of an error, we can
-	// return this to the caller stack without modifying state in a weird half
-	// manner.
+	// Without the registrations of the new services nothing changes.
+	var wanted []wantedService
 	if len(new.Services) > 0 {
-		if err := s.RegisterWorkload(new); err != nil {
+		var err error
+		if wanted, err = s.startWorkload(new); err != nil {
 			return err
 		}
 	}
-
-	if len(old.Services) > 0 {
-		s.RemoveWorkload(old)
-	}
-
-	return nil
+	return s.registry.update(wanted, s.stopWorkload(old))
 }
 
 // dedupUpdatedWorkload works through the request old and new workload to
@@ -417,9 +312,8 @@ func (s *ServiceRegistrationHandler) UpdateTTL(_, _, _, _ string) error {
 	return nil
 }
 
-// Shutdown is used to initiate shutdown of the handler. This is specifically
-// used to exit any routines running retry functions without leaving them
-// orphaned.
+// Shutdown ends the loop that sends to the servers. It does not wait for a
+// request that is on its way.
 func (s *ServiceRegistrationHandler) Shutdown() { close(s.shutDownCh) }
 
 // generateNomadServiceRegistration is a helper to build the Nomad specific
