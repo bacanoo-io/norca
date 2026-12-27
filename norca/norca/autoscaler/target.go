@@ -391,6 +391,17 @@ func runningInterval(alloc *structs.Allocation, from, to time.Time) (start, end 
 	return start, end, true
 }
 
+// holdEnd returns the end of a hold that began at a time of a scaling event and
+// lasts for a while. It is the zero time when that time is further ahead of now
+// than the hold lasts: the clock of the server that wrote the event was wrong,
+// and the event stays in the state, so the hold would last until that time.
+func holdEnd(at time.Time, lasts time.Duration, now time.Time) time.Time {
+	if at.IsZero() || at.Sub(now) > lasts {
+		return time.Time{}
+	}
+	return at.Add(lasts)
+}
+
 // cooldownUntil returns the end of the cooldown caused by the last scaling
 // event that changed the count of the group, whoever made it (the built-in
 // autoscaler, an operator or the external autoscaler). Because every scaling
@@ -400,7 +411,7 @@ func runningInterval(alloc *structs.Allocation, from, to time.Time) (start, end 
 // An event that did not change the count (a scale request for the count the
 // group already has) starts no cooldown: its direction is none, and it would
 // hide the cooldown of the real change before it.
-func (t *targetState) cooldownUntil(p *sdk.ScalingPolicy) time.Time {
+func (t *targetState) cooldownUntil(p *sdk.ScalingPolicy, now time.Time) time.Time {
 	for _, e := range t.events {
 		if e.Count == nil || e.Error || *e.Count == e.PreviousCount {
 			continue
@@ -409,14 +420,14 @@ func (t *targetState) cooldownUntil(p *sdk.ScalingPolicy) time.Time {
 		if *e.Count > e.PreviousCount {
 			cd = p.CooldownOnScaleUp
 		}
-		return time.Unix(0, e.Time).Add(cd)
+		return holdEnd(time.Unix(0, e.Time), cd, now)
 	}
 	return time.Time{}
 }
 
 // suspendedUntil returns the end of the latest oscillation suspension
 // recorded in the scaling events.
-func (t *targetState) suspendedUntil() time.Time {
+func (t *targetState) suspendedUntil(now time.Time) time.Time {
 	for _, e := range t.events {
 		if !e.Error || e.Meta == nil {
 			continue
@@ -433,19 +444,22 @@ func (t *targetState) suspendedUntil() time.Time {
 		if err != nil {
 			continue
 		}
-		return time.Unix(0, ns)
+		return holdEnd(time.Unix(0, e.Time), time.Duration(ns-e.Time), now)
 	}
 	return time.Time{}
 }
 
 // recentDirections returns the directions of the count changes made by the
-// built-in autoscaler since the given time, oldest first, without those that took back
-// what nobody made.
-func (t *targetState) recentDirections(since time.Time) []sdk.ScaleDirection {
+// built-in autoscaler within the window before now, oldest first, without those
+// that took back what nobody made.
+func (t *targetState) recentDirections(now time.Time, window time.Duration) []sdk.ScaleDirection {
 	var dirs []sdk.ScaleDirection
 	for _, e := range t.events {
-		if time.Unix(0, e.Time).Before(since) {
+		if time.Unix(0, e.Time).Before(now.Add(-window)) {
 			break
+		}
+		if holdEnd(time.Unix(0, e.Time), window, now).IsZero() {
+			continue
 		}
 		if e.Count == nil || e.Error || e.Meta == nil || e.Meta[metaKeyEngine] != structs.ScalingPolicyEngineBuiltin {
 			continue

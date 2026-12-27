@@ -108,16 +108,16 @@ func newExecutor(logger hclog.Logger, cfg *Config, scaler JobScaler, objects Obj
 
 // blockedUntil returns the time until which the target must not be scaled,
 // and why.
-func (e *executor) blockedUntil(key targetKey, p *sdk.ScalingPolicy, t *targetState) (time.Time, string) {
+func (e *executor) blockedUntil(key targetKey, p *sdk.ScalingPolicy, t *targetState, now time.Time) (time.Time, string) {
 	e.l.Lock()
 	until, reason := e.cooldowns[key].until(p), "cooldown"
 	suspended := e.suspended[key]
 	e.l.Unlock()
 
-	if cd := t.cooldownUntil(p); cd.After(until) {
+	if cd := t.cooldownUntil(p, now); cd.After(until) {
 		until = cd
 	}
-	if s := t.suspendedUntil(); s.After(suspended) {
+	if s := t.suspendedUntil(now); s.After(suspended) {
 		suspended = s
 	}
 	if suspended.After(until) {
@@ -129,17 +129,14 @@ func (e *executor) blockedUntil(key targetKey, p *sdk.ScalingPolicy, t *targetSt
 // lowersFrom returns the time from which on the target may be scaled down after its last scale
 // up, whoever made it: the whole cooldown, also when cooldown_on_scale_up is shorter (Norca).
 // Otherwise a load that comes and goes would be followed down as fast as up.
-func (e *executor) lowersFrom(key targetKey, p *sdk.ScalingPolicy, t *targetState) time.Time {
+func (e *executor) lowersFrom(key targetKey, p *sdk.ScalingPolicy, t *targetState, now time.Time) time.Time {
 	at := t.lastScaleUp()
 	e.l.Lock()
 	if last := e.cooldowns[key]; last.up && last.at.After(at) {
 		at = last.at
 	}
 	e.l.Unlock()
-	if at.IsZero() {
-		return time.Time{}
-	}
-	return at.Add(p.Cooldown)
+	return holdEnd(at, p.Cooldown, now)
 }
 
 // suspendedCount returns the number of targets this leader suspended for
@@ -186,7 +183,7 @@ func (e *executor) execute(c *compiledPolicy, t *targetState, action sdk.Scaling
 	// direction OscillationThreshold times within OscillationWindow, the
 	// group is suspended instead. To take back what nobody made changes no direction.
 	if !dryRun && check != checkRefused && (action.Direction == sdk.ScaleDirectionUp || action.Direction == sdk.ScaleDirectionDown) {
-		dirs := append(t.recentDirections(now.Add(-e.cfg.OscillationWindow)), action.Direction)
+		dirs := append(t.recentDirections(now, e.cfg.OscillationWindow), action.Direction)
 		if directionChanges(dirs) >= e.cfg.OscillationThreshold {
 			e.suspend(c, now, logger)
 			return HoldSuspended, nil

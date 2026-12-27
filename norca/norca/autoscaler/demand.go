@@ -1135,8 +1135,9 @@ func (r *runner) cooling(g *demandGroup) bool {
 	if err != nil {
 		return true
 	}
-	until, _ := r.exec.blockedUntil(c.key, c.policy, t)
-	return r.now().Before(until)
+	now := r.now()
+	until, _ := r.exec.blockedUntil(c.key, c.policy, t, now)
+	return now.Before(until)
 }
 
 // demandLoop looks at the blocked work every interval until ctx is canceled.

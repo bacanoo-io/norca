@@ -507,7 +507,7 @@ func (r *runner) evaluatePolicy(ctx context.Context, c *compiledPolicy, eval *Ev
 
 	// Policies are not evaluated during cooldown, as defined by the
 	// autoscaler's policy documentation.
-	if until, reason := r.exec.blockedUntil(c.key, c.policy, t); now.Before(until) {
+	if until, reason := r.exec.blockedUntil(c.key, c.policy, t, now); now.Before(until) {
 		metrics.IncrCounter([]string{"autoscaler", "evaluate", "skipped"}, 1)
 		logger.Debug("skipping evaluation", "reason", reason, "remaining", until.Sub(now))
 		hold := HoldCooldown
@@ -567,7 +567,7 @@ func (r *runner) evaluatePolicy(ctx context.Context, c *compiledPolicy, eval *Ev
 
 	// After a scale up the next one waits for the cooldown of a scale up only, but a
 	// scale down for the whole cooldown.
-	if until := r.exec.lowersFrom(c.key, c.policy, t); action.Direction == sdk.ScaleDirectionDown && now.Before(until) {
+	if until := r.exec.lowersFrom(c.key, c.policy, t, now); action.Direction == sdk.ScaleDirectionDown && now.Before(until) {
 		metrics.IncrCounter([]string{"autoscaler", "evaluate", "skipped"}, 1)
 		logger.Debug("skipping scale down in the cooldown after a scale up", "remaining", until.Sub(now))
 		eval.held(HoldCooldown, "no scale down until "+until.UTC().Format(time.RFC3339))
