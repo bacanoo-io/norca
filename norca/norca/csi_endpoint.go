@@ -139,12 +139,13 @@ func (v *CSIVolume) List(args *structs.CSIVolumeListRequest, reply *structs.CSIV
 						return false, nil
 					}
 
-					return true, nil
+					// For all namespaces, only the right in one of them was
+					// checked.
+					return allowVolume(aclObj, vol.Namespace), nil
 				},
 			}
 			filters := []paginator.Filter{volFilter}
 
-			// Collect results, filter by ACL access
 			vs := []*structs.CSIVolListStub{}
 
 			paginator, err := paginator.NewPaginator(iter, tokenizer, filters, args.QueryOptions,

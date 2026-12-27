@@ -378,15 +378,19 @@ func sortSet(matches []fuzzyMatch) {
 }
 
 // getResourceIter takes a context and returns a memdb iterator specific to
-// that context
+// that context. It leaves out what the token may not read: with the namespace
+// "*" the caller has only checked that there is a namespace it may read.
 func getResourceIter(context structs.Context, aclObj *acl.ACL, namespace, prefix string, ws memdb.WatchSet, store *state.StateStore) (memdb.ResultIterator, error) {
 	switch context {
 	case structs.Jobs:
-		return store.JobsByIDPrefix(ws, namespace, prefix)
+		iter, err := store.JobsByIDPrefix(ws, namespace, prefix)
+		return nsCapIterFilter(iter, err, aclObj)
 	case structs.Evals:
-		return store.EvalsByIDPrefix(ws, namespace, prefix, state.SortDefault)
+		iter, err := store.EvalsByIDPrefix(ws, namespace, prefix, state.SortDefault)
+		return nsCapIterFilter(iter, err, aclObj)
 	case structs.Allocs:
-		return store.AllocsByIDPrefix(ws, namespace, prefix, state.SortDefault)
+		iter, err := store.AllocsByIDPrefix(ws, namespace, prefix, state.SortDefault)
+		return nsCapIterFilter(iter, err, aclObj)
 	case structs.Nodes:
 		return store.NodesByIDPrefix(ws, prefix)
 	case structs.NodePools:
@@ -399,13 +403,16 @@ func getResourceIter(context structs.Context, aclObj *acl.ACL, namespace, prefix
 		}
 		return memdb.NewFilterIterator(iter, nodePoolCapFilter(aclObj)), nil
 	case structs.Deployments:
-		return store.DeploymentsByIDPrefix(ws, namespace, prefix, state.SortDefault)
+		iter, err := store.DeploymentsByIDPrefix(ws, namespace, prefix, state.SortDefault)
+		return nsCapIterFilter(iter, err, aclObj)
 	case structs.Plugins:
 		return store.CSIPluginsByIDPrefix(ws, prefix)
 	case structs.ScalingPolicies:
-		return store.ScalingPoliciesByIDPrefix(ws, namespace, prefix)
+		iter, err := store.ScalingPoliciesByIDPrefix(ws, namespace, prefix)
+		return nsCapIterFilter(iter, err, aclObj)
 	case structs.Volumes:
-		return store.CSIVolumesByIDPrefix(ws, namespace, prefix)
+		iter, err := store.CSIVolumesByIDPrefix(ws, namespace, prefix)
+		return nsCapIterFilter(iter, err, aclObj)
 	case structs.Namespaces:
 		iter, err := store.NamespacesByNamePrefix(ws, prefix)
 		if err != nil {
@@ -493,6 +500,12 @@ func getFuzzyResourceIterator(context structs.Context, aclObj *acl.ACL, namespac
 	}
 }
 
+// allowVolumeSearch reports whether a token may find the volumes of a namespace.
+var allowVolumeSearch = acl.NamespaceValidator(acl.NamespaceCapabilityCSIListVolume,
+	acl.NamespaceCapabilityCSIReadVolume,
+	acl.NamespaceCapabilityListJobs,
+	acl.NamespaceCapabilityReadJob)
+
 // nsCapIterFilter wraps an iterator with a filter for removing items that the token
 // does not have permission to read (whether missing the capability or in the
 // wrong namespace).
@@ -516,6 +529,20 @@ func nsCapFilter(aclObj *acl.ACL) memdb.FilterFunc {
 
 		case *structs.Allocation:
 			return !aclObj.AllowNsOp(t.Namespace, acl.NamespaceCapabilityReadJob)
+
+		case *structs.Evaluation:
+			return !aclObj.AllowNsOp(t.Namespace, acl.NamespaceCapabilityReadJob)
+
+		case *structs.Deployment:
+			return !aclObj.AllowNsOp(t.Namespace, acl.NamespaceCapabilityReadJob)
+
+		case *structs.ScalingPolicy:
+			ns := policyNamespace(t)
+			return !aclObj.AllowNsOp(ns, acl.NamespaceCapabilityListScalingPolicies) &&
+				!aclObj.AllowNsOp(ns, acl.NamespaceCapabilityReadJob)
+
+		case *structs.CSIVolume:
+			return !allowVolumeSearch(aclObj, t.Namespace)
 
 		case *structs.VariableEncrypted:
 			return !aclObj.AllowVariableSearch(t.Namespace)
@@ -690,10 +717,7 @@ func sufficientSearchPerms(aclObj *acl.ACL, namespace string, context structs.Co
 		structs.ScalingPolicies:
 		return aclObj.AllowNsOp(namespace, acl.NamespaceCapabilityReadJob)
 	case structs.Volumes:
-		return acl.NamespaceValidator(acl.NamespaceCapabilityCSIListVolume,
-			acl.NamespaceCapabilityCSIReadVolume,
-			acl.NamespaceCapabilityListJobs,
-			acl.NamespaceCapabilityReadJob)(aclObj, namespace)
+		return allowVolumeSearch(aclObj, namespace)
 	case structs.Variables:
 		return aclObj.AllowVariableSearch(namespace)
 	case structs.Plugins:
@@ -902,11 +926,7 @@ func filteredSearchContexts(aclObj *acl.ACL, namespace string, context structs.C
 		return desired
 	}
 	jobRead := aclObj.AllowNsOp(namespace, acl.NamespaceCapabilityReadJob)
-	allowVolume := acl.NamespaceValidator(acl.NamespaceCapabilityCSIListVolume,
-		acl.NamespaceCapabilityCSIReadVolume,
-		acl.NamespaceCapabilityListJobs,
-		acl.NamespaceCapabilityReadJob)
-	volRead := allowVolume(aclObj, namespace)
+	volRead := allowVolumeSearch(aclObj, namespace)
 	policyRead := aclObj.AllowNsOp(namespace, acl.NamespaceCapabilityListScalingPolicies)
 
 	// Filter contexts down to those the ACL grants access to
