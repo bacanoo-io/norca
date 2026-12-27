@@ -1034,6 +1034,13 @@ func (d *Driver) createContainerConfig(task *drivers.TaskConfig, driverConfig *T
 		return c, fmt.Errorf("Failed to create container configuration, cannot use isolation mode \"%s\" on %s", isolationMode, runtime.GOOS)
 	}
 
+	// The scheduler has placed the task with this much memory, so more is not there for
+	// it, unless memory_max asks for it and the cluster allows that (Norca).
+	granted := max(task.Resources.NomadResources.Memory.MemoryMB, task.Resources.NomadResources.Memory.MemoryMaxMB)
+	if driverConfig.MemoryHardLimit > granted {
+		return c, fmt.Errorf("memory_hard_limit (%d MB) is above the memory that the task got (%d MB): set memory_max in the resources of the task to the limit, which needs memory oversubscription in the cluster",
+			driverConfig.MemoryHardLimit, granted)
+	}
 	memory, memoryReservation := memoryLimits(driverConfig.MemoryHardLimit, task.Resources.NomadResources.Memory)
 
 	var pidsLimit int64

@@ -1623,6 +1623,7 @@ func TestDockerDriver_MemoryHardLimit(t *testing.T) {
 	task, cfg, _ := dockerTask(t)
 
 	cfg.MemoryHardLimit = 300
+	task.Resources.NomadResources.Memory.MemoryMaxMB = 300
 	require.NoError(t, task.EncodeConcreteDriverConfig(cfg))
 
 	client, d, handle, cleanup := dockerSetup(t, task, nil)
@@ -2921,6 +2922,36 @@ func TestDockerDriver_memoryLimits(t *testing.T) {
 			require.Equal(t, c.expectedHard, hard)
 			require.Equal(t, c.expectedSoft, soft)
 		})
+	}
+}
+
+// The hard limit of a container is what the scheduler gave the task, not what the job
+// asks the driver for.
+func TestDriver_MemoryHardLimit_AboveMemory(t *testing.T) {
+	ci.Parallel(t)
+	for _, c := range []struct {
+		hard, memory, max int64
+		ok                bool
+	}{
+		{hard: 0, memory: 100, ok: true},
+		{hard: 100, memory: 100, ok: true},
+		{hard: 101, memory: 100},
+		{hard: 200, memory: 100, max: 200, ok: true},
+		{hard: 201, memory: 100, max: 200},
+	} {
+		d := NewDockerDriver(context.Background(), testlog.HCLogger(t)).(*Driver)
+		d.config = &DriverConfig{}
+		resources := basicResources.Copy()
+		resources.NomadResources.Memory = structs.AllocatedMemoryResources{MemoryMB: c.memory, MemoryMaxMB: c.max}
+		task := &drivers.TaskConfig{Name: "web", AllocID: "a", AllocDir: t.TempDir(), Resources: resources, Env: map[string]string{}}
+		_, err := d.createContainerConfig(task, &TaskConfig{CapDrop: []string{"all"}, MemoryHardLimit: c.hard}, "x")
+		if c.ok {
+			require.NoError(t, err)
+			continue
+		}
+		require.ErrorContains(t, err, fmt.Sprintf("memory_hard_limit (%d MB)", c.hard))
+		require.ErrorContains(t, err, fmt.Sprintf("%d MB", max(c.memory, c.max)))
+		require.ErrorContains(t, err, "memory_max")
 	}
 }
 

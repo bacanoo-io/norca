@@ -70,6 +70,8 @@ BREAKING CHANGES:
 
 * docker: A `security_opt` that takes a protection of the container away, `seccomp=unconfined`, `apparmor=unconfined`, `systempaths=unconfined` or `label=disable`, needs `allow_privileged = true` in the docker plugin. The path of a seccomp profile is relative to the directory of the task, such as `seccomp=local/profile.json`; it was relative to where the client runs. A profile that is elsewhere on the host needs `volumes.enabled = true`. The profile may also be given in the job itself, as `seccomp={...}`.
 
+* docker: `memory_hard_limit` is not above the memory that the scheduler gave the task: its `memory_max`, or its `memory` when there is no `memory_max` or the cluster has no memory oversubscription (`memory_oversubscription_enabled`). A task with a higher one fails to start, with an error that names both values. Before, a task could take memory that was promised to others. Set `memory_max` in the `resources` of the task to the hard limit.
+
 SECURITY:
 
 * api: The Go client and the CLI do not follow a redirect to another host, or from `https` to `http`, with a request that has a token or another secret in its headers. The error names the target, which is the address to use then.
