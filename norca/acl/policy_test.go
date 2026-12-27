@@ -1052,3 +1052,160 @@ func TestParse_Nesting(t *testing.T) {
 	_, err := Parse(many.String())
 	must.NoError(t, err)
 }
+
+// TestParseStrict asserts that rules that are about to be stored are refused
+// when a key of a nested block is not known or a value is given twice, and
+// that Parse still reads such rules, as they may be stored already.
+func TestParseStrict(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tc := range []struct {
+		name  string
+		rules string
+		err   string
+	}{
+		{name: "empty"},
+		{
+			name:  "misspelled key of a namespace",
+			rules: `namespace "default" { policy = "write", capabilties = ["deny"] }`,
+			err:   `unknown key "capabilties" in namespace "default"`,
+		},
+		{
+			name: "misspelled block of the variables",
+			rules: `namespace "default" {
+  variables {
+    path "*" { capabilities = ["read"] }
+    paht "secret/*" { capabilities = ["deny"] }
+  }
+}`,
+			err: `unknown key "paht" in variables of namespace "default"`,
+		},
+		{
+			name: "misspelled key of a path, in the second block of variables",
+			rules: `namespace "default" {
+  variables { path "*" { capabilities = ["read"] } }
+  variables { path "secret/*" { capabilities = ["read"], capability = ["deny"] } }
+}`,
+			err: `unknown key "capability" in path "secret/*"`,
+		},
+		{
+			name:  "misspelled key of a block without a label",
+			rules: `agent { policy = "read", polcy = "deny" }`,
+			err:   `unknown key "polcy" in agent of the policy`,
+		},
+		{
+			name:  "policy twice",
+			rules: `namespace "default" { policy = "deny", policy = "write" }`,
+			err:   `policy is given more than once in namespace "default"`,
+		},
+		{
+			name:  "policy twice in other cases",
+			rules: `host_volume "data" { policy = "deny", Policy = "write" }`,
+			err:   `policy is given more than once in host_volume "data"`,
+		},
+		{
+			name: "network policy rule twice",
+			rules: `namespace "default" {
+  network_policy { policy = "deny" }
+  network_policy { policy = "write" }
+}`,
+			err: `policy is given more than once in network_policy of namespace "default"`,
+		},
+		{
+			name:  "policy twice in JSON",
+			rules: `{"namespace": {"default": {"policy": "deny", "policy": "write"}}}`,
+			err:   `policy is given more than once in namespace "default"`,
+		},
+		{
+			name:  "misspelled key in JSON",
+			rules: `{"namespace": {"default": {"policy": "write", "variables": {"path": {"*": {"capability": ["deny"]}}}}}}`,
+			err:   `unknown key "capability" in path "*"`,
+		},
+		{
+			name: "every block",
+			rules: `
+namespace "default" {
+  policy       = "read"
+  capabilities = ["submit-job"]
+  capabilities = ["read-logs"]
+  variables {
+    path "a" { capabilities = ["read"] }
+    path "b" { capabilities = ["deny"] }
+  }
+  variables { path "c" { capabilities = ["list"] } }
+  object "cert.norca.io/Certificate" { policy = "read" }
+  network_policy { policy = "write" }
+  secret "db/*" { capabilities = ["read-secret"] }
+}
+namespace "default" { policy = "write" }
+node_pool "gpu" {
+  policy       = "read"
+  capabilities = ["write"]
+}
+host_volume "data" { policy = "write" }
+agent     { policy = "read" }
+node      { policy = "read" }
+operator  { policy = "read" }
+quota     { policy = "read" }
+plugin    { policy = "list" }
+admission { policy = "read" }
+backup    { policy = "read" }
+bus {
+  subscribe = ["a.>"]
+  publish   = ["a.b"]
+}
+cdc {
+  receive = ["a.>"]
+  leaf    = true
+}`,
+		},
+		{
+			name: "every nested block in JSON",
+			rules: `{
+  "namespace": {
+    "default": {
+      "policy": "read",
+      "variables": {"path": {"a": {"capabilities": ["read"]}, "b": {"capabilities": ["deny"]}}},
+      "secret": {"db/*": {"capabilities": ["read-secret"]}},
+      "network_policy": {"policy": "read"}
+    },
+    "web": {"network_policy": {"policy": "write"}}
+  },
+  "agent": {"policy": "read"}
+}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lenient, err := Parse(tc.rules)
+			must.NoError(t, err)
+			strict, err := ParseStrict(tc.rules)
+			if tc.err != "" {
+				must.ErrorContains(t, err, tc.err)
+				return
+			}
+			must.NoError(t, err)
+			must.Eq(t, lenient, strict)
+		})
+	}
+
+	_, err := ParseStrict(`namespace "default" { policy = "nothing" }`)
+	must.ErrorContains(t, err, "Invalid namespace policy")
+}
+
+// TestParseStrict_JSONOnlyNestedBlocks asserts that a block in JSON that has
+// nothing but nested blocks is refused: the decoder takes the capabilities on a
+// path for capabilities on the whole namespace.
+func TestParseStrict_JSONOnlyNestedBlocks(t *testing.T) {
+	ci.Parallel(t)
+
+	_, err := ParseStrict(`{"namespace": {"default": {"secret": {"db/*": {"capabilities": ["read-secret"]}}}}}`)
+	must.ErrorContains(t, err, `namespace "default" has only nested blocks`)
+
+	// What the error proposes
+	policy, err := ParseStrict(`{"namespace": {"default": {"capabilities": [], "secret": {"db/*": {"capabilities": ["read-secret"]}}}}}`)
+	must.NoError(t, err)
+	acl, err := NewACL(false, []*Policy{policy})
+	must.NoError(t, err)
+	must.True(t, acl.AllowSecretOperation("default", "db/x", NamespaceCapabilityReadSecret))
+	must.False(t, acl.AllowSecretOperation("default", "other", NamespaceCapabilityReadSecret))
+}

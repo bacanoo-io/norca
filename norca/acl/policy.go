@@ -398,6 +398,22 @@ func expandVariablesCapabilities(caps []string) []string {
 	return caps
 }
 
+// ParseStrict parses rules that are about to be stored. It also refuses what
+// Parse passes over: a key that no block has, and a value given twice, of
+// which the decoder keeps the last. Either way the policy would grant
+// something other than what was written. Stored rules are read with Parse, so
+// that a policy that is in use keeps working.
+func ParseStrict(rules string) (*Policy, error) {
+	p, err := Parse(rules)
+	if err != nil || rules == "" {
+		return p, err
+	}
+	if err := checkPolicyKeys(rules); err != nil {
+		return nil, fmt.Errorf("Failed to parse ACL Policy: %v", err)
+	}
+	return p, nil
+}
+
 // Parse is used to parse the specified ACL rules into an
 // intermediary set of policies, before being compiled into
 // the ACL

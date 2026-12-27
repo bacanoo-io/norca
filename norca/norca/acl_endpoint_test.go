@@ -781,22 +781,31 @@ func TestACLEndpoint_UpsertPolicies_Invalid(t *testing.T) {
 	codec := rpcClient(t, s1)
 	testutil.WaitForLeader(t, s1.RPC)
 
-	// Create the register request
-	p1 := mock.ACLPolicy()
-	p1.Rules = "blah blah invalid"
-
-	// Lookup the policies
-	req := &structs.ACLPolicyUpsertRequest{
-		Policies: []*structs.ACLPolicy{p1},
-		WriteRequest: structs.WriteRequest{
-			Region:    "global",
-			AuthToken: root.SecretID,
-		},
+	const misspelled = `namespace "default" { policy = "read", capabilties = ["deny"] }`
+	for rules, reason := range map[string]string{
+		"blah blah invalid": "failed to parse",
+		misspelled:          `unknown key "capabilties" in namespace "default"`,
+	} {
+		p1 := mock.ACLPolicy()
+		p1.Rules = rules
+		req := &structs.ACLPolicyUpsertRequest{
+			Policies: []*structs.ACLPolicy{p1},
+			WriteRequest: structs.WriteRequest{
+				Region:    "global",
+				AuthToken: root.SecretID,
+			},
+		}
+		var resp structs.GenericResponse
+		err := msgpackrpc.CallWithCodec(codec, "ACL.UpsertPolicies", req, &resp)
+		must.ErrorContains(t, err, "400")
+		must.ErrorContains(t, err, reason)
 	}
-	var resp structs.GenericResponse
-	err := msgpackrpc.CallWithCodec(codec, "ACL.UpsertPolicies", req, &resp)
-	must.ErrorContains(t, err, "400")
-	must.ErrorContains(t, err, "failed to parse")
+
+	// A token of a policy that is stored already keeps working.
+	token := mock.CreatePolicyAndToken(t, s1.State(), 1000, "stored", misspelled)
+	aclObj, err := s1.ResolveToken(token.SecretID)
+	must.NoError(t, err)
+	must.True(t, aclObj.AllowNsOp("default", aclpolicy.NamespaceCapabilityReadJob))
 }
 
 func TestACLEndpoint_GetToken(t *testing.T) {
