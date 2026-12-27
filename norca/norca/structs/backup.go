@@ -34,7 +34,8 @@ const (
 	BackupTriggerPreRestore = "pre-restore"
 
 	// BackupStatusComplete means the backup was verified on every
-	// destination, BackupStatusPartial on at least one of them, and
+	// destination, BackupStatusPartial on at least one of them, or that it
+	// lacks a key that the state needs (MissingKeys), and
 	// BackupStatusFailed on none.
 	BackupStatusComplete = "complete"
 	BackupStatusPartial  = "partial"
@@ -210,6 +211,10 @@ type BackupRecord struct {
 	// KeyIDs are the IDs of the root keys in the keyring object.
 	KeyIDs []string
 
+	// MissingKeys are the keys that the state of the backup needs and that are not in it: the
+	// server that took the backup did not have them.
+	MissingKeys []*BackupMissingKey
+
 	// Seals (Norca) are the keyring seals of the region when the backup
 	// was taken, without key checks. The key of the secret store in the
 	// state is wrapped by them: restoring it into a cluster requires one
@@ -229,6 +234,16 @@ type BackupRecord struct {
 
 	CreateIndex uint64
 	ModifyIndex uint64
+}
+
+// BackupMissingKey is a key that a backup lacks.
+type BackupMissingKey struct {
+	// KeyID is the ID of a root key, or BackupObjectSecretStoreKey for the key of the secret
+	// store, which has no ID.
+	KeyID string
+
+	// NeededFor is what can't be read without the key.
+	NeededFor string
 }
 
 // SnapshotHeader is the first entry of a snapshot of the Raft state: where and when the
@@ -280,6 +295,12 @@ func (b *BackupRecord) Usable() bool {
 	return b != nil && (b.Status == BackupStatusComplete || b.Status == BackupStatusPartial)
 }
 
+// Whole reports whether the backup can be restored with all that is in it: it is usable and
+// lacks no key.
+func (b *BackupRecord) Whole() bool {
+	return b.Usable() && len(b.MissingKeys) == 0
+}
+
 // Destination returns the status of the named destination, or nil.
 func (b *BackupRecord) Destination(name string) *BackupDestinationStatus {
 	for _, d := range b.Destinations {
@@ -321,6 +342,11 @@ func (b *BackupRecord) Copy() *BackupRecord {
 		nb.Destinations = append(nb.Destinations, &nd)
 	}
 	nb.KeyIDs = slices.Clone(b.KeyIDs)
+	nb.MissingKeys = nil
+	for _, k := range b.MissingKeys {
+		nk := *k
+		nb.MissingKeys = append(nb.MissingKeys, &nk)
+	}
 	nb.Seals = copySealInfos(b.Seals)
 	if b.Summary != nil {
 		nb.Summary = make(map[string]int, len(b.Summary))
@@ -394,6 +420,9 @@ type BackupScheduleStatus struct {
 	// signed lately, LastSignedID the last.
 	SigningKeyMissing bool
 	LastSignedID      string
+
+	// MissingKeys are the keys that the last backup lacks.
+	MissingKeys []*BackupMissingKey
 }
 
 // BackupUpsertRequest is the Raft request of creating or updating backup

@@ -278,9 +278,21 @@ func checkSignature(ctx context.Context, dest Destination, manifest *Manifest, t
 	return trusted[i].ID, nil
 }
 
-// OriginUnchecked returns a line that says that nobody checked where a backup comes from, or
+// RestoreWarnings returns what somebody who restores a backup should know of it.
+func RestoreWarnings(record *structs.BackupRecord) []string {
+	var warnings []string
+	if w := originUnchecked(record); w != "" {
+		warnings = append(warnings, w)
+	}
+	for _, k := range record.MissingKeys {
+		warnings = append(warnings, fmt.Sprintf("the backup lacks the key %s, needed for %s", k.KeyID, k.NeededFor))
+	}
+	return warnings
+}
+
+// originUnchecked returns a line that says that nobody checked where a backup comes from, or
 // "" if it has a record in the backup table or a trusted key signed it.
-func OriginUnchecked(record *structs.BackupRecord) string {
+func originUnchecked(record *structs.BackupRecord) string {
 	if record.CreateIndex > 0 || record.SignedBy != "" {
 		return ""
 	}

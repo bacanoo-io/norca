@@ -19,7 +19,8 @@ import (
 // are kept. A backup whose deletion was stopped comes first, whatever its age.
 //
 // Backups whose time is still to come (see isDatedAhead) are kept by the same rules, but on
-// their own: they would push out every new one until their time.
+// their own: they would push out every new one until their time. The rules hold also for the
+// backups that lack no key alone: one that lacks a key pushes out none of them.
 func Expired(records []*structs.BackupRecord, r *RetentionConfig, now time.Time) []*structs.BackupRecord {
 	if r == nil {
 		r = DefaultRetention()
@@ -40,8 +41,11 @@ func Expired(records []*structs.BackupRecord, r *RetentionConfig, now time.Time)
 	}
 
 	keep := make(map[string]struct{})
-	keepByAge(usable, r, keep)
-	keepByAge(ahead, r, keep)
+	lacksKey := func(b *structs.BackupRecord) bool { return !b.Whole() }
+	for _, group := range [][]*structs.BackupRecord{usable, ahead} {
+		keepByAge(group, r, keep)
+		keepByAge(slices.DeleteFunc(slices.Clone(group), lacksKey), r, keep)
+	}
 	for _, b := range slices.Concat(usable, ahead) {
 		if _, ok := keep[b.ID]; !ok && !b.Pinned {
 			expired = append(expired, b)
@@ -117,7 +121,8 @@ func CanDelete(b *structs.BackupRecord, records []*structs.BackupRecord, r *Rete
 	}
 	var newer int
 	for _, o := range records {
-		if o.Usable() && o.ID != b.ID && o.StartedAt.After(b.StartedAt) && isDatedAhead(o, now) == isDatedAhead(b, now) {
+		if o.Usable() && o.ID != b.ID && o.StartedAt.After(b.StartedAt) &&
+			isDatedAhead(o, now) == isDatedAhead(b, now) && (o.Whole() || !b.Whole()) {
 			newer++
 		}
 	}

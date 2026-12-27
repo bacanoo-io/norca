@@ -76,6 +76,9 @@ func isDatedAhead(b *structs.BackupRecord, now time.Time) bool {
 // scheduleState is the state of the schedule derived from the records of
 // the scheduled backups.
 type scheduleState struct {
+	// lastTaken is the last backup that is usable, lastSuccess the last one that lacks no key,
+	// lastFailed the last one that is not usable.
+	lastTaken   *structs.BackupRecord
 	lastSuccess *structs.BackupRecord
 	lastFailed  *structs.BackupRecord
 	due         time.Time
@@ -90,8 +93,12 @@ type scheduleState struct {
 // scheduled backup the first one is due immediately. A failed attempt is
 // retried after RetryInterval. A zero due time means that the schedule (a
 // cron expression) has no time after the last successful backup: no backup
-// is due any more. A backup whose time is still to come does not count: the
-// schedule would wait for that time.
+// is due any more.
+//
+// A backup that lacks a key (see BackupRecord.Whole) takes its slot too: the
+// server will not have the key a moment later either. For the status it is no
+// success. A backup whose time is still to come does not count: the schedule
+// would wait for that time.
 func (c *Config) schedule(records []*structs.BackupRecord, region string, now time.Time) scheduleState {
 	var st scheduleState
 	for _, b := range records {
@@ -105,7 +112,10 @@ func (c *Config) schedule(records []*structs.BackupRecord, region string, now ti
 			continue
 		}
 		if b.Usable() {
-			if st.lastSuccess == nil || b.StartedAt.After(st.lastSuccess.StartedAt) {
+			if st.lastTaken == nil || b.StartedAt.After(st.lastTaken.StartedAt) {
+				st.lastTaken = b
+			}
+			if b.Whole() && (st.lastSuccess == nil || b.StartedAt.After(st.lastSuccess.StartedAt)) {
 				st.lastSuccess = b
 			}
 		} else if st.lastFailed == nil || b.StartedAt.After(st.lastFailed.StartedAt) {
@@ -114,15 +124,15 @@ func (c *Config) schedule(records []*structs.BackupRecord, region string, now ti
 	}
 
 	offset := RegionOffset(region, c.Jitter)
-	if st.lastSuccess == nil {
+	if st.lastTaken == nil {
 		st.due = now
 	} else {
-		st.due = c.NextScheduled(st.lastSuccess.StartedAt, offset)
+		st.due = c.NextScheduled(st.lastTaken.StartedAt, offset)
 		if st.due.IsZero() {
 			return st
 		}
 	}
-	if st.lastFailed != nil && (st.lastSuccess == nil || st.lastFailed.StartedAt.After(st.lastSuccess.StartedAt)) {
+	if st.lastFailed != nil && (st.lastTaken == nil || st.lastFailed.StartedAt.After(st.lastTaken.StartedAt)) {
 		if retry := st.lastFailed.StartedAt.Add(c.RetryInterval); retry.After(st.due) {
 			st.due = retry
 		}
@@ -159,7 +169,13 @@ func (c *Config) ScheduleStatus(records []*structs.BackupRecord, region string, 
 	if st.lastSuccess != nil {
 		status.LastSuccess = st.lastSuccess.CompletedAt
 		status.LastSuccessID = st.lastSuccess.ID
-		status.LastAttempt = st.lastSuccess.StartedAt
+	}
+	if st.lastTaken != nil {
+		status.LastAttempt = st.lastTaken.StartedAt
+		if !st.lastTaken.Whole() {
+			status.LastError = st.lastTaken.StatusDescription
+			status.MissingKeys = st.lastTaken.MissingKeys
+		}
 	}
 	if st.lastFailed != nil && st.lastFailed.StartedAt.After(status.LastAttempt) {
 		status.LastAttempt = st.lastFailed.StartedAt

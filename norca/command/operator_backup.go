@@ -185,6 +185,9 @@ func formatBackupSchedule(s *api.BackupScheduleStatus) string {
 	if !s.LastSuccess.IsZero() {
 		out = append(out, fmt.Sprintf("Last Success|%s (%s)", formatTime(s.LastSuccess), s.LastSuccessID))
 	}
+	for _, k := range s.MissingKeys {
+		out = append(out, fmt.Sprintf("Warning|the last backup lacks the key %s, needed for %s", k.KeyID, k.NeededFor))
+	}
 	if s.LastError != "" {
 		out = append(out, fmt.Sprintf("Last Error|%s: %s", formatTime(s.LastAttempt), s.LastError))
 	}
@@ -203,6 +206,14 @@ func formatBackupSchedule(s *api.BackupScheduleStatus) string {
 			"check the signing block of the configuration of every server", s.LastSignedID))
 	}
 	return formatKV(out)
+}
+
+func formatMissingKeys(keys []*api.BackupMissingKey) string {
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, fmt.Sprintf("%s (%s)", k.KeyID, k.NeededFor))
+	}
+	return strings.Join(parts, ", ")
 }
 
 func formatBackup(b *api.Backup) string {
@@ -224,6 +235,7 @@ func formatBackup(b *api.Backup) string {
 		fmt.Sprintf("Taken By|%s", b.TakenBy),
 		fmt.Sprintf("Path|%s", b.Path),
 		fmt.Sprintf("Key IDs|%s", strings.Join(b.KeyIDs, ",")),
+		fmt.Sprintf("Missing Key IDs|%s", formatMissingKeys(b.MissingKeys)),
 		fmt.Sprintf("Signed By|%s", b.SignedBy),
 		fmt.Sprintf("Pinned|%t", b.Pinned),
 		fmt.Sprintf("Labels|%s", formatBackupLabels(b.Labels)),

@@ -114,16 +114,29 @@ type Backup struct {
 	Path              string
 	Destinations      []*BackupDestinationStatus
 	KeyIDs            []string
-	Seals             []*SealInfo
-	Summary           map[string]int
-	Labels            map[string]string
-	Pinned            bool
+
+	// MissingKeys are the keys that the state of the backup needs and that are not in it.
+	MissingKeys []*BackupMissingKey
+
+	Seals   []*SealInfo
+	Summary map[string]int
+	Labels  map[string]string
+	Pinned  bool
 
 	// SignedBy is the ID of the key that signed the manifests of the backup.
 	SignedBy string
 
 	CreateIndex uint64
 	ModifyIndex uint64
+}
+
+// BackupMissingKey is a key that a backup lacks.
+type BackupMissingKey struct {
+	// KeyID is the ID of a root key, or "secret_store_key" for the key of the secret store.
+	KeyID string
+
+	// NeededFor is what can't be read without the key.
+	NeededFor string
 }
 
 // BackupDestinationStatus is the state of a backup on a destination.
@@ -166,6 +179,9 @@ type BackupScheduleStatus struct {
 	// signed lately, LastSignedID the last.
 	SigningKeyMissing bool
 	LastSignedID      string
+
+	// MissingKeys are the keys that the last backup lacks.
+	MissingKeys []*BackupMissingKey
 }
 
 // BackupList is the list of the backups of a region, newest first.

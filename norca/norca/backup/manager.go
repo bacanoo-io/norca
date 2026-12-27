@@ -506,7 +506,7 @@ func (m *Manager) checkSharedStorage(ctx context.Context) {
 func (m *Manager) emitAgeMetric(records []*structs.BackupRecord, now time.Time) {
 	var last time.Time
 	for _, b := range records {
-		if b.Usable() && !isDatedAhead(b, now) && b.CompletedAt.After(last) {
+		if b.Whole() && !isDatedAhead(b, now) && b.CompletedAt.After(last) {
 			last = b.CompletedAt
 		}
 	}
@@ -724,6 +724,16 @@ func (m *Manager) TakeDelegated(ctx context.Context, req *DelegateRequest) (*str
 	if err != nil {
 		return nil, refuse("its state is older than the request: %v", err)
 	}
+	if cfg.IncludeKeyring {
+		// The leader may have a key that this server lacks.
+		_, _, missing, err := m.rootKeys()
+		if err != nil {
+			return nil, refuse("%v", err)
+		}
+		if len(missing) > 0 {
+			return nil, refuse("%s", describeMissingKeys(missing))
+		}
+	}
 	if !m.runLock.TryLock() {
 		return nil, refuse("it is taking another backup")
 	}
@@ -795,17 +805,9 @@ func (m *Manager) take(ctx context.Context, cfg *Config, dests []Destination, op
 
 	var keyring []byte
 	if cfg.IncludeKeyring {
-		keys, err := m.deps.Keyring()
-		if err == nil {
-			keyring, err = EncodeKeyring(keys)
+		if keyring, record.KeyIDs, record.MissingKeys, err = m.rootKeys(); err != nil {
+			return failed(err)
 		}
-		if err != nil {
-			return failed(fmt.Errorf("failed to read the keyring: %w", err))
-		}
-		for _, k := range keys {
-			record.KeyIDs = append(record.KeyIDs, k.Meta.KeyID)
-		}
-		slices.Sort(record.KeyIDs)
 	}
 	var coreKey []byte
 	if cfg.IncludeKeyring && m.deps.SecretStoreKey != nil {
@@ -818,6 +820,8 @@ func (m *Manager) take(ctx context.Context, cfg *Config, dests []Destination, op
 			// The backup stays usable; its secret store can be recovered
 			// with the shares of its seal.
 			m.logger.Warn("the backup does not include the key of the secret store", "backup_id", record.ID, "error", err)
+			record.MissingKeys = append(record.MissingKeys, &structs.BackupMissingKey{
+				KeyID: structs.BackupObjectSecretStoreKey, NeededFor: "the secret store"})
 		}
 	}
 
@@ -881,16 +885,45 @@ func (m *Manager) take(ctx context.Context, cfg *Config, dests []Destination, op
 		cancel()
 	}
 
-	switch {
-	case verified == len(statuses):
-		record.Status = structs.BackupStatusComplete
-	case verified > 0:
-		record.Status = structs.BackupStatusPartial
-		record.StatusDescription = "failed destinations: " + joinErrors(errs)
-	default:
+	if verified == 0 {
 		return failed(errors.New(joinErrors(errs)))
 	}
+	record.Status = structs.BackupStatusComplete
+	var problems []string
+	if len(errs) > 0 {
+		problems = append(problems, "failed destinations: "+joinErrors(errs))
+	}
+	if len(record.MissingKeys) > 0 {
+		problems = append(problems, describeMissingKeys(record.MissingKeys))
+	}
+	if len(problems) > 0 {
+		record.Status = structs.BackupStatusPartial
+		record.StatusDescription = joinErrors(problems)
+	}
 	return record
+}
+
+// rootKeys returns the keyring object of a backup, the IDs of its keys, and the keys that
+// the state needs and this server does not have.
+func (m *Manager) rootKeys() ([]byte, []string, []*structs.BackupMissingKey, error) {
+	keys, err := m.deps.Keyring()
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to read the keyring: %w", err)
+	}
+	keyring, err := EncodeKeyring(keys)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to read the keyring: %w", err)
+	}
+	ids := make([]string, 0, len(keys))
+	for _, k := range keys {
+		ids = append(ids, k.Meta.KeyID)
+	}
+	slices.Sort(ids)
+	missing, err := missingRootKeys(m.deps.State(), ids)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to look for missing keys: %w", err)
+	}
+	return keyring, ids, missing, nil
 }
 
 // finish writes the record of a backup to Raft, counts the outcome per
@@ -934,7 +967,14 @@ func (m *Manager) finish(ctx context.Context, cfg *Config, dests []Destination, 
 	if _, err := m.upsert(record); err != nil {
 		return nil, fmt.Errorf("backup %s was uploaded but could not be recorded: %w", record.ID, err)
 	}
-	metrics.SetGauge([]string{"server", "backup", "last_success_age_seconds"}, 0)
+	if record.Whole() {
+		metrics.SetGauge([]string{"server", "backup", "last_success_age_seconds"}, 0)
+	} else {
+		metrics.IncrCounterWithLabels([]string{"server", "backup", "failures_total"}, 1,
+			[]metrics.Label{{Name: "destination", Value: "all"}})
+		m.logger.Error("a backup lacks keys that its state needs", "backup_id", record.ID, "taken_by", record.TakenBy,
+			"problem", describeMissingKeys(record.MissingKeys))
+	}
 	m.logger.Info("backup completed", "backup_id", record.ID, "status", record.Status, "taken_by", record.TakenBy,
 		"destinations", record.VerifiedDestinations(), "duration", record.CompletedAt.Sub(record.StartedAt))
 

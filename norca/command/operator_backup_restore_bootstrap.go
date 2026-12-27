@@ -322,6 +322,9 @@ func (c *OperatorBackupRestoreBootstrapCommand) Run(args []string) int {
 		c.Ui.Warn("The origin of the backup was not checked, as no -trusted-keys are given: " +
 			"everybody who can write to the store can have written it")
 	}
+	for _, k := range record.MissingKeys {
+		c.Ui.Warn(fmt.Sprintf("The backup lacks the key %s, needed for %s", k.KeyID, k.NeededFor))
+	}
 	if err := backup.CheckRestorable(record, region, allowRegionChange); err != nil {
 		if record.Region != region && !allowRegionChange {
 			c.Ui.Error(fmt.Sprintf("%s; use -allow-region-change to restore it anyway", err))

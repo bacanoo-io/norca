@@ -119,9 +119,18 @@ type Manifest struct {
 	Labels       map[string]string          `json:"labels,omitempty"`
 	Pinned       bool                       `json:"pinned"`
 
+	// MissingKeys are the keys that the state needs and that are not in the backup.
+	MissingKeys []*ManifestMissingKey `json:"missing_keys,omitempty"`
+
 	// Seals are the keyring seals that wrapped the keys of the region when
 	// the backup was taken (Norca).
 	Seals []*ManifestSeal `json:"seals,omitempty"`
+}
+
+// ManifestMissingKey is a key that the backup lacks.
+type ManifestMissingKey struct {
+	KeyID     string `json:"key_id"`
+	NeededFor string `json:"needed_for"`
 }
 
 // ManifestSeal is a keyring seal of the region of a backup. It never holds
@@ -177,6 +186,9 @@ func NewManifest(b *structs.BackupRecord, d *structs.BackupDestinationStatus) *M
 		Labels:  maps.Clone(b.Labels),
 		Pinned:  b.Pinned,
 	}
+	for _, k := range b.MissingKeys {
+		m.MissingKeys = append(m.MissingKeys, &ManifestMissingKey{KeyID: k.KeyID, NeededFor: k.NeededFor})
+	}
 	for _, s := range b.Seals {
 		m.Seals = append(m.Seals, &ManifestSeal{Type: s.Type, KeyID: s.KeyID, Threshold: s.Threshold, Shares: s.Shares})
 	}
@@ -205,6 +217,9 @@ func (m *Manifest) check(id string) error {
 	if slices.Contains(m.Seals, nil) {
 		return fmt.Errorf("manifest of backup %s has an invalid seal", id)
 	}
+	if slices.Contains(m.MissingKeys, nil) {
+		return fmt.Errorf("manifest of backup %s has an invalid missing key", id)
+	}
 	return nil
 }
 
@@ -231,7 +246,7 @@ func (m *Manifest) Record(dest Destination, backupPath string) *structs.BackupRe
 	for _, s := range m.Seals {
 		seals = append(seals, &structs.SealInfo{Type: s.Type, KeyID: s.KeyID, Threshold: s.Threshold, Shares: s.Shares})
 	}
-	return &structs.BackupRecord{
+	record := &structs.BackupRecord{
 		Seals:        seals,
 		ID:           m.ID,
 		Region:       m.Region,
@@ -251,4 +266,12 @@ func (m *Manifest) Record(dest Destination, backupPath string) *structs.BackupRe
 		Labels:       maps.Clone(m.Labels),
 		Pinned:       m.Pinned,
 	}
+	for _, k := range m.MissingKeys {
+		record.MissingKeys = append(record.MissingKeys, &structs.BackupMissingKey{KeyID: k.KeyID, NeededFor: k.NeededFor})
+	}
+	if !record.Whole() {
+		record.Status = structs.BackupStatusPartial
+		record.StatusDescription = describeMissingKeys(record.MissingKeys)
+	}
+	return record
 }

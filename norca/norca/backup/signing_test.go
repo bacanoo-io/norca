@@ -147,7 +147,7 @@ func TestManager_LoadRecord_Signed(t *testing.T) {
 		loaded, err := m.LoadRecord(t.Context(), record.ID, "")
 		must.NoError(t, err)
 		must.Eq(t, record.SignedBy, loaded.SignedBy)
-		must.Eq(t, "", OriginUnchecked(loaded))
+		must.Eq(t, "", originUnchecked(loaded))
 
 		// The labels and the pin may change.
 		_, err = m.Update(record.ID, func(r *structs.BackupRecord) error { r.Pinned, r.Labels = true, nil; return nil })
@@ -170,8 +170,8 @@ func TestManager_LoadRecord_Signed(t *testing.T) {
 		loaded, err := New(env.config("primary"), env.deps).LoadRecord(t.Context(), record.ID, "")
 		must.NoError(t, err)
 		must.Eq(t, "", loaded.SignedBy)
-		must.StrContains(t, OriginUnchecked(loaded), "was not checked")
-		must.Eq(t, "", OriginUnchecked(env.record(t, record.ID))) // it has a record
+		must.StrContains(t, originUnchecked(loaded), "was not checked")
+		must.Eq(t, "", originUnchecked(env.record(t, record.ID))) // it has a record
 	})
 
 	t.Run("not signed", func(t *testing.T) {
