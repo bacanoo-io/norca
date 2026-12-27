@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/hashicorp/go-hclog"
+	"go.opentelemetry.io/otel/attribute"
 	otellog "go.opentelemetry.io/otel/log"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -194,9 +195,9 @@ func (s *LogSink) record(name string, level hclog.Level, msg string, args []any)
 	r.SetSeverity(sev.number)
 	r.SetSeverityText(sev.text)
 	body, _ := cutUTF8(msg, logValueLengthMax)
-	r.SetBody(otellog.StringValue(body))
+	r.SetBody(attribute.StringValue(body))
 	if name != "" {
-		r.AddAttributes(otellog.String(AttrLogger, name))
+		r.AddAttributes(attribute.String(AttrLogger, name))
 	}
 
 	var span trace.SpanContextConfig
@@ -208,10 +209,10 @@ func (s *LogSink) record(name string, level hclog.Level, msg string, args []any)
 		last := args[n-1]
 		n--
 		if st, ok := last.(hclog.CapturedStacktrace); ok {
-			r.AddAttributes(otellog.String(attrExceptionStacktrace, string(st)))
+			r.AddAttributes(attribute.String(attrExceptionStacktrace, string(st)))
 			hasStack = true
 		} else {
-			r.AddAttributes(otellog.KeyValue{Key: hclog.MissingKey, Value: logValue(last)})
+			r.AddAttributes(attribute.KeyValue{Key: attribute.Key(hclog.MissingKey), Value: logValue(last)})
 		}
 	}
 	for i := 0; i < n; i += 2 {
@@ -239,7 +240,7 @@ func (s *LogSink) record(name string, level hclog.Level, msg string, args []any)
 				continue
 			}
 		}
-		r.AddAttributes(otellog.KeyValue{Key: key, Value: logValue(value)})
+		r.AddAttributes(attribute.KeyValue{Key: attribute.Key(key), Value: logValue(value)})
 	}
 	return r, trace.NewSpanContext(span)
 }
@@ -247,13 +248,13 @@ func (s *LogSink) record(name string, level hclog.Level, msg string, args []any)
 // exceptionAttrs returns exception.message and exception.type of err as the
 // log SDK makes them: the type is the ErrorType() of err, or the package
 // and name of its type, looking through fmt.Errorf wrappers.
-func exceptionAttrs(err error) []otellog.KeyValue {
-	var attrs []otellog.KeyValue
+func exceptionAttrs(err error) []attribute.KeyValue {
+	var attrs []attribute.KeyValue
 	if msg := err.Error(); msg != "" {
-		attrs = append(attrs, otellog.String(attrExceptionMessage, msg))
+		attrs = append(attrs, attribute.String(attrExceptionMessage, msg))
 	}
 	if typ := errorType(err); typ != "" {
-		attrs = append(attrs, otellog.String(attrExceptionType, typ))
+		attrs = append(attrs, attribute.String(attrExceptionType, typ))
 	}
 	return attrs
 }
@@ -314,75 +315,71 @@ func hexSpanID(v any) (trace.SpanID, bool) {
 // float of milliseconds, a time is RFC 3339, an error and a fmt.Stringer
 // are their text, hclog's format helpers are applied, anything else is
 // formatted with %v.
-func logValue(v any) otellog.Value {
+func logValue(v any) attribute.Value {
 	switch v := v.(type) {
 	case nil:
-		return otellog.Value{}
+		return attribute.Value{}
 	case string:
-		return otellog.StringValue(v)
+		return attribute.StringValue(v)
 	case bool:
-		return otellog.BoolValue(v)
+		return attribute.BoolValue(v)
 	case int:
-		return otellog.IntValue(v)
+		return attribute.IntValue(v)
 	case int8:
-		return otellog.Int64Value(int64(v))
+		return attribute.Int64Value(int64(v))
 	case int16:
-		return otellog.Int64Value(int64(v))
+		return attribute.Int64Value(int64(v))
 	case int32:
-		return otellog.Int64Value(int64(v))
+		return attribute.Int64Value(int64(v))
 	case int64:
-		return otellog.Int64Value(v)
+		return attribute.Int64Value(v)
 	case uint8:
-		return otellog.Int64Value(int64(v))
+		return attribute.Int64Value(int64(v))
 	case uint16:
-		return otellog.Int64Value(int64(v))
+		return attribute.Int64Value(int64(v))
 	case uint32:
-		return otellog.Int64Value(int64(v))
+		return attribute.Int64Value(int64(v))
 	case uint:
 		return uint64Value(uint64(v))
 	case uint64:
 		return uint64Value(v)
 	case float32:
-		return otellog.Float64Value(float64(v))
+		return attribute.Float64Value(float64(v))
 	case float64:
-		return otellog.Float64Value(v)
+		return attribute.Float64Value(v)
 	case time.Duration:
-		return otellog.Float64Value(float64(v) / float64(time.Millisecond))
+		return attribute.Float64Value(float64(v) / float64(time.Millisecond))
 	case time.Time:
-		return otellog.StringValue(v.Format(time.RFC3339Nano))
+		return attribute.StringValue(v.Format(time.RFC3339Nano))
 	case []byte:
-		return otellog.BytesValue(v)
+		return attribute.ByteSliceValue(v)
 	case []string:
-		values := make([]otellog.Value, len(v))
-		for i, s := range v {
-			values[i] = otellog.StringValue(s)
-		}
-		return otellog.SliceValue(values...)
+		return attribute.StringSliceValue(v)
 	case hclog.Hex:
-		return otellog.IntValue(int(v))
+		return attribute.IntValue(int(v))
 	case hclog.Octal:
-		return otellog.IntValue(int(v))
+		return attribute.IntValue(int(v))
 	case hclog.Binary:
-		return otellog.IntValue(int(v))
+		return attribute.IntValue(int(v))
 	case hclog.Quote:
-		return otellog.StringValue(string(v))
+		return attribute.StringValue(string(v))
 	case hclog.Format:
-		return otellog.StringValue(formatValue(v))
+		return attribute.StringValue(formatValue(v))
 	case error, fmt.Stringer:
 		// fmt recovers from a panicking Error or String method (a nil
 		// receiver)
-		return otellog.StringValue(fmt.Sprint(v))
+		return attribute.StringValue(fmt.Sprint(v))
 	default:
-		return otellog.StringValue(fmt.Sprintf("%v", v))
+		return attribute.StringValue(fmt.Sprintf("%v", v))
 	}
 }
 
 // uint64Value keeps an unsigned integer that int64 can't hold as its text.
-func uint64Value(v uint64) otellog.Value {
+func uint64Value(v uint64) attribute.Value {
 	if v > math.MaxInt64 {
-		return otellog.StringValue(fmt.Sprint(v))
+		return attribute.StringValue(fmt.Sprint(v))
 	}
-	return otellog.Int64Value(int64(v))
+	return attribute.Int64Value(int64(v))
 }
 
 // formatValue applies an hclog.Format: a format and its arguments.

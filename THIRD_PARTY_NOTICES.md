@@ -110,7 +110,7 @@ The list covers the Go modules linked into the binaries on every release platfor
 | [github.com/go-git/go-billy/v5](#go-github-com-go-git-go-billy-v5-v5-9-0) | v5.9.0 | Apache-2.0 | norca |
 | [github.com/go-git/go-git/v5](#go-github-com-go-git-go-git-v5-v5-19-2) | v5.19.2 | Apache-2.0 | norca |
 | [github.com/go-jose/go-jose/v4](#go-github-com-go-jose-go-jose-v4-v4-1-4) | v4.1.4 | Apache-2.0 AND BSD-3-Clause | norca |
-| [github.com/go-logr/logr](#go-github-com-go-logr-logr-v1-4-3) | v1.4.3 | Apache-2.0 | norca |
+| [github.com/go-logr/logr](#go-github-com-go-logr-logr-v1-4-4) | v1.4.4 | Apache-2.0 | norca |
 | [github.com/go-logr/stdr](#go-github-com-go-logr-stdr-v1-2-2) | v1.2.2 | Apache-2.0 | norca |
 | [github.com/go-ole/go-ole](#go-github-com-go-ole-go-ole-v1-2-6) | v1.2.6 | MIT | norca |
 | [github.com/godbus/dbus/v5](#go-github-com-godbus-dbus-v5-v5-2-2) | v5.2.2 | BSD-2-Clause | norca |
@@ -137,7 +137,7 @@ The list covers the Go modules linked into the binaries on every release platfor
 | [github.com/gorilla/mux](#go-github-com-gorilla-mux-v1-8-1) | v1.8.1 | BSD-3-Clause | norca |
 | [github.com/gorilla/websocket](#go-github-com-gorilla-websocket-v1-5-3) | v1.5.3 | BSD-2-Clause | norca |
 | [github.com/gosuri/uilive](#go-github-com-gosuri-uilive-v0-0-4) | v0.0.4 | MIT | norca |
-| [github.com/grpc-ecosystem/grpc-gateway/v2](#go-github-com-grpc-ecosystem-grpc-gateway-v2-v2-29-0) | v2.29.0 | BSD-3-Clause | norca |
+| [github.com/grpc-ecosystem/grpc-gateway/v2](#go-github-com-grpc-ecosystem-grpc-gateway-v2-v2-30-0) | v2.30.0 | BSD-3-Clause | norca |
 | [github.com/hashicorp/cap](#go-github-com-hashicorp-cap-v0-2-0) | v0.2.0 | MPL-2.0 | norca |
 | [github.com/hashicorp/consul-template](#go-github-com-hashicorp-consul-template-v0-37-4) | v0.37.4 | MPL-2.0 | norca |
 | [github.com/hashicorp/consul/api](#go-github-com-hashicorp-consul-api-v1-26-1) | v1.26.1 | MPL-2.0 | norca |
@@ -310,20 +310,20 @@ The list covers the Go modules linked into the binaries on every release platfor
 | [go.etcd.io/bbolt](#go-go-etcd-io-bbolt-v1-3-10) | v1.3.10 | MIT | norca |
 | [go.opentelemetry.io/auto/sdk](#go-go-opentelemetry-io-auto-sdk-v1-2-1) | v1.2.1 | Apache-2.0 | norca |
 | [go.opentelemetry.io/contrib/detectors/gcp](#go-go-opentelemetry-io-contrib-detectors-gcp-v1-44-0) | v1.44.0 | Apache-2.0 AND BSD-3-Clause | norca |
-| [go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc](#go-go-opentelemetry-io-contrib-instrumentation-google-golang-org-grpc-otelgrpc-v0-67-0) | v0.67.0 | Apache-2.0 AND BSD-3-Clause | norca |
-| [go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp](#go-go-opentelemetry-io-contrib-instrumentation-net-http-otelhttp-v0-69-0) | v0.69.0 | Apache-2.0 AND BSD-3-Clause | norca |
-| [go.opentelemetry.io/otel](#go-go-opentelemetry-io-otel-v1-44-0) | v1.44.0 | Apache-2.0 AND BSD-3-Clause | norca |
-| [go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploggrpc](#go-go-opentelemetry-io-otel-exporters-otlp-otlplog-otlploggrpc-v0-20-0) | v0.20.0 | Apache-2.0 AND BSD-3-Clause | norca |
-| [go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc](#go-go-opentelemetry-io-otel-exporters-otlp-otlpmetric-otlpmetricgrpc-v1-44-0) | v1.44.0 | Apache-2.0 AND BSD-3-Clause | norca |
-| [go.opentelemetry.io/otel/exporters/otlp/otlptrace](#go-go-opentelemetry-io-otel-exporters-otlp-otlptrace-v1-44-0) | v1.44.0 | Apache-2.0 AND BSD-3-Clause | norca |
-| [go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc](#go-go-opentelemetry-io-otel-exporters-otlp-otlptrace-otlptracegrpc-v1-44-0) | v1.44.0 | Apache-2.0 AND BSD-3-Clause | norca |
-| [go.opentelemetry.io/otel/log](#go-go-opentelemetry-io-otel-log-v0-20-0) | v0.20.0 | Apache-2.0 AND BSD-3-Clause | norca |
-| [go.opentelemetry.io/otel/metric](#go-go-opentelemetry-io-otel-metric-v1-44-0) | v1.44.0 | Apache-2.0 AND BSD-3-Clause | norca |
-| [go.opentelemetry.io/otel/sdk](#go-go-opentelemetry-io-otel-sdk-v1-44-0) | v1.44.0 | Apache-2.0 AND BSD-3-Clause | norca |
-| [go.opentelemetry.io/otel/sdk/log](#go-go-opentelemetry-io-otel-sdk-log-v0-20-0) | v0.20.0 | Apache-2.0 AND BSD-3-Clause | norca |
-| [go.opentelemetry.io/otel/sdk/metric](#go-go-opentelemetry-io-otel-sdk-metric-v1-44-0) | v1.44.0 | Apache-2.0 AND BSD-3-Clause | norca |
-| [go.opentelemetry.io/otel/trace](#go-go-opentelemetry-io-otel-trace-v1-44-0) | v1.44.0 | Apache-2.0 AND BSD-3-Clause | norca |
-| [go.opentelemetry.io/proto/otlp](#go-go-opentelemetry-io-proto-otlp-v1-10-0) | v1.10.0 | Apache-2.0 | norca |
+| [go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc](#go-go-opentelemetry-io-contrib-instrumentation-google-golang-org-grpc-otelgrpc-v0-72-0) | v0.72.0 | Apache-2.0 AND BSD-3-Clause | norca |
+| [go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp](#go-go-opentelemetry-io-contrib-instrumentation-net-http-otelhttp-v0-72-0) | v0.72.0 | Apache-2.0 AND BSD-3-Clause | norca |
+| [go.opentelemetry.io/otel](#go-go-opentelemetry-io-otel-v1-47-0) | v1.47.0 | Apache-2.0 AND BSD-3-Clause | norca |
+| [go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploggrpc](#go-go-opentelemetry-io-otel-exporters-otlp-otlplog-otlploggrpc-v0-23-0) | v0.23.0 | Apache-2.0 AND BSD-3-Clause | norca |
+| [go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc](#go-go-opentelemetry-io-otel-exporters-otlp-otlpmetric-otlpmetricgrpc-v1-47-0) | v1.47.0 | Apache-2.0 AND BSD-3-Clause | norca |
+| [go.opentelemetry.io/otel/exporters/otlp/otlptrace](#go-go-opentelemetry-io-otel-exporters-otlp-otlptrace-v1-47-0) | v1.47.0 | Apache-2.0 AND BSD-3-Clause | norca |
+| [go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc](#go-go-opentelemetry-io-otel-exporters-otlp-otlptrace-otlptracegrpc-v1-47-0) | v1.47.0 | Apache-2.0 AND BSD-3-Clause | norca |
+| [go.opentelemetry.io/otel/log](#go-go-opentelemetry-io-otel-log-v1-47-0) | v1.47.0 | Apache-2.0 AND BSD-3-Clause | norca |
+| [go.opentelemetry.io/otel/metric](#go-go-opentelemetry-io-otel-metric-v1-47-0) | v1.47.0 | Apache-2.0 AND BSD-3-Clause | norca |
+| [go.opentelemetry.io/otel/sdk](#go-go-opentelemetry-io-otel-sdk-v1-47-0) | v1.47.0 | Apache-2.0 AND BSD-3-Clause | norca |
+| [go.opentelemetry.io/otel/sdk/log](#go-go-opentelemetry-io-otel-sdk-log-v1-47-0) | v1.47.0 | Apache-2.0 AND BSD-3-Clause | norca |
+| [go.opentelemetry.io/otel/sdk/metric](#go-go-opentelemetry-io-otel-sdk-metric-v1-47-0) | v1.47.0 | Apache-2.0 AND BSD-3-Clause | norca |
+| [go.opentelemetry.io/otel/trace](#go-go-opentelemetry-io-otel-trace-v1-47-0) | v1.47.0 | Apache-2.0 AND BSD-3-Clause | norca |
+| [go.opentelemetry.io/proto/otlp](#go-go-opentelemetry-io-proto-otlp-v1-11-0) | v1.11.0 | Apache-2.0 | norca |
 | [go.yaml.in/yaml/v3](#go-go-yaml-in-yaml-v3-v3-0-5) | v3.0.5 | Apache-2.0 AND MIT | norca |
 | [golang.org/x/crypto](#go-golang-org-x-crypto-v0-60-0) | v0.60.0 | BSD-3-Clause | norca |
 | [golang.org/x/exp](#go-golang-org-x-exp-v0-0-0-20260410095643-746e56fc9e2f) | v0.0.0-20260410095643-746e56fc9e2f | BSD-3-Clause | norca |
@@ -336,8 +336,8 @@ The list covers the Go modules linked into the binaries on every release platfor
 | [golang.org/x/time](#go-golang-org-x-time-v0-16-0) | v0.16.0 | BSD-3-Clause | norca |
 | [google.golang.org/api](#go-google-golang-org-api-v0-278-0) | v0.278.0 | BSD-3-Clause | norca |
 | [google.golang.org/genproto](#go-google-golang-org-genproto-v0-0-0-20260319201613-d00831a3d3e7) | v0.0.0-20260319201613-d00831a3d3e7 | Apache-2.0 | norca |
-| [google.golang.org/genproto/googleapis/api](#go-google-golang-org-genproto-googleapis-api-v0-0-0-20260706201446-f0a921348800) | v0.0.0-20260706201446-f0a921348800 | Apache-2.0 | norca |
-| [google.golang.org/genproto/googleapis/rpc](#go-google-golang-org-genproto-googleapis-rpc-v0-0-0-20260706201446-f0a921348800) | v0.0.0-20260706201446-f0a921348800 | Apache-2.0 | norca |
+| [google.golang.org/genproto/googleapis/api](#go-google-golang-org-genproto-googleapis-api-v0-0-0-20260928230214-8a89bd6388cc) | v0.0.0-20260928230214-8a89bd6388cc | Apache-2.0 | norca |
+| [google.golang.org/genproto/googleapis/rpc](#go-google-golang-org-genproto-googleapis-rpc-v0-0-0-20260928230214-8a89bd6388cc) | v0.0.0-20260928230214-8a89bd6388cc | Apache-2.0 | norca |
 | [google.golang.org/grpc](#go-google-golang-org-grpc-v1-84-0) | v1.84.0 | Apache-2.0 | norca |
 | [google.golang.org/protobuf](#go-google-golang-org-protobuf-v1-36-12) | v1.36.12 | BSD-3-Clause | norca |
 | [gopkg.in/fsnotify.v1](#go-gopkg-in-fsnotify-v1-v1-4-7) | v1.4.7 | BSD-3-Clause | norca |
@@ -2184,9 +2184,9 @@ See also https://www.apache.org/dev/crypto.html and/or seek legal counsel.
 - `LICENSE`: [license text 2](#license-text-2)
 - `json/LICENSE`: [license text 64](#license-text-64)
 
-<a id="go-github-com-go-logr-logr-v1-4-3"></a>
+<a id="go-github-com-go-logr-logr-v1-4-4"></a>
 
-### github.com/go-logr/logr v1.4.3
+### github.com/go-logr/logr v1.4.4
 
 - License: Apache-2.0
 - Used in: norca
@@ -2400,9 +2400,9 @@ See also https://www.apache.org/dev/crypto.html and/or seek legal counsel.
 - Used in: norca
 - `LICENSE`: [license text 81](#license-text-81)
 
-<a id="go-github-com-grpc-ecosystem-grpc-gateway-v2-v2-29-0"></a>
+<a id="go-github-com-grpc-ecosystem-grpc-gateway-v2-v2-30-0"></a>
 
-### github.com/grpc-ecosystem/grpc-gateway/v2 v2.29.0
+### github.com/grpc-ecosystem/grpc-gateway/v2 v2.30.0
 
 - License: BSD-3-Clause
 - Used in: norca
@@ -3993,113 +3993,113 @@ distributed under the same license terms.
 - Used in: norca
 - `LICENSE`: [license text 170](#license-text-170)
 
-<a id="go-go-opentelemetry-io-contrib-instrumentation-google-golang-org-grpc-otelgrpc-v0-67-0"></a>
+<a id="go-go-opentelemetry-io-contrib-instrumentation-google-golang-org-grpc-otelgrpc-v0-72-0"></a>
 
-### go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc v0.67.0
-
-- License: Apache-2.0 AND BSD-3-Clause
-- Used in: norca
-- `LICENSE`: [license text 170](#license-text-170)
-
-<a id="go-go-opentelemetry-io-contrib-instrumentation-net-http-otelhttp-v0-69-0"></a>
-
-### go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.69.0
+### go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc v0.72.0
 
 - License: Apache-2.0 AND BSD-3-Clause
 - Used in: norca
 - `LICENSE`: [license text 170](#license-text-170)
 
-<a id="go-go-opentelemetry-io-otel-v1-44-0"></a>
+<a id="go-go-opentelemetry-io-contrib-instrumentation-net-http-otelhttp-v0-72-0"></a>
 
-### go.opentelemetry.io/otel v1.44.0
-
-- License: Apache-2.0 AND BSD-3-Clause
-- Used in: norca
-- `LICENSE`: [license text 170](#license-text-170)
-
-<a id="go-go-opentelemetry-io-otel-exporters-otlp-otlplog-otlploggrpc-v0-20-0"></a>
-
-### go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploggrpc v0.20.0
+### go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.72.0
 
 - License: Apache-2.0 AND BSD-3-Clause
 - Used in: norca
 - `LICENSE`: [license text 170](#license-text-170)
 
-<a id="go-go-opentelemetry-io-otel-exporters-otlp-otlpmetric-otlpmetricgrpc-v1-44-0"></a>
+<a id="go-go-opentelemetry-io-otel-v1-47-0"></a>
 
-### go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc v1.44.0
-
-- License: Apache-2.0 AND BSD-3-Clause
-- Used in: norca
-- `LICENSE`: [license text 170](#license-text-170)
-
-<a id="go-go-opentelemetry-io-otel-exporters-otlp-otlptrace-v1-44-0"></a>
-
-### go.opentelemetry.io/otel/exporters/otlp/otlptrace v1.44.0
+### go.opentelemetry.io/otel v1.47.0
 
 - License: Apache-2.0 AND BSD-3-Clause
 - Used in: norca
 - `LICENSE`: [license text 170](#license-text-170)
 
-<a id="go-go-opentelemetry-io-otel-exporters-otlp-otlptrace-otlptracegrpc-v1-44-0"></a>
+<a id="go-go-opentelemetry-io-otel-exporters-otlp-otlplog-otlploggrpc-v0-23-0"></a>
 
-### go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc v1.44.0
-
-- License: Apache-2.0 AND BSD-3-Clause
-- Used in: norca
-- `LICENSE`: [license text 170](#license-text-170)
-
-<a id="go-go-opentelemetry-io-otel-log-v0-20-0"></a>
-
-### go.opentelemetry.io/otel/log v0.20.0
+### go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploggrpc v0.23.0
 
 - License: Apache-2.0 AND BSD-3-Clause
 - Used in: norca
 - `LICENSE`: [license text 170](#license-text-170)
 
-<a id="go-go-opentelemetry-io-otel-metric-v1-44-0"></a>
+<a id="go-go-opentelemetry-io-otel-exporters-otlp-otlpmetric-otlpmetricgrpc-v1-47-0"></a>
 
-### go.opentelemetry.io/otel/metric v1.44.0
-
-- License: Apache-2.0 AND BSD-3-Clause
-- Used in: norca
-- `LICENSE`: [license text 170](#license-text-170)
-
-<a id="go-go-opentelemetry-io-otel-sdk-v1-44-0"></a>
-
-### go.opentelemetry.io/otel/sdk v1.44.0
+### go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc v1.47.0
 
 - License: Apache-2.0 AND BSD-3-Clause
 - Used in: norca
 - `LICENSE`: [license text 170](#license-text-170)
 
-<a id="go-go-opentelemetry-io-otel-sdk-log-v0-20-0"></a>
+<a id="go-go-opentelemetry-io-otel-exporters-otlp-otlptrace-v1-47-0"></a>
 
-### go.opentelemetry.io/otel/sdk/log v0.20.0
-
-- License: Apache-2.0 AND BSD-3-Clause
-- Used in: norca
-- `LICENSE`: [license text 170](#license-text-170)
-
-<a id="go-go-opentelemetry-io-otel-sdk-metric-v1-44-0"></a>
-
-### go.opentelemetry.io/otel/sdk/metric v1.44.0
+### go.opentelemetry.io/otel/exporters/otlp/otlptrace v1.47.0
 
 - License: Apache-2.0 AND BSD-3-Clause
 - Used in: norca
 - `LICENSE`: [license text 170](#license-text-170)
 
-<a id="go-go-opentelemetry-io-otel-trace-v1-44-0"></a>
+<a id="go-go-opentelemetry-io-otel-exporters-otlp-otlptrace-otlptracegrpc-v1-47-0"></a>
 
-### go.opentelemetry.io/otel/trace v1.44.0
+### go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc v1.47.0
 
 - License: Apache-2.0 AND BSD-3-Clause
 - Used in: norca
 - `LICENSE`: [license text 170](#license-text-170)
 
-<a id="go-go-opentelemetry-io-proto-otlp-v1-10-0"></a>
+<a id="go-go-opentelemetry-io-otel-log-v1-47-0"></a>
 
-### go.opentelemetry.io/proto/otlp v1.10.0
+### go.opentelemetry.io/otel/log v1.47.0
+
+- License: Apache-2.0 AND BSD-3-Clause
+- Used in: norca
+- `LICENSE`: [license text 170](#license-text-170)
+
+<a id="go-go-opentelemetry-io-otel-metric-v1-47-0"></a>
+
+### go.opentelemetry.io/otel/metric v1.47.0
+
+- License: Apache-2.0 AND BSD-3-Clause
+- Used in: norca
+- `LICENSE`: [license text 170](#license-text-170)
+
+<a id="go-go-opentelemetry-io-otel-sdk-v1-47-0"></a>
+
+### go.opentelemetry.io/otel/sdk v1.47.0
+
+- License: Apache-2.0 AND BSD-3-Clause
+- Used in: norca
+- `LICENSE`: [license text 170](#license-text-170)
+
+<a id="go-go-opentelemetry-io-otel-sdk-log-v1-47-0"></a>
+
+### go.opentelemetry.io/otel/sdk/log v1.47.0
+
+- License: Apache-2.0 AND BSD-3-Clause
+- Used in: norca
+- `LICENSE`: [license text 170](#license-text-170)
+
+<a id="go-go-opentelemetry-io-otel-sdk-metric-v1-47-0"></a>
+
+### go.opentelemetry.io/otel/sdk/metric v1.47.0
+
+- License: Apache-2.0 AND BSD-3-Clause
+- Used in: norca
+- `LICENSE`: [license text 170](#license-text-170)
+
+<a id="go-go-opentelemetry-io-otel-trace-v1-47-0"></a>
+
+### go.opentelemetry.io/otel/trace v1.47.0
+
+- License: Apache-2.0 AND BSD-3-Clause
+- Used in: norca
+- `LICENSE`: [license text 170](#license-text-170)
+
+<a id="go-go-opentelemetry-io-proto-otlp-v1-11-0"></a>
+
+### go.opentelemetry.io/proto/otlp v1.11.0
 
 - License: Apache-2.0
 - Used in: norca
@@ -4220,17 +4220,17 @@ limitations under the License.
 - Used in: norca
 - `LICENSE`: [license text 2](#license-text-2)
 
-<a id="go-google-golang-org-genproto-googleapis-api-v0-0-0-20260706201446-f0a921348800"></a>
+<a id="go-google-golang-org-genproto-googleapis-api-v0-0-0-20260928230214-8a89bd6388cc"></a>
 
-### google.golang.org/genproto/googleapis/api v0.0.0-20260706201446-f0a921348800
+### google.golang.org/genproto/googleapis/api v0.0.0-20260928230214-8a89bd6388cc
 
 - License: Apache-2.0
 - Used in: norca
 - `LICENSE`: [license text 2](#license-text-2)
 
-<a id="go-google-golang-org-genproto-googleapis-rpc-v0-0-0-20260706201446-f0a921348800"></a>
+<a id="go-google-golang-org-genproto-googleapis-rpc-v0-0-0-20260928230214-8a89bd6388cc"></a>
 
-### google.golang.org/genproto/googleapis/rpc v0.0.0-20260706201446-f0a921348800
+### google.golang.org/genproto/googleapis/rpc v0.0.0-20260928230214-8a89bd6388cc
 
 - License: Apache-2.0
 - Used in: norca
@@ -11956,7 +11956,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ### License text 2
 
-Used by: cel.dev/expr v0.25.2, cloud.google.com/go v0.121.6, cloud.google.com/go/auth v0.20.0, cloud.google.com/go/auth/oauth2adapt v0.2.8, cloud.google.com/go/compute/metadata v0.9.0, cloud.google.com/go/iam v1.5.3, cloud.google.com/go/monitoring v1.24.3, cloud.google.com/go/storage v1.56.0, github.com/GoogleCloudPlatform/opentelemetry-operations-go/detectors/gcp v1.34.0, github.com/GoogleCloudPlatform/opentelemetry-operations-go/exporter/metric v0.53.0, github.com/GoogleCloudPlatform/opentelemetry-operations-go/internal/resourcemapping v0.53.0, github.com/Masterminds/goutils v1.1.1, github.com/agext/levenshtein v1.2.1, github.com/aws/aws-sdk-go v1.44.184, github.com/checkpoint-restore/go-criu/v8 v8.3.0, github.com/cncf/xds/go v0.0.0-20260202195803-dba9d589def2, github.com/container-storage-interface/spec v1.7.0, github.com/containerd/go-cni v1.1.14, github.com/containernetworking/cni v1.3.1, github.com/containernetworking/plugins v1.9.1, github.com/coreos/go-oidc/v3 v3.1.0, github.com/dimchansky/utfbom v1.1.0, github.com/distribution/reference v0.6.0, github.com/docker/distribution v2.8.3+incompatible, github.com/envoyproxy/go-control-plane/envoy v1.37.0, github.com/envoyproxy/protoc-gen-validate v1.3.3, github.com/go-jose/go-jose/v4 v4.1.4, github.com/go-logr/logr v1.4.3, github.com/go-logr/stdr v1.2.2, github.com/google/btree v1.1.3, github.com/google/flatbuffers v25.2.10+incompatible, github.com/google/go-tpm v0.9.9-0.20260124013517-8f8f42cba0de, github.com/google/nftables v0.3.0, github.com/google/s2a-go v0.1.9, github.com/googleapis/enterprise-certificate-proxy v0.3.15, github.com/hashicorp/cronexpr v1.1.2, github.com/ishidawataru/sctp v0.0.0-20191218070446-00ab2ac2db07, github.com/minio/crc64nvme v1.1.1, github.com/minio/highwayhash v1.0.4, github.com/minio/md5-simd v1.1.2, github.com/minio/minio-go/v7 v7.3.0, github.com/moby/sys/devices v0.1.0, github.com/moby/sys/mount v0.3.3, github.com/moby/sys/mountinfo v0.7.2, github.com/moby/sys/sequential v0.5.0, github.com/moby/sys/user v0.4.1, github.com/moby/sys/userns v0.2.1, github.com/modern-go/concurrent v0.0.0-20180306012644-bacd9c7ef1dd, github.com/modern-go/reflect2 v1.0.2, github.com/nakabonne/tstorage v0.3.6, github.com/nats-io/jwt/v2 v2.8.3, github.com/nats-io/nats-server/v2 v2.15.3, github.com/nats-io/nats.go v1.55.0, github.com/nats-io/nkeys v0.4.17, github.com/nats-io/nuid v1.0.1, github.com/oklog/run v1.1.0, github.com/opencontainers/cgroups v0.1.0, github.com/opencontainers/selinux v1.13.1, github.com/prometheus/client\_golang v1.24.1, github.com/prometheus/client\_model v0.6.3, github.com/prometheus/common v0.71.0, github.com/prometheus/procfs v0.21.1, github.com/skeema/knownhosts v1.3.1, github.com/softlayer/softlayer-go v0.0.0-20180806151055-260589d94c7d, github.com/spiffe/go-spiffe/v2 v2.8.1, github.com/tklauser/numcpus v0.6.0, github.com/vmware/govmomi v0.18.0, github.com/xanzy/ssh-agent v0.3.3, github.com/zclconf/go-cty-yaml v1.0.3, go.opentelemetry.io/auto/sdk v1.2.1, go.opentelemetry.io/proto/otlp v1.10.0, google.golang.org/genproto v0.0.0-20260319201613-d00831a3d3e7, google.golang.org/genproto/googleapis/api v0.0.0-20260706201446-f0a921348800, google.golang.org/genproto/googleapis/rpc v0.0.0-20260706201446-f0a921348800, google.golang.org/grpc v1.84.0, gopkg.in/square/go-jose.v2 v2.6.0, gopkg.in/yaml.v2 v2.4.0, baseline-browser-mapping 2.11.28, workerpool 3.1.2
+Used by: cel.dev/expr v0.25.2, cloud.google.com/go v0.121.6, cloud.google.com/go/auth v0.20.0, cloud.google.com/go/auth/oauth2adapt v0.2.8, cloud.google.com/go/compute/metadata v0.9.0, cloud.google.com/go/iam v1.5.3, cloud.google.com/go/monitoring v1.24.3, cloud.google.com/go/storage v1.56.0, github.com/GoogleCloudPlatform/opentelemetry-operations-go/detectors/gcp v1.34.0, github.com/GoogleCloudPlatform/opentelemetry-operations-go/exporter/metric v0.53.0, github.com/GoogleCloudPlatform/opentelemetry-operations-go/internal/resourcemapping v0.53.0, github.com/Masterminds/goutils v1.1.1, github.com/agext/levenshtein v1.2.1, github.com/aws/aws-sdk-go v1.44.184, github.com/checkpoint-restore/go-criu/v8 v8.3.0, github.com/cncf/xds/go v0.0.0-20260202195803-dba9d589def2, github.com/container-storage-interface/spec v1.7.0, github.com/containerd/go-cni v1.1.14, github.com/containernetworking/cni v1.3.1, github.com/containernetworking/plugins v1.9.1, github.com/coreos/go-oidc/v3 v3.1.0, github.com/dimchansky/utfbom v1.1.0, github.com/distribution/reference v0.6.0, github.com/docker/distribution v2.8.3+incompatible, github.com/envoyproxy/go-control-plane/envoy v1.37.0, github.com/envoyproxy/protoc-gen-validate v1.3.3, github.com/go-jose/go-jose/v4 v4.1.4, github.com/go-logr/logr v1.4.4, github.com/go-logr/stdr v1.2.2, github.com/google/btree v1.1.3, github.com/google/flatbuffers v25.2.10+incompatible, github.com/google/go-tpm v0.9.9-0.20260124013517-8f8f42cba0de, github.com/google/nftables v0.3.0, github.com/google/s2a-go v0.1.9, github.com/googleapis/enterprise-certificate-proxy v0.3.15, github.com/hashicorp/cronexpr v1.1.2, github.com/ishidawataru/sctp v0.0.0-20191218070446-00ab2ac2db07, github.com/minio/crc64nvme v1.1.1, github.com/minio/highwayhash v1.0.4, github.com/minio/md5-simd v1.1.2, github.com/minio/minio-go/v7 v7.3.0, github.com/moby/sys/devices v0.1.0, github.com/moby/sys/mount v0.3.3, github.com/moby/sys/mountinfo v0.7.2, github.com/moby/sys/sequential v0.5.0, github.com/moby/sys/user v0.4.1, github.com/moby/sys/userns v0.2.1, github.com/modern-go/concurrent v0.0.0-20180306012644-bacd9c7ef1dd, github.com/modern-go/reflect2 v1.0.2, github.com/nakabonne/tstorage v0.3.6, github.com/nats-io/jwt/v2 v2.8.3, github.com/nats-io/nats-server/v2 v2.15.3, github.com/nats-io/nats.go v1.55.0, github.com/nats-io/nkeys v0.4.17, github.com/nats-io/nuid v1.0.1, github.com/oklog/run v1.1.0, github.com/opencontainers/cgroups v0.1.0, github.com/opencontainers/selinux v1.13.1, github.com/prometheus/client\_golang v1.24.1, github.com/prometheus/client\_model v0.6.3, github.com/prometheus/common v0.71.0, github.com/prometheus/procfs v0.21.1, github.com/skeema/knownhosts v1.3.1, github.com/softlayer/softlayer-go v0.0.0-20180806151055-260589d94c7d, github.com/spiffe/go-spiffe/v2 v2.8.1, github.com/tklauser/numcpus v0.6.0, github.com/vmware/govmomi v0.18.0, github.com/xanzy/ssh-agent v0.3.3, github.com/zclconf/go-cty-yaml v1.0.3, go.opentelemetry.io/auto/sdk v1.2.1, go.opentelemetry.io/proto/otlp v1.11.0, google.golang.org/genproto v0.0.0-20260319201613-d00831a3d3e7, google.golang.org/genproto/googleapis/api v0.0.0-20260928230214-8a89bd6388cc, google.golang.org/genproto/googleapis/rpc v0.0.0-20260928230214-8a89bd6388cc, google.golang.org/grpc v1.84.0, gopkg.in/square/go-jose.v2 v2.6.0, gopkg.in/yaml.v2 v2.4.0, baseline-browser-mapping 2.11.28, workerpool 3.1.2
 
 ```text
                                  Apache License
@@ -18420,7 +18420,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ### License text 82
 
-Used by: github.com/grpc-ecosystem/grpc-gateway/v2 v2.29.0
+Used by: github.com/grpc-ecosystem/grpc-gateway/v2 v2.30.0
 
 ```text
 Copyright (c) 2015, Gengo, Inc.
@@ -28060,7 +28060,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ### License text 170
 
-Used by: go.opentelemetry.io/contrib/detectors/gcp v1.44.0, go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc v0.67.0, go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.69.0, go.opentelemetry.io/otel v1.44.0, go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploggrpc v0.20.0, go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc v1.44.0, go.opentelemetry.io/otel/exporters/otlp/otlptrace v1.44.0, go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc v1.44.0, go.opentelemetry.io/otel/log v0.20.0, go.opentelemetry.io/otel/metric v1.44.0, go.opentelemetry.io/otel/sdk v1.44.0, go.opentelemetry.io/otel/sdk/log v0.20.0, go.opentelemetry.io/otel/sdk/metric v1.44.0, go.opentelemetry.io/otel/trace v1.44.0
+Used by: go.opentelemetry.io/contrib/detectors/gcp v1.44.0, go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc v0.72.0, go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.72.0, go.opentelemetry.io/otel v1.47.0, go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploggrpc v0.23.0, go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc v1.47.0, go.opentelemetry.io/otel/exporters/otlp/otlptrace v1.47.0, go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc v1.47.0, go.opentelemetry.io/otel/log v1.47.0, go.opentelemetry.io/otel/metric v1.47.0, go.opentelemetry.io/otel/sdk v1.47.0, go.opentelemetry.io/otel/sdk/log v1.47.0, go.opentelemetry.io/otel/sdk/metric v1.47.0, go.opentelemetry.io/otel/trace v1.47.0
 
 ```text
                                  Apache License

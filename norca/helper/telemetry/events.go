@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/bacanoo-io/norca/norca/version"
+	"go.opentelemetry.io/otel/attribute"
 	otellog "go.opentelemetry.io/otel/log"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
 )
@@ -132,18 +133,18 @@ func eventRecord(ev *Event, observed time.Time) otellog.Record {
 	r.SetSeverity(otellog.SeverityInfo)
 	r.SetSeverityText("INFO")
 	body, truncated := cutUTF8(ev.Payload, MaxEventBody)
-	r.SetBody(otellog.StringValue(body))
+	r.SetBody(attribute.StringValue(body))
 	r.AddAttributes(
-		otellog.String(AttrEventTopic, ev.Topic),
-		otellog.String(AttrEventType, ev.Type),
-		otellog.String(AttrEventKey, ev.Key),
-		otellog.Int64(AttrEventIndex, int64(min(ev.Index, uint64(1<<63-1)))),
+		attribute.String(AttrEventTopic, ev.Topic),
+		attribute.String(AttrEventType, ev.Type),
+		attribute.String(AttrEventKey, ev.Key),
+		attribute.Int64(AttrEventIndex, int64(min(ev.Index, uint64(1<<63-1)))),
 	)
 	if ev.Namespace != "" {
-		r.AddAttributes(otellog.String(string(AttrNamespace), ev.Namespace))
+		r.AddAttributes(attribute.String(string(AttrNamespace), ev.Namespace))
 	}
 	if truncated {
-		r.AddAttributes(otellog.Bool(AttrEventTruncated, true))
+		r.AddAttributes(attribute.Bool(AttrEventTruncated, true))
 	}
 	return r
 }

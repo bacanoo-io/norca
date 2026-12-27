@@ -460,7 +460,7 @@ func TestLogQueue_Dropped(t *testing.T) {
 	emit := func(n int) {
 		for range n {
 			var r otellog.Record
-			r.SetBody(otellog.StringValue("line"))
+			r.SetBody(attribute.StringValue("line"))
 			logger.Emit(t.Context(), r)
 		}
 	}

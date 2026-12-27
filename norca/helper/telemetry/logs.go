@@ -111,11 +111,11 @@ func newLogQueue(exp sdklog.Exporter, limit int, opts ...sdklog.BatchProcessorOp
 
 // queueExporter is the exporter of a logQueue's batch processor: it tells
 // the queue when the export of a batch is over and does not return its
-// error. The SDK exports a flush of its queue in chunks and drops the
-// chunks after a failed one without counting them; with no error returned
-// every chunk is tried (past the export deadline they fail at once) and
-// counted. The error was reported by the logExporter already, and the
-// queue keeps the last one for the shutdown.
+// error: the logExporter has reported it already, and the queue keeps the
+// last one for the shutdown. The SDK exports a flush of its queue in chunks
+// and drops the ones that are left at the deadline of the flush without
+// telling the exporter, so these are not counted. The agent flushes only at
+// its shutdown, which then returns the error of the deadline.
 type queueExporter struct {
 	sdklog.Exporter
 	q *logQueue

@@ -16,8 +16,10 @@ import (
 	"unicode/utf8"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/google/go-cmp/cmp"
 	"github.com/hashicorp/go-hclog"
 	"github.com/shoenig/test/must"
+	"go.opentelemetry.io/otel/attribute"
 	otellog "go.opentelemetry.io/otel/log"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
 	"go.opentelemetry.io/otel/trace"
@@ -57,10 +59,10 @@ func boundSink(t *testing.T, level hclog.Level) (*LogSink, *memProcessor) {
 	return sink, mem
 }
 
-func recordAttrs(r sdklog.Record) map[string]otellog.Value {
-	out := map[string]otellog.Value{}
-	r.WalkAttributes(func(kv otellog.KeyValue) bool {
-		out[kv.Key] = kv.Value
+func recordAttrs(r sdklog.Record) map[string]attribute.Value {
+	out := map[string]attribute.Value{}
+	r.WalkAttributes(func(kv attribute.KeyValue) bool {
+		out[string(kv.Key)] = kv.Value
 		return true
 	})
 	return out
@@ -155,42 +157,42 @@ func TestLogValue(t *testing.T) {
 	tests := []struct {
 		name     string
 		value    any
-		expected otellog.Value
+		expected attribute.Value
 	}{
-		{name: "nil", value: nil, expected: otellog.Value{}},
-		{name: "string", value: "s", expected: otellog.StringValue("s")},
-		{name: "bool", value: true, expected: otellog.BoolValue(true)},
-		{name: "int", value: -4, expected: otellog.Int64Value(-4)},
-		{name: "int8", value: int8(-8), expected: otellog.Int64Value(-8)},
-		{name: "int16", value: int16(16), expected: otellog.Int64Value(16)},
-		{name: "int32", value: int32(32), expected: otellog.Int64Value(32)},
-		{name: "int64", value: int64(64), expected: otellog.Int64Value(64)},
-		{name: "uint8", value: uint8(8), expected: otellog.Int64Value(8)},
-		{name: "uint16", value: uint16(16), expected: otellog.Int64Value(16)},
-		{name: "uint32", value: uint32(32), expected: otellog.Int64Value(32)},
-		{name: "uint", value: uint(7), expected: otellog.Int64Value(7)},
-		{name: "uint64", value: uint64(64), expected: otellog.Int64Value(64)},
-		{name: "uint64 too large", value: uint64(math.MaxUint64), expected: otellog.StringValue("18446744073709551615")},
-		{name: "float32", value: float32(0.5), expected: otellog.Float64Value(0.5)},
-		{name: "float64", value: 2.25, expected: otellog.Float64Value(2.25)},
-		{name: "duration", value: 2 * time.Second, expected: otellog.Float64Value(2000)},
-		{name: "time", value: when, expected: otellog.StringValue("2026-11-27T12:00:00.000000005Z")},
-		{name: "bytes", value: []byte{1, 2}, expected: otellog.BytesValue([]byte{1, 2})},
-		{name: "strings", value: []string{"a", "b"}, expected: otellog.SliceValue(otellog.StringValue("a"), otellog.StringValue("b"))},
-		{name: "hex", value: hclog.Hex(255), expected: otellog.Int64Value(255)},
-		{name: "octal", value: hclog.Octal(8), expected: otellog.Int64Value(8)},
-		{name: "binary", value: hclog.Binary(2), expected: otellog.Int64Value(2)},
-		{name: "quote", value: hclog.Quote("q"), expected: otellog.StringValue("q")},
-		{name: "format", value: hclog.Fmt("%d-%s", 1, "x"), expected: otellog.StringValue("1-x")},
-		{name: "empty format", value: hclog.Format{}, expected: otellog.StringValue("")},
-		{name: "error", value: errors.New("boom"), expected: otellog.StringValue("boom")},
-		{name: "stringer", value: stringer{}, expected: otellog.StringValue("stringer")},
-		{name: "panicking stringer", value: &nilStringer{}, expected: otellog.StringValue(fmt.Sprint(&nilStringer{}))},
-		{name: "other", value: struct{ A int }{A: 1}, expected: otellog.StringValue("{1}")},
+		{name: "nil", value: nil, expected: attribute.Value{}},
+		{name: "string", value: "s", expected: attribute.StringValue("s")},
+		{name: "bool", value: true, expected: attribute.BoolValue(true)},
+		{name: "int", value: -4, expected: attribute.Int64Value(-4)},
+		{name: "int8", value: int8(-8), expected: attribute.Int64Value(-8)},
+		{name: "int16", value: int16(16), expected: attribute.Int64Value(16)},
+		{name: "int32", value: int32(32), expected: attribute.Int64Value(32)},
+		{name: "int64", value: int64(64), expected: attribute.Int64Value(64)},
+		{name: "uint8", value: uint8(8), expected: attribute.Int64Value(8)},
+		{name: "uint16", value: uint16(16), expected: attribute.Int64Value(16)},
+		{name: "uint32", value: uint32(32), expected: attribute.Int64Value(32)},
+		{name: "uint", value: uint(7), expected: attribute.Int64Value(7)},
+		{name: "uint64", value: uint64(64), expected: attribute.Int64Value(64)},
+		{name: "uint64 too large", value: uint64(math.MaxUint64), expected: attribute.StringValue("18446744073709551615")},
+		{name: "float32", value: float32(0.5), expected: attribute.Float64Value(0.5)},
+		{name: "float64", value: 2.25, expected: attribute.Float64Value(2.25)},
+		{name: "duration", value: 2 * time.Second, expected: attribute.Float64Value(2000)},
+		{name: "time", value: when, expected: attribute.StringValue("2026-11-27T12:00:00.000000005Z")},
+		{name: "bytes", value: []byte{1, 2}, expected: attribute.ByteSliceValue([]byte{1, 2})},
+		{name: "strings", value: []string{"a", "b"}, expected: attribute.StringSliceValue([]string{"a", "b"})},
+		{name: "hex", value: hclog.Hex(255), expected: attribute.Int64Value(255)},
+		{name: "octal", value: hclog.Octal(8), expected: attribute.Int64Value(8)},
+		{name: "binary", value: hclog.Binary(2), expected: attribute.Int64Value(2)},
+		{name: "quote", value: hclog.Quote("q"), expected: attribute.StringValue("q")},
+		{name: "format", value: hclog.Fmt("%d-%s", 1, "x"), expected: attribute.StringValue("1-x")},
+		{name: "empty format", value: hclog.Format{}, expected: attribute.StringValue("")},
+		{name: "error", value: errors.New("boom"), expected: attribute.StringValue("boom")},
+		{name: "stringer", value: stringer{}, expected: attribute.StringValue("stringer")},
+		{name: "panicking stringer", value: &nilStringer{}, expected: attribute.StringValue(fmt.Sprint(&nilStringer{}))},
+		{name: "other", value: struct{ A int }{A: 1}, expected: attribute.StringValue("{1}")},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			must.True(t, tt.expected.Equal(logValue(tt.value)), must.Sprintf("got %v", logValue(tt.value)))
+			must.Eq(t, tt.expected, logValue(tt.value), must.Cmp(cmp.AllowUnexported(attribute.Value{})))
 		})
 	}
 }
