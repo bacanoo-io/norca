@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // Ported from Nomad Autoscaler v0.6.0 plugins/builtin/apm/prometheus/plugin/prometheus_test.go.
-// Modified: package and import paths.
+// Modified: package and import paths, and the round tripper knows the address.
 
 package prometheus
 
@@ -38,10 +38,11 @@ func TestAPMPlugin_roundTripper(t *testing.T) {
 	}
 
 	// Setup round tripper and an HTTP client to use for testing.
-	rt := newPluginRoudTripper(cfg, nil)
-	client := &http.Client{Transport: rt}
 	server := httptest.NewServer(http.HandlerFunc(handler))
 	defer server.Close()
+	cfg[configKeyAddress] = server.URL
+	rt := newPluginRoudTripper(cfg, nil)
+	client := &http.Client{Transport: rt}
 
 	// Make a request to run the tests.
 	_, err := client.Get(server.URL)

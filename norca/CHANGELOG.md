@@ -60,6 +60,8 @@ BREAKING CHANGES:
 
 SECURITY:
 
+* autoscaler: The headers and the basic authentication of a Prometheus source go only to the scheme, host and port of its `address`. Before, a redirect of that server sent them to every host that it named. Where Prometheus is reached through a redirect to another host, port or scheme, set the `address` to where it leads.
+
 * api: The Go client and the CLI do not follow a redirect to another host, or from `https` to `http`, with a request that has a token or another secret in its headers. The error names the target, which is the address to use then.
 
 * acl: A policy with a key that its block does not have, with a value given twice in one block, or with a block without its label is refused when it is written, with the name of the key and the block. A block in JSON that has nothing but blocks inside is refused too, because it can't be read as it is written: add `"capabilities": []` to it, or write the policy in HCL. Before, a misspelled key was passed over, and the policy granted something other than what it says. Policies that are stored already keep working; a policy of this kind is refused when it is written again, also when it is restored from a backup.

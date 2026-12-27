@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -109,5 +110,67 @@ func TestAPMPlugin_NullInAnswer(t *testing.T) {
 			_, err := p.Query("up", r)
 			must.ErrorContains(t, err, tc.err)
 		})
+	}
+}
+
+// The headers and the password of the configuration go to the configured
+// address only. A redirect to another path of it gets them, one to another
+// host, port or scheme does not, and is followed without them.
+func TestAPMPlugin_RedirectWithoutCredentials(t *testing.T) {
+	seen := make(chan http.Header, 1)
+	answer := func(w http.ResponseWriter, r *http.Request) {
+		seen <- r.Header.Clone()
+		_, _ = io.WriteString(w, `{"status":"success","data":{"resultType":"vector","result":[]}}`)
+	}
+	other := httptest.NewServer(http.HandlerFunc(answer))
+	defer other.Close()
+
+	for _, tc := range []struct {
+		name, to string
+		isSent   bool
+	}{
+		{"another path", "/moved", true},
+		{"another port", other.URL + "/moved", false},
+		{"another host", strings.Replace(other.URL, "127.0.0.1", "localhost", 1) + "/moved", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/moved" {
+					answer(w, r)
+					return
+				}
+				http.Redirect(w, r, tc.to, http.StatusFound)
+			}))
+			defer srv.Close()
+			p := NewPrometheusPlugin(hclog.NewNullLogger())
+			must.NoError(t, p.SetConfig(map[string]string{
+				configKeyAddress:                      srv.URL + "?api_key=test-key",
+				configKeyBasicAuthUser:                "user",
+				configKeyBasicAuthPassword:            "test-password",
+				configKeyHeadersPrefix + "X-Scope-Id": "test-scope",
+			}))
+			_, err := p.Query("up", lastMinute())
+			must.NoError(t, err)
+
+			got := <-seen
+			must.Eq(t, tc.isSent, got.Get("Authorization") != "")
+			must.Eq(t, tc.isSent, got.Get("X-Scope-Id") != "")
+			if !tc.isSent {
+				must.Eq(t, "", got.Get("Referer"))
+			}
+		})
+	}
+}
+
+func TestOriginOf(t *testing.T) {
+	for address, want := range map[string]string{
+		"http://prom.example.com":              "http://prom.example.com:80",
+		"HTTPS://Prom.example.com/base?a=b":    "https://prom.example.com:443",
+		"https://user:pw@prom.example.com:443": "https://prom.example.com:443",
+		"http://[::1]:9090/":                   "http://[::1]:9090",
+	} {
+		u, err := url.Parse(address)
+		must.NoError(t, err)
+		must.Eq(t, want, originOf(u))
 	}
 }
