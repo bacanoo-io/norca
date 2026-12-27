@@ -994,8 +994,8 @@ func dialWith(ctx context.Context, transport *http.Transport, network, addr stri
 	switch {
 	case transport.DialContext != nil:
 		return transport.DialContext(ctx, network, addr)
-	case transport.Dial != nil:
-		return transport.Dial(network, addr)
+	case transport.Dial != nil: //nolint:staticcheck // the client of the caller may set it
+		return transport.Dial(network, addr) //nolint:staticcheck
 	default:
 		return (&net.Dialer{}).DialContext(ctx, network, addr)
 	}
