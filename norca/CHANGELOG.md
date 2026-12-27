@@ -218,6 +218,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* rebalancer: A node whose client shuts down with `drain_on_shutdown` during its rebalance drain, or after it and before its restore, is eligible again after the restart, by `after_drain`. Before, neither the rebalancer nor the client restored it, and it stayed ineligible until an operator marked it eligible. The rebalancer waits until the client is back and the node is ready, and shows the node with the new skip kind `restore_client_away` until then. An operator who changes the drain or the eligibility meanwhile has the last word. `LastDrain` of the nodes API has `ClientAway`.
+
 * rebalancer: A node is eligible again after its rebalance drain whatever the clocks of the servers say, and also when newer node events replaced those of the drain. Before, a node whose drain began while the clock of the leader was ahead, or that had ten newer events before its restore, stayed ineligible until an operator marked it eligible. The state now keeps whether the rebalancer may restore a node (`RebalanceRestore` of the last drain in the nodes API), and any other change of the drain or of the eligibility ends that: also a node that the servers made ineligible during the drain because its plans were rejected stays so. The skip kind `restore_no_completion` is gone.
 
 * api: Reading a network policy whose name ends in `/status` through the HTTP API answers that there is none; before, it answered with the status of the policy named by the rest.

@@ -43,7 +43,7 @@ func (b *viewBuilder) promisedRoom(w *BlockedWork, raw *structs.Node, draining b
 		return nil, fmt.Errorf("rebalancer: reading the allocations of node %s: %w", raw.ID, err)
 	}
 	restored := *raw
-	if draining || raw.RebalanceRestorePending() && raw.RebalanceRestoreBlock() == "" {
+	if draining || raw.RebalanceRestores() {
 		restored.DrainStrategy, restored.SchedulingEligibility = nil, structs.NodeSchedulingEligible
 	}
 	room := &promisedRoom{

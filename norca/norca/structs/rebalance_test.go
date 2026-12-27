@@ -280,6 +280,20 @@ func TestNode_CheckRebalanceRestore(t *testing.T) {
 			name: "someone else changed the eligibility", node: waiting(func(n *Node) { n.LastDrain.RebalanceRestore = false }),
 			reason: RebalanceRestoreReasonOperator,
 		},
+		{name: "after the node's own drain", node: waiting(func(n *Node) {
+			n.ID, n.Status, n.LastDrain.AccessorID, n.LastDrain.Meta = "node-1", NodeStatusReady, SelfDrainAccessor("node-1"), nil
+		}), ok: true},
+		{name: "the client is away", node: waiting(func(n *Node) {
+			n.ID, n.Status, n.LastDrain.AccessorID = "node-1", NodeStatusReady, SelfDrainAccessor("node-1")
+			n.LastDrain.ClientAway = true
+		}), reason: RebalanceRestoreReasonClientAway},
+		{name: "the client is back and the node not ready yet", node: waiting(func(n *Node) {
+			n.ID, n.Status, n.LastDrain.AccessorID = "node-1", NodeStatusInit, SelfDrainAccessor("node-1")
+		}), reason: RebalanceRestoreReasonClientAway},
+		{name: "after the node's own drain alone", node: waiting(func(n *Node) {
+			n.ID, n.Status, n.LastDrain.AccessorID = "node-1", NodeStatusReady, SelfDrainAccessor("node-1")
+			n.LastDrain.Meta, n.LastDrain.RebalanceRestore = nil, false
+		})},
 		{name: "eligible already", node: waiting(func(n *Node) { n.SchedulingEligibility = NodeSchedulingEligible })},
 		{name: "still draining", node: waiting(func(n *Node) {
 			n.DrainStrategy, n.LastDrain.Status = &DrainStrategy{}, DrainStatusDraining

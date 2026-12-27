@@ -29,6 +29,7 @@ const maxStatusSkips = 1000
 const (
 	reasonMaxConcurrent       = "max_concurrent_drains reached"
 	reasonRestoreOperator     = structs.RebalanceRestoreReasonOperator
+	reasonRestoreClientAway   = structs.RebalanceRestoreReasonClientAway
 	reasonRestoreChanged      = "not restored: the node changed since the pass read it"
 	reasonDryRunRestore       = "not restored in dry_run"
 	reasonDryRunCancel        = "not canceled in dry_run: "
@@ -1221,7 +1222,8 @@ func (p *pass) replaced(a *structs.Allocation, since time.Time) (bool, error) {
 
 // restore makes the nodes eligible again whose rebalance drain completed,
 // with after_drain = "eligible", unless the eligibility changed since the
-// drain started (the rule of the shutdown drain of a client). The servers
+// drain started. When the client shut down meanwhile, its node waits until it is
+// back. The servers
 // check the same rule (structs.Node.CheckRebalanceRestore) on the node as it
 // is at the write; a node that changed since the snapshot is a skip.
 func (p *pass) restore() error {
@@ -1233,7 +1235,11 @@ func (p *pass) restore() error {
 			continue
 		}
 		if reason := n.RebalanceRestoreBlock(); reason != "" {
-			p.skip(nodeSkip(n, KindRestoreOperator, reason))
+			kind := KindRestoreOperator
+			if reason == reasonRestoreClientAway {
+				kind = KindRestoreClientAway
+			}
+			p.skip(nodeSkip(n, kind, reason))
 			continue
 		}
 		if p.cfg.DryRun {

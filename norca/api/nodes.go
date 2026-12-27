@@ -559,8 +559,12 @@ type DrainMetadata struct {
 
 	// RebalanceRestore is set while the rebalancer may make the node eligible
 	// after this drain. A change of the drain or of the eligibility of the node
-	// by anyone else clears it.
+	// by anyone else clears it; the node's own drain at a shutdown takes it over.
 	RebalanceRestore bool
+
+	// ClientAway is set by the node's own drain, until its client registers
+	// again after the restart.
+	ClientAway bool
 
 	// CountedStartedAt is the start of the last drain before the node's own
 	// drain that was not the node's own, zero for none. It is read only

@@ -527,6 +527,9 @@ func (n *nomadFSM) applyUpsertNode(reqType structs.MessageType, buf []byte, inde
 	if req.ResyncCompleted {
 		opts = append(opts, state.NodeUpsertWithResyncCompleted())
 	}
+	if req.ClientStarted {
+		opts = append(opts, state.NodeUpsertWithClientStarted())
+	}
 
 	controllersBack := n.controllersBack(req.Node)
 	if err := n.state.UpsertNode(reqType, index, req.Node, opts...); err != nil {

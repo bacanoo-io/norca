@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -24,7 +25,6 @@ import (
 	"github.com/hashicorp/go-memdb"
 	"github.com/hashicorp/go-multierror"
 	"github.com/hashicorp/go-set"
-	"golang.org/x/exp/slices"
 )
 
 // Txn is a transaction against a state store.
@@ -55,6 +55,10 @@ const (
 	// nodeUpsertResyncCompleted clears the resync mark of the node; use
 	// NodeUpsertWithResyncCompleted.
 	nodeUpsertResyncCompleted
+
+	// nodeUpsertClientStarted ends DrainMetadata.ClientAway; use
+	// NodeUpsertWithClientStarted.
+	nodeUpsertClientStarted
 )
 
 // NodeUpsertWithResyncCompleted returns the option of the registration that
@@ -62,6 +66,12 @@ const (
 // records the completion in its events.
 func NodeUpsertWithResyncCompleted() NodeUpsertOption {
 	return nodeUpsertResyncCompleted
+}
+
+// NodeUpsertWithClientStarted returns the option of the first registration of a
+// client since it started: the client is back after the drain of its shutdown.
+func NodeUpsertWithClientStarted() NodeUpsertOption {
+	return nodeUpsertClientStarted
 }
 
 const (
@@ -1016,12 +1026,7 @@ func (s *StateStore) UpsertNode(msgType structs.MessageType, index uint64, node 
 }
 
 func upsertNodeTxn(txn *txn, index uint64, node *structs.Node, opts ...NodeUpsertOption) error {
-	resyncCompleted := false
-	for _, opt := range opts {
-		if opt == nodeUpsertResyncCompleted {
-			resyncCompleted = true
-		}
-	}
+	resyncCompleted := slices.Contains(opts, nodeUpsertResyncCompleted)
 
 	// Check if the node already exists
 	existing, err := txn.First("nodes", "id", node.ID)
@@ -1054,6 +1059,10 @@ func upsertNodeTxn(txn *txn, index uint64, node *structs.Node, opts ...NodeUpser
 		node.SchedulingEligibility = exist.SchedulingEligibility // Retain the eligibility
 		node.DrainStrategy = exist.DrainStrategy                 // Retain the drain strategy
 		node.LastDrain = exist.LastDrain                         // Retain the drain metadata
+		if node.LastDrain != nil && node.LastDrain.ClientAway && slices.Contains(opts, nodeUpsertClientStarted) {
+			node.LastDrain = node.LastDrain.Copy()
+			node.LastDrain.ClientAway = false
+		}
 
 		// Retain the resync mark; only the registration that completes the
 		// resync clears it.
@@ -1293,10 +1302,10 @@ func (s *StateStore) updateNodeDrainImpl(txn *txn, index uint64, nodeID string,
 	}
 
 	// Norca: the mark of a node's own drain applies only to a node that is
-	// not draining or drains under its own mark (SelfDrainMarkApplies).
-	// The endpoint checked its snapshot; a drain that started since then
-	// gets the bare node ID, as an update by the node carried before the
-	// mark, so that drain keeps counting for the cooldown.
+	// not draining or drains under its own mark or that of the rebalancer
+	// (SelfDrainMarkApplies). The endpoint checked its snapshot; a drain that
+	// started since then gets the bare node ID, as an update by the node
+	// carried before the mark, so that drain keeps counting for the cooldown.
 	if accessorId == structs.SelfDrainAccessor(nodeID) && !existingNode.SelfDrainMarkApplies() {
 		accessorId = nodeID
 	}
@@ -1326,24 +1335,13 @@ func (s *StateStore) updateNodeDrainImpl(txn *txn, index uint64, nodeID string,
 	// otherwise, when done with this method, updatedNode.LastDrain should be set
 	// if starting a new drain operation, create a new LastDrain. otherwise, update the existing one.
 	startedDraining := existingNode.DrainStrategy == nil && updatedNode.DrainStrategy != nil
+	// Norca: the node drains itself, for the shutdown of its client.
+	selfDraining := drain != nil && accessorId == structs.SelfDrainAccessor(nodeID)
 	if !drainNoop {
 		if startedDraining {
 			updatedNode.LastDrain = &structs.DrainMetadata{
 				StartedAt: updateTime,
 				Meta:      drainMeta,
-			}
-			// Norca: a node's own drain carries the start of the last
-			// drain before it that counts for the cooldown of the
-			// rebalancer: the start of a counted last drain, or what a
-			// last drain of the node's own carried. With it goes the
-			// blocked work that drain was started for.
-			if accessorId == structs.SelfDrainAccessor(nodeID) && existingNode.LastDrain != nil {
-				updatedNode.LastDrain.CountedBlockedWork, _ = existingNode.LastDrainBlockedWork()
-				if existingNode.LastDrainIsSelf() {
-					updatedNode.LastDrain.CountedStartedAt = existingNode.LastDrain.CountedStartedAt
-				} else {
-					updatedNode.LastDrain.CountedStartedAt = existingNode.LastDrain.StartedAt
-				}
 			}
 		} else if updatedNode.LastDrain == nil {
 			// if already draining and LastDrain doesn't exist, we need to create a new one
@@ -1352,6 +1350,20 @@ func (s *StateStore) updateNodeDrainImpl(txn *txn, index uint64, nodeID string,
 				// we don't have sub-second accuracy on these fields, so truncate this
 				StartedAt: time.Unix(existingNode.DrainStrategy.StartedAt.Unix(), 0),
 				Meta:      drainMeta,
+			}
+		}
+
+		// Norca: a node's own drain carries the start of the last drain before
+		// it that counts for the cooldown of the rebalancer: the start of a
+		// counted last drain, also of one of the rebalancer that it takes over,
+		// or what a last drain of the node's own carried. With it goes the
+		// blocked work that drain was started for.
+		if selfDraining && existingNode.LastDrain != nil {
+			updatedNode.LastDrain.CountedBlockedWork, _ = existingNode.LastDrainBlockedWork()
+			if existingNode.LastDrainIsSelf() {
+				updatedNode.LastDrain.CountedStartedAt = existingNode.LastDrain.CountedStartedAt
+			} else {
+				updatedNode.LastDrain.CountedStartedAt = existingNode.LastDrain.StartedAt
 			}
 		}
 
@@ -1376,7 +1388,8 @@ func (s *StateStore) updateNodeDrainImpl(txn *txn, index uint64, nodeID string,
 		// placement hint and the rebalancer neither cancels nor restores
 		// it; a node's own drain that someone else took over starts a
 		// cooldown of the rebalancer. The completion keeps the mark and the
-		// meta.
+		// meta. The restore survives only a takeover by the node's own drain
+		// (below).
 		if !startedDraining && !drainCompleted && existingNode.LastDrain != nil {
 			builtIn := existingNode.LastDrain.AccessorID
 			if (builtIn == structs.RebalancerAccessorID || existingNode.LastDrainIsSelf()) && accessorId != builtIn {
@@ -1387,12 +1400,27 @@ func (s *StateStore) updateNodeDrainImpl(txn *txn, index uint64, nodeID string,
 			}
 		}
 
-		// Norca: the rebalancer makes the node eligible after its drain. Only the
-		// completion leaves that as it is: any other update cancels the drain or
-		// is by someone who took it over.
-		if startedDraining {
+		// Norca: the rebalancer makes the node eligible after its drain, and
+		// after a drain of the node's own that takes the place of that one or
+		// follows it before the restore. Only the completion leaves that as it
+		// is: any other update cancels the drain or is by someone who took it
+		// over.
+		switch {
+		case selfDraining:
+			updatedNode.LastDrain.ClientAway = true
+			updatedNode.LastDrain.RebalanceRestore = existingNode.RebalanceRestores()
+			if existingNode.RebalanceRestores() {
+				// The event of the restore tells the scope.
+				meta := maps.Clone(updatedNode.LastDrain.Meta)
+				if meta == nil {
+					meta = map[string]string{}
+				}
+				meta[structs.DrainMetaRebalanceScope] = existingNode.LastDrain.Meta[structs.DrainMetaRebalanceScope]
+				updatedNode.LastDrain.Meta = meta
+			}
+		case startedDraining:
 			updatedNode.LastDrain.RebalanceRestore = updatedNode.RebalanceOwnsLastDrain()
-		} else if !drainCompleted {
+		case !drainCompleted:
 			updatedNode.LastDrain.RebalanceRestore = false
 		}
 
@@ -1403,6 +1431,11 @@ func (s *StateStore) updateNodeDrainImpl(txn *txn, index uint64, nodeID string,
 		} else {
 			updatedNode.LastDrain.Status = structs.DrainStatusCanceled
 		}
+	}
+
+	// Norca: an eligible node has nothing to restore.
+	if updatedNode.RebalanceRestores() && updatedNode.SchedulingEligibility == structs.NodeSchedulingEligible {
+		updatedNode.LastDrain.RebalanceRestore = false
 	}
 
 	updatedNode.ModifyIndex = index

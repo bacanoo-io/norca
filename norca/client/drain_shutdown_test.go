@@ -227,6 +227,13 @@ func TestSelfDrainRestore(t *testing.T) {
 			}),
 		},
 		{
+			// The drain took over one that the rebalancer started after the
+			// client read the node.
+			name:   "the rebalancer restores the node",
+			record: record,
+			node:   drained(func(n *structs.Node) { n.LastDrain.RebalanceRestore = true }),
+		},
+		{
 			name:   "eligibility disabled later",
 			record: record,
 			node: drained(func(n *structs.Node) {
@@ -528,6 +535,68 @@ func TestClient_SelfDrain_RestoreEligibility(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A client that shuts down while its node waits for the rebalancer leaves the
+// restore to the servers: it keeps no record and does not make the node eligible.
+// Only the registration after its restart tells the servers that it is back.
+func TestClient_SelfDrain_RebalancerRestores(t *testing.T) {
+	ci.Parallel(t)
+
+	srv, _, cleanupSRV := testServer(t, nil)
+	defer cleanupSRV()
+	testutil.WaitForLeader(t, srv.RPC)
+
+	stateDir := t.TempDir()
+	recorder := &drainRecorder{RPCHandler: srv}
+	newClient := func() (*Client, func() error) {
+		return TestClient(t, func(c *config.Config) {
+			c.RPCHandler = recorder
+			c.DevMode = false
+			c.StateDir = stateDir
+			c.Drain = &config.DrainConfig{Deadline: 10 * time.Second}
+		})
+	}
+	c1, cleanupC1 := newClient()
+	waitRegistered(t, c1)
+	nodeID := c1.NodeID()
+
+	// The rebalance drain. The node has no allocations, so it completes.
+	index, err := srv.State().LatestIndex()
+	must.NoError(t, err)
+	must.NoError(t, srv.State().UpdateNodeDrain(structs.NodeUpdateDrainRequestType, index+1, nodeID,
+		&structs.DrainStrategy{DrainSpec: structs.DrainSpec{IgnoreSystemJobs: true}}, false, time.Now().Unix(),
+		nil, map[string]string{structs.DrainMetaRebalance: "true"}, structs.RebalancerAccessorID))
+
+	must.NoError(t, c1.Leave())
+	record, err := c1.stateDB.GetSelfDrain()
+	must.NoError(t, err)
+	must.Nil(t, record)
+	must.NoError(t, c1.registerNode(c1.secretNodeID()))
+	node := getNode(t, srv, "", nodeID)
+	must.True(t, node.LastDrainIsSelf())
+	must.True(t, node.LastDrain.RebalanceRestore)
+	must.True(t, node.LastDrain.ClientAway, must.Sprint("also after a late registration of the client that stops"))
+	must.NoError(t, cleanupC1())
+
+	c2, cleanupC2 := newClient()
+	defer func() { must.NoError(t, cleanupC2()) }()
+	must.Wait(t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool { return !getNode(t, srv, "", nodeID).LastDrain.ClientAway }),
+		wait.Timeout(20*time.Second),
+		wait.Gap(50*time.Millisecond),
+	))
+	must.Eq(t, nodeID, c2.NodeID())
+	must.Wait(t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool { return getNode(t, srv, "", nodeID).RebalanceRestoreBlock() == "" }),
+		wait.Timeout(20*time.Second),
+		wait.Gap(50*time.Millisecond),
+	))
+	must.True(t, c2.restoreAfterSelfDrain())
+	for _, update := range recorder.drainUpdates() {
+		must.NotEq(t, selfDrainRestoreMessage, update.Meta["message"])
+	}
+	must.Eq(t, structs.NodeSchedulingIneligible, getNode(t, srv, "", nodeID).SchedulingEligibility)
 }
 
 // A client that drains itself for its shutdown keeps the record of that
