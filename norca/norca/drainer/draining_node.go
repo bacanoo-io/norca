@@ -231,6 +231,9 @@ type volumeClaim struct {
 // controller plugin. That may run on this node too, and it is told the ID of the node, which
 // the servers know from the node plugin that runs there. The other allocations are stopped
 // meanwhile. Some of them may have a claim themselves.
+//
+// The plugins of system jobs that the drain ignores go on, and need no wait, unless the
+// client shuts down after the drain: they end with it.
 func (n *drainingNode) leftover(ws memdb.WatchSet) (*leftover, error) {
 	strategy := n.GetNode().DrainStrategy
 	node, err := n.state.NodeByID(ws, n.GetNode().ID)
@@ -258,8 +261,14 @@ func (n *drainingNode) leftover(ws memdb.WatchSet) (*leftover, error) {
 		return left, nil
 	}
 
-	plugins := make(map[string]struct{}) // that the drain would stop
-	for _, alloc := range remaining {
+	ignored := func(alloc *structs.Allocation) bool {
+		return strategy.IgnoreSystemJobs && alloc.Job.Type == structs.JobTypeSystem && !alloc.TerminalStatus()
+	}
+	plugins := make(map[string]struct{}) // that end with the drain, or after it
+	for _, alloc := range allocs {
+		if alloc.TerminalStatus() || ignored(alloc) && !strategy.Shutdown {
+			continue
+		}
 		for _, id := range csiPluginIDs(alloc) {
 			plugins[id] = struct{}{}
 		}
@@ -269,7 +278,7 @@ func (n *drainingNode) leftover(ws memdb.WatchSet) (*leftover, error) {
 	}
 	needed := make(map[string]struct{})
 	for _, alloc := range allocs {
-		if strategy.IgnoreSystemJobs && alloc.Job.Type == structs.JobTypeSystem && !alloc.TerminalStatus() {
+		if ignored(alloc) {
 			continue // it stays on the node, and so do its claims
 		}
 		volumes, err := n.state.CSIVolumesClaimedBy(ws, alloc)

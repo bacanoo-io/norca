@@ -63,6 +63,7 @@ func (c *Client) DrainSelf() error {
 		DrainStrategy: &structs.DrainStrategy{
 			DrainSpec: spec,
 			StartedAt: now,
+			Shutdown:  true,
 		},
 		MarkEligible: false,
 		Meta:         meta,

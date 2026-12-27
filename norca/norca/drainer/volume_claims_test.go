@@ -125,9 +125,14 @@ func (c *claimNode) end(alloc *structs.Allocation) {
 
 func (c *claimNode) drain(spec *structs.DrainSpec) {
 	c.t.Helper()
+	c.startDrain(spec, false)
+}
+
+func (c *claimNode) startDrain(spec *structs.DrainSpec, shutdown bool) {
+	c.t.Helper()
 	var strategy *structs.DrainStrategy
 	if spec != nil {
-		strategy = &structs.DrainStrategy{DrainSpec: *spec, StartedAt: time.Now()}
+		strategy = &structs.DrainStrategy{DrainSpec: *spec, StartedAt: time.Now(), Shutdown: shutdown}
 		if spec.Deadline > 0 {
 			strategy.ForceDeadline = time.Now().Add(spec.Deadline)
 		}
@@ -316,6 +321,36 @@ func TestDrainer_VolumeClaims_IgnoreSystem(t *testing.T) {
 		c.ends(plugin)
 		must.False(t, c.marked(system))
 	})
+}
+
+// The client shuts down after the drain, and the plugins with it: the drain waits for the
+// volumes although it stops no plugin. A system job that stays keeps its volume, and is not
+// waited for.
+func TestDrainer_VolumeClaims_IgnoreSystemShutdown(t *testing.T) {
+	ci.Parallel(t)
+	c := newClaimNode(t)
+	plugin := c.plugin(structs.CSIPluginTypeNode, "p")
+	system := c.claimed(mock.SystemJob(), "p")
+	alloc := c.claimed(mock.Job(), "p")
+	c.end(alloc)
+	c.startDrain(&structs.DrainSpec{IgnoreSystemJobs: true}, true)
+	c.start()
+	c.waits()
+	must.Eq(t, alloc.ID, c.told()[0].Details["allocations"])
+	c.release(alloc)
+	c.ends()
+	must.False(t, c.marked(plugin))
+	must.False(t, c.marked(system))
+
+	// The same drain becomes one of an operator: nothing is waited for any more.
+	c = newClaimNode(t)
+	c.plugin(structs.CSIPluginTypeNode, "p")
+	c.end(c.claimed(mock.Job(), "p"))
+	c.startDrain(&structs.DrainSpec{IgnoreSystemJobs: true}, true)
+	c.start()
+	c.waits()
+	c.startDrain(&structs.DrainSpec{IgnoreSystemJobs: true}, false)
+	c.ends()
 }
 
 // TestDrainer_VolumeClaims_WaitEnds: what ends the wait other than the release of the

@@ -2263,6 +2263,11 @@ type DrainStrategy struct {
 
 	// StartedAt is the time the drain process started
 	StartedAt time.Time
+
+	// Shutdown is set for the drain that a client starts before it shuts down
+	// (drain_on_shutdown). The CSI plugins that IgnoreSystemJobs leaves on the node
+	// end with the client, so this drain waits for the volumes that need them too.
+	Shutdown bool
 }
 
 func (d *DrainStrategy) Copy() *DrainStrategy {
@@ -2312,6 +2317,8 @@ func (d *DrainStrategy) Equal(o *DrainStrategy) bool {
 	} else if d.Deadline != o.Deadline {
 		return false
 	} else if d.IgnoreSystemJobs != o.IgnoreSystemJobs {
+		return false
+	} else if d.Shutdown != o.Shutdown {
 		return false
 	}
 
