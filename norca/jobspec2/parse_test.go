@@ -948,6 +948,68 @@ func TestParse_UndefinedVariables(t *testing.T) {
 	})
 }
 
+// parseText parses a job file without access to files, as the servers do.
+func parseText(body string) (*api.Job, error) {
+	return ParseWithConfig(&ParseConfig{Path: "input.hcl", Body: []byte(body)})
+}
+
+// The text around a runtime reference stays as it is, whatever it is.
+func TestParse_TextAroundARuntimeReference(t *testing.T) {
+	t.Parallel()
+
+	for source, expected := range map[string]string{
+		`"{\"port\": ${NOMAD_PORT_http}}"`:              `{"port": ${NOMAD_PORT_http}}`,
+		`"{\"port\": \"${NOMAD_PORT_http}\"}"`:          `{"port": "${NOMAD_PORT_http}"}`,
+		`"{{ ${attr.x} }}"`:                             `{{ ${attr.x} }}`,
+		`"${attr.x}}}"`:                                 `${attr.x}}}`,
+		`"${attr.x} }"`:                                 `${attr.x} }`,
+		`"${  attr.x }}"`:                               `${  attr.x }}`,
+		`"${attr.x  } ${attr.y}} ${ attr.z}"`:           `${attr.x  } ${attr.y}} ${ attr.z}`,
+		`attr.x`:                                        `${attr.x}`,
+		`"${upper(attr.x)}}"`:                           `${ATTR.X}}`,
+		`"${attr.x == "a" ? "b" : attr.y}}"`:            `${attr.y}}`,
+		"<<EOF\n{ \"a\": { \"b\": ${attr.x} } }\nEOF\n": "{ \"a\": { \"b\": ${attr.x} } }\n",
+	} {
+		t.Run(source, func(t *testing.T) {
+			job, err := parseText("job \"j\" {\n  region = " + source + "\n}")
+			require.NoError(t, err)
+			require.Equal(t, expected, *job.Region)
+		})
+	}
+}
+
+// In the JSON form of a job file a runtime reference is found in the text of
+// the string, whose places are not those of the file after an escape.
+func TestParse_RuntimeReferenceInJSON(t *testing.T) {
+	t.Parallel()
+
+	for source, expected := range map[string]string{
+		`\"q\" ${attr.kernel.name} end`:                `"q" ${attr.kernel.name} end`,
+		`\u00e9\n\t\\ ${attr.kernel.name}}`:            "\u00e9\n\t\\ ${attr.kernel.name}}",
+		`${attr.network.a-b.external-ip.0}`:            `${attr.network.a-b.external-ip.0}`,
+		`\"${env[\"BLAH\"]}\"`:                         `"${env["BLAH"]}"`,
+		`${mixed-indexing.0[3][\"FOO \u00e9\"].5}`:     "${mixed-indexing.0[3][\"FOO \u00e9\"].5}",
+		`${ attr.x } and ${attr.y}`:                    `${attr.x} and ${attr.y}`,
+		strings.Repeat("\xff", 20) + `${attr.x}`:       strings.Repeat("\uFFFD", 20) + `${attr.x}`,
+		`${attr.` + strings.Repeat(`\u0061`, 20) + `}`: `${attr.` + strings.Repeat("a", 20) + `}`,
+	} {
+		t.Run(source, func(t *testing.T) {
+			job, err := parseText(`{"job": {"j": {"region": "` + source + `"}}}`)
+			require.NoError(t, err)
+			require.Equal(t, expected, *job.Region)
+		})
+	}
+
+	// Two indexes after one dot are refused in both forms.
+	for _, body := range []string{
+		`{"job": {"j": {"region": "${attr.0.1}"}}}`,
+		"job \"j\" {\n  region = \"${attr.0.1}\"\n}",
+	} {
+		_, err := parseText(body)
+		require.ErrorContains(t, err, "Invalid legacy index syntax")
+	}
+}
+
 func TestParseServiceCheck(t *testing.T) {
 	t.Parallel()
 

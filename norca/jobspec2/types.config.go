@@ -5,6 +5,7 @@
 package jobspec2
 
 import (
+	"bytes"
 	"fmt"
 	"strings"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/jobspec2/hclutil"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/ext/dynblock"
+	"github.com/hashicorp/hcl/v2/hclwrite"
 	"github.com/zclconf/go-cty/cty"
 )
 
@@ -151,15 +153,7 @@ func (c *jobConfig) decodeTopLevelExtras(content *hcl.BodyContent, ctx *hcl.Eval
 	for _, b := range content.Blocks {
 		if b.Type == vaultLabel {
 			if foundVault != nil {
-				diags = append(diags, &hcl.Diagnostic{
-					Severity: hcl.DiagError,
-					Summary:  fmt.Sprintf("Duplicate %s block", b.Type),
-					Detail: fmt.Sprintf(
-						"Only one block of type %q is allowed. Previous definition was at %s.",
-						b.Type, foundVault.DefRange.String(),
-					),
-					Subject: &b.DefRange,
-				})
+				diags = append(diags, duplicateBlock(b, foundVault))
 				continue
 			}
 			foundVault = b
@@ -179,6 +173,19 @@ func (c *jobConfig) decodeTopLevelExtras(content *hcl.BodyContent, ctx *hcl.Eval
 	}
 
 	return diags
+}
+
+// duplicateBlock is the error of a block that is there a second time.
+func duplicateBlock(b, previous *hcl.Block) *hcl.Diagnostic {
+	return &hcl.Diagnostic{
+		Severity: hcl.DiagError,
+		Summary:  fmt.Sprintf("Duplicate %s block", b.Type),
+		Detail: fmt.Sprintf(
+			"Only one block of type %q is allowed. Previous definition was at %s.",
+			b.Type, previous.DefRange.String(),
+		),
+		Subject: &b.DefRange,
+	}
 }
 
 func (c *jobConfig) evaluateLocalVariables(locals []*LocalBlock) hcl.Diagnostics {
@@ -257,15 +264,7 @@ func (c *jobConfig) decodeJob(content *hcl.BodyContent, ctx *hcl.EvalContext) hc
 		body = dynblock.Expand(body, ctx)
 
 		if found != nil {
-			diags = append(diags, &hcl.Diagnostic{
-				Severity: hcl.DiagError,
-				Summary:  fmt.Sprintf("Duplicate %s block", b.Type),
-				Detail: fmt.Sprintf(
-					"Only one block of type %q is allowed. Previous definition was at %s.",
-					b.Type, found.DefRange.String(),
-				),
-				Subject: &b.DefRange,
-			})
+			diags = append(diags, duplicateBlock(b, found))
 			continue
 		}
 		found = b
@@ -312,43 +311,58 @@ func (c *jobConfig) EvalContext() *hcl.EvalContext {
 			inputVariablesAccessor: cty.ObjectVal(vars),
 			localsAccessor:         cty.ObjectVal(locals),
 		},
-		UndefinedVariable: func(t hcl.Traversal) (cty.Value, hcl.Diagnostics) {
-			body := c.ParseConfig.Body
-			start := t.SourceRange().Start.Byte
-			end := t.SourceRange().End.Byte
-
-			v := string(body[start:end])
-
-			// find the start of inclusing "${..}" if it's inclused in one; otherwise, wrap it in one
-			isBracketed := false
-			for i := start - 1; i >= 1; i-- {
-				if body[i] == '{' && body[i-1] == '$' {
-					isBracketed = true
-					v = string(body[i-1:start]) + v
-					break
-				} else if body[i] != ' ' {
-					break
-				}
-			}
-
-			if isBracketed {
-				for i := end + 1; i < len(body); i++ {
-					if body[i] == '}' {
-						v += string(body[end:i])
-					} else if body[i] != ' ' {
-						// unexpected!
-						v += "}"
-						break
-					}
-				}
-
-			} else {
-				v = "${" + v + "}"
-			}
-
-			return cty.StringVal(v), nil
-		},
+		UndefinedVariable: c.runtimeReference,
 	}
+}
+
+// runtimeReference gives a reference that the job file does not define back as
+// its text in "${...}": it is resolved on the node.
+func (c *jobConfig) runtimeReference(t hcl.Traversal) (cty.Value, hcl.Diagnostics) {
+	body := c.ParseConfig.Body
+	if isJSON(body) {
+		// The positions are those of the string after its escapes are
+		// resolved, not of the file.
+		return cty.StringVal("${" + traversalText(t) + "}"), nil
+	}
+
+	rng := t.SourceRange()
+	start, end := rng.Start.Byte, rng.End.Byte
+
+	// A reference with nothing but spaces beside it in its "${...}" keeps them.
+	before := bytes.TrimRight(body[:start], " ")
+	after := bytes.TrimLeft(body[end:], " ")
+	opening, closing := "${", "}"
+	if bytes.HasSuffix(before, []byte(opening)) {
+		opening = string(body[len(before)-len(opening) : start])
+		if bytes.HasPrefix(after, []byte(closing)) {
+			closing = string(body[end : len(body)-len(after)+len(closing)])
+		}
+	}
+
+	return cty.StringVal(opening + string(body[start:end]) + closing), nil
+}
+
+// traversalText returns the text of a reference without the spaces in it.
+func traversalText(t hcl.Traversal) string {
+	var b strings.Builder
+	for _, step := range t {
+		switch step := step.(type) {
+		case hcl.TraverseRoot:
+			b.WriteString(step.Name)
+		case hcl.TraverseAttr:
+			b.WriteString("." + step.Name)
+		case hcl.TraverseIndex:
+			key := string(hclwrite.TokensForValue(step.Key).Bytes())
+			// An index is written a.0 or a[0], which are not the same to
+			// the node. The first has nothing but the dot before the number.
+			if step.SrcRange.End.Byte-step.SrcRange.Start.Byte == len(".")+len(key) {
+				b.WriteString("." + key)
+			} else {
+				b.WriteString("[" + key + "]")
+			}
+		}
+	}
+	return b.String()
 }
 
 func toVars(vars []string) map[string]string {
