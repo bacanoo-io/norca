@@ -142,8 +142,86 @@ func TestFindSourceCopy(t *testing.T) {
 	}
 }
 
-// writeUI lays out a UI directory with one installed dependency.
-func writeUI(t *testing.T, name, license string) string {
+const (
+	mitText = "Permission is hereby granted, free of charge, to any person obtaining a copy ... " +
+		"The above copyright notice and this permission notice shall be included"
+	gplText  = "GNU GENERAL PUBLIC LICENSE\nEveryone is permitted to copy and distribute verbatim copies of this license document"
+	noneText = "All rights reserved. You may not redistribute this software."
+)
+
+// Every license file of an npm package counts, whatever its package.json
+// declares.
+func TestCollectNPM_LicenseFiles(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		declared string
+		files    map[string]string
+		problems []string
+	}{
+		{name: "the file says what is declared", declared: "MIT", files: map[string]string{"LICENSE": mitText}},
+		{name: "declared, without a file", declared: "MIT"},
+		{name: "a file only", files: map[string]string{"LICENSE": mitText}},
+		{name: "another license in the file", declared: "MIT", files: map[string]string{"LICENSE": gplText},
+			problems: []string{"npm x@1.0.1: license GPL-family of LICENSE is not on the allow-list; via x@1.0.1"}},
+		{name: "a second file with another license", declared: "MIT", files: map[string]string{"LICENSE": mitText, "LICENSE-2": gplText},
+			problems: []string{"npm x@1.0.1: license GPL-family of LICENSE-2 is not on the allow-list; via x@1.0.1"}},
+		{name: "a file of no known license", declared: "MIT", files: map[string]string{"LICENSE": noneText},
+			problems: []string{"npm x@1.0.1: no license recognized in LICENSE; via x@1.0.1"}},
+		{name: "a file that is not allowed only", files: map[string]string{"LICENSE": gplText},
+			problems: []string{"npm x@1.0.1: license GPL-family of LICENSE is not on the allow-list; via x@1.0.1"}},
+		{name: "a declared license that is not allowed", declared: "GPL-3.0", files: map[string]string{"LICENSE": mitText},
+			problems: []string{`npm x@1.0.1: license "GPL-3.0" is not on the allow-list (license files: LICENSE); via x@1.0.1`}},
+		{name: "nothing", problems: []string{"npm x@1.0.1: no declared or recognized license (license files: none); via x@1.0.1"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := writeUI(t, "x", tt.declared, tt.files)
+			src, err := newNPMSource(dir, t.TempDir(), true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, problems, err := collectNPM(dir, src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(problems, tt.problems) {
+				t.Errorf("got %q, want %q", problems, tt.problems)
+			}
+		})
+	}
+}
+
+// Every license file of a Go module counts, not only one that is recognized.
+func TestResolveGoLicenses_LicenseFiles(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		files    map[string]string
+		problems []string
+	}{
+		{name: "one file", files: map[string]string{"LICENSE": mitText}},
+		{name: "a second file of no known license", files: map[string]string{"LICENSE": mitText, "LICENSE.engine": noneText},
+			problems: []string{"example.com/m@v1.0.0: no license recognized in LICENSE.engine"}},
+		{name: "a second file with another license", files: map[string]string{"LICENSE": mitText, "COPYING": gplText},
+			problems: []string{"example.com/m@v1.0.0: license GPL-family of COPYING is not on the allow-list"}},
+		{name: "no file", problems: []string{"example.com/m@v1.0.0: no license file"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFiles(t, dir, tt.files)
+			m := &goModule{Path: "example.com/m", Version: "v1.0.0", Dir: dir, PkgDirs: map[string]bool{dir: true}}
+			problems, err := resolveGoLicenses("", map[string]*goModule{m.key(): m})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(problems, tt.problems) {
+				t.Errorf("got %q, want %q", problems, tt.problems)
+			}
+		})
+	}
+}
+
+// writeUI lays out a UI directory with one installed dependency, whose
+// package.json declares the license and which has the license files.
+func writeUI(t *testing.T, name, license string, licenseFiles map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
 	files := map[string]string{
@@ -151,8 +229,16 @@ func writeUI(t *testing.T, name, license string) string {
 		"yarn.lock": "# yarn lockfile v1\n\n" + name + "@^1.0.0:\n  version \"1.0.1\"\n" +
 			"  resolved \"https://registry.yarnpkg.com/" + name + "/-/" + name + "-1.0.1.tgz#x\"\n",
 		"node_modules/" + name + "/package.json": `{"name": "` + name + `", "version": "1.0.1", "license": "` + license + `"}`,
-		"node_modules/" + name + "/LICENSE":      "This is free and unencumbered software released into the public domain.",
 	}
+	for n, text := range licenseFiles {
+		files["node_modules/"+name+"/"+n] = text
+	}
+	writeFiles(t, dir, files)
+	return dir
+}
+
+func writeFiles(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
 	for p, content := range files {
 		full := filepath.Join(dir, filepath.FromSlash(p))
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
@@ -162,7 +248,6 @@ func writeUI(t *testing.T, name, license string) string {
 			t.Fatal(err)
 		}
 	}
-	return dir
 }
 
 // The musl builds (for Alpine Linux) link the same Go packages as the glibc

@@ -629,8 +629,12 @@ func collectNPM(uiDir string, src *npmSource) ([]*npmPackage, []string, error) {
 			problems = append(problems, fmt.Sprintf("npm %s: no declared or recognized license (license files: %s); via %s", k, filePaths(p.Licenses), p.Via))
 			continue
 		}
-		if !exprAllowed(p.Expr, allowedNPM) {
-			problems = append(problems, fmt.Sprintf("npm %s: license %q is not on the allow-list (license files: %s); via %s", k, p.Expr, filePaths(p.Licenses), p.Via))
+		if p.Declared != "" && !exprAllowed(p.Declared, allowedNPM) {
+			problems = append(problems, fmt.Sprintf("npm %s: license %q is not on the allow-list (license files: %s); via %s", k, p.Declared, filePaths(p.Licenses), p.Via))
+		}
+		// package.json is only what the package says of itself.
+		for _, problem := range fileProblems(p.Licenses, allowedNPM) {
+			problems = append(problems, fmt.Sprintf("npm %s: %s; via %s", k, problem, p.Via))
 		}
 	}
 	return pkgs, problems, nil

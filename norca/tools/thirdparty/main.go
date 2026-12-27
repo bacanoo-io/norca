@@ -19,10 +19,12 @@
 // tarballs named in yarn.lock, verified against their integrity hashes and
 // cached in the user cache directory.
 //
-// Every license must be on the allow-list; anything else fails the run,
-// unless overrides.go records a decision for the component. A decision
-// marked pending (awaiting legal review) lets the notices be generated, but
-// fails the run with -strict, which the release workflow uses.
+// Every license must be on the allow-list, the one that an npm package
+// declares and those of its license files; anything else fails the run, also a
+// license file in which no license is recognized, unless overrides.go records a
+// decision for the component. A decision marked pending (awaiting legal review)
+// lets the notices be generated, but fails the run with -strict, which the
+// release workflow uses.
 //
 // The SBOM is built from the Go build information embedded in a binary
 // (`go version -m`), with the licenses found the same way as for the

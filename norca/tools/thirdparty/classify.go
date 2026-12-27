@@ -259,6 +259,24 @@ func licenseIDs(files []textFile) []string {
 	return sortedKeys(set)
 }
 
+// fileProblems returns what is wrong with classified license files: each
+// license in them must be allowed, and a file whose license is not recognized
+// may hold any.
+func fileProblems(files []textFile, allowed map[string]bool) []string {
+	var problems []string
+	for _, f := range files {
+		if len(f.IDs) == 0 {
+			problems = append(problems, "no license recognized in "+f.Path)
+		}
+		for _, id := range f.IDs {
+			if !allowed[id] {
+				problems = append(problems, fmt.Sprintf("license %s of %s is not on the allow-list", id, f.Path))
+			}
+		}
+	}
+	return problems
+}
+
 func sortedKeys(m map[string]bool) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {

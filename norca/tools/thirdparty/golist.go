@@ -263,14 +263,11 @@ func resolveGoLicenses(root string, mods map[string]*goModule) ([]string, error)
 			}
 			continue
 		}
-		if len(m.IDs) == 0 {
-			problems = append(problems, fmt.Sprintf("%s: no recognized license (license files: %s)", m.key(), filePaths(m.Licenses)))
-			continue
+		if len(m.Licenses) == 0 {
+			problems = append(problems, m.key()+": no license file")
 		}
-		for _, id := range m.IDs {
-			if !allowedGo[id] {
-				problems = append(problems, fmt.Sprintf("%s: license %s is not on the allow-list (license files: %s)", m.key(), id, filePaths(m.Licenses)))
-			}
+		for _, p := range fileProblems(m.Licenses, allowedGo) {
+			problems = append(problems, m.key()+": "+p)
 		}
 	}
 	return problems, nil
