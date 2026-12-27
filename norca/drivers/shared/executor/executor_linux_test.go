@@ -82,7 +82,7 @@ func testExecutorCommandWithChroot(t *testing.T) *testExecCmd {
 		t.Fatalf("allocDir.NewTaskDir(%q) failed: %v", task.Name, err)
 	}
 	td := allocDir.TaskDirs[task.Name]
-	mounts, err := chroot.Mounts(chrootEnv, os.TempDir())
+	mounts, err := chroot.Mounts(chrootEnv, os.TempDir(), nil)
 	must.NoError(t, err)
 	cmd := &ExecCommand{
 		Env:     taskEnv.List(),

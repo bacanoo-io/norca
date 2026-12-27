@@ -76,6 +76,8 @@ BREAKING CHANGES:
 
 SECURITY:
 
+* exec, java: A task no longer sees the configuration of the agent, whatever `chroot_env` and the modes of the files are: the directories given with `-config`, and those of the files given with it, are empty for it. A directory that other programs use too, as `/etc` itself or `/etc/default`, is not hidden. The agent warns at its start when a file of its configuration in such a directory has a secret, as a token of Consul or Vault or the `encrypt` key, and everyone on the node can read it.
+
 * qemu: The driver sends the shutdown only to a monitor that is a socket in the directory of the task, and no longer follows a link there.
 
 * exec, exec2, java, raw_exec, qemu: The log and the error of a failed start no longer have the arguments of a task, which may have secrets in them, but only their number.

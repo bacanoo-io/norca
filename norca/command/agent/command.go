@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,6 +26,7 @@ import (
 	"golang.org/x/text/language"
 
 	clientconfig "github.com/bacanoo-io/norca/norca/client/config"
+	"github.com/bacanoo-io/norca/norca/client/lib/chroot"
 	"github.com/bacanoo-io/norca/norca/helper"
 	flaghelper "github.com/bacanoo-io/norca/norca/helper/flags"
 	gatedwriter "github.com/bacanoo-io/norca/norca/helper/gated-writer"
@@ -279,6 +281,7 @@ func (c *Command) readConfig() *Config {
 
 	// Merge any CLI options over config file options
 	config = config.Merge(cmdConfig)
+	config.ConfigPaths = configPath
 
 	// Set the version info
 	config.Version = c.Version
@@ -770,6 +773,11 @@ func (c *Command) Run(args []string) int {
 		c.Ui.Output(fmt.Sprintf("Loaded configuration from %s", strings.Join(config.Files, ", ")))
 	} else {
 		c.Ui.Output("No configuration files loaded")
+	}
+	if runtime.GOOS != "windows" { // where the mode of a file does not tell who can read it
+		for _, msg := range exposedSecrets(config.Files, chroot.Shared) {
+			c.Ui.Warn("WARNING: " + msg)
+		}
 	}
 
 	// Create the OTLP exporters before the agent, so a bad file fails the

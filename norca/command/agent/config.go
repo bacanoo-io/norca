@@ -169,6 +169,9 @@ type Config struct {
 	// List of config files that have been loaded (in order)
 	Files []string `hcl:"-"`
 
+	// ConfigPaths are the files and directories given with -config
+	ConfigPaths []string `hcl:"-" json:"-"`
+
 	// TLSConfig provides TLS related configuration for the Nomad server and
 	// client
 	TLSConfig *config.TLSConfig `hcl:"tls"`
@@ -1780,6 +1783,7 @@ func (c *Config) Copy() *Config {
 
 	nc.Version = c.Version.Copy()
 	nc.Files = slices.Clone(c.Files)
+	nc.ConfigPaths = slices.Clone(c.ConfigPaths)
 	nc.TLSConfig = c.TLSConfig.Copy()
 	nc.HTTPAPIResponseHeaders = maps.Clone(c.HTTPAPIResponseHeaders)
 	if c.Sentinel != nil {

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -842,6 +843,14 @@ func convertClientConfig(agentConfig *Config) (*clientconfig.Config, error) {
 		conf.NetworkInterface = agentConfig.Client.NetworkInterface
 	}
 	conf.ChrootEnv = agentConfig.Client.ChrootEnv
+	conf.AgentConfigPaths = nil
+	for _, path := range slices.Concat(agentConfig.ConfigPaths, agentConfig.Files) {
+		path, err := filepath.Abs(path)
+		if err != nil {
+			return nil, fmt.Errorf("failed to find the configuration of the agent: %w", err)
+		}
+		conf.AgentConfigPaths = append(conf.AgentConfigPaths, path)
+	}
 	conf.Options = agentConfig.Client.Options
 	if agentConfig.Client.NetworkSpeed != 0 {
 		conf.NetworkSpeed = agentConfig.Client.NetworkSpeed

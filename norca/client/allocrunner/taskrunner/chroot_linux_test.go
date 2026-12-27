@@ -4,6 +4,8 @@
 package taskrunner
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -37,9 +39,21 @@ func TestTaskRunner_Chroot(t *testing.T) {
 	must.NoError(t, err)
 	mounts, err := tr.chrootMounts()
 	must.NoError(t, err)
-	exp, err := chroot.Mounts(config.DefaultChrootEnv, conf.ClientConfig.AllocDir)
+	exp, err := chroot.Mounts(config.DefaultChrootEnv, conf.ClientConfig.AllocDir, nil)
 	must.NoError(t, err)
 	must.Eq(t, exp, mounts)
+
+	// The configuration of the agent is not for the task.
+	dir := t.TempDir()
+	conf.ClientConfig.ChrootEnv = map[string]string{dir: "/node", filepath.Join(dir, "agent"): "/agent"}
+	conf.ClientConfig.AgentConfigPaths = []string{filepath.Join(dir, "agent", "a.hcl")}
+	must.NoError(t, os.Mkdir(filepath.Join(dir, "agent"), 0o755))
+	mounts, err = tr.chrootMounts()
+	must.NoError(t, err)
+	must.Eq(t, []string{"/node " + dir, "/node/agent "}, []string{
+		mounts[0].TaskPath + " " + mounts[0].HostPath, mounts[1].TaskPath + " " + mounts[1].HostPath})
+	must.Len(t, 2, mounts)
+	conf.ClientConfig.ChrootEnv, conf.ClientConfig.AgentConfigPaths = nil, nil
 
 	go tr.Run()
 	testWaitForTaskToDie(t, tr)

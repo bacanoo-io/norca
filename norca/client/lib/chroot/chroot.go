@@ -26,12 +26,18 @@ import (
 // its place in the root of a task: a directory before what is below it. A source that
 // does not exist is left out. What the node has mounted below a source is there too, as
 // a mount of its own. The directory of the allocations is hidden where a source has it,
-// as it holds the files of other tasks.
-func Mounts(entries map[string]string, allocDir string) ([]*drivers.MountConfig, error) {
+// as it holds the files of other tasks, and so are the directories of agentConfig, the
+// files and directories with the configuration of the agent, unless others share them.
+func Mounts(entries map[string]string, allocDir string, agentConfig []string) ([]*drivers.MountConfig, error) {
 	allocDir, err := filepath.EvalSymlinks(allocDir)
 	if err != nil {
 		return nil, fmt.Errorf("failed to resolve the directory of the allocations: %w", err)
 	}
+	files, dirs, err := hiddenPaths(agentConfig)
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve the configuration of the agent: %w", err)
+	}
+	dirs = append(dirs, allocDir)
 
 	var mounts []*drivers.MountConfig
 	add := func(source, target string) error {
@@ -47,13 +53,19 @@ func Mounts(entries map[string]string, allocDir string) ([]*drivers.MountConfig,
 		if err != nil {
 			return err
 		}
-		if source == allocDir || !info.IsDir() && !info.Mode().IsRegular() {
+		if slices.Contains(dirs, source) || slices.Contains(files, source) || !info.IsDir() && !info.Mode().IsRegular() {
 			return nil
 		}
 		mounts = append(mounts, &drivers.MountConfig{TaskPath: target, HostPath: source, Readonly: true, Chroot: true})
-		if isBelow(source, allocDir) {
-			path := filepath.Join(target, strings.TrimPrefix(allocDir, source))
-			mounts = append(mounts, &drivers.MountConfig{TaskPath: path, Readonly: true, Chroot: true})
+		for _, dir := range dirs {
+			// What is in another hidden directory is hidden with it, and has no place there.
+			inOther := slices.ContainsFunc(dirs, func(other string) bool {
+				return other != dir && isBelow(source, other) && isBelow(other, dir)
+			})
+			if isBelow(source, dir) && !inOther {
+				path := filepath.Join(target, strings.TrimPrefix(dir, source))
+				mounts = append(mounts, &drivers.MountConfig{TaskPath: path, Readonly: true, Chroot: true})
+			}
 		}
 		return nil
 	}
@@ -69,14 +81,17 @@ func Mounts(entries map[string]string, allocDir string) ([]*drivers.MountConfig,
 
 		// A whole tree for the root. The root itself stays the directory of the task, and
 		// so do the directories that a task has there.
-		files, err := os.ReadDir(source)
+		if dir, err := filepath.EvalSymlinks(source); err == nil && slices.Contains(dirs, dir) {
+			continue
+		}
+		names, err := os.ReadDir(source)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if err != nil {
 			return nil, fmt.Errorf("failed to add %s to the chroot: %w", source, err)
 		}
-		for _, file := range files {
+		for _, file := range names {
 			if ofTask(file.Name()) {
 				continue
 			}
@@ -91,7 +106,7 @@ func Mounts(entries map[string]string, allocDir string) ([]*drivers.MountConfig,
 		}
 	}
 
-	below, err := mountsBelow(mounts, allocDir, os.Stat)
+	below, err := mountsBelow(mounts, allocDir, dirs, os.Stat)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read the mounts of the node: %w", err)
 	}
@@ -115,8 +130,9 @@ var pseudo = []string{
 }
 
 // mountsBelow returns the mounts for what the node has mounted below the sources: a mount
-// of a directory does not have them.
-func mountsBelow(mounts []*drivers.MountConfig, allocDir string, stat func(string) (os.FileInfo, error)) ([]*drivers.MountConfig, error) {
+// of a directory does not have them. Those in a hidden directory below a source are not
+// for the task.
+func mountsBelow(mounts []*drivers.MountConfig, allocDir string, hidden []string, stat func(string) (os.FileInfo, error)) ([]*drivers.MountConfig, error) {
 	infos, err := mountinfo.GetMounts(nil)
 	if err != nil {
 		return nil, err
@@ -133,6 +149,9 @@ func mountsBelow(mounts []*drivers.MountConfig, allocDir string, stat func(strin
 		for _, m := range mounts {
 			rel, err := filepath.Rel(m.HostPath, source)
 			if m.HostPath == "" || err != nil || rel == "." || !filepath.IsLocal(rel) {
+				continue
+			}
+			if slices.ContainsFunc(hidden, func(dir string) bool { return isBelow(m.HostPath, dir) && isBelow(dir, source) }) {
 				continue
 			}
 			target := filepath.Join(m.TaskPath, rel)

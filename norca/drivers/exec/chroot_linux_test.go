@@ -88,8 +88,8 @@ func (task *testTask) run(t *testing.T, tc *TaskConfig, script string) []string 
 }
 
 // addHost adds files of the node to the chroot of the task.
-func (task *testTask) addHost(t *testing.T, entries map[string]string) {
-	mounts, err := chroot.Mounts(entries, filepath.Dir(task.AllocDir))
+func (task *testTask) addHost(t *testing.T, entries map[string]string, agentConfig ...string) {
+	mounts, err := chroot.Mounts(entries, filepath.Dir(task.AllocDir), agentConfig)
 	must.NoError(t, err)
 	task.Mounts = append(task.Mounts, mounts...)
 }
@@ -128,6 +128,31 @@ exit 0`)
 			b, err := os.ReadFile(tool)
 			must.NoError(t, err)
 			must.Eq(t, "tool", string(b))
+		})
+	}
+}
+
+// No task reads the configuration of the agent, whatever the modes of its files are.
+func TestExecDriver_ChrootAgentConfig(t *testing.T) {
+	ctestutils.RequireCgroupsWritable(t)
+	for _, user := range []string{"", "root"} {
+		t.Run("user "+user, func(t *testing.T) {
+			task := newTask(t, nil)
+			task.User = user
+			host := t.TempDir()
+			must.NoError(t, os.Chmod(host, 0o755))
+			for _, dir := range []string{"agent", "real"} {
+				must.NoError(t, os.Mkdir(filepath.Join(host, dir), 0o755))
+				must.NoError(t, os.WriteFile(filepath.Join(host, dir, dir+".hcl"), []byte("a secret"), 0o644))
+			}
+			must.NoError(t, os.WriteFile(filepath.Join(host, "other"), []byte("other"), 0o644))
+			link := filepath.Join(host, "agent", "link.hcl")
+			must.NoError(t, os.Symlink("../real/real.hcl", link))
+			agent := filepath.Join(host, "agent", "agent.hcl")
+			task.addHost(t, map[string]string{host: "/opt/host", agent: "/opt/agent.hcl"}, agent, link)
+			out := task.run(t, &TaskConfig{}, `cd /opt
+for f in host/other host/agent/* host/real/* agent.hcl; do [ -e "$f" ] && echo "$f: $(< "$f")"; done; exit 0`)
+			must.Eq(t, []string{"host/other: other"}, out)
 		})
 	}
 }
