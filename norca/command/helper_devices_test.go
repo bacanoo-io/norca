@@ -138,6 +138,12 @@ func TestFormatDeviceStats(t *testing.T) {
 	require.Equal(t, expected, result)
 }
 
+// A device plugin may send a summary without the details.
+func TestFormatDeviceStats_NoDetails(t *testing.T) {
+	ci.Parallel(t)
+	require.Equal(t, []string{"Device|TestDeviceID"}, formatDeviceStats("TestDeviceID", nil))
+}
+
 func TestNodeStatusCommand_GetDeviceResourcesForNode(t *testing.T) {
 	ci.Parallel(t)
 

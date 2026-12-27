@@ -47,6 +47,9 @@ func formatDeviceStats(qid string, stat *api.StatObject) []string {
 }
 
 func formatDeviceStatsImpl(stat *api.StatObject, keyPrefix string, result *[]string) {
+	if stat == nil {
+		return // the plugin of the device gives a summary only
+	}
 	if keyPrefix != "" {
 		keyPrefix = keyPrefix + "."
 	}

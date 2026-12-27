@@ -1420,6 +1420,8 @@ REMOVED:
 
 * csi: A plugin that lists a volume or a snapshot without its data no longer ends the client: the entry is left out, with a warning. A plugin that answers the creation of a volume or a snapshot without an ID gets an error. Before, a volume was stored that could not be used. The topologies of a created volume no longer begin with empty entries.
 
+* devices: A device plugin may answer a reservation without data, when its device needs nothing in the container. Before, that ended the client. Statistics of a device without a time or without details are shown, and no longer end `norca node status`.
+
 ## 1.6.5 (December 13, 2023)
 
 BUG FIXES:

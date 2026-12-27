@@ -193,7 +193,9 @@ func (i *instanceManager) DeviceStats(d *structs.AllocatedDeviceResource) *devic
 		}
 
 		for _, id := range d.DeviceIDs {
-			out.InstanceStats[id] = group.InstanceStats[id]
+			if stats := group.InstanceStats[id]; stats != nil {
+				out.InstanceStats[id] = stats
+			}
 		}
 
 		return out

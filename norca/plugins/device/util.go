@@ -5,6 +5,8 @@
 package device
 
 import (
+	"time"
+
 	"github.com/bacanoo-io/norca/norca/plugins/device/proto"
 	"github.com/bacanoo-io/norca/norca/plugins/shared/structs"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -82,7 +84,9 @@ func convertProtoDeviceLocality(in *proto.DeviceLocality) *DeviceLocality {
 // ContainerReservation
 func convertProtoContainerReservation(in *proto.ContainerReservation) *ContainerReservation {
 	if in == nil {
-		return nil
+		// The device needs nothing in the container. The callers read the
+		// fields (Norca).
+		return &ContainerReservation{}
 	}
 
 	return &ContainerReservation{
@@ -324,9 +328,10 @@ func convertProtoDeviceStats(in *proto.DeviceStats) *DeviceStats {
 		return nil
 	}
 
-	ts := in.Timestamp.AsTime()
-	if err := in.Timestamp.CheckValid(); err != nil {
-		return nil
+	// Statistics without a time are those of now (Norca).
+	ts := time.Now()
+	if in.Timestamp.CheckValid() == nil {
+		ts = in.Timestamp.AsTime()
 	}
 
 	return &DeviceStats{
