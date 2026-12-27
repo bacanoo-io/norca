@@ -68,4 +68,12 @@ func TestRawExecDriver_StopLeftover(t *testing.T) {
 	found, err = restarted.StopLeftover(context.Background(), first, 0, "")
 	must.NoError(t, err)
 	must.False(t, found)
+
+	// Without cgroups nothing tells of a task whose executor has ended
+	withoutCgroups := newEnabledRawExecDriver(t)
+	withoutCgroups.config.NoCgroups = true
+	lost := *first
+	lost.StateLost = true
+	_, err = withoutCgroups.StopLeftover(context.Background(), &lost, 0, "")
+	must.ErrorIs(t, err, drivers.ErrLeftoverUnknown)
 }

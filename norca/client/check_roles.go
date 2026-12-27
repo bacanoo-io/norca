@@ -15,16 +15,10 @@ type localCheckStatusSetter interface {
 	SetLocalCheckStatusGetter(serviceregistration.CheckStatusGetter)
 }
 
-// setupCheckRoles connects the parts of the client that health check roles
-// rely on, once the check store and the service registration handlers exist:
-//
-//   - the service registration wrapper resets the results of the role checks
-//     of a workload when it is removed, so a restarted task starts over;
-//   - the Consul check watcher reads the results of the liveness checks the
-//     client executes for Consul services.
+// setupCheckRoles makes the Consul check watcher read the results of the
+// liveness checks the client executes for Consul services, once the check store
+// and the service registration handlers exist.
 func (c *Client) setupCheckRoles() {
-	c.serviceRegWrapper.SetCheckStore(c.checkStore)
-
 	if setter, ok := c.consulService.(localCheckStatusSetter); ok {
 		setter.SetLocalCheckStatusGetter(nsd.NewStatusGetter(c.checkStore))
 	}

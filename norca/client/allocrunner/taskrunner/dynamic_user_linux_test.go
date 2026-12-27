@@ -124,6 +124,7 @@ func TestTaskRunner_DynamicUser_Kept(t *testing.T) {
 	}{
 		"kill failed":           {keep: func(tr *TaskRunner) { tr.setKillErr(errors.New("no")) }},
 		"leftover not stopped":  {keep: func(tr *TaskRunner) { tr.localState.PendingStart = &drivers.TaskStart{} }},
+		"lost state":            {keep: func(tr *TaskRunner) { tr.EndLost(errors.New("no"), "", false) }},
 		"release is not saved":  {keep: func(tr *TaskRunner) { tr.stateDB = noLocalState{tr.stateDB} }, err: true},
 		"nothing speaks for it": {keep: func(tr *TaskRunner) {}},
 	} {

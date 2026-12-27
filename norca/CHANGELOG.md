@@ -556,6 +556,36 @@ BUG FIXES:
 
 * client: A Norca service whose registration or removal the servers did not answer is sent again until they have it. Before, a task that started or restarted while the servers were away ran on without its services in the catalog, and an allocation with services of its group failed; that hit running allocations when their client restarted in this time. An old removal that was tried again could also take the new registration of a restarted task away. The start and the stop of a task no longer wait for the registration of another one, and a registration that the servers refuse holds up no others.
 
+* checks: When a task starts again, its checks begin again. The results of its checks without a `role` are now reset as well, as those of the roles were before: a service gets no traffic until the new process has passed each check once, and the allocation counts as healthy only then. The counters of `success_before_passing` and `failures_before_critical` start again too, and the answer to a request that was on its way does not count for the new process. The same holds after a restart of the machine, where a service could look ready before its tasks ran. A check of a group service belongs to the task that it or its service names in `task`; without one it begins again with every task that has no `lifecycle`.
+
+* checks: A full disk no longer stops the checks of an allocation, and a status that could not be saved is saved with the next result. Before, a check whose first result could not be saved never ran, and the client went on with an old status after its next start.
+
+* checks: A check that an update removed is not restored at the next start of the client, and a check whose stored result cannot be read runs again without costing the results of all others.
+
+* deployments: With `min_healthy_time = 0` in the `update` or `migrate` block, an allocation is healthy as soon as all its tasks run and each of its checks has passed once. Before, the client kept a processor busy while it waited.
+
+* deployments: An allocation that the servers stop before its health is known, because its job was changed or the allocation moved, is no longer reported as unhealthy when one of its tasks ends before the others. This could fail or revert a deployment that was fine.
+
+* deployments: A check of a Norca service that has no result yet, or whose result was lost, no longer counts as passed. An allocation could become healthy before its checks had run.
+
+* deployments: `min_healthy_time` is counted from the moment when all tasks run and all checks pass, whatever comes last, and begins again when a task starts again, also when the clock of the node was set back. An answer that Consul could not give no longer counts as a passing check, and Consul being slow no longer keeps the client from seeing a failed task.
+
+* deployments: The event of an allocation that did not become healthy names the checks that did not pass, with their service and the reason. Before, it said that the task had not run for long enough or that checks were not registered.
+
+* deployments: An update that the servers sent before they knew that a task runs no longer makes the client forget that it does, which could make a healthy allocation unhealthy at its `healthy_deadline`. The health of an allocation is stored together with its deployment, so a client that restarts in the middle of an update does not take over the health of the deployment before.
+
+* client: When the client state cannot be opened, the error names the files and says what to do.
+
+* client: A client with `state_store = "boltdb"` whose first start was interrupted no longer refuses its state file at every later start.
+
+* client: The state of allocations that the client has deleted no longer stays on the disk for ever. A value that was written after the deletion gave an error at each start of the client, and check results of such allocations were sent to the servers.
+
+* client: The tasks of an allocation whose state the client has lost, or cannot read, no longer run twice. Such a client stops what is left of the old processes first, and then starts the allocation again on the same node with its data, as after a restart of the machine. When the driver cannot be sure that nothing is left, the allocation is reported as failed, and an event of the task names the directory to look for. An allocation of which nobody saw the end is never reported as complete, also when its job was stopped in the meantime. Before, the client started a second process beside the first, which nobody stopped any more. The drivers `docker` and `exec2`, and `exec`, `java`, `raw_exec` and `qemu` on Linux with cgroups v2, can always tell. The last four can on Linux with cgroups v1 only while the process that runs the task, or its saved container, is there. Drivers in a plugin of their own cannot.
+
+* client: When a part of the stored state of an allocation cannot be read at a start of the client, the log names the allocation and the part, and the state stays as it is. Before, the client deleted the state of such an allocation, with what it needs to find its running tasks again, or kept goroutines that waited for ever.
+
+* client: The client keeps the whole allocation in its state when it reconnects to the servers after a time as disconnected or unknown. Before, it stored it without its job, so the next restart of the client could not restore it, and its tasks were left without a client that looks after them. A disk that is full at that moment no longer keeps the client from telling the servers of the allocation.
+
 * client: A reload of the agent takes the CNI networks of the node from the files that are in `cni_config_dir` then. Before, a reload added the networks to the node a second time, and one whose file was gone stayed until the agent was restarted. The node has all CNI networks in its `NodeNetworks` now, not only the last one.
 
 * api: Reading a file of an allocation that does not exist (`/v1/client/fs/cat`, `/v1/client/fs/readat`) gives the status 404, and a wrong request 400. Before, the status was 200 with the error as the content.

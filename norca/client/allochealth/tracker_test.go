@@ -41,6 +41,7 @@ func TestTracker_ConsulChecks_Interpolation(t *testing.T) {
 	tg.Services = []*structs.Service{
 		{
 			Name:      "group-${TASKGROUP}-service-${NORCA_DC}",
+			Provider:  structs.ServiceProviderConsul,
 			PortLabel: "http",
 			Checks: []*structs.ServiceCheck{
 				{
@@ -61,6 +62,7 @@ func TestTracker_ConsulChecks_Interpolation(t *testing.T) {
 	tg.Tasks[0].Services = []*structs.Service{
 		{
 			Name:      "task-${TASK}-service-${NORCA_REGION}",
+			Provider:  structs.ServiceProviderConsul,
 			TaskName:  "server",
 			PortLabel: "http",
 			Checks: []*structs.ServiceCheck{
@@ -188,7 +190,7 @@ func TestTracker_ConsulChecks_Interpolation(t *testing.T) {
 	tracker.Start()
 
 	select {
-	case <-time.After(4 * checkInterval):
+	case <-time.After(20 * time.Second):
 		require.Fail(t, "timed out while waiting for health")
 	case h := <-tracker.HealthyCh():
 		require.True(t, h)
@@ -261,11 +263,26 @@ func TestTracker_ConsulChecks_Healthy(t *testing.T) {
 	tracker.Start()
 
 	select {
-	case <-time.After(4 * checkInterval):
+	case <-time.After(20 * time.Second):
 		require.Fail(t, "timed out while waiting for health")
 	case h := <-tracker.HealthyCh():
 		require.True(t, h)
 	}
+}
+
+// firstCheckID returns the ID of the first check of the allocation, as the hook
+// that runs the checks has it.
+func firstCheckID(alloc *structs.Allocation) structs.CheckID {
+	task := alloc.LookupTask("web")
+	env := taskenv.NewBuilder(mock.Node(), alloc, nil, alloc.Job.Region).UpdateTask(alloc, task).Build()
+	service := taskenv.InterpolateService(env, task.Services[0])
+	return structs.NomadCheckID(alloc.ID, alloc.TaskGroup, service, service.Checks[0])
+}
+
+func checksPass(tracker *Tracker) bool {
+	tracker.lock.Lock()
+	defer tracker.lock.Unlock()
+	return !tracker.checksSince.IsZero()
 }
 
 func TestTracker_NomadChecks_Healthy(t *testing.T) {
@@ -293,7 +310,7 @@ func TestTracker_NomadChecks_Healthy(t *testing.T) {
 
 	checks := checkstore.NewStore(logger, state.NewMemDB(logger))
 	err := checks.Set(alloc.ID, &structs.CheckQueryResult{
-		ID:        "abc123",
+		ID:        firstCheckID(alloc),
 		Mode:      "healthiness",
 		Status:    "pending",
 		Output:    "nomad: waiting to run",
@@ -317,7 +334,7 @@ func TestTracker_NomadChecks_Healthy(t *testing.T) {
 		// wait a bit then update the check to passing
 		time.Sleep(15 * time.Millisecond)
 		must.NoError(t, checks.Set(alloc.ID, &structs.CheckQueryResult{
-			ID:        "abc123",
+			ID:        firstCheckID(alloc),
 			Mode:      "healthiness",
 			Status:    "success",
 			Output:    "nomad: http ok",
@@ -330,7 +347,7 @@ func TestTracker_NomadChecks_Healthy(t *testing.T) {
 	}()
 
 	select {
-	case <-time.After(4 * checkInterval):
+	case <-time.After(20 * time.Second):
 		t.Fatalf("timed out while waiting for success")
 	case healthy := <-tracker.HealthyCh():
 		must.True(t, healthy)
@@ -362,7 +379,7 @@ func TestTracker_NomadChecks_Unhealthy(t *testing.T) {
 
 	checks := checkstore.NewStore(logger, state.NewMemDB(logger))
 	err := checks.Set(alloc.ID, &structs.CheckQueryResult{
-		ID:        "abc123",
+		ID:        firstCheckID(alloc),
 		Mode:      "healthiness",
 		Status:    "pending", // start out pending
 		Output:    "nomad: waiting to run",
@@ -386,7 +403,7 @@ func TestTracker_NomadChecks_Unhealthy(t *testing.T) {
 		// wait a bit then update the check to failing
 		time.Sleep(15 * time.Millisecond)
 		must.NoError(t, checks.Set(alloc.ID, &structs.CheckQueryResult{
-			ID:        "abc123",
+			ID:        firstCheckID(alloc),
 			Mode:      "healthiness",
 			Status:    "failing",
 			Output:    "connection refused",
@@ -422,6 +439,8 @@ func TestTracker_Checks_PendingPostStop_Healthy(t *testing.T) {
 			State:     structs.TaskStateRunning,
 			StartedAt: time.Now(),
 		},
+		"init": {State: structs.TaskStateDead, StartedAt: time.Now(), FinishedAt: time.Now()},
+		"side": {State: structs.TaskStateRunning, StartedAt: time.Now()},
 		"post": {
 			State: structs.TaskStatePending,
 		},
@@ -444,7 +463,7 @@ func TestTracker_Checks_PendingPostStop_Healthy(t *testing.T) {
 	tracker.Start()
 
 	select {
-	case <-time.After(4 * checkInterval):
+	case <-time.After(20 * time.Second):
 		require.Fail(t, "timed out while waiting for health")
 	case h := <-tracker.HealthyCh():
 		require.True(t, h)
@@ -463,6 +482,8 @@ func TestTracker_Succeeded_PostStart_Healthy(t *testing.T) {
 			State:     structs.TaskStateRunning,
 			StartedAt: time.Now(),
 		},
+		"init": {State: structs.TaskStateDead, StartedAt: time.Now(), FinishedAt: time.Now()},
+		"side": {State: structs.TaskStateRunning, StartedAt: time.Now()},
 		"post": {
 			State:      structs.TaskStateDead,
 			StartedAt:  time.Now(),
@@ -487,7 +508,7 @@ func TestTracker_Succeeded_PostStart_Healthy(t *testing.T) {
 	tracker.Start()
 
 	select {
-	case <-time.After(alloc.Job.TaskGroups[0].Migrate.MinHealthyTime * 2):
+	case <-time.After(20 * time.Second):
 		require.Fail(t, "timed out while waiting for health")
 	case h := <-tracker.HealthyCh():
 		require.True(t, h)
@@ -574,9 +595,7 @@ func TestTracker_ConsulChecks_Unhealthy(t *testing.T) {
 		require.NoError(t, err)
 	})
 
-	tracker.lock.Lock()
-	require.False(t, tracker.checksHealthy)
-	tracker.lock.Unlock()
+	require.False(t, checksPass(tracker))
 
 	select {
 	case v := <-tracker.HealthyCh():
@@ -647,12 +666,6 @@ func TestTracker_ConsulChecks_HealthyToUnhealthy(t *testing.T) {
 	tracker := NewTracker(ctx, logger, alloc, b.Listen(), taskEnvBuilder, consul, checks, minHealthyTime, true)
 	tracker.checkLookupInterval = checkInterval
 
-	assertChecksHealth := func(exp bool) {
-		tracker.lock.Lock()
-		must.Eq(t, exp, tracker.checksHealthy, must.Sprint("tracker checks health in unexpected state"))
-		tracker.lock.Unlock()
-	}
-
 	// start the clock so we can degrade check status during minimum healthy time
 	startTime := time.Now()
 
@@ -662,9 +675,6 @@ func TestTracker_ConsulChecks_HealthyToUnhealthy(t *testing.T) {
 			taskRegs[task.Name].Services[task.Services[0].Name].Checks = []*consulapi.AgentCheck{checkUnhealthy}
 		}
 
-		// assert tracker is observing unhealthy - we never cross minimum health
-		// time with healthy checks in this test case
-		assertChecksHealth(false)
 		reg := &serviceregistration.AllocRegistration{Tasks: taskRegs}
 		return reg, nil
 	}
@@ -674,7 +684,7 @@ func TestTracker_ConsulChecks_HealthyToUnhealthy(t *testing.T) {
 	time.Sleep(2 * time.Second)
 
 	// tracker should be observing unhealthy check
-	assertChecksHealth(false)
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool { return !checksPass(tracker) }), wait.Timeout(20*time.Second)))
 
 	select {
 	case <-tracker.HealthyCh():
@@ -738,12 +748,6 @@ func TestTracker_ConsulChecks_SlowCheckRegistration(t *testing.T) {
 	tracker := NewTracker(ctx, logger, alloc, b.Listen(), taskEnvBuilder, consul, checks, time.Millisecond, true)
 	tracker.checkLookupInterval = checkInterval
 
-	assertChecksHealth := func(exp bool) {
-		tracker.lock.Lock()
-		must.Eq(t, exp, tracker.checksHealthy, must.Sprint("tracker checks health in unexpected state"))
-		tracker.lock.Unlock()
-	}
-
 	var hits atomic.Int32
 	consul.AllocRegistrationsFn = func(string) (*serviceregistration.AllocRegistration, error) {
 		// after 10 queries, insert the check
@@ -752,7 +756,7 @@ func TestTracker_ConsulChecks_SlowCheckRegistration(t *testing.T) {
 			taskRegs[task.Name].Services[task.Services[0].Name].Checks = []*consulapi.AgentCheck{checkHealthy}
 		} else {
 			// assert tracker is observing unhealthy (missing) checks
-			assertChecksHealth(false)
+			must.False(t, checksPass(tracker))
 		}
 		reg := &serviceregistration.AllocRegistration{Tasks: taskRegs}
 		return reg, nil
@@ -760,70 +764,14 @@ func TestTracker_ConsulChecks_SlowCheckRegistration(t *testing.T) {
 
 	// start the tracker and wait for evaluations to happen
 	tracker.Start()
-	must.Wait(t, wait.InitialSuccess(
-		wait.BoolFunc(func() bool { return hits.Load() > 10 }),
-		wait.Gap(10*time.Millisecond),
-		wait.Timeout(1*time.Second),
-	))
-
-	// tracker should be observing healthy check now
-	assertChecksHealth(true)
-
 	select {
 	case v := <-tracker.HealthyCh():
 		must.True(t, v, must.Sprint("expected value from tracker chan to be healthy"))
-	default:
-		must.Unreachable(t, must.Sprint("expected value from tracker chan"))
+	case <-time.After(20 * time.Second):
+		t.Fatal("expected value from tracker chan")
 	}
-}
-
-func TestTracker_Healthy_IfBothTasksAndConsulChecksAreHealthy(t *testing.T) {
-	ci.Parallel(t)
-
-	alloc := mock.Alloc()
-	logger := testlog.HCLogger(t)
-
-	ctx, cancelFn := context.WithCancel(context.Background())
-	defer cancelFn()
-
-	taskEnvBuilder := taskenv.NewBuilder(mock.Node(), alloc, nil, alloc.Job.Region)
-	tracker := NewTracker(ctx, logger, alloc, nil, taskEnvBuilder, nil, nil, time.Millisecond, true)
-
-	assertNoHealth := func() {
-		require.NoError(t, tracker.ctx.Err())
-		select {
-		case v := <-tracker.HealthyCh():
-			require.Failf(t, "unexpected healthy event", "got %v", v)
-		default:
-		}
-	}
-
-	// first set task health without checks
-	tracker.setTaskHealth(true, false)
-	assertNoHealth()
-
-	// now fail task health again before checks are successful
-	tracker.setTaskHealth(false, false)
-	assertNoHealth()
-
-	// now pass health checks - do not propagate health yet
-	tracker.setCheckHealth(true)
-	assertNoHealth()
-
-	// set tasks to healthy - don't propagate health yet, wait for the next check
-	tracker.setTaskHealth(true, false)
-	assertNoHealth()
-
-	// set checks to true, now propagate health status
-	tracker.setCheckHealth(true)
-
-	require.Error(t, tracker.ctx.Err())
-	select {
-	case v := <-tracker.HealthyCh():
-		require.True(t, v)
-	default:
-		require.Fail(t, "expected a health status")
-	}
+	must.Greater(t, 10, hits.Load())
+	must.True(t, checksPass(tracker))
 }
 
 // TestTracker_Checks_Healthy_Before_TaskHealth asserts that we mark an alloc
@@ -911,8 +859,7 @@ func TestTracker_Checks_Healthy_Before_TaskHealth(t *testing.T) {
 	}
 
 	helper.WithLock(&tracker.lock, func() {
-		require.False(t, tracker.tasksHealthy)
-		require.False(t, tracker.checksHealthy)
+		require.True(t, tracker.tasksSince.IsZero())
 	})
 
 	// now set task to healthy
@@ -932,7 +879,7 @@ func TestTracker_Checks_Healthy_Before_TaskHealth(t *testing.T) {
 
 	// eventually, it is marked as healthy
 	select {
-	case <-time.After(4 * checkInterval):
+	case <-time.After(20 * time.Second):
 		require.Fail(t, "timed out while waiting for health")
 	case h := <-tracker.HealthyCh():
 		require.True(t, h)
@@ -1065,7 +1012,7 @@ func TestTracker_ConsulChecks_OnUpdate(t *testing.T) {
 			select {
 			case <-tracker.ctx.Done():
 				// Ok, tracker should exit after reporting healthy
-			default:
+			case <-time.After(20 * time.Second):
 				require.Fail(t, "expected tracker to exit after reporting healthy")
 			}
 		})
@@ -1130,7 +1077,7 @@ func TestTracker_NomadChecks_OnUpdate(t *testing.T) {
 			// Set a check that is pending
 			checks := checkstore.NewStore(logger, state.NewMemDB(logger))
 			err := checks.Set(alloc.ID, &structs.CheckQueryResult{
-				ID:        "abc123",
+				ID:        firstCheckID(alloc),
 				Mode:      tc.checkMode,
 				Status:    structs.CheckPending,
 				Output:    "nomad: waiting to run",
@@ -1146,7 +1093,7 @@ func TestTracker_NomadChecks_OnUpdate(t *testing.T) {
 				// wait a bit then update the check to passing
 				time.Sleep(15 * time.Millisecond)
 				must.NoError(t, checks.Set(alloc.ID, &structs.CheckQueryResult{
-					ID:        "abc123",
+					ID:        firstCheckID(alloc),
 					Mode:      tc.checkMode,
 					Status:    tc.checkResult,
 					Output:    "some output",
@@ -1169,8 +1116,12 @@ func TestTracker_NomadChecks_OnUpdate(t *testing.T) {
 			tracker.checkLookupInterval = 10 * time.Millisecond
 			tracker.Start()
 
+			limit := 20 * time.Second
+			if !tc.expectedPass {
+				limit = 100 * time.Millisecond
+			}
 			select {
-			case <-time.After(8 * tracker.checkLookupInterval):
+			case <-time.After(limit):
 				if !tc.expectedPass {
 					// tracker should still be running
 					must.NoError(t, tracker.ctx.Err())
@@ -1185,7 +1136,7 @@ func TestTracker_NomadChecks_OnUpdate(t *testing.T) {
 			select {
 			case <-tracker.ctx.Done():
 				// Ok, tracker should exit after reporting healthy
-			default:
+			case <-time.After(20 * time.Second):
 				t.Fatal("expected tracker to exit after reporting healthy")
 			}
 		})

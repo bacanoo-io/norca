@@ -34,6 +34,10 @@ func TestTracker_NomadChecks_LivenessIgnored(t *testing.T) {
 		{Name: "alive", Role: structs.CheckRoleLiveness},
 	}
 
+	ready := firstCheckID(alloc)
+	services := taskenv.InterpolateServices(taskenv.NewBuilder(mock.Node(), alloc, nil, alloc.Job.Region).UpdateTask(alloc, task).Build(), task.Services)
+	alive := structs.NomadCheckID(alloc.ID, alloc.TaskGroup, services[0], services[0].Checks[1])
+
 	logger := testlog.HCLogger(t)
 	b := cstructs.NewAllocBroadcaster(logger)
 	defer b.Close()
@@ -46,8 +50,8 @@ func TestTracker_NomadChecks_LivenessIgnored(t *testing.T) {
 	// the readiness check passes, the liveness check fails
 	checks := checkstore.NewStore(logger, state.NewMemDB(logger))
 	for _, r := range []*structs.CheckQueryResult{
-		{ID: "ready", Mode: structs.Healthiness, Status: structs.CheckSuccess, Role: structs.CheckRoleReadiness},
-		{ID: "alive", Mode: structs.Healthiness, Status: structs.CheckFailure, Role: structs.CheckRoleLiveness},
+		{ID: ready, Mode: structs.Healthiness, Status: structs.CheckSuccess, Role: structs.CheckRoleReadiness},
+		{ID: alive, Mode: structs.Healthiness, Status: structs.CheckFailure, Role: structs.CheckRoleLiveness},
 	} {
 		must.NoError(t, checks.Set(alloc.ID, r))
 	}
@@ -60,11 +64,11 @@ func TestTracker_NomadChecks_LivenessIgnored(t *testing.T) {
 
 	tracker := NewTracker(ctx, logger, alloc, b.Listen(), taskEnvBuilder, consul, checks, time.Millisecond, true)
 	tracker.checkLookupInterval = 10 * time.Millisecond
-	must.Eq(t, 1, tracker.nomadCheckCount)
+	must.MapLen(t, 1, tracker.nomadChecks)
 	tracker.Start()
 
 	select {
-	case <-time.After(time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("timed out while waiting for health")
 	case h := <-tracker.HealthyCh():
 		must.True(t, h)

@@ -7,15 +7,16 @@ package allochealth
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/client/serviceregistration"
+	"github.com/bacanoo-io/norca/norca/client/serviceregistration/checks"
 	"github.com/bacanoo-io/norca/norca/client/serviceregistration/checks/checkstore"
 	cstructs "github.com/bacanoo-io/norca/norca/client/structs"
 	"github.com/bacanoo-io/norca/norca/client/taskenv"
-	"github.com/bacanoo-io/norca/norca/helper"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/hashicorp/consul/api"
 	"github.com/hashicorp/go-hclog"
@@ -49,7 +50,7 @@ type Tracker struct {
 	minHealthyTime time.Duration
 
 	// checkLookupInterval is the repeated interval after which which we check
-	// if the Consul checks are healthy or unhealthy.
+	// if the checks are healthy or unhealthy.
 	checkLookupInterval time.Duration
 
 	// useChecks specifies whether to consider Consul and Nomad service checks.
@@ -59,9 +60,9 @@ type Tracker struct {
 	// group including task level checks.
 	consulCheckCount int
 
-	// nomadCheckCount is the total the number of Nomad service checks in the task
-	// group including task level checks.
-	nomadCheckCount int
+	// nomadChecks are the Nomad service checks of the task group including task
+	// level checks, by the ID that their results have (Norca).
+	nomadChecks map[structs.CheckID]expectedCheck
 
 	// allocUpdates is a listener for retrieving new alloc updates
 	allocUpdates *cstructs.AllocListener
@@ -84,29 +85,56 @@ type Tracker struct {
 	// These tasks may terminate without affecting alloc health
 	lifecycleTasks map[string]string
 
-	// lock is used to lock shared fields listed below
-	lock sync.Mutex
-
-	// tasksHealthy marks whether all the tasks have met their health check
-	// (disregards Consul and Nomad checks)
-	tasksHealthy bool
-
-	// allocFailed marks whether the allocation failed
-	allocFailed bool
-
-	// checksHealthy marks whether all the task's Consul checks are healthy
-	checksHealthy bool
-
-	// taskHealth contains the health state for each task in the allocation
-	// name -> state
-	taskHealth map[string]*taskHealthState
-
 	// taskEnvs maps each task in the allocation to a *taskenv.TaskEnv that is
 	// used to interpolate runtime variables used in service definitions.
 	taskEnvs map[string]*taskenv.TaskEnv
 
+	// consulServices are the interpolated Consul services of the group
+	consulServices []*structs.Service
+
+	// started has the start time of each task since tasksSince. Only run uses
+	// it, and the fields below.
+	started map[string]time.Time
+
+	// nextLook is when the checks are looked up again
+	nextLook time.Time
+
+	// lookupErrors counts the lookups of the Consul checks in a row that failed
+	lookupErrors int
+
+	// consulAnswers gets the answer to a lookup; asked is set until then
+	consulAnswers chan consulAnswer
+	asked         bool
+
+	// lock is used to lock shared fields listed below
+	lock sync.Mutex
+
+	// tasksSince and checksSince are since when all tasks run and all checks
+	// pass, zero when they do not (Norca). Healthy is an allocation for which
+	// both are true for minHealthyTime. As these are moments and not timers, one
+	// need not wait for the other, and nothing is armed again while it does.
+	tasksSince  time.Time
+	checksSince time.Time
+
+	// allocFailed marks whether the allocation failed
+	allocFailed bool
+
+	// taskStates are the latest states of the tasks
+	taskStates map[string]*structs.TaskState
+
+	// registrations are what Consul said last of the allocation
+	registrations *serviceregistration.AllocRegistration
+
 	// logger is for logging things
 	logger hclog.Logger
+}
+
+// expectedCheck is a check that has to pass before the allocation is healthy.
+type expectedCheck struct {
+	name, service string
+
+	// tasks are those that get the event when it does not pass
+	tasks []string
 }
 
 // NewTracker returns a health tracker for the given allocation.
@@ -140,35 +168,66 @@ func NewTracker(
 		checkLookupInterval: checkLookupInterval,
 		logger:              logger,
 		lifecycleTasks:      map[string]string{},
+		nomadChecks:         map[structs.CheckID]expectedCheck{},
+		consulAnswers:       make(chan consulAnswer, 1),
 	}
 
 	// Build the map of TaskEnv for each task. Create the group-level TaskEnv
 	// first because taskEnvBuilder is mutated in every loop and we can't undo
 	// a call to UpdateTask().
 	t.taskEnvs = make(map[string]*taskenv.TaskEnv, len(t.tg.Tasks)+1)
-	t.taskEnvs[""] = taskEnvBuilder.Build()
+	t.taskEnvs[""] = taskEnvBuilder.UpdateTask(alloc, nil).Build()
+	t.expectChecks("", t.tg.Services)
 
-	t.taskHealth = make(map[string]*taskHealthState, len(t.tg.Tasks))
 	for _, task := range t.tg.Tasks {
-		t.taskHealth[task.Name] = &taskHealthState{task: task}
-
 		if task.Lifecycle != nil && !task.Lifecycle.Sidecar {
 			t.lifecycleTasks[task.Name] = task.Lifecycle.Hook
 		}
 
 		t.taskEnvs[task.Name] = taskEnvBuilder.UpdateTask(alloc, task).Build()
-
-		c, n := countChecks(task.Services)
-		t.consulCheckCount += c
-		t.nomadCheckCount += n
+		t.expectChecks(task.Name, task.Services)
 	}
 
-	c, n := countChecks(t.tg.Services)
-	t.consulCheckCount += c
-	t.nomadCheckCount += n
+	// interpolate services to replace runtime variables
+	for _, service := range t.tg.ConsulServices() {
+		env := t.taskEnvs[service.TaskName]
+		if env == nil {
+			// This is not expected to happen, but guard against a nil
+			// task environment that could case a panic.
+			t.logger.Error("failed to interpolate service runtime variables: task environment not found",
+				"alloc_id", t.alloc.ID, "task", service.TaskName)
+			continue
+		}
+		t.consulServices = append(t.consulServices, taskenv.InterpolateService(env, service))
+	}
 
 	t.ctx, t.cancelFn = context.WithCancel(parentCtx)
 	return t
+}
+
+// expectChecks adds the checks of the services of a task, or of the group when
+// task is empty. Their IDs are those of the hook that runs the Nomad checks,
+// which interpolates the services in the same way: a check without a result has
+// not run yet, and does not count as passed (Norca).
+func (t *Tracker) expectChecks(task string, services []*structs.Service) {
+	c, _ := countChecks(services)
+	t.consulCheckCount += c
+
+	for _, service := range services {
+		if service.Provider != structs.ServiceProviderNomad {
+			continue
+		}
+		service = taskenv.InterpolateService(t.taskEnvs[task], service)
+		for _, check := range service.Checks {
+			if check.HasRole(structs.CheckRoleLiveness) {
+				continue // does not count toward allocation health
+			}
+			id := structs.NomadCheckID(t.alloc.ID, t.alloc.TaskGroup, service, check)
+			if _, exists := t.nomadChecks[id]; !exists { // the first of two runs
+				t.nomadChecks[id] = expectedCheck{check.Name, service.Name, checks.TasksOf(t.tg, task, service, check)}
+			}
+		}
+	}
 }
 
 func countChecks(services []*structs.Service) (consul, nomad int) {
@@ -199,16 +258,7 @@ func countHealthChecks(checks []*structs.ServiceCheck) int {
 
 // Start starts the watcher.
 func (t *Tracker) Start() {
-	go t.watchTaskEvents()
-
-	switch {
-	case !t.useChecks:
-		return
-	case t.consulCheckCount > 0:
-		go t.watchConsulEvents()
-	case t.nomadCheckCount > 0:
-		go t.watchNomadEvents()
-	}
+	go t.run()
 }
 
 // HealthyCh returns a channel that will emit a boolean indicating the health of
@@ -225,8 +275,9 @@ func (t *Tracker) AllocStoppedCh() <-chan struct{} {
 
 // TaskEvents returns a map of events by task. This should only be called after
 // health has been determined. Only tasks that have contributed to the
-// allocation being unhealthy will have an event.
-func (t *Tracker) TaskEvents() map[string]*structs.TaskEvent {
+// allocation being unhealthy will have an event. deadline is the time by which
+// the allocation had to be healthy.
+func (t *Tracker) TaskEvents(deadline time.Time) map[string]*structs.TaskEvent {
 	t.lock.Lock()
 	defer t.lock.Unlock()
 
@@ -235,339 +286,379 @@ func (t *Tracker) TaskEvents() map[string]*structs.TaskEvent {
 		return nil
 	}
 
-	deadline, _ := t.ctx.Deadline()
-	events := make(map[string]*structs.TaskEvent, len(t.tg.Tasks))
+	var failing map[string][]string
+	if t.useChecks {
+		failing = t.failingChecks()
+	}
 
 	// Go through are task information and build the event map
-	for task, state := range t.taskHealth {
-		useChecks := t.tg.Update.HealthCheck == structs.UpdateStrategyHealthCheck_Checks
-		if e, ok := state.event(deadline, t.tg.Update.HealthyDeadline, t.tg.Update.MinHealthyTime, useChecks); ok {
-			events[task] = structs.NewTaskEvent(AllocHealthEventSource).SetMessage(e)
+	events := make(map[string]*structs.TaskEvent, len(t.tg.Tasks))
+	for _, task := range t.tg.Tasks {
+		message, ok := taskEvent(task, t.taskStates[task.Name], deadline, t.tg.Update.HealthyDeadline, t.tg.Update.MinHealthyTime)
+		if texts := failing[task.Name]; !ok && len(texts) > 0 {
+			message, ok = fmt.Sprintf("Checks not passing by healthy_deadline of %v: %s", t.tg.Update.HealthyDeadline, strings.Join(texts, "; ")), true
+		}
+		if ok {
+			events[task.Name] = structs.NewTaskEvent(AllocHealthEventSource).SetMessage(message)
+		}
+	}
+
+	// All is well now, but not for long enough
+	if len(events) == 0 && !t.tasksSince.IsZero() {
+		for _, task := range t.tg.Tasks {
+			if task.Lifecycle == nil {
+				events[task.Name] = structs.NewTaskEvent(AllocHealthEventSource).SetMessage(fmt.Sprintf(
+					"Tasks and checks not healthy for min_healthy_time of %v by healthy_deadline of %v",
+					t.tg.Update.MinHealthyTime, t.tg.Update.HealthyDeadline))
+			}
 		}
 	}
 
 	return events
 }
 
-// setTaskHealth is used to set the tasks health as healthy or unhealthy. If the
-// allocation is terminal, health is immediately broadcast.
-func (t *Tracker) setTaskHealth(healthy, terminal bool) {
-	t.lock.Lock()
-	defer t.lock.Unlock()
-
-	t.tasksHealthy = healthy
-
-	// if unhealthy, force waiting for new checks health status
-	if !terminal && !healthy {
-		t.checksHealthy = false
-		return
-	}
-
-	// If we are marked healthy but we also require Consul checks to be healthy
-	// and they are not yet, return, unless the task is terminal.
-	usesConsulChecks := t.useChecks && t.consulCheckCount > 0
-	if !terminal && healthy && usesConsulChecks && !t.checksHealthy {
-		return
-	}
-
-	// If we are marked healthy but also require Nomad checks to be healthy and
-	// they are not yet, return, unless the task is terminal.
-	usesNomadChecks := t.useChecks && t.nomadCheckCount > 0
-	if !terminal && healthy && usesNomadChecks && !t.checksHealthy {
-		return
-	}
-
+// decide tells the health of the allocation, and is the last act of the tracker.
+func (t *Tracker) decide(healthy bool) {
 	select {
 	case t.healthy <- healthy:
 		// nothing
 	default:
 	}
-
-	// Shutdown the tracker
-	t.cancelFn()
 }
 
-// setCheckHealth is used to mark the checks as either healthy or unhealthy.
-// returns true if health is propagated and no more health monitoring is needed
-//
-// todo: this is currently being shared by watchConsulEvents and watchNomadEvents
-// and must be split up if/when we support registering services (and thus checks)
-// of different providers.
-func (t *Tracker) setCheckHealth(healthy bool) bool {
-	t.lock.Lock()
-	defer t.lock.Unlock()
+// run looks at the tasks with each update of the allocation, and at the checks
+// each checkLookupInterval, until it can decide.
+func (t *Tracker) run() {
+	defer t.cancelFn()
 
-	// check health should always be false if tasks are unhealthy
-	// as checks might be missing from unhealthy tasks
-	t.checksHealthy = healthy && t.tasksHealthy
+	timer := time.NewTimer(0)
+	defer timer.Stop()
 
-	// Only signal if we are healthy and so is the tasks
-	if !t.checksHealthy {
-		return false
+	// a listener is optional
+	var updates <-chan *structs.Allocation
+	if t.allocUpdates != nil {
+		updates = t.allocUpdates.Ch()
 	}
 
-	select {
-	case t.healthy <- healthy:
-		// nothing
-	default:
-	}
-
-	// Shutdown the tracker, things are healthy so nothing to do
-	t.cancelFn()
-	return true
-}
-
-// markAllocStopped is used to mark the allocation as having stopped.
-func (t *Tracker) markAllocStopped() {
-	close(t.allocStopped)
-	t.cancelFn()
-}
-
-// watchTaskEvents is a long lived watcher that watches for the health of the
-// allocation's tasks.
-func (t *Tracker) watchTaskEvents() {
-	alloc := t.alloc
-	allStartedTime := time.Time{}
-
-	waiter := newHealthyFuture()
-
-	for {
+	for alloc := t.alloc; ; {
 		// If the alloc is being stopped by the server just exit
 		switch alloc.DesiredStatus {
 		case structs.AllocDesiredStatusStop, structs.AllocDesiredStatusEvict:
 			t.logger.Trace("desired status is terminal for alloc", "alloc_id", alloc.ID, "desired_status", alloc.DesiredStatus)
-			t.markAllocStopped()
+			close(t.allocStopped)
 			return
 		}
 
-		// Store the task states
-		t.lock.Lock()
-		for task, state := range alloc.TaskStates {
-			//TODO(schmichael) for now skip unknown tasks as
-			//they're task group services which don't currently
-			//support checks anyway
-			if v, ok := t.taskHealth[task]; ok {
-				v.state = state
-			}
-		}
-		t.lock.Unlock()
-
-		// Detect if the alloc is unhealthy or if all tasks have started yet
-		latestStartTime := time.Time{}
-		for taskName, state := range alloc.TaskStates {
-			// If the task is a poststop task we do not want to evaluate it
-			// since it will remain pending until the main task has finished
-			// or exited.
-			if t.lifecycleTasks[taskName] == structs.TaskLifecycleHookPoststop {
-				continue
-			}
-
-			// If this is a poststart task which has already succeeded, we
-			// should skip evaluation.
-			if t.lifecycleTasks[taskName] == structs.TaskLifecycleHookPoststart && state.Successful() {
-				continue
-			}
-
-			// One of the tasks has failed so we can exit watching
-			if state.Failed || (!state.FinishedAt.IsZero() && t.lifecycleTasks[taskName] != structs.TaskLifecycleHookPrestart) {
-				t.setTaskHealth(false, true)
-				return
-			}
-
-			if state.State == structs.TaskStatePending {
-				latestStartTime = time.Time{}
-				break
-			} else if state.StartedAt.After(latestStartTime) {
-				// task is either running or exited successfully
-				latestStartTime = state.StartedAt
-			}
-		}
-
-		// If the alloc is marked as failed by the client but none of the
-		// individual tasks failed, that means something failed at the alloc
-		// level.
-		if alloc.ClientStatus == structs.AllocClientStatusFailed {
-			t.lock.Lock()
-			t.allocFailed = true
-			t.lock.Unlock()
-
-			t.setTaskHealth(false, true)
+		now := time.Now()
+		if failed := t.lookAtTasks(alloc, now); failed {
+			t.decide(false)
 			return
 		}
-
-		if !latestStartTime.Equal(allStartedTime) {
-			// reset task health
-			t.setTaskHealth(false, false)
-
-			// Prevent the timer from firing at the old start time
-			waiter.disable()
-
-			// Set the timer since all tasks are started
-			if !latestStartTime.IsZero() {
-				allStartedTime = latestStartTime
-				waiter.wait(t.minHealthyTime)
+		if t.usesChecks() && !now.Before(t.nextLook) {
+			t.nextLook = now.Add(t.checkLookupInterval)
+			if t.consulCheckCount > 0 {
+				t.askConsul()
+			} else {
+				t.setChecks(t.nomadChecksPass(), now)
 			}
 		}
+		healthy, wait := t.look(now)
+		if healthy {
+			t.decide(true)
+			return
+		}
+		timer.Reset(wait)
 
 		select {
 		case <-t.ctx.Done():
 			return
-		case newAlloc, ok := <-t.allocUpdates.Ch():
+		case newAlloc, ok := <-updates:
 			if !ok {
 				return
 			}
 			alloc = newAlloc
-		case <-waiter.C():
-			t.setTaskHealth(true, false)
+		case answer := <-t.consulAnswers:
+			t.takeAnswer(answer, time.Now())
+		case <-timer.C:
 		}
 	}
 }
 
-// healthyFuture is used to fire after checks have been healthy for MinHealthyTime
-type healthyFuture struct {
-	timer *time.Timer
+// longWait is for a tracker that has nothing to look at before the next update
+// of the allocation.
+const longWait = time.Hour
+
+func (t *Tracker) usesChecks() bool {
+	return t.useChecks && t.consulCheckCount+len(t.nomadChecks) > 0
 }
 
-// newHealthyFuture will create a healthyFuture in a disabled state, and
-// will do nothing until a call to wait takes place
-func newHealthyFuture() *healthyFuture {
-	timer := time.NewTimer(0)
-	ht := &healthyFuture{timer: timer}
-	ht.disable()
-	return ht
-}
+// look returns whether the allocation is healthy, and otherwise how long there
+// is nothing to do without an update of the allocation. That is never 0, also
+// for a minHealthyTime of 0: what is missing then comes with an update of the
+// allocation or with a look at the checks.
+func (t *Tracker) look(now time.Time) (healthy bool, wait time.Duration) {
+	t.lock.Lock()
+	defer t.lock.Unlock()
 
-// disable the healthyFuture from triggering
-func (h *healthyFuture) disable() {
-	if !h.timer.Stop() {
-		// must ensure channel is clear
-		// https://pkg.go.dev/time#Timer.Stop
-		select {
-		case <-h.timer.C:
-		default:
+	wait = longWait
+	since := t.tasksSince
+	if t.usesChecks() {
+		wait = t.nextLook.Sub(now)
+		if since.IsZero() || t.checksSince.IsZero() || t.lookupErrors > 0 {
+			return false, wait
+		}
+		if t.checksSince.After(since) {
+			since = t.checksSince
 		}
 	}
+	if since.IsZero() {
+		return false, wait
+	}
+	left := t.minHealthyTime - now.Sub(since)
+	return left <= 0, min(wait, left)
 }
 
-// wait will reset the healthyFuture to trigger after dur passes.
-func (h *healthyFuture) wait(dur time.Duration) {
-	// must ensure timer is stopped
-	// https://pkg.go.dev/time#Timer.Reset
-	h.disable()
-	h.timer.Reset(dur)
-}
+// lookAtTasks takes over the states of the tasks. It returns true if one says
+// that the allocation cannot get healthy any more.
+func (t *Tracker) lookAtTasks(alloc *structs.Allocation, now time.Time) (failed bool) {
+	t.lock.Lock()
+	defer t.lock.Unlock()
 
-// C returns a channel on which the future will send when ready.
-func (h *healthyFuture) C() <-chan time.Time {
-	return h.timer.C
-}
+	t.taskStates = alloc.TaskStates
 
-// watchConsulEvents is a watcher for the health of the allocation's Consul
-// checks. If all checks report healthy the watcher will exit after the
-// MinHealthyTime has been reached, otherwise the watcher will continue to
-// check unhealthy checks until the ctx is cancelled.
-//
-// Does not watch Nomad service checks; see watchNomadEvents for those.
-func (t *Tracker) watchConsulEvents() {
+	running := true
+	started := make(map[string]time.Time, len(t.tg.Tasks))
+	for _, task := range t.tg.Tasks {
+		state, hook := alloc.TaskStates[task.Name], t.lifecycleTasks[task.Name]
 
-	// checkTicker is the ticker that triggers us to look at the checks in Consul
-	checkTicker := time.NewTicker(t.checkLookupInterval)
-	defer checkTicker.Stop()
-
-	// waiter is used to fire when the checks have been healthy for the MinHealthyTime
-	waiter := newHealthyFuture()
-
-	// primed marks whether the healthy waiter has been set
-	primed := false
-
-	// Store whether the last Consul checks call was successful or not
-	consulChecksErr := false
-
-	// allocReg are the registered objects in Consul for the allocation
-	var allocReg *serviceregistration.AllocRegistration
-
-OUTER:
-	for {
-		select {
-
-		// we are shutting down
-		case <-t.ctx.Done():
-			return
-
-		// it is time to check the checks
-		case <-checkTicker.C:
-			newAllocReg, err := t.consulClient.AllocRegistrations(t.alloc.ID)
-			if err != nil {
-				if !consulChecksErr {
-					consulChecksErr = true
-					t.logger.Warn("error looking up Consul registrations for allocation", "error", err, "alloc_id", t.alloc.ID)
-				}
-				continue OUTER
-			} else {
-				consulChecksErr = false
-				allocReg = newAllocReg
-			}
-
-			// enough time has passed with healthy checks
-		case <-waiter.C():
-			if t.setCheckHealth(true) {
-				// final health set and propagated
-				return
-			}
-			// checks are healthy but tasks are unhealthy,
-			// reset and wait until all is healthy
-			primed = false
+		// If the task is a poststop task we do not want to evaluate it
+		// since it will remain pending until the main task has finished
+		// or exited.
+		if hook == structs.TaskLifecycleHookPoststop {
+			continue
 		}
-
-		if allocReg == nil {
+		if state == nil {
+			running = false
 			continue
 		}
 
-		// Store the task registrations
-		t.lock.Lock()
-		for task, reg := range allocReg.Tasks {
-			if v, ok := t.taskHealth[task]; ok {
-				v.taskRegistrations = reg
+		// If this is a poststart task which has already succeeded, we
+		// should skip evaluation.
+		if hook == structs.TaskLifecycleHookPoststart && state.Successful() {
+			continue
+		}
+
+		// One of the tasks has failed so we can exit watching
+		if state.Failed || (!state.FinishedAt.IsZero() && hook != structs.TaskLifecycleHookPrestart) {
+			return true
+		}
+
+		if state.State == structs.TaskStatePending {
+			running = false
+			continue
+		}
+		started[task.Name] = state.StartedAt // either running or exited successfully
+	}
+
+	// If the alloc is marked as failed by the client but none of the
+	// individual tasks failed, that means something failed at the alloc
+	// level.
+	if alloc.ClientStatus == structs.AllocClientStatusFailed {
+		t.allocFailed = true
+		return true
+	}
+
+	switch {
+	case !running:
+		t.tasksSince, t.started = time.Time{}, nil
+	case t.tasksSince.IsZero() || t.restarted(started):
+		// The time begins again. What the checks said was of the processes
+		// before.
+		t.tasksSince, t.started = now, started
+		t.checksSince, t.nextLook = time.Time{}, time.Time{}
+	default:
+		t.started = started
+	}
+	return false
+}
+
+// restarted returns whether a task has another start time than before. The
+// times are not compared in order, as the clock may have been set back.
+func (t *Tracker) restarted(started map[string]time.Time) bool {
+	for task, at := range started {
+		if before, ok := t.started[task]; !ok || !before.Equal(at) {
+			return true
+		}
+	}
+	return false
+}
+
+// maxLookupErrors is the number of failed lookups in a row after which the
+// checks no longer count as passing. A single one only delays the decision to
+// the next answer.
+const maxLookupErrors = 3
+
+// consulAnswer is the answer to one lookup of the Consul checks.
+type consulAnswer struct {
+	registrations *serviceregistration.AllocRegistration
+	err           error
+
+	// tasksSince is that of the time of the question
+	tasksSince time.Time
+}
+
+// askConsul looks up the Consul checks, unless the answer to the last lookup is
+// still to come. Consul may take its time: the tracker goes on without it, and
+// sees when a task fails.
+func (t *Tracker) askConsul() {
+	if t.asked {
+		return
+	}
+	t.asked = true
+	answer := consulAnswer{tasksSince: t.tasksSince}
+	go func() {
+		answer.registrations, answer.err = t.consulClient.AllocRegistrations(t.alloc.ID)
+		t.consulAnswers <- answer
+	}()
+}
+
+func (t *Tracker) takeAnswer(answer consulAnswer, now time.Time) {
+	t.asked = false
+	if !answer.tasksSince.Equal(t.tasksSince) {
+		t.nextLook = time.Time{} // it is of the processes before
+		return
+	}
+	if answer.err != nil {
+		t.lookupErrors++
+		switch t.lookupErrors {
+		case 1:
+			t.logger.Warn("error looking up Consul registrations for allocation", "error", answer.err, "alloc_id", t.alloc.ID)
+		case maxLookupErrors:
+			t.setChecks(false, now)
+		}
+		return
+	}
+	t.lookupErrors = 0
+	t.lock.Lock()
+	t.registrations = answer.registrations
+	t.lock.Unlock()
+	t.setChecks(answer.registrations != nil && evaluateConsulChecks(t.consulServices, answer.registrations), now)
+}
+
+// setChecks notes whether all checks pass.
+func (t *Tracker) setChecks(passing bool, now time.Time) {
+	t.lock.Lock()
+	defer t.lock.Unlock()
+	switch {
+	case !passing:
+		t.checksSince = time.Time{}
+	case t.checksSince.IsZero():
+		t.checksSince = now
+	}
+}
+
+// nomadChecksPass returns whether each Nomad check has passed the last time it
+// ran.
+func (t *Tracker) nomadChecksPass() bool {
+	results := t.checkStore.List(t.alloc.ID)
+	for id := range t.nomadChecks {
+		if !nomadCheckPasses(results[id]) {
+			return false
+		}
+	}
+	return true
+}
+
+func nomadCheckPasses(result *structs.CheckQueryResult) bool {
+	switch {
+	case result == nil:
+		return false
+	case result.Status == structs.CheckFailure:
+		return result.Mode == structs.Readiness // its failures are to be ignored
+	default:
+		return result.Status == structs.CheckSuccess
+	}
+}
+
+// failingChecks says of each check that does not pass which one it is and why,
+// by the tasks that it belongs to. The lock is held.
+func (t *Tracker) failingChecks() map[string][]string {
+	failing := make(map[string][]string)
+	add := func(tasks []string, name, service, why string) {
+		text := fmt.Sprintf("check %q of service %q %s", name, service, why)
+		for _, task := range tasks {
+			failing[task] = append(failing[task], text)
+		}
+	}
+
+	if len(t.nomadChecks) > 0 {
+		results := t.checkStore.List(t.alloc.ID)
+		for id, check := range t.nomadChecks {
+			result := results[id]
+			switch {
+			case nomadCheckPasses(result):
+			case result == nil || result.Status == structs.CheckPending:
+				add(check.tasks, check.name, check.service, "has no result yet")
+			default:
+				add(check.tasks, check.name, check.service, "failed: "+structs.TruncateCheckOutput(result.Output))
 			}
 		}
-		t.lock.Unlock()
+	}
 
-		// Detect if all the checks are passing
-		passed := true
-
-		// interpolate services to replace runtime variables
-		consulServices := t.tg.ConsulServices()
-		interpolatedServices := make([]*structs.Service, 0, len(consulServices))
-		for _, service := range consulServices {
-			env := t.taskEnvs[service.TaskName]
-			if env == nil {
-				// This is not expected to happen, but guard against a nil
-				// task environment that could case a panic.
-				t.logger.Error("failed to interpolate service runtime variables: task environment not found",
-					"alloc_id", t.alloc.ID, "task", service.TaskName)
+	// what is registered is taken off
+	missing := make(map[string]int)
+	if t.registrations != nil && t.consulCheckCount > 0 {
+		for workload, registered := range t.registrations.Tasks {
+			tasks := []string{workload}
+			if t.tg.LookupTask(workload) == nil {
+				tasks = checks.MainTasks(t.tg)
+			}
+			for id, service := range registered.Services {
+				name := id
+				if service.Service != nil {
+					name = service.Service.Service
+				}
+				for _, check := range service.Checks {
+					missing[check.Name]--
+					if !consulCheckPasses(check, service.CheckOnUpdate[check.CheckID]) {
+						add(tasks, check.Name, name, "is "+check.Status+": "+structs.TruncateCheckOutput(check.Output))
+					}
+				}
+				for _, check := range service.SidecarChecks {
+					if !consulCheckPasses(check, "") {
+						add(tasks, check.Name, name+" (sidecar)", "is "+check.Status+": "+structs.TruncateCheckOutput(check.Output))
+					}
+				}
+			}
+		}
+	}
+	for _, service := range t.consulServices {
+		for _, check := range service.Checks {
+			if check.HasRole(structs.CheckRoleLiveness) {
 				continue
 			}
-			interpolatedService := taskenv.InterpolateService(env, service)
-			interpolatedServices = append(interpolatedServices, interpolatedService)
-		}
-
-		// scan for missing or unhealthy consul checks
-		if !evaluateConsulChecks(interpolatedServices, allocReg) {
-			t.setCheckHealth(false)
-			passed = false
-		}
-
-		if !passed {
-			// Reset the timer since we have transitioned back to unhealthy
-			if primed {
-				primed = false
-				waiter.disable()
+			if missing[check.Name]++; missing[check.Name] > 0 {
+				add(checks.TasksOf(t.tg, service.TaskName, service, check), check.Name, service.Name, "is not registered in Consul")
 			}
-		} else if !primed {
-			// Reset the timer to fire after MinHealthyTime
-			primed = true
-			waiter.wait(t.minHealthyTime)
 		}
+	}
+
+	for _, texts := range failing {
+		slices.Sort(texts)
+	}
+	return failing
+}
+
+// consulCheckPasses returns whether a check in Consul keeps the allocation
+// from getting healthy, by the on_update setting of its service.
+func consulCheckPasses(check *api.AgentCheck, onUpdate string) bool {
+	switch check.Status {
+	case api.HealthWarning:
+		return onUpdate == structs.OnUpdateIgnoreWarn || onUpdate == structs.OnUpdateIgnore
+	case api.HealthCritical:
+		return onUpdate == structs.OnUpdateIgnore
+	default:
+		return true
 	}
 }
 
@@ -605,16 +696,8 @@ func evaluateConsulChecks(services []*structs.Service, registrations *servicereg
 	for _, task := range registrations.Tasks {
 		for _, service := range task.Services {
 			for _, check := range service.Checks {
-				onUpdate := service.CheckOnUpdate[check.CheckID]
-				switch check.Status {
-				case api.HealthWarning:
-					if onUpdate != structs.OnUpdateIgnoreWarn && onUpdate != structs.OnUpdateIgnore {
-						return false
-					}
-				case api.HealthCritical:
-					if onUpdate != structs.OnUpdateIgnore {
-						return false
-					}
+				if !consulCheckPasses(check, service.CheckOnUpdate[check.CheckID]) {
+					return false
 				}
 			}
 
@@ -623,10 +706,7 @@ func evaluateConsulChecks(services []*structs.Service, registrations *servicereg
 			// currently support on_update.
 			if service.SidecarService != nil {
 				for _, check := range service.SidecarChecks {
-					switch check.Status {
-					case api.HealthWarning:
-						return false
-					case api.HealthCritical:
+					if !consulCheckPasses(check, "") {
 						return false
 					}
 				}
@@ -639,160 +719,33 @@ func evaluateConsulChecks(services []*structs.Service, registrations *servicereg
 	return true
 }
 
-// watchNomadEvents is a watcher for the health of the allocation's Nomad checks.
-// If all checks report healthy the watcher will exit after the MinHealthyTime has
-// been reached, otherwise the watcher will continue to check unhealthy checks until
-// the ctx is cancelled.
-//
-// Does not watch Consul service checks; see watchConsulEvents for those.
-func (t *Tracker) watchNomadEvents() {
-	// checkTicker is the ticker that triggers us to look at the checks in Nomad
-	checkTicker, cancel := helper.NewSafeTimer(t.checkLookupInterval)
-	defer cancel()
+// taskEvent returns whether the task itself has kept the allocation from
+// getting healthy by the deadline, and an event description of why.
+func taskEvent(task *structs.Task, state *structs.TaskState, deadline time.Time, healthyDeadline, minHealthyTime time.Duration) (string, bool) {
+	if state == nil {
+		return "", false
+	}
+	if state.Failed {
+		return "Unhealthy because of failed task", true
+	}
+	once := task.Lifecycle != nil && !task.Lifecycle.Sidecar
 
-	// waiter is used to fire when the checks have been healthy for the MinHealthyTime
-	waiter := newHealthyFuture()
-
-	// allocID of the allocation we are watching checks for
-	allocID := t.alloc.ID
-
-	// primed marks whether the healthy waiter has been set
-	primed := false
-
-	// latest set of nomad check results
-	var results map[structs.CheckID]*structs.CheckQueryResult
-
-	for {
-		select {
-
-		// tracker has been canceled, so stop waiting
-		case <-t.ctx.Done():
-			return
-
-		// it is time to check the checks
-		case <-checkTicker.C:
-			results = t.checkStore.List(allocID)
-			checkTicker.Reset(t.checkLookupInterval)
-
-		// enough time has passed with healthy checks
-		case <-waiter.C():
-			if t.setCheckHealth(true) { // todo(shoenig) this needs to be split between Consul and Nomad
-				return // final health set and propagated
-			}
-			// checks are healthy but tasks are unhealthy, reset and wait
-			primed = false
+	switch state.State {
+	case structs.TaskStatePending:
+		if once && task.Lifecycle.Hook == structs.TaskLifecycleHookPoststop {
+			return "", false // it waits for the end of the others
 		}
-
-		// scan to see if any checks are failing
-		passing := true
-		for _, result := range results {
-			// liveness checks do not count toward allocation health
-			if result.Role == structs.CheckRoleLiveness {
-				continue
-			}
-
-			switch result.Status {
-			case structs.CheckSuccess:
-				continue
-			case structs.CheckFailure:
-				if result.Mode == structs.Readiness {
-					continue
-				}
-				passing = false
-			default:
-				// i.e. pending check; do not consider healthy or ready
-				passing = false
-			}
-
-			if !passing {
-				break // 1+ check is failing; no need to continue
-			}
+		return fmt.Sprintf("Task not running by healthy_deadline of %v", healthyDeadline), true
+	case structs.TaskStateDead:
+		// non-sidecar hook lifecycle tasks are healthy if they exit with success
+		if !once {
+			return "Unhealthy because of dead task", true
 		}
-
-		if !passing {
-			// at least one check is failing, transition to unhealthy
-			t.setCheckHealth(false)
-			primed = false
-			waiter.disable()
-		}
-
-		if passing && !primed {
-			// healthy but not yet primed, set timer to wait
-			primed = true
-			waiter.wait(t.minHealthyTime)
+	case structs.TaskStateRunning:
+		// We are running so check if we have been running long enough
+		if state.StartedAt.Add(minHealthyTime).After(deadline) {
+			return fmt.Sprintf("Task not running for min_healthy_time of %v by healthy_deadline of %v", minHealthyTime, healthyDeadline), true
 		}
 	}
-}
-
-// taskHealthState captures all known health information about a task. It is
-// largely used to determine if the task has contributed to the allocation being
-// unhealthy.
-type taskHealthState struct {
-	task              *structs.Task
-	state             *structs.TaskState
-	taskRegistrations *serviceregistration.ServiceRegistrations
-}
-
-// event takes the deadline time for the allocation to be healthy and the update
-// strategy of the group. It returns true if the task has contributed to the
-// allocation being unhealthy and if so, an event description of why.
-func (t *taskHealthState) event(deadline time.Time, healthyDeadline, minHealthyTime time.Duration, useChecks bool) (string, bool) {
-	desiredChecks := 0
-	for _, s := range t.task.Services {
-		if nc := countHealthChecks(s.Checks); nc > 0 {
-			desiredChecks += nc
-		}
-	}
-	requireChecks := (desiredChecks > 0) && useChecks
-
-	if t.state != nil {
-		if t.state.Failed {
-			return "Unhealthy because of failed task", true
-		}
-
-		switch t.state.State {
-		case structs.TaskStatePending:
-			return fmt.Sprintf("Task not running by healthy_deadline of %v", healthyDeadline), true
-		case structs.TaskStateDead:
-			// non-sidecar hook lifecycle tasks are healthy if they exit with success
-			if t.task.Lifecycle == nil || t.task.Lifecycle.Sidecar {
-				return "Unhealthy because of dead task", true
-			}
-		case structs.TaskStateRunning:
-			// We are running so check if we have been running long enough
-			if t.state.StartedAt.Add(minHealthyTime).After(deadline) {
-				return fmt.Sprintf("Task not running for min_healthy_time of %v by healthy_deadline of %v", minHealthyTime, healthyDeadline), true
-			}
-		}
-	}
-
-	if t.taskRegistrations != nil {
-		var notPassing []string
-		passing := 0
-
-	OUTER:
-		for _, sreg := range t.taskRegistrations.Services {
-			for _, check := range sreg.Checks {
-				if check.Status != api.HealthPassing {
-					notPassing = append(notPassing, sreg.Service.Service)
-					continue OUTER
-				} else {
-					passing++
-				}
-			}
-		}
-
-		if len(notPassing) != 0 {
-			return fmt.Sprintf("Services not healthy by deadline: %s", strings.Join(notPassing, ", ")), true
-		}
-
-		if passing != desiredChecks {
-			return fmt.Sprintf("Only %d out of %d checks registered and passing", passing, desiredChecks), true
-		}
-
-	} else if requireChecks {
-		return "Service checks not registered", true
-	}
-
 	return "", false
 }

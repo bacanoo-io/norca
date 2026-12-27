@@ -107,7 +107,7 @@ func (*logmonHook) Name() string {
 }
 
 func (h *logmonHook) launchLogMon(reattachConfig *plugin.ReattachConfig) error {
-	l, c, err := logmon.LaunchLogMon(h.logger, reattachConfig)
+	l, c, err := logmon.LaunchLogMon(h.logger, h.config.logDir, h.runner.taskName, reattachConfig)
 	if err != nil {
 		return err
 	}

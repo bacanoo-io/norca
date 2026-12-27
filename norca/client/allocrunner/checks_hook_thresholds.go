@@ -38,6 +38,15 @@ func newCheckThresholds(check *structs.ServiceCheck) *checkThresholds {
 	}
 }
 
+// begin starts the counters again, from a status that did not come from apply:
+// that of the store at the start of the client, or pending for a new process
+// (Norca). It does nothing for a nil receiver.
+func (t *checkThresholds) begin(status structs.CheckStatus) {
+	if t != nil {
+		t.successes, t.failures, t.status = 0, 0, status
+	}
+}
+
 // apply updates the counters with result and adjusts its status according to
 // the thresholds. A nil receiver leaves result as it is.
 func (t *checkThresholds) apply(result *structs.CheckQueryResult) {

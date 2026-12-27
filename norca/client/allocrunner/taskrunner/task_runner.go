@@ -217,6 +217,9 @@ type TaskRunner struct {
 	serversGoneCh <-chan struct{}
 	endedCh       chan struct{}
 
+	// starts is Config.Starts
+	starts func()
+
 	// rpcClient is used by hooks that talk to the servers
 	rpcClient config.RPCer
 
@@ -303,6 +306,13 @@ type TaskRunner struct {
 
 	// startConditionMetCh signals the TaskRunner when it should start the task
 	startConditionMetCh <-chan struct{}
+
+	// lostRun and lostStopped are of a task whose state is lost (LoseState): whether the
+	// servers know that it had started, and whether a process was left and is stopped
+	lostRun, lostStopped bool
+
+	// lostLeft says that a process of a task whose state is lost may still run
+	lostLeft bool
 
 	// waitOnServers defaults to false but will be set true if a restore
 	// fails and the Run method should wait until serversContactedCh is
@@ -413,6 +423,10 @@ type Config struct {
 	// hooks (Norca).
 	ServersGoneCh <-chan struct{}
 
+	// Starts is called before the driver starts a process of the task, unless it
+	// is nil; not when the client attaches to one that runs (Norca).
+	Starts func()
+
 	// SecretProviders and SecretAuditor override the secret providers and
 	// the audit recorder of the secret hook (Norca); by default they are
 	// built from the client configuration and RPCClient.
@@ -479,6 +493,7 @@ func NewTaskRunner(config *Config) (*TaskRunner, error) {
 		waitCh:                 make(chan struct{}),
 		endedCh:                make(chan struct{}),
 		serversGoneCh:          config.ServersGoneCh,
+		starts:                 config.Starts,
 		csiManager:             config.CSIManager,
 		cpusetCgroupPathGetter: config.CpusetCgroupPathGetter,
 		devicemanager:          config.DeviceManager,
@@ -1109,6 +1124,10 @@ func (tr *TaskRunner) runDriver() error {
 		}
 	}()
 
+	if tr.starts != nil {
+		tr.starts()
+	}
+
 	// Start the job if there's no existing handle (or if RecoverTask failed)
 	handle, net, err := tr.startDriverTask(taskConfig)
 	if err != nil {
@@ -1138,6 +1157,7 @@ func (tr *TaskRunner) runDriver() error {
 	started = true
 	tr.stateLock.Lock()
 	tr.localState.PendingStart = nil
+	tr.localState.EndUnknown = false
 	tr.localState.TaskHandle = redactVaultCompatToken(redactSecretEnv(handle, tr.Task()), tr.vaultClient)
 	tr.localState.DriverNetwork = net
 	if err := tr.stateDB.PutTaskRunnerLocalState(tr.allocID, tr.taskName, tr.localState); err != nil {
@@ -1409,9 +1429,20 @@ func (tr *TaskRunner) buildTaskConfig() *drivers.TaskConfig {
 	}
 }
 
-// Restore task runner state. Called by AllocRunner.Restore after NewTaskRunner
-// but before Run so no locks need to be acquired.
+// Restore task runner state. Called after NewTaskRunner but before Run so no
+// locks need to be acquired.
 func (tr *TaskRunner) Restore() error {
+	if err := tr.ReadState(); err != nil {
+		return err
+	}
+	tr.Reattach()
+	return nil
+}
+
+// ReadState is the first half of Restore: it reads the stored state of the
+// task and does nothing else. AllocRunner.Restore reads that of all tasks before
+// it reattaches to the first.
+func (tr *TaskRunner) ReadState() error {
 	ls, ts, err := tr.stateDB.GetTaskRunnerState(tr.allocID, tr.taskName)
 	if err != nil {
 		return err
@@ -1426,7 +1457,12 @@ func (tr *TaskRunner) Restore() error {
 		ts.Canonicalize()
 		tr.state = ts
 	}
+	return nil
+}
 
+// Reattach is the second half of Restore: it takes back what the task runner
+// of the state had, the running task before all.
+func (tr *TaskRunner) Reattach() {
 	// The client restarted while it killed the task: Run goes on with it (Norca).
 	if tr.localState.KillAsked {
 		tr.killRestored = tr.state.State != structs.TaskStateDead
@@ -1454,14 +1490,14 @@ func (tr *TaskRunner) Restore() error {
 				tr.restartRestored = true
 				tr.restartTracker.SetRestartTriggered(false)
 			}
-			return nil
+			return
 		}
 		tr.localState.RestartAsked = false // it runs again anyway
 
 		alloc := tr.Alloc()
 		if tr.state.State == structs.TaskStateDead || alloc.TerminalStatus() || alloc.Job.Type == structs.JobTypeSystem ||
 			tr.localState.KillAsked {
-			return nil
+			return
 		}
 
 		tr.logger.Trace("failed to reattach to task; will not run until server is contacted")
@@ -1471,8 +1507,6 @@ func (tr *TaskRunner) Restore() error {
 			SetDisplayMessage("failed to restore task; will not run until server is contacted")
 		tr.UpdateState(structs.TaskStatePending, ev)
 	}
-
-	return nil
 }
 
 // HasDriverHandle reports whether the task runner holds the handle of a

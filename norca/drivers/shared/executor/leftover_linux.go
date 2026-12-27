@@ -21,18 +21,18 @@ import (
 )
 
 // removeContainers removes what the containers of the task have left behind their processes. It
-// ends a container that still runs, because its executor was gone before, and returns true then.
-func removeContainers(logger hclog.Logger, taskDir string) (bool, error) {
+// ends a container that still runs, because its executor was gone before. known tells that the
+// task had one, and stopped that it still ran.
+func removeContainers(logger hclog.Logger, taskDir string) (known, stopped bool, err error) {
 	root := filepath.Join(filepath.Dir(taskDir), containerStateDir)
 	entries, err := os.ReadDir(root)
 	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
+		return false, false, nil
 	}
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 
-	stopped := false
 	for _, entry := range entries {
 		container, err := libcontainer.Load(root, entry.Name())
 		if err != nil {
@@ -44,15 +44,16 @@ func removeContainers(logger hclog.Logger, taskDir string) (bool, error) {
 		if container.Config().Rootfs != taskDir {
 			continue
 		}
+		known = true
 		// It compares the time of the start of the process with the saved one
 		status, err := container.Status()
 		if err != nil {
-			return stopped, fmt.Errorf("failed to get the status of container %s: %w", entry.Name(), err)
+			return known, stopped, fmt.Errorf("failed to get the status of container %s: %w", entry.Name(), err)
 		}
 		if status != libcontainer.Stopped {
 			stopped = true
 			if err := endContainer(container); err != nil {
-				return stopped, fmt.Errorf("failed to stop container %s: %w", entry.Name(), err)
+				return known, stopped, fmt.Errorf("failed to stop container %s: %w", entry.Name(), err)
 			}
 		}
 		if cgutil.UseV2 {
@@ -62,10 +63,10 @@ func removeContainers(logger hclog.Logger, taskDir string) (bool, error) {
 			err = container.Destroy()
 		}
 		if err != nil {
-			return stopped, fmt.Errorf("failed to remove container %s: %w", entry.Name(), err)
+			return known, stopped, fmt.Errorf("failed to remove container %s: %w", entry.Name(), err)
 		}
 	}
-	return stopped, nil
+	return known, stopped, nil
 }
 
 // endContainer kills the processes of a container and waits for their end.

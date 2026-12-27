@@ -39,11 +39,11 @@ func (m *ErrDB) PutAllocation(alloc *structs.Allocation, opts ...WriteOption) er
 	return fmt.Errorf("Error!")
 }
 
-func (m *ErrDB) GetDeploymentStatus(allocID string) (*structs.AllocDeploymentStatus, error) {
+func (m *ErrDB) GetDeploymentStatus(allocID, deploymentID string) (*structs.AllocDeploymentStatus, error) {
 	return nil, fmt.Errorf("Error!")
 }
 
-func (m *ErrDB) PutDeploymentStatus(allocID string, ds *structs.AllocDeploymentStatus) error {
+func (m *ErrDB) PutDeploymentStatus(allocID, deploymentID string, ds *structs.AllocDeploymentStatus) error {
 	return fmt.Errorf("Error!")
 }
 

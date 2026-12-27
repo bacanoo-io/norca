@@ -130,12 +130,6 @@ func (ar *emptyAllocRunner) GetUpdatePriority(*structs.Allocation) cstructs.Allo
 	return cstructs.AllocUpdatePriorityUrgent
 }
 
-func (ar *emptyAllocRunner) SetClientStatus(status string) {
-	ar.allocLock.Lock()
-	defer ar.allocLock.Unlock()
-	ar.alloc.ClientStatus = status
-}
-
 func (ar *emptyAllocRunner) Signal(taskName, signal string) error { return nil }
 func (ar *emptyAllocRunner) RestartTask(taskName string, taskEvent *structs.TaskEvent) error {
 	return nil

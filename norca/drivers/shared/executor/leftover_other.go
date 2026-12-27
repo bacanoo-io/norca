@@ -8,4 +8,6 @@ package executor
 import "github.com/hashicorp/go-hclog"
 
 // removeContainers does nothing: only Linux has containers of an executor.
-func removeContainers(hclog.Logger, string) (bool, error) { return false, nil }
+func removeContainers(hclog.Logger, string) (known, stopped bool, err error) {
+	return false, false, nil
+}

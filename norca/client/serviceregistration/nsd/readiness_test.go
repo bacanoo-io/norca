@@ -347,6 +347,59 @@ func TestReadiness_KeepsStartupLatchOnUpdate(t *testing.T) {
 	must.True(t, readyByName(regs)["web"])
 }
 
+// The task of a group service starts again: the service stays registered, and is
+// not ready until the startup check has passed for the new process.
+func TestReadiness_StartupAgain(t *testing.T) {
+	ci.Parallel(t)
+	h := newReadinessHarness(t, roleWorkload())
+	h.set("started", structs.CheckSuccess)
+	h.set("ready", structs.CheckSuccess)
+	must.True(t, readyByName(h.register())["api"])
+
+	alloc := h.workload.AllocInfo
+	service := h.workload.Services[0]
+	id := structs.NomadCheckID(alloc.AllocID, alloc.Group, service, service.Checks[0])
+	must.NoError(t, h.shim.Reset(alloc.AllocID, []structs.CheckID{id}))
+	must.Eq(t, false, h.update()["api"])
+
+	h.set("started", structs.CheckFailure)
+	must.MapEmpty(t, h.update())
+	h.set("started", structs.CheckSuccess)
+	must.Eq(t, true, h.update()["api"])
+	h.set("started", structs.CheckFailure)
+	must.MapEmpty(t, h.update(), must.Sprint("a startup check that has passed does not count any more"))
+}
+
+// An update of a running workload changes its startup check: the service stays
+// ready while the new check has no result yet.
+func TestReadiness_UpdatedStartupCheck(t *testing.T) {
+	ci.Parallel(t)
+	h := newReadinessHarness(t, roleWorkload())
+	h.set("started", structs.CheckSuccess)
+	h.set("ready", structs.CheckSuccess)
+	h.register()
+
+	next := roleWorkload()
+	next.AllocInfo = h.workload.AllocInfo
+	next.Services[0].Checks[0].Path = "/changed"
+	h.workload = next
+	h.set("started", structs.CheckPending)
+	must.True(t, readyByName(h.register())["api"])
+}
+
+// Results that the client could not read after its restart are missing: nothing
+// that has a check begins as ready or healthy.
+func TestReadiness_NoResults(t *testing.T) {
+	ci.Parallel(t)
+	w := roleWorkload()
+	w.Services = append(w.Services, &structs.Service{Name: "norole", PortLabel: "http",
+		Checks: []*structs.ServiceCheck{{Name: "norole", Type: "tcp", Interval: time.Second, Timeout: time.Second}}})
+	h := newReadinessHarness(t, w)
+	for _, reg := range h.register() {
+		must.False(t, reg.Healthy(), must.Sprint(reg.ServiceName))
+	}
+}
+
 func TestReadiness_UpdateRetries(t *testing.T) {
 	ci.Parallel(t)
 

@@ -6,6 +6,7 @@ package allocrunner
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"time"
 
@@ -47,6 +48,13 @@ type observer struct {
 	// thresholds applies success_before_passing and failures_before_critical,
 	// nil if the check sets neither.
 	thresholds *checkThresholds
+
+	// tasks are those that the check belongs to (Norca, see checks.TasksOf)
+	tasks []string
+
+	// known is the last result that this observer has seen in the store. When
+	// the store has another one, the check begins again. Only start uses it.
+	known *structs.CheckQueryResult
 }
 
 // start checking our check on its interval
@@ -66,6 +74,11 @@ func (o *observer) start() {
 
 		// time to execute the check
 		case <-timer.C:
+			before := o.checkStore.Get(o.allocID, o.qc.ID)
+			if before != nil && before != o.known {
+				o.begin(before)
+			}
+
 			// startup check of the workload has not passed yet
 			if o.waitForStartup() {
 				timer.Reset(o.check.Interval)
@@ -82,13 +95,26 @@ func (o *observer) start() {
 			result.Role = o.check.Role
 			o.thresholds.apply(result)
 
-			// and put the results into the store (already logged)
-			_ = o.checkStore.Set(o.allocID, result)
-			o.observed(result)
+			// and put the results into the store, unless the process that was
+			// asked is not the one that runs now
+			if o.checkStore.Replace(o.allocID, before, result) {
+				o.known = result
+				o.observed(result)
+			}
 
 			// setup timer for next interval
 			timer.Reset(o.check.Interval)
 		}
+	}
+}
+
+// begin takes over a result that is not of this observer: from before a restart
+// of the client, or the pending one of a restarted task (Norca).
+func (o *observer) begin(result *structs.CheckQueryResult) {
+	o.known = result
+	o.thresholds.begin(result.Status)
+	if o.gate != nil && o.check.HasRole(structs.CheckRoleStartup) && result.Status == structs.CheckPending {
+		o.gate.close()
 	}
 }
 
@@ -189,6 +215,11 @@ func (h *checksHook) observe(alloc *structs.Allocation, services []checkedServic
 		networks = alloc.AllocatedResources.Shared.Networks
 	}
 
+	// a kill came first, and has purged the results
+	if h.ctx.Err() != nil {
+		return
+	}
+
 	group := alloc.Job.LookupTaskGroup(alloc.TaskGroup)
 	hostNetwork := group != nil && group.HasHostNetwork()
 
@@ -245,16 +276,14 @@ func (h *checksHook) observe(alloc *structs.Allocation, services []checkedServic
 				},
 				gate:       gates[cs.workload],
 				thresholds: newCheckThresholds(check),
+				tasks:      checks.TasksOf(alloc.Job.LookupTaskGroup(alloc.TaskGroup), cs.task(), service, check),
 			}
 
 			// insert a pending result into state store for each check; the
 			// store keeps the result it has of a check that was changed
 			result := checks.Stub(id, structs.GetCheckMode(check), now, alloc.Name, service.TaskName, service.Name, check.Name)
 			result.Role = check.Role
-			if err := h.shim.Set(h.allocID, result); err != nil {
-				h.logger.Error("failed to set initial check status", "alloc_id", h.allocID, "error", err)
-				continue
-			}
+			_ = h.shim.Set(h.allocID, result) // logged; the check runs without it on the disk too
 
 			// start the observer
 			go h.observers[id].start()
@@ -296,6 +325,10 @@ func (h *checksHook) Prerun() error {
 
 	interpolatedServices := interpolateCheckedServices(h.workloadEnvs(h.alloc), clientCheckedServices(group))
 
+	// an update that removed checks may have been the last act of the client
+	// before this one
+	h.removeOthers(h.alloc, interpolatedServices)
+
 	// create and start observers of nomad service checks in alloc, and of
 	// the liveness checks of consul services
 	h.observe(h.alloc, interpolatedServices)
@@ -317,33 +350,7 @@ func (h *checksHook) Update(request *interfaces.RunnerUpdateRequest) error {
 	// (Norca): the IDs of their checks depend on the interpolated values
 	services := interpolateCheckedServices(h.workloadEnvs(request.Alloc), clientCheckedServices(group))
 
-	// create a set of the updated set of checks
-	next := make([]structs.CheckID, 0, len(h.observers))
-	for _, cs := range services {
-		for _, check := range cs.service.Checks {
-			next = append(next, structs.NomadCheckID(
-				request.Alloc.ID,
-				request.Alloc.TaskGroup,
-				cs.service,
-				check,
-			))
-		}
-	}
-
-	// stop the observers of the checks we are removing
-	remove := h.shim.Difference(request.Alloc.ID, next)
-	for _, id := range remove {
-		// a result restored from the disk may have no observer
-		if o, exists := h.observers[id]; exists {
-			o.stop()
-			delete(h.observers, id)
-		}
-	}
-
-	// remove checks that are no longer part of the allocation
-	if err := h.shim.Remove(request.Alloc.ID, remove); err != nil {
-		return err
-	}
+	h.removeOthers(request.Alloc, services)
 
 	// remember this new alloc
 	h.alloc = request.Alloc
@@ -352,6 +359,70 @@ func (h *checksHook) Update(request *interfaces.RunnerUpdateRequest) error {
 	h.observe(request.Alloc, services)
 
 	return nil
+}
+
+// removeOthers ends the checks that are not of services, and removes their
+// results. Caller must hold h.lock.
+func (h *checksHook) removeOthers(alloc *structs.Allocation, services []checkedService) {
+	// create a set of the updated set of checks
+	next := make([]structs.CheckID, 0, len(h.observers))
+	for _, cs := range services {
+		for _, check := range cs.service.Checks {
+			next = append(next, structs.NomadCheckID(
+				alloc.ID,
+				alloc.TaskGroup,
+				cs.service,
+				check,
+			))
+		}
+	}
+
+	// stop the observers of the checks we are removing
+	remove := h.shim.Difference(alloc.ID, next)
+	if len(remove) == 0 {
+		return
+	}
+	for _, id := range remove {
+		// a result restored from the disk may have no observer
+		if o, exists := h.observers[id]; exists {
+			o.stop()
+			delete(h.observers, id)
+		}
+	}
+
+	// remove checks that are no longer part of the allocation; the next start
+	// of the client removes what stays on the disk
+	if err := h.shim.Remove(alloc.ID, remove); err != nil {
+		h.logger.Error("failed to remove check results", "alloc_id", h.allocID, "error", err)
+	}
+}
+
+// taskStarts resets the results of the checks of a task whose process is about
+// to start (Norca). What a process before it has answered says nothing about
+// the new one, which has to pass by itself: after a restart of the task, and
+// after one of the machine. The tracker of the health, the catalog and the
+// observers all go by the store.
+func (h *checksHook) taskStarts(task string) {
+	h.lock.Lock()
+	defer h.lock.Unlock()
+
+	var ids []structs.CheckID
+	for id, o := range h.observers {
+		if slices.Contains(o.tasks, task) {
+			ids = append(ids, id)
+		}
+	}
+	if err := h.shim.Reset(h.allocID, ids); err != nil {
+		h.logger.Warn("failed to save that the checks of a task begin again", "alloc_id", h.allocID, "task", task, "error", err)
+	}
+}
+
+// Shutdown stops the checks when the client ends (Norca). Their results stay
+// for the next start.
+func (h *checksHook) Shutdown() {
+	h.lock.Lock()
+	defer h.lock.Unlock()
+	h.stop()
 }
 
 func (h *checksHook) PreKill() {

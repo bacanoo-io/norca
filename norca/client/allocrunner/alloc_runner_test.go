@@ -2681,7 +2681,9 @@ func TestAllocRunner_GetUpdatePriority(t *testing.T) {
 	must.Eq(t, cstructs.AllocUpdatePriorityTypical, ar.GetUpdatePriority(calloc))
 
 	// make a state update that should be detected as high priority
-	ar.SetClientStatus(structs.AllocClientStatusFailed)
+	ar.stateLock.Lock()
+	ar.state.ClientStatus = structs.AllocClientStatusFailed
+	ar.stateLock.Unlock()
 	calloc = ar.clientAlloc(map[string]*structs.TaskState{})
 	must.Eq(t, cstructs.AllocUpdatePriorityUrgent, ar.GetUpdatePriority(calloc))
 }

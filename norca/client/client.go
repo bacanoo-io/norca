@@ -230,6 +230,10 @@ type Client struct {
 	invalidAllocs     map[string]struct{}
 	invalidAllocsLock sync.Mutex
 
+	// neverStarted has the allocations that the restore found stored and with no
+	// task begun, so that nothing of them can be left (Norca). allocLock guards it.
+	neverStarted map[string]struct{}
+
 	// pendingUpdates stores allocations that need to be synced to the server.
 	pendingUpdates *pendingClientUpdates
 
@@ -496,6 +500,7 @@ func NewClient(cfg *config.Config, consulCatalog consul.CatalogAPI, consulProxie
 		triggerEmitNodeEvent: make(chan *structs.NodeEvent, 8),
 		fpInitialized:        make(chan struct{}),
 		invalidAllocs:        make(map[string]struct{}),
+		neverStarted:         make(map[string]struct{}),
 		serversContactedCh:   make(chan struct{}),
 		serversContactedOnce: sync.Once{},
 		registeredCh:         make(chan struct{}),
@@ -1331,6 +1336,28 @@ func (c *Client) setServersImpl(in []string, force bool) (int, error) {
 	return len(endpoints), nil
 }
 
+// purgeCheckResults removes the check results of allocations that the client
+// does not have any more (Norca): a check that ended while its allocation was
+// deleted may have left one. unreadable are the allocations that are stored and
+// do not read; their state stays as it is.
+func (c *Client) purgeCheckResults(allocs []*structs.Allocation, unreadable map[string]error) {
+	results, err := c.stateDB.GetCheckResults()
+	if err != nil {
+		return // the check store has said so
+	}
+	for _, alloc := range allocs {
+		delete(results, alloc.ID)
+	}
+	for allocID := range results {
+		if _, ok := unreadable[allocID]; ok {
+			continue
+		}
+		if err := c.checkStore.Purge(allocID); err != nil {
+			c.logger.Error("failed to remove the check results of an alloc that is gone", "alloc_id", allocID, "error", err)
+		}
+	}
+}
+
 // restoreState is used to restore our state from the data dir
 // If there are errors restoring a specific allocation it is marked
 // as failed whenever possible.
@@ -1361,11 +1388,21 @@ func (c *Client) restoreState() error {
 		return err
 	}
 	for allocID, err := range allocErrs {
+		if errors.Is(err, state.ErrNoAllocation) {
+			c.logger.Info("removing what was stored of an alloc after it was deleted", "alloc_id", allocID)
+			if err := c.stateDB.DeleteAllocationBucket(allocID); err != nil {
+				c.logger.Error("failed to remove the rest of a deleted alloc", "alloc_id", allocID, "error", err)
+			}
+			delete(allocErrs, allocID)
+			continue
+		}
 		// The stored values don't exist or didn't decode correctly. The state
 		// store is corrupt or there was a backwards incompatibility. Either way
 		// log it so we can debug it with operator client-state command.
 		c.logger.Error("error restoring alloc", "error", err, "alloc_id", allocID)
 	}
+
+	c.purgeCheckResults(allocs, allocErrs)
 
 	// Load each alloc back
 	for _, alloc := range allocs {
@@ -1378,6 +1415,16 @@ func (c *Client) restoreState() error {
 			c.logger.Warn(
 				"found an alloc without any local state, deleting from client state db",
 				"alloc_id", alloc.ID)
+			c.stateDB.DeleteAllocationBucket(alloc.ID, state.WithBatchMode())
+			_ = c.checkStore.Purge(alloc.ID) // or at the next start
+			c.neverStarted[alloc.ID] = struct{}{}
+			continue
+		}
+
+		// The client before this one had lost the state, and ended before it had
+		// stopped what was left. The servers send the alloc again (Norca).
+		if c.stateLostBefore(alloc) {
+			c.logger.Warn("the state of an alloc is still lost; it goes on when the servers send it", "alloc_id", alloc.ID)
 			c.stateDB.DeleteAllocationBucket(alloc.ID, state.WithBatchMode())
 			continue
 		}
@@ -1419,13 +1466,10 @@ func (c *Client) restoreState() error {
 			continue
 		}
 
-		// Restore state
+		// Restore state. What does not read stays in the state store, and the
+		// tasks go on as they are: nothing here says that they have ended.
 		if err := ar.Restore(); err != nil {
 			c.logger.Error("error restoring alloc", "error", err, "alloc_id", alloc.ID)
-			// Override the status of the alloc to failed
-			ar.SetClientStatus(structs.AllocClientStatusFailed)
-			// Destroy the alloc runner since this is a failed restore
-			ar.Destroy()
 			continue
 		}
 
@@ -1499,8 +1543,9 @@ func (c *Client) hasLocalState(alloc *structs.Allocation) bool {
 	}
 
 	for _, task := range tg.Tasks {
-		ls, tr, _ := c.stateDB.GetTaskRunnerState(alloc.ID, task.Name)
-		if ls != nil || tr != nil {
+		// State that does not read is state too: Restore tells the error
+		ls, tr, err := c.stateDB.GetTaskRunnerState(alloc.ID, task.Name)
+		if err != nil || ls != nil || tr != nil {
 			return true
 		}
 	}
@@ -2727,11 +2772,6 @@ func (c *Client) AllocStateUpdated(alloc *structs.Allocation) {
 	c.pendingUpdates.add(stripped)
 }
 
-// PutAllocation stores an allocation or returns an error if it could not be stored.
-func (c *Client) PutAllocation(alloc *structs.Allocation) error {
-	return c.stateDB.PutAllocation(alloc)
-}
-
 // allocSync is a long lived function that batches allocation updates to the
 // server.
 func (c *Client) allocSync() {
@@ -3324,6 +3364,13 @@ func (c *Client) startAlloc(alloc *structs.Allocation, migrateToken string, dire
 		return false, nil
 	}
 
+	lost, ran := c.stateLost(alloc)
+	if lost {
+		if err := c.storeStateLost(alloc); err != nil {
+			return false, err
+		}
+	}
+
 	// Initialize local copy of alloc before creating the alloc runner so
 	// we can't end up with an alloc runner that does not have an alloc.
 	if err := c.stateDB.PutAllocation(alloc); err != nil {
@@ -3352,6 +3399,10 @@ func (c *Client) startAlloc(alloc *structs.Allocation, migrateToken string, dire
 		Logger:           c.logger,
 	}
 	prevAllocWatcher, prevAllocMigrator := allocwatcher.NewAllocWatcher(watcherConfig)
+	if ran {
+		// Its data was moved before its first start, and is of this alloc now
+		prevAllocWatcher, prevAllocMigrator = allocwatcher.NoopPrevAlloc{}, allocwatcher.NoopPrevAlloc{}
+	}
 
 	arConf := &config.AllocRunnerConfig{
 		Alloc:               alloc,
@@ -3375,6 +3426,7 @@ func (c *Client) startAlloc(alloc *structs.Allocation, migrateToken string, dire
 		CheckStore:          c.checkStore,
 		RPCClient:           c,
 		Getter:              c.getter,
+		StateLost:           lost,
 	}
 
 	ar, err := c.allocrunnerFactory(arConf)

@@ -1,0 +1,288 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package allocrunner
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/shoenig/test"
+	"github.com/shoenig/test/must"
+	"github.com/shoenig/test/wait"
+
+	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/client/config"
+	"github.com/bacanoo-io/norca/norca/client/pluginmanager/drivermanager"
+	cstate "github.com/bacanoo-io/norca/norca/client/state"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
+	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/norca/plugins/drivers"
+)
+
+// lookingDrivers gives the mock driver, with an answer to what is left of each task. A task
+// without an answer has a driver that cannot look.
+type lookingDrivers struct {
+	drivermanager.Manager
+	stop func(task string) (found bool, err error)
+
+	mu    sync.Mutex
+	calls []string
+}
+
+func (m *lookingDrivers) Dispense(name string) (drivers.DriverPlugin, error) {
+	d, err := m.Manager.Dispense(name)
+	if err != nil || m.stop == nil {
+		return &callsDriver{DriverPlugin: d, m: m}, err
+	}
+	return &lookingDriver{callsDriver{DriverPlugin: d, m: m}}, nil
+}
+
+func (m *lookingDrivers) call(what string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.calls = append(m.calls, what)
+}
+
+func (m *lookingDrivers) called(prefix string) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.DeleteFunc(slices.Clone(m.calls), func(c string) bool { return !strings.HasPrefix(c, prefix) })
+}
+
+type callsDriver struct {
+	drivers.DriverPlugin
+	m *lookingDrivers
+}
+
+func (d *callsDriver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drivers.DriverNetwork, error) {
+	d.m.call("start " + cfg.Name)
+	return d.DriverPlugin.StartTask(cfg)
+}
+
+type lookingDriver struct{ callsDriver }
+
+func (d *lookingDriver) StopLeftover(_ context.Context, start *drivers.TaskStart, _ time.Duration, _ string) (bool, error) {
+	if !start.StateLost {
+		return false, errors.New("the driver is not told that the state is lost")
+	}
+	d.m.call("stop " + start.Name)
+	return d.m.stop(start.Name)
+}
+
+// lostAlloc returns an allocation as the servers have it: its task runs, and one that prepared
+// it has ended.
+func lostAlloc() *structs.Allocation {
+	alloc := mock.Alloc()
+	tg := alloc.Job.TaskGroups[0]
+	tg.Services, tg.Tasks[0].Services = nil, nil
+	tg.Tasks[0].Driver, tg.Tasks[0].Config = "mock_driver", map[string]any{"run_for": "1h"}
+	init := tg.Tasks[0].Copy()
+	init.Name, init.Lifecycle = "init", &structs.TaskLifecycleConfig{Hook: structs.TaskLifecycleHookPrestart}
+	tg.Tasks = append(tg.Tasks, init)
+	alloc.AllocatedResources.Tasks["init"] = alloc.AllocatedResources.Tasks["web"].Copy()
+	alloc.ClientStatus = structs.AllocClientStatusRunning
+	begin := time.Now().Add(-time.Hour)
+	alloc.TaskStates = map[string]*structs.TaskState{
+		"web": {State: structs.TaskStateRunning, StartedAt: begin, Restarts: 2,
+			Events: []*structs.TaskEvent{structs.NewTaskEvent(structs.TaskStarted)}},
+		"init": {State: structs.TaskStateDead, StartedAt: begin, FinishedAt: begin.Add(time.Second),
+			Events: []*structs.TaskEvent{structs.NewTaskEvent(structs.TaskStarted), structs.NewTaskEvent(structs.TaskTerminated)}},
+	}
+	return alloc
+}
+
+// lostRunner returns a runner that is not started yet of an allocation whose state is lost.
+func lostRunner(t *testing.T, alloc *structs.Allocation, stop func(task string) (bool, error)) (*allocRunner, *lookingDrivers, *config.AllocRunnerConfig) {
+	t.Helper()
+	conf, cleanup := testAllocRunnerConfig(t, alloc)
+	t.Cleanup(cleanup)
+	m := &lookingDrivers{Manager: conf.DriverManager, stop: stop}
+	conf.DriverManager, conf.StateDB, conf.StateLost = m, cstate.NewMemDB(conf.Logger), true
+	ar, err := NewAllocRunner(conf)
+	must.NoError(t, err)
+	return ar.(*allocRunner), m, conf
+}
+
+func waitForEnd(t *testing.T, ar *allocRunner) {
+	t.Helper()
+	select {
+	case <-ar.WaitCh():
+	case <-time.After(30 * time.Second):
+		t.Fatal("the runner did not end")
+	}
+}
+
+// restoreText is the text of the events that say what became of the lost task.
+func restoreText(ar *allocRunner, task string) string {
+	var texts []string
+	for _, event := range ar.AllocState().TaskStates[task].Events {
+		if event.Type == structs.TaskRestoreFailed {
+			texts = append(texts, event.DisplayMessage)
+		}
+	}
+	return strings.Join(texts, "; ")
+}
+
+// The processes of a task whose state is lost end before it starts again. Tasks that had ended
+// do not run again, as after a restart of the machine.
+func TestAllocRunner_StateLost_RunsAgain(t *testing.T) {
+	ci.Parallel(t)
+	for _, found := range []bool{true, false} {
+		alloc := lostAlloc()
+		alloc.DeploymentStatus = &structs.AllocDeploymentStatus{Healthy: pointer.Of(true)}
+		ar, m, _ := lostRunner(t, alloc, func(string) (bool, error) {
+			time.Sleep(50 * time.Millisecond)
+			return found, nil
+		})
+		must.Eq(t, structs.AllocClientStatusPending, ar.AllocState().ClientStatus)
+		go ar.Run()
+		WaitForClientState(t, ar, structs.AllocClientStatusRunning)
+		must.Eq(t, []string{"stop web", "start web"}, m.called(""))
+		must.StrContains(t, restoreText(ar, "web"), "starts again")
+		must.Eq(t, found, strings.Contains(restoreText(ar, "web"), "is stopped"))
+		state := ar.AllocState()
+		must.Eq(t, 2, state.TaskStates["web"].Restarts)
+		must.True(t, state.DeploymentStatus.IsHealthy())
+
+		// What ran before does not count any more
+		ar.Destroy()
+		<-ar.DestroyCh()
+		must.Eq(t, structs.AllocClientStatusComplete, ar.AllocState().ClientStatus)
+	}
+}
+
+// Nothing is started beside a process that may still run.
+func TestAllocRunner_StateLost_NotSure(t *testing.T) {
+	ci.Parallel(t)
+	for name, stop := range map[string]func(string) (bool, error){
+		"driver does not look": nil,
+		"driver cannot look":   func(string) (bool, error) { return false, drivers.ErrLeftoverUnknown },
+	} {
+		t.Run(name, func(t *testing.T) {
+			alloc := lostAlloc()
+			alloc.Job.Type = structs.JobTypeBatch
+			alloc.Job.TaskGroups[0].ReschedulePolicy = &structs.ReschedulePolicy{Attempts: 3, Interval: time.Hour,
+				Interrupted: structs.RescheduleInterruptedFail}
+			ar, m, conf := lostRunner(t, alloc, stop)
+			go ar.Run()
+			waitForEnd(t, ar)
+			must.SliceEmpty(t, m.called("start"))
+			state := ar.AllocState()
+			must.Eq(t, structs.AllocClientStatusFailed, state.ClientStatus)
+			text := restoreText(ar, "web")
+			must.StrContains(t, text, "is not known")
+			must.StrContains(t, text, alloc.ID)
+
+			// The servers do interrupted work again only when the job allows it
+			told := conf.StateUpdater.(*MockStateUpdater).Last()
+			after := alloc.Copy()
+			after.ClientStatus, after.TaskStates = told.ClientStatus, told.TaskStates
+			must.True(t, after.Interrupted(alloc.Job))
+			must.False(t, after.FailedForGood(alloc.Job))
+			after.Job.TaskGroups[0].ReschedulePolicy.Interrupted = structs.RescheduleInterruptedRerun
+			must.False(t, after.Interrupted(after.Job))
+			must.True(t, after.ShouldReschedule(after.Job.TaskGroups[0].ReschedulePolicy, time.Now()))
+
+			// It is the same after a restart of the client
+			next := *conf
+			next.StateLost = false
+			restored, err := NewAllocRunner(&next)
+			must.NoError(t, err)
+			must.NoError(t, restored.Restore())
+			must.Eq(t, structs.AllocClientStatusFailed, restored.AllocState().ClientStatus)
+			go restored.Run()
+			waitForEnd(t, restored.(*allocRunner))
+			must.Eq(t, structs.AllocClientStatusFailed, restored.AllocState().ClientStatus)
+			must.SliceEmpty(t, m.called("start"))
+		})
+	}
+}
+
+// One task that may still run keeps the others from a start too.
+func TestAllocRunner_StateLost_OneTaskNotSure(t *testing.T) {
+	ci.Parallel(t)
+	alloc := lostAlloc()
+	tg := alloc.Job.TaskGroups[0]
+	side := tg.Tasks[0].Copy()
+	side.Name = "side"
+	tg.Tasks = append(tg.Tasks, side)
+	alloc.AllocatedResources.Tasks["side"] = alloc.AllocatedResources.Tasks["web"].Copy()
+	alloc.TaskStates["side"] = alloc.TaskStates["web"].Copy()
+	ar, m, _ := lostRunner(t, alloc, func(task string) (bool, error) {
+		if task == "side" {
+			return false, drivers.ErrLeftoverUnknown
+		}
+		return true, nil
+	})
+	go ar.Run()
+	waitForEnd(t, ar)
+	must.SliceEmpty(t, m.called("start"))
+	must.Eq(t, structs.AllocClientStatusFailed, ar.AllocState().ClientStatus)
+	must.StrContains(t, restoreText(ar, "side"), "is not known")
+	must.StrContains(t, restoreText(ar, "web"), `because of what may be left of task "side"`)
+}
+
+// The servers stopped the allocation while its client had no state of it. It is complete only
+// when the client saw the end of the work.
+func TestAllocRunner_StateLost_Stopped(t *testing.T) {
+	ci.Parallel(t)
+	for _, tc := range []struct {
+		name     string
+		found    bool
+		err      error
+		expected string
+	}{
+		{"stopped", true, nil, structs.AllocClientStatusComplete},
+		{"none left", false, nil, structs.AllocClientStatusFailed},
+		{"not sure", false, drivers.ErrLeftoverUnknown, structs.AllocClientStatusFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			alloc := lostAlloc()
+			alloc.DesiredStatus = structs.AllocDesiredStatusStop
+			ar, m, _ := lostRunner(t, alloc, func(string) (bool, error) { return tc.found, tc.err })
+			go ar.Run()
+			waitForEnd(t, ar)
+			must.Eq(t, []string{"stop web"}, m.called(""))
+			state := ar.AllocState()
+			must.Eq(t, tc.expected, state.ClientStatus)
+			test.Eq(t, structs.TaskStateDead, state.TaskStates["web"].State)
+			test.Eq(t, tc.found, slices.ContainsFunc(state.TaskStates["web"].Events,
+				func(e *structs.TaskEvent) bool { return e.Type == structs.TaskKilled }))
+		})
+	}
+}
+
+// The client ends while it stops what is left. The next one knows that the state is lost.
+func TestAllocRunner_StateLost_Shutdown(t *testing.T) {
+	ci.Parallel(t)
+	alloc := lostAlloc()
+	inStop := make(chan struct{})
+	var once sync.Once
+	ar, m, conf := lostRunner(t, alloc, func(string) (bool, error) {
+		once.Do(func() { close(inStop) })
+		time.Sleep(200 * time.Millisecond)
+		return false, context.Canceled
+	})
+	go ar.Run()
+	<-inStop
+	ar.Shutdown()
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
+		select {
+		case <-ar.ShutdownCh():
+			return true
+		default:
+			return false
+		}
+	}), wait.Timeout(20*time.Second), wait.Gap(10*time.Millisecond)))
+	must.SliceEmpty(t, m.called("start"))
+	state, _, err := conf.StateDB.GetTaskRunnerState(alloc.ID, "web")
+	must.NoError(t, err)
+	must.True(t, state == nil || state.StateLost)
+}

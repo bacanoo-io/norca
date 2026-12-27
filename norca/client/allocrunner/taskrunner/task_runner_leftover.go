@@ -4,6 +4,7 @@
 package taskrunner
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -64,7 +65,7 @@ func (tr *TaskRunner) stopLeftover() bool {
 		if dead {
 			attempts = 1
 		}
-		found, err := tr.tryStopLeftover(stopper, start, attempts)
+		found, err := tr.tryStopLeftover(stopper, start, attempts, "The client ended while it started the task.")
 		if tr.shutdownCtx.Err() != nil {
 			return false
 		}
@@ -99,8 +100,9 @@ func (tr *TaskRunner) stopLeftover() bool {
 	return true
 }
 
-// tryStopLeftover calls the driver until it succeeds, waiting longer each time.
-func (tr *TaskRunner) tryStopLeftover(stopper drivers.LeftoverStopper, start *drivers.TaskStart, attempts int) (bool, error) {
+// tryStopLeftover calls the driver until it succeeds, waiting longer each time. why says in the
+// event why there may be processes.
+func (tr *TaskRunner) tryStopLeftover(stopper drivers.LeftoverStopper, start *drivers.TaskStart, attempts int, why string) (bool, error) {
 	// A leftover that an attempt found is one, also when only the next attempt has stopped it
 	leftover := false
 	killed := tr.killCtx.Done()
@@ -109,12 +111,12 @@ func (tr *TaskRunner) tryStopLeftover(stopper drivers.LeftoverStopper, start *dr
 		found, err := stopper.StopLeftover(tr.shutdownCtx, start,
 			min(task.KillTimeout, tr.clientConfig.MaxKillTimeout), task.KillSignal)
 		leftover = leftover || found
-		if err == nil || i+1 >= attempts || tr.shutdownCtx.Err() != nil {
+		if err == nil || i+1 >= attempts || tr.shutdownCtx.Err() != nil || errors.Is(err, drivers.ErrLeftoverUnknown) {
 			return leftover, err
 		}
 		if i == 0 {
 			tr.EmitEvent(structs.NewTaskEvent(structs.TaskStartInterrupted).
-				SetMessage(fmt.Sprintf("The client ended while it started the task. The process that was left is not stopped yet: %v", err)))
+				SetMessage(fmt.Sprintf("%s The process that was left is not stopped yet: %v", why, err)))
 		}
 
 		backoff := min((1<<(2*uint64(i)))*tr.leftoverBackoff, killBackoffLimit)

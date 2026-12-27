@@ -27,6 +27,15 @@ type LocalState struct {
 	// that the start may have left.
 	PendingStart *drivers.TaskStart
 
+	// StateLost is set before the runner of a task begins whose state the client had lost
+	// (Norca), until nothing is left of the processes that may have run. A restarted client
+	// that finds it knows as little of the task as this one did.
+	StateLost bool
+
+	// EndUnknown is set when the task ran, but the client had lost its state and saw no end
+	// of that run (Norca). It is false again when the task has started.
+	EndUnknown bool
+
 	// RunComplete is set to true when the TaskRunner.Run() method finishes.
 	// It is used to distinguish between a dead task that could be restarted
 	// and one that will never run again.
@@ -78,6 +87,8 @@ func (s *LocalState) Copy() *LocalState {
 		DriverNetwork: s.DriverNetwork.Copy(),
 		TaskHandle:    s.TaskHandle.Copy(),
 		PendingStart:  pointer.Copy(s.PendingStart),
+		StateLost:     s.StateLost,
+		EndUnknown:    s.EndUnknown,
 		RunComplete:   s.RunComplete,
 		KillAsked:     s.KillAsked,
 		RestartAsked:  s.RestartAsked,

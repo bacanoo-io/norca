@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -223,6 +224,10 @@ type allocRunner struct {
 	phase    telemetry.SpanTracker
 	restored bool
 
+	// stateLost is set when the client had lost the state of the allocation: Run stops what
+	// is left of its tasks first (Norca)
+	stateLost bool
+
 	// namespaceCreated is set when the network hook created the network
 	// namespace of the alloc (Norca, network_namespace_restart.go).
 	namespaceCreated atomic.Bool
@@ -230,6 +235,9 @@ type allocRunner struct {
 	// serviceRegWrapper is the handler wrapper that is used by service hooks
 	// to perform service and check registration and deregistration.
 	serviceRegWrapper *wrapper.HandlerWrapper
+
+	// checks is the hook that runs the checks (Norca)
+	checks *checksHook
 
 	// checkStore contains check status information
 	checkStore checkstore.Shim
@@ -276,6 +284,7 @@ func NewAllocRunner(config *config.AllocRunnerConfig) (interfaces.AllocRunner, e
 		serversGone:              newServersGone(),
 		checkStore:               config.CheckStore,
 		getter:                   config.Getter,
+		stateLost:                config.StateLost,
 		hookResources:            cstructs.NewAllocHookResources(),
 	}
 
@@ -306,15 +315,28 @@ func NewAllocRunner(config *config.AllocRunnerConfig) (interfaces.AllocRunner, e
 
 	// Initialize the runners hooks.
 	if err := ar.initRunnerHooks(config.ClientConfig); err != nil {
+		ar.abandon()
 		return nil, err
 	}
 
 	// Create the TaskRunners
 	if err := ar.initTaskRunners(tg.Tasks); err != nil {
+		ar.abandon()
 		return nil, err
 	}
 
+	if ar.stateLost {
+		ar.loseState()
+	}
 	return ar, nil
+}
+
+// abandon ends what a runner has that will never run: the goroutines that wait
+// for the end of Run. The tasks and the stored state are not touched.
+func (ar *allocRunner) abandon() {
+	ar.shutdownDelayCancelFn()
+	ar.prerunCancel()
+	close(ar.waitCh)
 }
 
 // initTaskRunners creates task runners but does *not* run them.
@@ -345,6 +367,7 @@ func (ar *allocRunner) initTaskRunners(tasks []*structs.Task) error {
 			AllocHookResources:  ar.hookResources,
 			RPCClient:           ar.taskRPCClient,
 			ServersGoneCh:       ar.serversGone.gone,
+			Starts:              func() { ar.checks.taskStarts(task.Name) },
 		}
 
 		if ar.cpusetManager != nil {
@@ -391,9 +414,12 @@ func (ar *allocRunner) Run() {
 	// When handling (potentially restored) terminal alloc, ensure tasks and post-run hooks are run
 	// to perform any cleanup that's necessary, potentially not done prior to earlier termination
 
+	// What is left of an earlier run uses all that the hooks prepare
+	mayRun := !ar.stateLost || ar.stopLost()
+
 	// Run the prestart hooks if non-terminal, in the alloc.start trace of a
 	// runner that was not restored (Norca)
-	if ar.shouldRun() {
+	if mayRun && ar.shouldRun() {
 		startCtx, startSpan := context.Background(), trace.SpanFromContext(context.Background())
 		if !ar.restored {
 			startCtx, startSpan = ar.startPhase(startCtx, telemetry.SpanAllocStart)
@@ -511,20 +537,38 @@ func (ar *allocRunner) GetAllocDir() *allocdir.AllocDir {
 
 // Restore state from database. Must be called after NewAllocRunner but before
 // Run.
+//
+// It fails when an entry of the state does not read, before it reattaches to
+// anything. The runner is of no use then: it must not run, and needs no destroy,
+// which would wait for a Run that never comes.
 func (ar *allocRunner) Restore() error {
+	if err := ar.restore(); err != nil {
+		ar.abandon()
+		return err
+	}
+	return nil
+}
+
+func (ar *allocRunner) restore() error {
 	ar.restored = true
 
 	// Retrieve deployment status to avoid reseting it across agent
 	// restarts. Once a deployment status is set Nomad no longer monitors
 	// alloc health, so we must persist deployment state across restarts.
-	ds, err := ar.stateDB.GetDeploymentStatus(ar.id)
+	ds, err := ar.stateDB.GetDeploymentStatus(ar.id, ar.Alloc().DeploymentID)
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to read the deployment status: %w", err)
 	}
 
 	ns, err := ar.stateDB.GetNetworkStatus(ar.id)
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to read the network status: %w", err)
+	}
+
+	for name, tr := range ar.tasks {
+		if err := tr.ReadState(); err != nil {
+			return fmt.Errorf("failed to read the state of task %q: %w", name, err)
+		}
 	}
 
 	ar.stateLock.Lock()
@@ -536,20 +580,28 @@ func (ar *allocRunner) Restore() error {
 
 	// Restore task runners
 	for _, tr := range ar.tasks {
-		if err := tr.Restore(); err != nil {
-			return err
-		}
+		tr.Reattach()
 		states[tr.Task().Name] = tr.TaskState()
 	}
 
 	ar.taskCoordinator.Restore(states)
+
+	// After a restart of the machine no process is left that the stored check
+	// results are of. The services of the group are registered long before its
+	// tasks start again, and must not look healthy until then (Norca).
+	if !slices.ContainsFunc(maps.Values(ar.tasks), (*taskrunner.TaskRunner).IsRunning) {
+		ids := maps.Keys(ar.checkStore.List(ar.id))
+		if err := ar.checkStore.Reset(ar.id, ids); err != nil {
+			ar.logger.Warn("failed to save that the checks begin again", "error", err)
+		}
+	}
 
 	return nil
 }
 
 // persistDeploymentStatus stores AllocDeploymentStatus.
 func (ar *allocRunner) persistDeploymentStatus(ds *structs.AllocDeploymentStatus) {
-	if err := ar.stateDB.PutDeploymentStatus(ar.id, ds); err != nil {
+	if err := ar.stateDB.PutDeploymentStatus(ar.id, ar.Alloc().DeploymentID, ds); err != nil {
 		// While any persistence errors are very bad, the worst case
 		// scenario for failing to persist deployment status is that if
 		// the agent is restarted it will monitor the deployment status
@@ -869,8 +921,10 @@ func (ar *allocRunner) clientAlloc(taskStates map[string]*structs.TaskState) *st
 // When st is ar.state the caller must hold ar.stateLock; AllocState passes its
 // own copy.
 func (ar *allocRunner) clientAllocFrom(st *state.State, taskStates map[string]*structs.TaskState) *structs.Allocation {
+	alloc := ar.Alloc()
 	a := &structs.Allocation{
 		ID:               ar.id,
+		DesiredStatus:    alloc.DesiredStatus, // for the listeners; the servers do not get it
 		TaskStates:       taskStates,
 		AllocModifyIndex: ar.hasUpdate.Load(),
 	}
@@ -885,18 +939,21 @@ func (ar *allocRunner) clientAllocFrom(st *state.State, taskStates map[string]*s
 		a.ClientStatus, a.ClientDescription = st.ClientStatus, st.ClientDescription
 	} else {
 		a.ClientStatus, a.ClientDescription = getClientStatus(taskStates)
+		if a.ClientStatus == structs.AllocClientStatusComplete && ar.endUnknown() {
+			a.ClientStatus = structs.AllocClientStatusFailed
+			a.ClientDescription = "The client lost its state of the allocation and does not know how it ended"
+		}
 	}
 
 	// If the allocation is terminal, make sure all required fields are properly
 	// set.
 	if a.ClientTerminalStatus() {
-		alloc := ar.Alloc()
-
 		// If we are part of a deployment and the alloc has failed, mark the
 		// alloc as unhealthy. This guards against the watcher not be started.
-		// If the health status is already set then terminal allocations should not
+		// If the health status is already set then terminal allocations should not.
+		// An alloc that the servers stop says nothing about its deployment (Norca).
 		if a.ClientStatus == structs.AllocClientStatusFailed &&
-			alloc.DeploymentID != "" && !a.DeploymentStatus.HasHealth() {
+			alloc.DeploymentID != "" && !alloc.ServerTerminalStatus() && !a.DeploymentStatus.HasHealth() {
 			a.DeploymentStatus = &structs.AllocDeploymentStatus{
 				Healthy: pointer.Of(false),
 			}
@@ -969,15 +1026,6 @@ func getClientStatus(taskStates map[string]*structs.TaskState) (status, descript
 	}
 
 	return "", ""
-}
-
-// SetClientStatus is a helper for forcing a specific client
-// status on the alloc runner. This is used during restore errors
-// when the task state can't be restored.
-func (ar *allocRunner) SetClientStatus(clientStatus string) {
-	ar.stateLock.Lock()
-	defer ar.stateLock.Unlock()
-	ar.state.ClientStatus = clientStatus
 }
 
 func (ar *allocRunner) SetNetworkStatus(s *structs.AllocNetworkStatus) {
@@ -1540,7 +1588,7 @@ func (ar *allocRunner) Signal(taskName, signal string) error {
 }
 
 // Reconnect logs a reconnect event for each task in the allocation and syncs the current alloc state with the server.
-func (ar *allocRunner) Reconnect(update *structs.Allocation) (err error) {
+func (ar *allocRunner) Reconnect(update *structs.Allocation) error {
 	event := structs.NewTaskEvent(structs.TaskClientReconnected)
 	event.Time = time.Now().UnixNano()
 	for _, tr := range ar.tasks {
@@ -1560,19 +1608,16 @@ func (ar *allocRunner) Reconnect(update *structs.Allocation) (err error) {
 	// Build the client allocation
 	alloc := ar.clientAlloc(states)
 
-	// Update the client state store.
-	err = ar.stateUpdater.PutAllocation(alloc)
-	if err != nil {
-		return
-	}
+	// Update the client state store: with the allocation of the servers, as
+	// that for the servers has no job. The servers hear of the allocation also
+	// when the disk is full.
+	err := ar.PersistState()
 
 	// Update the server.
 	ar.stateUpdater.AllocStateUpdated(alloc)
 
 	// Broadcast client alloc to listeners.
-	err = ar.allocBroadcaster.Send(alloc)
-
-	return
+	return errors.Join(err, ar.allocBroadcaster.Send(alloc))
 }
 
 func (ar *allocRunner) GetTaskExecHandler(taskName string) drivermanager.TaskExecHandler {

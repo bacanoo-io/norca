@@ -111,6 +111,10 @@ type AllocRunnerConfig struct {
 
 	// Getter is an interface for retrieving artifacts.
 	Getter interfaces.ArtifactGetter
+
+	// StateLost says that the client had the allocation before, and has lost what it had
+	// stored of it (Norca). Processes of its tasks may still run.
+	StateLost bool
 }
 
 // PrevAllocWatcher allows AllocRunners to wait for a previous allocation to

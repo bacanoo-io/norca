@@ -42,7 +42,6 @@ type AllocRunner interface {
 	PersistState() error
 	AcknowledgeState(*state.State)
 	GetUpdatePriority(*structs.Allocation) cstructs.AllocUpdatePriority
-	SetClientStatus(string)
 
 	Signal(taskName, signal string) error
 	RestartTask(taskName string, taskEvent *structs.TaskEvent) error

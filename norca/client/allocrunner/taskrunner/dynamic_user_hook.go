@@ -149,12 +149,12 @@ func (h *dynamicUserHook) Stop(context.Context, *interfaces.TaskStopRequest, *in
 	return nil
 }
 
-// mayHaveProcesses returns whether the client could not stop the task, or what was left of a
-// start that it did not finish.
+// mayHaveProcesses returns whether the client could not stop the task, what was left of a
+// start that it did not finish, or what was left of a task whose state it had lost.
 func (tr *TaskRunner) mayHaveProcesses() bool {
 	tr.stateLock.RLock()
 	defer tr.stateLock.RUnlock()
-	return tr.localState.PendingStart != nil || tr.getKillErr() != nil
+	return tr.localState.PendingStart != nil || tr.lostLeft || tr.getKillErr() != nil
 }
 
 // forgetHookState removes what a hook has saved, also from the disk.

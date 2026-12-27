@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -22,18 +23,27 @@ import (
 //
 // The executor is found by its command line, which names a file in the directory of the task.
 // When the executor has ended as well, the cgroup of the task leads to its processes. Without
-// a cgroup of its own (all but Linux with cgroups v2) such processes are not found.
+// a cgroup of its own (all but Linux with cgroups v2) such processes are not found: when the
+// client has lost its state, the answer is ErrLeftoverUnknown then. Windows ends the task with
+// its executor.
 func StopLeftover(ctx context.Context, logger hclog.Logger, start *drivers.TaskStart, timeout time.Duration, signal string) (bool, error) {
 	logger = logger.With("alloc_id", start.AllocID, "task", start.Name)
+	cgroup := leftover.TaskCgroup(start)
 	found, err := leftover.Search{
 		Owner:  func(args []string) bool { return isExecutorOf(args, start.TaskDir) },
-		Cgroup: leftover.TaskCgroup(start),
+		Cgroup: cgroup,
 	}.Stop(ctx, logger, timeout, signal)
 	if err != nil {
 		return found, err
 	}
-	stopped, err := removeContainers(logger, start.TaskDir)
-	return found || stopped, err
+	known, stopped, err := removeContainers(logger, start.TaskDir)
+	if err != nil {
+		return found || stopped, err
+	}
+	if start.StateLost && !found && !known && cgroup == "" && runtime.GOOS != "windows" {
+		return false, drivers.ErrLeftoverUnknown
+	}
+	return found || stopped, nil
 }
 
 // StopOrphans stops what is left of a task whose executor is gone: it crashed, was killed or
@@ -56,7 +66,7 @@ func StopOrphans(logger hclog.Logger, cfg *drivers.TaskConfig, trace leftover.Tr
 	}.Stop(context.Background(), logger, 0, "")
 	if err == nil {
 		var stopped bool
-		stopped, err = removeContainers(logger, start.TaskDir)
+		_, stopped, err = removeContainers(logger, start.TaskDir)
 		found = found || stopped
 	}
 	if err != nil {

@@ -25,11 +25,15 @@ type healthSetter interface {
 	// HasHealth returns true if health is already set.
 	HasHealth() bool
 
-	// SetHealth via the mutator.
-	SetHealth(healthy, isDeploy bool, taskEvents map[string]*structs.TaskEvent)
+	// SetHealth via the mutator. deploymentID is that of the deployment for
+	// which the health was watched, empty for a migration.
+	SetHealth(healthy bool, deploymentID string, taskEvents map[string]*structs.TaskEvent)
 
 	// ClearHealth for when the deployment ID changes.
 	ClearHealth()
+
+	// TaskStates returns the present states of the tasks (Norca).
+	TaskStates() map[string]*structs.TaskState
 }
 
 // allocHealthWatcherHook is responsible for watching an allocation's task
@@ -153,19 +157,30 @@ func (h *allocHealthWatcherHook) init() error {
 	deadline, useChecks, minHealthyTime := getHealthParams(time.Now(), tg, h.isDeploy)
 
 	// Create a context that is canceled when the tracker should shutdown.
-	ctx := context.Background()
-	ctx, h.cancelFn = context.WithCancel(ctx)
+	ctx, cancel := context.WithCancel(context.Background())
+	h.cancelFn = cancel
+
+	// An update has the task states that the servers knew when they made it. A
+	// task that has started since then says so only once, and a tracker before
+	// this one may have taken that message (Norca).
+	alloc := h.alloc.Copy()
+	if states := h.healthSetter.TaskStates(); len(states) > 0 {
+		alloc.TaskStates = states
+	}
 
 	h.logger.Trace("watching", "deadline", deadline, "checks", useChecks, "min_healthy_time", minHealthyTime)
 	// Create a new tracker, start it, and watch for health results.
 	tracker := allochealth.NewTracker(
-		ctx, h.logger, h.alloc, h.listener, h.taskEnvBuilder, h.consul, h.checkStore, minHealthyTime, useChecks,
+		ctx, h.logger, alloc, h.listener, h.taskEnvBuilder, h.consul, h.checkStore, minHealthyTime, useChecks,
 	)
 	tracker.Start()
 
 	// Create a new done chan and start watching for health updates
 	h.watchDone = make(chan struct{})
-	go h.watchHealth(ctx, deadline, tracker, h.watchDone)
+	go func(done chan<- struct{}) {
+		defer cancel() // at the deadline the tracker has not decided
+		h.watchHealth(ctx, deadline, tracker, done)
+	}(h.watchDone)
 	return nil
 }
 
@@ -258,10 +273,10 @@ func (h *allocHealthWatcherHook) watchHealth(ctx context.Context, deadline time.
 	// If this is an unhealthy deployment emit events for tasks
 	var taskEvents map[string]*structs.TaskEvent
 	if !healthy && h.isDeploy {
-		taskEvents = tracker.TaskEvents()
+		taskEvents = tracker.TaskEvents(deadline)
 	}
 
-	h.healthSetter.SetHealth(healthy, h.isDeploy, taskEvents)
+	h.healthSetter.SetHealth(healthy, h.alloc.DeploymentID, taskEvents)
 }
 
 // getHealthParams returns the health watcher parameters which vary based on

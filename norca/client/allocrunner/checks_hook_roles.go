@@ -21,6 +21,14 @@ type checkedService struct {
 	service  *structs.Service
 }
 
+// task returns the task of the service, empty for a group service.
+func (cs checkedService) task() string {
+	if cs.workload == groupWorkload {
+		return ""
+	}
+	return cs.workload
+}
+
 // clientCheckedServices returns the services of group whose checks the client
 // executes: every Nomad service, and the Consul services restricted to their
 // liveness checks, which are not registered in Consul.
@@ -83,15 +91,22 @@ func (g *startupGate) pass() {
 	g.passed = true
 }
 
+// close closes the gate.
+func (g *startupGate) close() {
+	g.lock.Lock()
+	defer g.lock.Unlock()
+	g.passed = false
+}
+
 // isOpen returns true if the startup check has passed. The results of a
-// restarted workload are reset to pending (see the service registration
-// wrapper), which closes the gate again until the startup check passes.
+// restarted workload are reset to pending (see taskStarts), which closes the
+// gate again until the startup check passes.
 func (g *startupGate) isOpen(store checkstore.Shim, allocID string) bool {
 	g.lock.Lock()
 	defer g.lock.Unlock()
 
 	if g.passed {
-		if current, exists := store.List(allocID)[g.id]; exists && current.Status == structs.CheckPending {
+		if current := store.Get(allocID, g.id); current != nil && current.Status == structs.CheckPending {
 			g.passed = false
 		}
 	}

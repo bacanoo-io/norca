@@ -23,6 +23,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/client/lib/cgutil"
 	"github.com/bacanoo-io/norca/norca/client/testutil"
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
+	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
 )
 
@@ -95,10 +96,20 @@ func TestStopLeftover(t *testing.T) {
 	for _, isolated := range []bool{false, true} {
 		for _, executorGone := range []bool{false, true} {
 			t.Run(fmt.Sprintf("isolated=%v executor gone=%v", isolated, executorGone), func(t *testing.T) {
-				if executorGone && !cgutil.UseV2 && !isolated {
-					t.Skip("nothing leads to the processes")
-				}
 				start, task, executor := launchAndLose(t, isolated)
+				if executorGone && !cgutil.UseV2 && !isolated {
+					must.NoError(t, syscall.Kill(executor, syscall.SIGKILL))
+					start.StateLost = true
+					must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
+						return !slices.Contains(processesWith(t, start.TaskDir), executor)
+					}), wait.Timeout(10*time.Second), wait.Gap(10*time.Millisecond)))
+					_, err := StopLeftover(context.Background(), testlog.HCLogger(t), start, time.Second, "SIGTERM")
+					must.ErrorIs(t, err, drivers.ErrLeftoverUnknown)
+					for _, pid := range task() {
+						_ = syscall.Kill(pid, syscall.SIGKILL)
+					}
+					return
+				}
 				other, otherTask, otherExecutor := launchAndLose(t, isolated)
 				if executorGone {
 					must.NoError(t, syscall.Kill(executor, syscall.SIGKILL))
@@ -128,5 +139,26 @@ func TestStopLeftover(t *testing.T) {
 				must.False(t, found)
 			})
 		}
+	}
+}
+
+// Without the state of the client nothing says whether the task had run. That there is no
+// process left is an answer only where the client can look for one.
+func TestStopLeftover_StateLost(t *testing.T) {
+	ci.Parallel(t)
+	dir := filepath.Join(t.TempDir(), uuid.Generate(), "web")
+	must.NoError(t, os.MkdirAll(dir, 0o755))
+	start := &drivers.TaskStart{AllocID: filepath.Base(filepath.Dir(dir)), Name: "web", TaskDir: dir, StateLost: true}
+	stop := func() error {
+		found, err := StopLeftover(context.Background(), testlog.HCLogger(t), start, time.Second, "")
+		must.False(t, found)
+		return err
+	}
+	must.ErrorIs(t, stop(), drivers.ErrLeftoverUnknown)
+
+	if cgutil.UseV2 {
+		// The machine was started again: the cgroup is not there
+		start.CgroupPath = filepath.Join(cgutil.CgroupRoot, "testing.slice", cgutil.CgroupScope(start.AllocID, start.Name))
+		must.NoError(t, stop())
 	}
 }

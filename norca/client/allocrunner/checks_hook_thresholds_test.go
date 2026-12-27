@@ -44,9 +44,18 @@ func TestCheckThresholds(t *testing.T) {
 	must.Eq(t, structs.CheckSuccess, run(structs.CheckFailure))
 	must.Eq(t, structs.CheckFailure, run(structs.CheckFailure))
 
+	// from another status the counters begin again
+	th.apply(&structs.CheckQueryResult{Status: structs.CheckSuccess})
+	th.begin(structs.CheckPending)
+	must.Eq(t, structs.CheckPending, run(structs.CheckSuccess))
+	must.Eq(t, structs.CheckFailure, run(structs.CheckFailure))
+	th.begin(structs.CheckSuccess)
+	must.Eq(t, structs.CheckSuccess, run(structs.CheckFailure))
+
 	// a nil threshold leaves results alone
 	var none *checkThresholds
 	result := &structs.CheckQueryResult{Status: structs.CheckFailure}
+	none.begin(structs.CheckSuccess)
 	none.apply(result)
 	must.Eq(t, structs.CheckFailure, result.Status)
 }

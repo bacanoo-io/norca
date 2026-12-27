@@ -9,7 +9,6 @@ import (
 	"sync"
 
 	"github.com/bacanoo-io/norca/norca/client/serviceregistration"
-	"github.com/bacanoo-io/norca/norca/client/serviceregistration/checks/checkstore"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/hashicorp/go-hclog"
 )
@@ -29,10 +28,6 @@ type HandlerWrapper struct {
 	// provider.
 	nomadServiceProvider serviceregistration.Handler
 
-	// checkStore holds the results of the checks executed by the client. It
-	// is optional, see SetCheckStore.
-	checkStore checkstore.Shim
-
 	// through runs the calls, see Through. last has the end of the last call of each workload,
 	// under lastLock.
 	through  func(func() error) error
@@ -48,7 +43,6 @@ func (h *HandlerWrapper) Through(through func(func() error) error) *HandlerWrapp
 		log:                   h.log,
 		consulServiceProvider: h.consulServiceProvider,
 		nomadServiceProvider:  h.nomadServiceProvider,
-		checkStore:            h.checkStore,
 		through:               through,
 		last:                  make(map[string]chan struct{}),
 		lastLock:              new(sync.Mutex),
@@ -152,10 +146,6 @@ func (h *HandlerWrapper) removeWorkload(services *serviceregistration.WorkloadSe
 	default:
 		h.log.Error("unknown service registration provider", "provider", provider)
 	}
-
-	// The workload is stopping or restarting, so the results of its role
-	// checks no longer describe it.
-	h.resetRoleChecks(services)
 }
 
 // UpdateWorkload identifies which provider to call for the new and old

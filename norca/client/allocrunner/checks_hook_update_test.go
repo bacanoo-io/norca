@@ -129,6 +129,16 @@ func (s *recordingStore) Set(allocID string, result *structs.CheckQueryResult) e
 	return s.Shim.Set(allocID, result)
 }
 
+func (s *recordingStore) Replace(allocID string, before, result *structs.CheckQueryResult) bool {
+	stored := s.Shim.Replace(allocID, before, result)
+	if stored {
+		s.lock.Lock()
+		s.statuses = append(s.statuses, result.Status)
+		s.lock.Unlock()
+	}
+	return stored
+}
+
 // A check that is changed in place runs with its new settings. Its result stays
 // until the first one of the new settings, and the request of the old settings
 // that is interrupted by the update is no result.
