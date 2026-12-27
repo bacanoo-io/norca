@@ -185,7 +185,7 @@ func TestStateStore_DeleteNamespaceWithCustomObjects(t *testing.T) {
 	must.NoError(t, store.UpsertObjectKind(structs.MsgTypeTestSetup, 11, testObjectKind("db.example.com", "Postgres", true)))
 	must.NoError(t, store.UpsertCustomObject(structs.MsgTypeTestSetup, 12, testCustomObject("db.example.com", "Postgres", ns.Name, "a"), 0))
 
-	must.ErrorContains(t, store.DeleteNamespaces(13, []string{ns.Name}), "custom object")
+	must.ErrorContains(t, store.DeleteNamespaces(13, []string{ns.Name}), "1 object(s)")
 
 	must.NoError(t, store.DeleteCustomObject(structs.MsgTypeTestSetup, 14, "db.example.com", "Postgres", ns.Name, "a", 0))
 	must.NoError(t, store.DeleteNamespaces(15, []string{ns.Name}))
@@ -210,7 +210,7 @@ func TestStateStore_DeleteNamespaceWithRiggerOperations(t *testing.T) {
 	must.NoError(t, store.UpsertCustomObject(structs.MsgTypeTestSetup, 13, operation("destroy-1", structs.RiggerOperationRunning), 0))
 
 	// A running operation keeps the namespace, and nothing is deleted.
-	must.ErrorContains(t, store.DeleteNamespaces(14, []string{ns.Name}), `the running operation "destroy-1" of the stack "tree-ns-apps"`)
+	must.ErrorContains(t, store.DeleteNamespaces(14, []string{ns.Name}), "1 running operation(s) of Rigger")
 	iter, err := store.CustomObjects(nil, structs.RiggerObjectGroup, structs.RiggerOperationKind, ns.Name, SortDefault)
 	ops := countObjects(t, iter, err)
 	must.Len(t, 2, ops)
@@ -219,7 +219,7 @@ func TestStateStore_DeleteNamespaceWithRiggerOperations(t *testing.T) {
 	must.NoError(t, store.UpsertCustomObject(structs.MsgTypeTestSetup, 15, operation("destroy-1", "Succeeded"), 13))
 	must.NoError(t, store.UpsertObjectKind(structs.MsgTypeTestSetup, 16, testObjectKind(structs.RiggerObjectGroup, "Release", true)))
 	must.NoError(t, store.UpsertCustomObject(structs.MsgTypeTestSetup, 17, testCustomObject(structs.RiggerObjectGroup, "Release", ns.Name, "tree-apps"), 0))
-	must.ErrorContains(t, store.DeleteNamespaces(18, []string{ns.Name}), "custom object")
+	must.ErrorContains(t, store.DeleteNamespaces(18, []string{ns.Name}), "1 object(s)")
 
 	// Only ended operations left: they go with the namespace.
 	must.NoError(t, store.DeleteCustomObject(structs.MsgTypeTestSetup, 19, structs.RiggerObjectGroup, "Release", ns.Name, "tree-apps", 0))

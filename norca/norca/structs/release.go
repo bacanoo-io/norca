@@ -595,6 +595,10 @@ type ReleaseOperation struct {
 	// of the previous revision were restored.
 	RolledBack bool `json:"rolledBack,omitempty"`
 
+	// PurgeSecrets reports that the request agreed to the deletion of the
+	// secrets of the namespaces the operation deletes.
+	PurgeSecrets bool `json:"purgeSecrets,omitempty"`
+
 	// ID identifies the operation: a UUID set when it records its start (an
 	// install, upgrade, rollback or uninstall).
 	ID string `json:"id,omitempty"`
@@ -1519,6 +1523,12 @@ type ReleaseApplyRequest struct {
 	// release whose newest revision another manager applied.
 	Adopt bool
 
+	// PurgeSecrets deletes the secrets and the secret engines of a namespace
+	// that the release no longer has with the namespace. Without it an apply
+	// that would delete such a namespace changes nothing and fails. A
+	// rollback has no such field: it never deletes secrets.
+	PurgeSecrets bool
+
 	WriteRequest
 }
 
@@ -1577,6 +1587,12 @@ type ReleaseResourceChange struct {
 	// as one that may write (gitops-rigger-design.md 6.7), so Rigger shows
 	// it and does not count it as a refusal.
 	NotChecked string
+
+	// Purge says, for the planned deletion of a namespace, which secrets and
+	// secret engines go with it, as counts ("2 secret(s), 1 secret
+	// engine(s)"): only with PurgeSecrets of the request. Error is set
+	// without it.
+	Purge string
 }
 
 // ReleaseRollbackRequest rolls a release back to a revision.
@@ -1609,6 +1625,15 @@ type ReleaseDeleteRequest struct {
 
 	// NoHooks skips the pre-delete and post-delete hooks.
 	NoHooks bool
+
+	// PurgeSecrets deletes the secrets and the secret engines of the
+	// namespaces of the release with them. Without it the uninstall of a
+	// release with such a namespace changes nothing and fails.
+	PurgeSecrets bool
+
+	// DryRun answers what the uninstall would delete, without changing
+	// anything.
+	DryRun bool
 
 	Timeout time.Duration
 	WriteRequest

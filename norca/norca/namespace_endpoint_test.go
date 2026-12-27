@@ -385,7 +385,7 @@ func TestNamespaceEndpoint_DeleteNamespaces_NonTerminal_Local(t *testing.T) {
 	var resp structs.GenericResponse
 	err := msgpackrpc.CallWithCodec(codec, "Namespace.DeleteNamespaces", req, &resp)
 	if assert.NotNil(err) {
-		assert.Contains(err.Error(), "has non-terminal jobs")
+		assert.Contains(err.Error(), "1 job(s) that are not dead")
 	}
 }
 
@@ -652,9 +652,9 @@ func TestNamespaceEndpoint_DeleteNamespaces_Refused(t *testing.T) {
 		namespace string
 		want      string
 	}{
-		{"a variable", withVariable.Name, "contains at least one variable"},
-		{"a CSI volume", withVolume.Name, "contains at least one CSI volume"},
-		{"a custom object", withObject.Name, "contains at least one custom object"},
+		{"a variable", withVariable.Name, "1 variable(s)"},
+		{"a CSI volume", withVolume.Name, "1 volume(s)"},
+		{"a custom object", withObject.Name, "1 object(s)"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -669,7 +669,7 @@ func TestNamespaceEndpoint_DeleteNamespaces_Refused(t *testing.T) {
 	t.Run("all or nothing", func(t *testing.T) {
 		err := remove(empty.Name, withVariable.Name)
 		must.Error(t, err)
-		must.StrContains(t, err.Error(), "contains at least one variable")
+		must.StrContains(t, err.Error(), "1 variable(s)")
 		must.True(t, exists(empty.Name), must.Sprint("a namespace of a refused request was deleted"))
 		must.True(t, exists(withVariable.Name))
 	})

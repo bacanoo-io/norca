@@ -62,6 +62,11 @@ type releaseOp struct {
 	wait   bool
 	atomic bool
 
+	// purgeSecrets is the word of the request that the secrets of a namespace
+	// go with it (release_purge.go). The restore of a failed operation deletes
+	// without it.
+	purgeSecrets bool
+
 	warnings []string
 	changes  []*structs.ReleaseResourceChange
 	hooks    []*structs.ReleaseHookResult
@@ -700,7 +705,7 @@ func (m *releaseManager) runApply(op *releaseOp, in *applyInput, reply *structs.
 	sortRefsForDeletion(removed)
 
 	if in.dryRun {
-		changes, err := op.plan(snap, resources, removed, planOwners(taken, unowned), ownedKeys, in.writeOnly)
+		changes, err := op.plan(snap, in.action, resources, removed, planOwners(taken, unowned), ownedKeys, in.writeOnly)
 		if err != nil {
 			return err
 		}
@@ -713,6 +718,12 @@ func (m *releaseManager) runApply(op *releaseOp, in *applyInput, reply *structs.
 			reply.Revision = 1
 		}
 		return nil
+	}
+
+	if !in.recordOnly {
+		if err := op.checkPurge(ownerSnap, aclObj, in.action, removed); err != nil {
+			return err
+		}
 	}
 
 	// The next revision number; revisions left behind by an interrupted
@@ -770,7 +781,7 @@ func (m *releaseManager) runApply(op *releaseOp, in *applyInput, reply *structs.
 	rel.Spec.Atomic = op.atomic
 	rel.Status.Phase = structs.ReleasePhaseApplying
 	rel.Status.LastOperation = &structs.ReleaseOperation{
-		ID: op.id, Action: in.action, Revision: revNum, User: op.user, StartTime: start,
+		ID: op.id, Action: in.action, Revision: revNum, User: op.user, StartTime: start, PurgeSecrets: op.purgeSecrets,
 	}
 	var expected uint64
 	if relObj != nil {
@@ -1491,7 +1502,7 @@ func namespaceComesWithRelease(snap *state.StateSnapshot, resources []*structs.R
 // method and a volume are compared with the secrets of the request
 // (writeOnly). taken are the owners of the resources the apply takes over
 // (planOwners).
-func (op *releaseOp) plan(snap *state.StateSnapshot, resources []*structs.ReleaseResource,
+func (op *releaseOp) plan(snap *state.StateSnapshot, action string, resources []*structs.ReleaseResource,
 	removed []*structs.ReleaseResourceRef, taken map[string]string, owned map[string]bool,
 	writeOnly *writeOnlySecrets) ([]*structs.ReleaseResourceChange, error) {
 
@@ -1678,15 +1689,11 @@ func (op *releaseOp) plan(snap *state.StateSnapshot, resources []*structs.Releas
 			change.NotChecked = notWritable(ref)
 		}
 	}
-	for _, ref := range removed {
-		changes = append(changes, &structs.ReleaseResourceChange{
-			Type: ref.Type, Namespace: ref.Namespace, Name: ref.Name, Action: structs.ReleaseChangeDelete,
-		})
-		if isReleaseOperatorConfig(ref.Type) {
-			op.operatorConfigLeaves(ref)
-		}
+	deletions, err := op.planDeletions(snap, aclObj, action, removed)
+	if err != nil {
+		return nil, err
 	}
-	return changes, nil
+	return append(changes, deletions...), nil
 }
 
 // notWritable is the NotChecked of a change the token may not write: a
@@ -1906,7 +1913,7 @@ func (op *releaseOp) deleteResources(refs []*structs.ReleaseResourceRef, record 
 		if op.disowned[ref.Key()] {
 			continue
 		}
-		_, before, why, err := op.stillReleases(ref)
+		snap, before, why, err := op.stillReleases(ref)
 		if err != nil {
 			return err
 		}
@@ -1930,8 +1937,17 @@ func (op *releaseOp) deleteResources(refs []*structs.ReleaseResourceRef, record 
 		if releaseDeletesChecked(ref.Type) {
 			index = &before.modifyIndex
 		}
+		var contents *structs.NamespaceContents
+		if op.purgeSecrets && ref.Type == structs.ReleaseResourceNamespace {
+			if contents, err = snap.NamespaceContents(nil, ref.Name); err != nil {
+				return err
+			}
+		}
 		op.beforeDelete(ref)
 		err = op.deleteResourceAt(ref, index)
+		if err == nil && contents != nil {
+			op.warnPurged(ref, contents)
+		}
 		if errors.Is(err, errReleaseInterrupted) {
 			return err
 		}
@@ -2012,28 +2028,38 @@ func (op *releaseOp) stillReleases(ref *structs.ReleaseResourceRef) (*state.Stat
 	if err != nil || !live.exists() || held != "" {
 		return snap, live, held, err
 	}
+	why, err := op.notReleases(snap, ref, live)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	return snap, live, why, nil
+}
+
+// notReleases says why the live resource of ref is not the release's by what the
+// state says, "" when it is.
+func (op *releaseOp) notReleases(snap *state.StateSnapshot, ref *structs.ReleaseResourceRef, live *liveResource) (string, error) {
+	key := ref.Key()
 	tenants, err := tenantOwners(snap)
 	if err != nil {
-		return nil, nil, "", err
+		return "", err
 	}
 	if tenant, ok := tenants[key]; ok {
-		return snap, live, fmt.Sprintf("it belongs to the tenant %q", tenant), nil
+		return fmt.Sprintf("it belongs to the tenant %q", tenant), nil
 	}
-	self := op.namespace + "/" + op.name
-	other, err := otherReleaseOwner(snap, key, self)
+	other, err := otherReleaseOwner(snap, key, op.namespace+"/"+op.name)
 	if err != nil {
-		return nil, nil, "", err
+		return "", err
 	}
 	if other != "" {
-		return snap, live, fmt.Sprintf("it belongs to release %q", other), nil
+		return fmt.Sprintf("it belongs to release %q", other), nil
 	}
 	if ref.ModifyIndex != 0 && live.createIndex > ref.ModifyIndex {
-		return snap, live, "it was deleted and created again since the release recorded it", nil
+		return "it was deleted and created again since the release recorded it", nil
 	}
 	if isBuiltInNodePool(ref) {
-		return snap, live, "it is a built-in node pool, which is never deleted", nil
+		return "it is a built-in node pool, which is never deleted", nil
 	}
-	return snap, live, "", nil
+	return "", nil
 }
 
 // otherReleaseOwner returns a release other than self ("namespace/name")
@@ -2123,6 +2149,9 @@ func (op *releaseOp) withSecrets(res *structs.ReleaseResource, before *liveResou
 // what the operation deleted last is created again first, so a quota before
 // the namespace that names it.
 func (op *releaseOp) restore() []error {
+	// It deletes the namespaces the operation made, never what somebody else
+	// wrote into them since.
+	op.purgeSecrets = false
 	changes := op.applied
 	if op.attempted != nil {
 		// The failed apply was the last change.

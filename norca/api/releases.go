@@ -237,6 +237,10 @@ type ReleaseOperation struct {
 	Warnings   []string `json:"warnings,omitempty"`
 	RolledBack bool     `json:"rolledBack,omitempty"`
 
+	// PurgeSecrets reports that the request agreed to the deletion of the
+	// secrets of the namespaces the operation deletes.
+	PurgeSecrets bool `json:"purgeSecrets,omitempty"`
+
 	// ID identifies the operation: a UUID set when it records its start.
 	ID string `json:"id,omitempty"`
 }
@@ -421,6 +425,11 @@ type ReleaseApplyRequest struct {
 	// Adopt lets the request take over a release another manager applied
 	// or another stack owns.
 	Adopt bool `json:",omitempty"`
+
+	// PurgeSecrets deletes the secrets and the secret engines of a namespace
+	// that the release no longer has with the namespace. Without it an apply
+	// that would delete such a namespace changes nothing and fails.
+	PurgeSecrets bool `json:",omitempty"`
 }
 
 // ReleaseApplyResponse is the result of an apply, plan or rollback.
@@ -445,6 +454,10 @@ type ReleaseResourceChange struct {
 	// NotChecked is set, with Error, when the dry run did not check the
 	// change only because the token may not write (or read) the resource.
 	NotChecked string `json:",omitempty"`
+	// Purge says, for the planned deletion of a namespace, which secrets and
+	// secret engines go with it ("2 secret(s), 1 secret engine(s)"): only
+	// with PurgeSecrets of the request. Error is set without it.
+	Purge string `json:",omitempty"`
 }
 
 // ReleaseRollbackRequest rolls back to a revision (0: the previous one).
@@ -465,6 +478,13 @@ type ReleaseDeleteOptions struct {
 	Propagation string
 	NoHooks     bool
 	Timeout     time.Duration
+	// PurgeSecrets deletes the secrets and the secret engines of the
+	// namespaces of the release with them. Without it the uninstall of a
+	// release with such a namespace changes nothing and fails.
+	PurgeSecrets bool
+	// DryRun answers what the uninstall would delete, without changing
+	// anything.
+	DryRun bool
 }
 
 // ReleaseDeleteResponse is the result of an uninstall.
@@ -634,6 +654,12 @@ func (r *Releases) Delete(name string, opts *ReleaseDeleteOptions, w *WriteOptio
 		}
 		if opts.Timeout > 0 {
 			v.Set("timeout", opts.Timeout.String())
+		}
+		if opts.PurgeSecrets {
+			v.Set("purge_secrets", "true")
+		}
+		if opts.DryRun {
+			v.Set("dry_run", "true")
 		}
 		if len(v) > 0 {
 			path += "?" + v.Encode()

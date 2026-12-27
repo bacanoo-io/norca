@@ -67,6 +67,7 @@ const riggerOperationKindSchema = `{
         },
         "prune": {"type": "boolean"},
         "adopt": {"type": "boolean"},
+        "purgeSecrets": {"type": "boolean"},
         "requestedBy": {"type": "string"},
         "sources": {
           "type": "array",
@@ -150,6 +151,9 @@ type RiggerOperationSpec struct {
 	Origin *RiggerStackOrigin `json:"origin,omitempty"`
 	Prune  bool               `json:"prune,omitempty"`
 	Adopt  bool               `json:"adopt,omitempty"`
+	// PurgeSecrets is the word of the request that secrets may go with the
+	// namespaces the operation deletes.
+	PurgeSecrets bool `json:"purgeSecrets,omitempty"`
 	// RequestedBy is the accessor of the token that asked for it.
 	RequestedBy string `json:"requestedBy,omitempty"`
 	// Sources are the modules and parts of the stack as the servers checked

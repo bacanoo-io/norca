@@ -55,7 +55,7 @@ func TestNormalizeArgs(t *testing.T) {
 			args: deployerArgs,
 			expected: []string{
 				cmdStack, cmdApply, "/srv/deploy/stack", "-f", "values/base.vars.hcl", "-f", "values/prod.vars.hcl",
-				"--var", "domain=example.com", "--var", "offset=-2", "--prune",
+				"--var", "domain=example.com", "--var", "offset=-2", optPrune,
 			},
 		},
 		{name: "a bool flag with a value", args: []string{cmdStack, cmdApply, "-prune=false", "-adopt=true"}, expected: []string{cmdStack, cmdApply, "--prune=false", "--adopt=true"}},
@@ -85,7 +85,7 @@ func TestNormalizeArgs(t *testing.T) {
 			// flags are those of stack plan.
 			name:     "an argument that names a command",
 			args:     []string{cmdStack, cmdPlan, cmdApply, "-prune"},
-			expected: []string{cmdStack, cmdPlan, cmdApply, "--prune"},
+			expected: []string{cmdStack, cmdPlan, cmdApply, optPrune},
 		},
 		{name: "a flag the command hides", args: []string{cmdStack, cmdSync, "-adopt"}, expected: []string{cmdStack, cmdSync, optAdoptLong}},
 		{name: "the output of bundle create", args: []string{cmdBundle, cmdCreate, "-o", "x.riggerbundle"}, expected: []string{cmdBundle, cmdCreate, "-o", "x.riggerbundle"}},

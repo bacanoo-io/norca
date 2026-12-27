@@ -11,6 +11,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/shoenig/test/must"
 )
 
@@ -236,5 +237,58 @@ func TestHTTP_Release_PlanAndRevision(t *testing.T) {
 		list, _, err := releases.List(nil)
 		must.NoError(t, err)
 		must.Len(t, 1, list)
+	})
+}
+
+// The word of the caller that secrets may go with a namespace reaches the servers
+// with an upgrade and with an uninstall, and a plan of both shows them.
+func TestHTTP_Release_PurgeSecrets(t *testing.T) {
+	ci.Parallel(t)
+	httpTest(t, nil, func(s *TestAgent) {
+		releases := s.Client().Releases()
+		store := s.server.State()
+		request := func(namespaces ...string) *api.ReleaseApplyRequest {
+			req := &api.ReleaseApplyRequest{Pack: &api.ReleasePack{Name: "app"}}
+			for _, ns := range namespaces {
+				req.Resources = append(req.Resources, &api.ReleaseResource{
+					Type: api.ReleaseResourceNamespace, Namespace: &api.Namespace{Name: ns}})
+			}
+			return req
+		}
+		_, _, err := releases.Apply("app", request("one", "two"), nil)
+		must.NoError(t, err)
+		for _, ns := range []string{"one", "two"} {
+			index, err := store.LatestIndex()
+			must.NoError(t, err)
+			must.NoError(t, store.ApplySecret(structs.MsgTypeTestSetup, index+1, &structs.SecretApplyRequest{
+				Secret: &structs.Secret{Namespace: ns, Path: "app/db", CurrentVersion: 1}}))
+		}
+
+		plan, _, err := releases.Plan("app", request("two"), nil)
+		must.NoError(t, err)
+		must.Eq(t, "1 secret(s)", plan.Changes[1].Purge)
+		_, _, err = releases.Apply("app", request("two"), nil)
+		must.ErrorContains(t, err, "409")
+		req := request("two")
+		req.PurgeSecrets = true
+		_, _, err = releases.Apply("app", req, nil)
+		must.NoError(t, err)
+		info, _, err := releases.Info("app", nil)
+		must.NoError(t, err)
+		must.True(t, info.Status.LastOperation.PurgeSecrets)
+
+		planned, _, err := releases.Delete("app", &api.ReleaseDeleteOptions{DryRun: true}, nil)
+		must.NoError(t, err)
+		must.Len(t, 1, planned.Changes)
+		must.Eq(t, "1 secret(s)", planned.Changes[0].Purge)
+		_, err = s.Client().Raw().Delete("/v1/release/app?purge_secrets=maybe", nil, nil)
+		must.ErrorContains(t, err, "400")
+		_, _, err = releases.Delete("app", nil, nil)
+		must.ErrorContains(t, err, "409")
+		_, _, err = releases.Delete("app", &api.ReleaseDeleteOptions{PurgeSecrets: true}, nil)
+		must.NoError(t, err)
+		ns, err := store.NamespaceByName(nil, "two")
+		must.NoError(t, err)
+		must.Nil(t, ns)
 	})
 }

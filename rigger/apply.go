@@ -35,6 +35,18 @@ type ApplyOptions struct {
 	// (host.Unowned), as an object made by hand. A release whose plan shows
 	// none of these is applied without it.
 	Adopt bool
+	// PurgeSecrets deletes the secrets the plan shows as going with a
+	// namespace (host.Change.Purge). A plan that shows none is applied
+	// without it.
+	PurgeSecrets bool
+}
+
+// DestroyOptions are the options of a destroy.
+type DestroyOptions struct {
+	// PurgeSecrets deletes the secrets of the namespaces the releases of the
+	// stack made with them; without it a destroy that would do so removes
+	// nothing (ErrPurgeNeeded).
+	PurgeSecrets bool
 }
 
 // ReleaseOutcome is what an apply did to a release.
@@ -91,6 +103,48 @@ func (p *StackPlan) CheckAdopt(adopt bool) error {
 	}
 
 	return nil
+}
+
+// ErrPurgeNeeded is the error of an apply or a destroy that would delete the
+// secrets of a namespace with it, and was not asked to.
+var ErrPurgeNeeded = errors.New("they are deleted only when asked to (purge secrets; the flag --purge-secrets)")
+
+// CheckPurge returns the error of an apply of the plan with the options:
+// ErrPurgeNeeded with the namespaces when it would delete secrets with them
+// and PurgeSecrets does not ask for it. A release that stays without Prune
+// deletes none.
+func (p *StackPlan) CheckPurge(opts ApplyOptions) error {
+	var purged []string
+
+	for i := range p.Releases {
+		if rp := &p.Releases[i]; rp.Action != ActionRemove || opts.Prune {
+			purged = append(purged, purgedNamespaces(rp.Release, rp.Changes)...)
+		}
+	}
+
+	return checkPurge(purged, opts.PurgeSecrets)
+}
+
+// purgedNamespaces are the namespaces whose secrets go with them by the changes
+// of a release, as "release <release>, namespace <name> (<counts>)".
+func purgedNamespaces(ref host.ReleaseRef, changes []host.Change) []string {
+	var out []string
+
+	for _, c := range changes {
+		if c.Purge != "" {
+			out = append(out, fmt.Sprintf("release %s/%s, namespace %s (%s)", ref.Namespace, ref.Name, c.Name, c.Purge))
+		}
+	}
+
+	return out
+}
+
+func checkPurge(purged []string, purgeSecrets bool) error {
+	if purgeSecrets || len(purged) == 0 {
+		return nil
+	}
+
+	return fmt.Errorf("the secrets of these namespaces would be deleted with them: %s: %w", strings.Join(purged, "; "), ErrPurgeNeeded)
 }
 
 func (rp *ReleasePlan) checkAdopt(adopt bool) error {
@@ -163,6 +217,10 @@ func (e *Engine) applyStack(ctx context.Context, plan *StackPlan, opts ApplyOpti
 	}
 
 	if err := plan.CheckAdopt(opts.Adopt); err != nil {
+		return nil, err
+	}
+
+	if err := plan.CheckPurge(opts); err != nil {
 		return nil, err
 	}
 
@@ -254,6 +312,8 @@ func (e *Engine) applyRelease(ctx context.Context, rp ReleasePlan, opts ApplyOpt
 		req := rp.request
 		req.Adopt = opts.Adopt && rp.TakesOver != ""
 		req.TakeOwnership = opts.Adopt && len(rp.takenResources()) > 0
+		// So for the secrets that go with a namespace.
+		req.PurgeSecrets = opts.PurgeSecrets && len(purgedNamespaces(rp.Release, rp.Changes)) > 0
 
 		writeCtx, cancel := writeContext(ctx, req.Settings.Timeout)
 		rev, err := e.releases.Apply(writeCtx, req)
@@ -276,7 +336,9 @@ func (e *Engine) applyRelease(ctx context.Context, rp ReleasePlan, opts ApplyOpt
 
 		ctx, span := oplog.Start(ctx, e.logger, slog.LevelInfo, "release.prune", "release", rp.Release.Name, "namespace", rp.Release.Namespace)
 		writeCtx, cancel := writeContext(ctx, 0)
-		err := uninstalled(e.releases.Uninstall(writeCtx, rp.Release))
+		err := uninstalled(e.releases.Uninstall(writeCtx, rp.Release, host.UninstallOptions{
+			PurgeSecrets: opts.PurgeSecrets && len(purgedNamespaces(rp.Release, rp.Changes)) > 0,
+		}))
 
 		cancel()
 		span.End(ctx, err)
@@ -453,27 +515,78 @@ func (e *Engine) stackStatus(ctx context.Context, owner string) ([]ReleaseStatus
 	return out, nil
 }
 
+// CheckDestroy returns the error of a destroy of the stack with the options:
+// ErrPurgeNeeded with the namespaces when it would delete secrets with them
+// and PurgeSecrets does not ask for it.
+func (e *Engine) CheckDestroy(ctx context.Context, s *Stack, opts DestroyOptions) (retErr error) {
+	defer e.recoverErr(ctx, "stack.destroy", &retErr)
+
+	if e.releases == nil {
+		return ErrNoCluster
+	}
+
+	owned, err := e.releases.Owned(ctx, host.StackOwner(s.Namespace(), s.Name()))
+	if err != nil {
+		return err
+	}
+
+	return e.checkDestroy(ctx, owned, opts)
+}
+
+func (e *Engine) checkDestroy(ctx context.Context, owned []host.Revision, opts DestroyOptions) error {
+	if opts.PurgeSecrets {
+		return nil
+	}
+
+	var purged []string
+
+	for _, rev := range owned {
+		changes, err := e.planUninstall(ctx, rev.Release)
+		if err != nil {
+			return fmt.Errorf("release %s/%s: %w", rev.Release.Namespace, rev.Release.Name, err)
+		}
+
+		purged = append(purged, purgedNamespaces(rev.Release, changes)...)
+	}
+
+	return checkPurge(purged, false)
+}
+
+// planUninstall are the changes of the uninstall of a release; none for one
+// that is gone already (uninstalled).
+func (e *Engine) planUninstall(ctx context.Context, ref host.ReleaseRef) ([]host.Change, error) {
+	plan, err := e.releases.PlanUninstall(ctx, ref)
+
+	return plan.Changes, uninstalled(err)
+}
+
 // DestroyStack uninstalls the releases a stack owns, the releases that
 // others depend on last. It keeps the secrets and the generated values: a
-// later apply finds them again.
-func (e *Engine) DestroyStack(ctx context.Context, s *Stack) (_ []host.ReleaseRef, retErr error) {
+// later apply finds them again. Those in a namespace that a release of the
+// stack made go with it, which is done only when asked to
+// (DestroyOptions.PurgeSecrets): else nothing is uninstalled (CheckDestroy).
+func (e *Engine) DestroyStack(ctx context.Context, s *Stack, opts DestroyOptions) (_ []host.ReleaseRef, retErr error) {
 	defer e.recoverErr(ctx, "stack.destroy", &retErr)
 
 	ctx, span := oplog.Start(ctx, e.logger, slog.LevelInfo, "stack.destroy", "stack", s.Name())
 
-	out, err := e.destroyStack(ctx, s)
+	out, err := e.destroyStack(ctx, s, opts)
 	span.End(ctx, err)
 
 	return out, err
 }
 
-func (e *Engine) destroyStack(ctx context.Context, s *Stack) ([]host.ReleaseRef, error) {
+func (e *Engine) destroyStack(ctx context.Context, s *Stack, opts DestroyOptions) ([]host.ReleaseRef, error) {
 	if e.releases == nil {
 		return nil, ErrNoCluster
 	}
 
 	owned, err := e.releases.Owned(ctx, host.StackOwner(s.Namespace(), s.Name()))
 	if err != nil {
+		return nil, err
+	}
+
+	if err := e.checkDestroy(ctx, owned, opts); err != nil {
 		return nil, err
 	}
 
@@ -505,7 +618,7 @@ func (e *Engine) destroyStack(ctx context.Context, s *Stack) ([]host.ReleaseRef,
 
 		ctx, span := oplog.Start(ctx, e.logger, slog.LevelInfo, "release.uninstall", "release", rev.Release.Name, "namespace", rev.Release.Namespace)
 		writeCtx, cancel := writeContext(ctx, 0)
-		err := uninstalled(e.releases.Uninstall(writeCtx, rev.Release))
+		err := uninstalled(e.releases.Uninstall(writeCtx, rev.Release, host.UninstallOptions{PurgeSecrets: opts.PurgeSecrets}))
 
 		cancel()
 		span.End(ctx, err)
@@ -614,7 +727,7 @@ func installOrigin(m *Module, in Install) (moduleOrigin, error) {
 }
 
 // ApplyInstall applies the plan of one release; of the options only Adopt
-// applies.
+// and PurgeSecrets apply.
 func (e *Engine) ApplyInstall(ctx context.Context, rp *ReleasePlan, opts ApplyOptions) (_ ReleaseOutcome, retErr error) {
 	defer e.recoverErr(ctx, "release.apply", &retErr)
 
@@ -626,5 +739,9 @@ func (e *Engine) ApplyInstall(ctx context.Context, rp *ReleasePlan, opts ApplyOp
 		return ReleaseOutcome{}, err
 	}
 
-	return e.applyRelease(ctx, *rp, ApplyOptions{Adopt: opts.Adopt})
+	if err := checkPurge(purgedNamespaces(rp.Release, rp.Changes), opts.PurgeSecrets); err != nil {
+		return ReleaseOutcome{}, err
+	}
+
+	return e.applyRelease(ctx, *rp, ApplyOptions{Adopt: opts.Adopt, PurgeSecrets: opts.PurgeSecrets})
 }

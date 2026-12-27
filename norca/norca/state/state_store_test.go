@@ -1037,7 +1037,7 @@ func TestStateStore_DeleteNamespaces_NonTerminalJobs(t *testing.T) {
 
 	err = state.DeleteNamespaces(1002, []string{ns.Name})
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "one non-terminal")
+	require.Contains(t, err.Error(), "1 job(s) that are not dead")
 	require.False(t, watchFired(ws))
 
 	ws = memdb.NewWatchSet()
@@ -1072,7 +1072,7 @@ func TestStateStore_DeleteNamespaces_CSIVolumes(t *testing.T) {
 
 	err = state.DeleteNamespaces(1002, []string{ns.Name})
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "one CSI volume")
+	require.Contains(t, err.Error(), "1 volume(s)")
 	require.False(t, watchFired(ws))
 
 	ws = memdb.NewWatchSet()
@@ -1110,7 +1110,7 @@ func TestStateStore_DeleteNamespaces_Variables(t *testing.T) {
 
 	err = state.DeleteNamespaces(1002, []string{ns.Name})
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "one variable")
+	require.Contains(t, err.Error(), "1 variable(s)")
 	require.False(t, watchFired(ws))
 
 	ws = memdb.NewWatchSet()

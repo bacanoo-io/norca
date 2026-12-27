@@ -35,6 +35,8 @@ type installFlags struct {
 	name     string
 	timeout  time.Duration
 	adopt    bool
+	// purgeSecrets is --purge-secrets.
+	purgeSecrets bool
 }
 
 var (
@@ -94,6 +96,7 @@ func addInstallFlags(cmd *cobra.Command) *installFlags {
 	flags.StringVar(&f.registry, "registry", "", "a registry of the cluster to install from; the argument is the module as it lists it")
 	flags.DurationVar(&f.timeout, timeoutFlag, 0, "how long to wait until the release is ready (default: the server's)")
 	flags.BoolVar(&f.adopt, adoptFlag, false, "take over a release another package manager applied or a stack owns")
+	flags.BoolVar(&f.purgeSecrets, purgeSecretsFlag, false, purgeSecretsUsage)
 
 	return f
 }
@@ -202,7 +205,7 @@ var errServerSource = errors.New("the servers fetch modules only from the regist
 // global registry by its address <namespace>/<name>. The values are the
 // caller's to add.
 func moduleInstallRequest(f *installFlags) (*api.RiggerInstallRequest, error) {
-	req := &api.RiggerInstallRequest{Release: f.name, Version: f.version, Adopt: f.adopt, Timeout: f.timeout}
+	req := &api.RiggerInstallRequest{Release: f.name, Version: f.version, Adopt: f.adopt, PurgeSecrets: f.purgeSecrets, Timeout: f.timeout}
 
 	if f.registry != "" {
 		req.Registry, req.Module = f.registry, f.address

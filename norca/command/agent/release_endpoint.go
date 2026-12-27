@@ -39,6 +39,8 @@ type releaseApplyBody struct {
 	Owner       *structs.ReleaseOwner
 	InputDigest string
 	Adopt       bool
+
+	PurgeSecrets bool
 }
 
 type releaseResourceBody struct {
@@ -234,6 +236,8 @@ func releaseRequestFromBody(name string, body *releaseApplyBody, namespace strin
 		Owner:       body.Owner,
 		InputDigest: body.InputDigest,
 		Adopt:       body.Adopt,
+
+		PurgeSecrets: body.PurgeSecrets,
 	}
 	if namespace == "" {
 		namespace = structs.DefaultNamespace
@@ -311,11 +315,15 @@ func (s *HTTPServer) releaseDelete(resp http.ResponseWriter, req *http.Request, 
 		Name:        name,
 		Propagation: req.URL.Query().Get("propagation"),
 	}
-	noHooks, err := parseBool(req, "no_hooks")
-	if err != nil {
-		return nil, CodedError(http.StatusBadRequest, err.Error())
+	for param, field := range map[string]*bool{
+		"no_hooks": &args.NoHooks, "purge_secrets": &args.PurgeSecrets, "dry_run": &args.DryRun,
+	} {
+		value, err := parseBool(req, param)
+		if err != nil {
+			return nil, CodedError(http.StatusBadRequest, err.Error())
+		}
+		*field = value != nil && *value
 	}
-	args.NoHooks = noHooks != nil && *noHooks
 	if t := req.URL.Query().Get("timeout"); t != "" {
 		d, err := time.ParseDuration(t)
 		if err != nil {

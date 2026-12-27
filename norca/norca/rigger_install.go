@@ -94,6 +94,9 @@ type RiggerInstallRequest struct {
 	// Adopt takes over a release another manager applied or another stack
 	// owns.
 	Adopt bool
+	// PurgeSecrets deletes the secrets of a namespace that the release no
+	// longer has with it.
+	PurgeSecrets bool
 	// Timeout bounds the wait until the release is ready, which an install
 	// always does; 0 leaves it to the servers.
 	Timeout time.Duration
@@ -344,8 +347,8 @@ func (s *Server) riggerInstall(args *RiggerInstallRequest, reply *RiggerInstallR
 	}
 
 	if !args.Plan {
-		outcome, err := eng.ApplyInstall(ctx, rp, rigger.ApplyOptions{Adopt: args.Adopt})
-		if errors.Is(err, rigger.ErrAdoptNeeded) {
+		outcome, err := eng.ApplyInstall(ctx, rp, rigger.ApplyOptions{Adopt: args.Adopt, PurgeSecrets: args.PurgeSecrets})
+		if errors.Is(err, rigger.ErrAdoptNeeded) || errors.Is(err, rigger.ErrPurgeNeeded) {
 			return structs.NewErrRPCCodedf(http.StatusConflict, "%v", err)
 		}
 

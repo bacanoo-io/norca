@@ -183,7 +183,7 @@ func PlanOf(ref host.ReleaseRef, resp *api.ReleaseApplyResponse) host.Plan {
 
 		c := host.Change{
 			Kind: resource.Kind(ch.Type), Namespace: ch.Namespace, Name: ch.Name, Action: host.Action(ch.Action),
-			Owner: ch.Owner, Error: ch.Error, Diff: jobDiffLines(ch.JobDiff),
+			Owner: ch.Owner, Error: ch.Error, Diff: jobDiffLines(ch.JobDiff), Purge: ch.Purge,
 		}
 
 		// Only the right of the token is missing: no refusal (design 6.7).
@@ -195,6 +195,17 @@ func PlanOf(ref host.ReleaseRef, resp *api.ReleaseApplyResponse) host.Plan {
 	}
 
 	return plan
+}
+
+// PlanUninstall returns what the uninstall of a release would delete.
+func (r *Releases) PlanUninstall(ctx context.Context, ref host.ReleaseRef) (host.Plan, error) {
+	resp, _, err := r.client.Releases().Delete(ref.Name,
+		&api.ReleaseDeleteOptions{Propagation: api.ReleasePropagationBackground, DryRun: true, PurgeSecrets: true}, write(ctx, ref.Namespace))
+	if err != nil {
+		return host.Plan{}, notFound(err)
+	}
+
+	return PlanOf(ref, &api.ReleaseApplyResponse{Changes: resp.Changes}), nil
 }
 
 // Drift returns the resources of a release that differ in the cluster.
@@ -267,8 +278,9 @@ func (r *Releases) Test(ctx context.Context, ref host.ReleaseRef, timeout time.D
 }
 
 // Uninstall removes a release and its resources.
-func (r *Releases) Uninstall(ctx context.Context, ref host.ReleaseRef) error {
-	_, _, err := r.client.Releases().Delete(ref.Name, &api.ReleaseDeleteOptions{Propagation: api.ReleasePropagationBackground}, write(ctx, ref.Namespace))
+func (r *Releases) Uninstall(ctx context.Context, ref host.ReleaseRef, opts host.UninstallOptions) error {
+	_, _, err := r.client.Releases().Delete(ref.Name,
+		&api.ReleaseDeleteOptions{Propagation: api.ReleasePropagationBackground, PurgeSecrets: opts.PurgeSecrets}, write(ctx, ref.Namespace))
 
 	return notFound(err)
 }
@@ -330,8 +342,8 @@ func ApplyRequest(req host.ApplyRequest) (*api.ReleaseApplyRequest, error) {
 
 // applyRequest maps a request of the engine onto the release API: the
 // module in the pack fields with the manager rigger, the digest of the
-// release in InputDigest, the stack in Owner, Adopt and TakeOwnership as they
-// are.
+// release in InputDigest, the stack in Owner, Adopt, TakeOwnership and
+// PurgeSecrets as they are.
 func applyRequest(req host.ApplyRequest) (*api.ReleaseApplyRequest, error) {
 	out := &api.ReleaseApplyRequest{
 		Pack: &api.ReleasePack{
@@ -352,6 +364,7 @@ func applyRequest(req host.ApplyRequest) (*api.ReleaseApplyRequest, error) {
 		// fix/rigger-review-2026-12-01, item B7).
 		Adopt:         req.Adopt,
 		TakeOwnership: req.TakeOwnership,
+		PurgeSecrets:  req.PurgeSecrets,
 	}
 
 	if req.Owner != "" {

@@ -223,3 +223,25 @@ func TestApplyRequest_AdoptAndTakeOwnership(t *testing.T) {
 		})
 	}
 }
+
+// The secrets that go with a namespace reach the plan, and the word that they may
+// go reaches the servers.
+func TestPurgeSecrets(t *testing.T) {
+	t.Parallel()
+
+	const counts = "2 secret(s)"
+
+	plan := PlanOf(host.ReleaseRef{Namespace: dataNamespace, Name: "db"}, &api.ReleaseApplyResponse{Changes: []*api.ReleaseResourceChange{
+		{Type: string(resource.KindNamespace), Name: dataNamespace, Action: string(host.ActionDelete), Purge: counts},
+	}})
+	if len(plan.Changes) != 1 || plan.Changes[0].Purge != counts {
+		t.Errorf("changes = %+v, want the purge of %s", plan.Changes, counts)
+	}
+
+	for _, purge := range []bool{false, true} {
+		out, err := applyRequest(host.ApplyRequest{Release: host.ReleaseRef{Namespace: stackNamespace, Name: shop}, PurgeSecrets: purge})
+		if err != nil || out.PurgeSecrets != purge {
+			t.Errorf("applyRequest() = %+v, %v; want PurgeSecrets %v", out, err, purge)
+		}
+	}
+}

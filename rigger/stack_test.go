@@ -36,6 +36,11 @@ type fakeCluster struct {
 	owners map[string]string
 	// removed are the releases uninstalled, in order.
 	removed []string
+	// purges are the secrets in the namespace each release would delete, by
+	// the release (host.Change.Purge), and purged the releases that were
+	// written with the word to delete them.
+	purges map[string]string
+	purged []string
 }
 
 func newFakeCluster() *fakeCluster {
@@ -115,7 +120,30 @@ func (f *fakeCluster) Plan(_ context.Context, req host.ApplyRequest) (host.Plan,
 		action = host.ActionCreate
 	}
 
-	return host.Plan{Release: req.Release, Changes: []host.Change{{Kind: "job", Name: "x", Action: action}}}, nil
+	changes := append([]host.Change{{Kind: "job", Name: "x", Action: action}}, f.purge(req.Release)...)
+
+	return host.Plan{Release: req.Release, Changes: changes}, nil
+}
+
+func (f *fakeCluster) PlanUninstall(_ context.Context, ref host.ReleaseRef) (host.Plan, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if _, ok := f.revision(ref); !ok {
+		return host.Plan{}, host.ErrNotFound
+	}
+
+	return host.Plan{Release: ref, Changes: f.purge(ref)}, nil
+}
+
+// purge is the deletion of the namespace a release would take secrets with.
+func (f *fakeCluster) purge(ref host.ReleaseRef) []host.Change {
+	what, ok := f.purges[ref.Name]
+	if !ok {
+		return nil
+	}
+
+	return []host.Change{{Kind: resource.KindNamespace, Name: "of-" + ref.Name, Action: host.ActionDelete, Purge: what}}
 }
 
 func (f *fakeCluster) Drift(_ context.Context, ref host.ReleaseRef) (host.Drift, error) {
@@ -125,6 +153,10 @@ func (f *fakeCluster) Drift(_ context.Context, ref host.ReleaseRef) (host.Drift,
 func (f *fakeCluster) Apply(_ context.Context, req host.ApplyRequest) (host.Revision, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+
+	if req.PurgeSecrets {
+		f.purged = append(f.purged, req.Release.Name)
+	}
 
 	f.releases[req.Release] = append(f.releases[req.Release], req)
 	rev, _ := f.revision(req.Release)
@@ -136,9 +168,13 @@ func (f *fakeCluster) Rollback(context.Context, host.ReleaseRef, uint64) (host.R
 	return host.Revision{}, errors.New("not in the fake")
 }
 
-func (f *fakeCluster) Uninstall(_ context.Context, ref host.ReleaseRef) error {
+func (f *fakeCluster) Uninstall(_ context.Context, ref host.ReleaseRef, opts host.UninstallOptions) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+
+	if opts.PurgeSecrets {
+		f.purged = append(f.purged, ref.Name)
+	}
 
 	delete(f.releases, ref)
 	f.removed = append(f.removed, ref.Name)
@@ -537,8 +573,6 @@ func TestStack_Prune(t *testing.T) {
 		t.Fatal(diags)
 	}
 
-	onlyDB := strings.Replace(twoReleases, "module \"app\" {\n  source = \"./modules/app\"\n  values = { db = module.db.service }\n}\n", "", 1)
-
 	plan := planOf(t, e, stackFiles(onlyDB), nil)
 	if got := actions(plan); got != "db:unchanged app:remove" {
 		t.Fatalf("plan = %s, want app removed", got)
@@ -561,7 +595,7 @@ func TestStack_Prune(t *testing.T) {
 	}
 
 	s, _ := e.LoadStack(t.Context(), stackFiles(onlyDB), "s")
-	if removed, err := e.DestroyStack(t.Context(), s); err != nil || len(removed) != 1 || len(f.releases) != 0 {
+	if removed, err := e.DestroyStack(t.Context(), s, rigger.DestroyOptions{}); err != nil || len(removed) != 1 || len(f.releases) != 0 {
 		t.Fatalf("destroy removed %v: %v", removed, err)
 	}
 }
@@ -711,7 +745,7 @@ func TestStack_CancelBetweenReleases(t *testing.T) {
 
 	s, _ := e.LoadStack(t.Context(), stackFiles(twoReleases), "s")
 
-	removed, err := e.DestroyStack(ctx, s)
+	removed, err := e.DestroyStack(ctx, s, rigger.DestroyOptions{})
 	if !errors.Is(err, context.Canceled) || len(removed) != 0 || len(f.releases) != 1 {
 		t.Fatalf("DestroyStack() with a cancelled context = %v, %v; want nothing removed", removed, err)
 	}
@@ -745,7 +779,7 @@ func TestStack_DestroyOrder(t *testing.T) {
 		t.Fatal(diags)
 	}
 
-	if _, err := e.DestroyStack(t.Context(), s); err != nil {
+	if _, err := e.DestroyStack(t.Context(), s, rigger.DestroyOptions{}); err != nil {
 		t.Fatal(err)
 	}
 

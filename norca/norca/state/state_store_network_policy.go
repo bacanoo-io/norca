@@ -353,13 +353,18 @@ func (r *StateRestore) AdminNetworkPolicyRestore(policy *structs.AdminNetworkPol
 // the message type.
 func networkPolicyEventFromChange(change memdb.Change) (structs.Event, bool) {
 	obj := change.After
+	// The policies of a namespace are also deleted with it, by a transaction of
+	// another type.
+	eventType := structs.TypeNetworkPolicyUpserted
 	if change.Deleted() {
 		obj = change.Before
+		eventType = structs.TypeNetworkPolicyDeleted
 	}
 	switch policy := obj.(type) {
 	case *structs.NetworkPolicy:
 		return structs.Event{
 			Topic:     structs.TopicNetworkPolicy,
+			Type:      eventType,
 			Key:       policy.Name,
 			Namespace: policy.Namespace,
 			Payload:   &structs.NetworkPolicyEvent{NetworkPolicy: policy},

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/posener/complete"
 )
 
@@ -23,17 +24,37 @@ Usage: norca namespace delete [options] <namespace>
 
   If ACLs are enabled, this command requires a management ACL token.
 
-  You cannot delete a namespace that has non-terminal jobs in its region.
+  A namespace is deleted when nothing is left in it. Jobs that are not dead,
+  volumes, variables, objects, external services, secrets and secret engines
+  keep it, and the error says how many of each are left. Its service intentions
+  and network policies are deleted with it.
 
 General Options:
 
-  ` + generalOptionsUsage(usageOptsDefault|usageOptsNoNamespace)
+  ` + generalOptionsUsage(usageOptsDefault|usageOptsNoNamespace) + `
 
+Delete Options:
+
+  -purge-secrets
+    Delete the secrets of the namespace, with all of their versions, and its
+    secret engines, with their roles and configuration, together with the
+    namespace, after a question. They can't be restored. A secret engine whose
+    leases are not revoked keeps the namespace: revoke them first with
+    "norca secret lease revoke -namespace <namespace> -engine <engine>".
+
+  -yes
+    Automatic yes to prompts. Only -purge-secrets asks a question: without it
+    this option changes nothing.
+`
 	return strings.TrimSpace(helpText)
 }
 
 func (c *NamespaceDeleteCommand) AutocompleteFlags() complete.Flags {
-	return c.Meta.AutocompleteFlags(FlagSetClient)
+	return mergeAutocompleteFlags(c.Meta.AutocompleteFlags(FlagSetClient),
+		complete.Flags{
+			"-purge-secrets": complete.PredictNothing,
+			"-yes":           complete.PredictNothing,
+		})
 }
 
 func (c *NamespaceDeleteCommand) AutocompleteArgs() complete.Predictor {
@@ -48,8 +69,11 @@ func (c *NamespaceDeleteCommand) Synopsis() string {
 func (c *NamespaceDeleteCommand) Name() string { return "namespace delete" }
 
 func (c *NamespaceDeleteCommand) Run(args []string) int {
+	var purgeSecrets, autoYes bool
 	flags := c.Meta.FlagSet(c.Name(), FlagSetClient)
 	flags.Usage = func() { c.Ui.Output(c.Help()) }
+	flags.BoolVar(&purgeSecrets, "purge-secrets", false, "")
+	flags.BoolVar(&autoYes, "yes", false, "")
 
 	if err := flags.Parse(args); err != nil {
 		return 1
@@ -72,7 +96,13 @@ func (c *NamespaceDeleteCommand) Run(args []string) int {
 		return 1
 	}
 
-	_, err = client.Namespaces().Delete(namespace, nil)
+	if purgeSecrets && !autoYes {
+		if code, ok := c.confirmPurge(namespace); !ok {
+			return code
+		}
+	}
+
+	_, err = client.Namespaces().DeleteOpts(namespace, &api.NamespaceDeleteOptions{PurgeSecrets: purgeSecrets}, nil)
 	if err != nil {
 		c.Ui.Error(fmt.Sprintf("Error deleting namespace: %s", err))
 		return 1
@@ -80,4 +110,26 @@ func (c *NamespaceDeleteCommand) Run(args []string) int {
 
 	c.Ui.Output(fmt.Sprintf("Successfully deleted namespace %q!", namespace))
 	return 0
+}
+
+// confirmPurge asks whether the secrets are to be deleted, and returns the exit code
+// when they are not.
+func (c *NamespaceDeleteCommand) confirmPurge(namespace string) (int, bool) {
+	c.Ui.Output(fmt.Sprintf("The secrets of the namespace %q are deleted with all of their versions, and its secret\n"+
+		"engines with their roles and configuration. They can't be restored. The credentials that the\n"+
+		"engines made have to be revoked before; what the engines set up at their targets, such as\n"+
+		"databases, stays there.", namespace))
+	answer, err := c.Ui.Ask(fmt.Sprintf("Are you sure you want to delete the namespace %q and its secrets? [y/N]", namespace))
+	switch {
+	case err != nil:
+		c.Ui.Error(fmt.Sprintf("Failed to parse answer: %v", err))
+		return 1, false
+	case answer == "y":
+		return 0, true
+	case strings.HasPrefix(strings.ToLower(answer), "y"):
+		c.Ui.Output("For confirmation, an exact 'y' is required.")
+	default:
+		c.Ui.Output("Cancelling namespace deletion")
+	}
+	return 0, false
 }

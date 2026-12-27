@@ -6100,6 +6100,16 @@ type SingleNamespaceResponse struct {
 // NamespaceDeleteRequest is used to delete a set of namespaces
 type NamespaceDeleteRequest struct {
 	Namespaces []string
+
+	// PurgeSecrets deletes the secrets and the secret engines of the namespaces
+	// with them. Without it they keep their namespace.
+	PurgeSecrets bool
+
+	// LeasesIndex is set by the leader with PurgeSecrets: the index up to which
+	// it saw the leases of the secret engines and sent their revocations. The
+	// deletion fails if one of them changed later.
+	LeasesIndex uint64
+
 	WriteRequest
 }
 

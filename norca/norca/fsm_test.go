@@ -4177,7 +4177,7 @@ func TestFSM_DeleteNamespaces_Refused(t *testing.T) {
 	resp := fsm.Apply(makeLog(buf))
 	refused, ok := resp.(error)
 	must.True(t, ok, must.Sprintf("the refused deletion answered %v", resp))
-	must.ErrorContains(t, refused, "contains at least one variable")
+	must.ErrorContains(t, refused, "1 variable(s)")
 
 	for _, ns := range []*structs.Namespace{ns1, ns2} {
 		out, err := fsm.State().NamespaceByName(nil, ns.Name)

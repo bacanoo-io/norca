@@ -284,6 +284,10 @@ type RiggerInstallRequest struct {
 	Values     string
 	ValuesJSON json.RawMessage `json:",omitempty"`
 	Adopt      bool
+	// PurgeSecrets deletes the secrets and the secret engines of a namespace
+	// that the release no longer has with it (RiggerChange.Purge). An
+	// install that would do so without it changes nothing.
+	PurgeSecrets bool `json:",omitempty"`
 	// Timeout bounds the wait until the release is ready; 0 leaves it to
 	// the servers.
 	Timeout time.Duration
@@ -355,6 +359,10 @@ type RiggerChange struct {
 	// may not write (or read) the resource. It is no refusal: a token that
 	// may write applies the change, or the servers refuse it then.
 	NotChecked string `json:"not_checked,omitempty"`
+	// Purge says which secrets and secret engines go with a namespace the
+	// change deletes, as counts ("2 secret(s), 1 secret engine(s)"): only
+	// with PurgeSecrets.
+	Purge string `json:"purge,omitempty"`
 	// Diff are the lines of what changes in a job; empty for the other
 	// kinds and for a new job.
 	Diff []string `json:"diff,omitempty"`

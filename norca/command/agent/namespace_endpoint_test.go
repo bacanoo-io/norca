@@ -9,9 +9,11 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -171,5 +173,34 @@ func TestHTTP_NamespaceDelete(t *testing.T) {
 		out, err := state.NamespaceByName(nil, ns1.Name)
 		assert.Nil(err)
 		assert.Nil(out)
+	})
+}
+
+// The consent to delete the secrets reaches the servers from the client of the api
+// package.
+func TestHTTP_NamespaceDelete_PurgeSecrets(t *testing.T) {
+	ci.Parallel(t)
+	httpTest(t, nil, func(s *TestAgent) {
+		client := s.Client()
+		_, err := client.Namespaces().Register(&api.Namespace{Name: "team"}, nil)
+		must.NoError(t, err)
+		store := s.server.State()
+		index, err := store.LatestIndex()
+		must.NoError(t, err)
+		must.NoError(t, store.ApplySecret(structs.MsgTypeTestSetup, index+1, &structs.SecretApplyRequest{
+			Secret: &structs.Secret{Namespace: "team", Path: "app/db", CurrentVersion: 1}}))
+
+		_, err = client.Raw().Delete("/v1/namespace/team?purge_secrets=maybe", nil, nil)
+		must.ErrorContains(t, err, "400")
+		for _, opts := range []*api.NamespaceDeleteOptions{nil, {}} {
+			_, err = client.Namespaces().DeleteOpts("team", opts, nil)
+			must.ErrorContains(t, err, "409")
+			must.ErrorContains(t, err, "it still has 1 secret(s)")
+		}
+		_, err = client.Namespaces().DeleteOpts("team", &api.NamespaceDeleteOptions{PurgeSecrets: true}, nil)
+		must.NoError(t, err)
+		ns, err := store.NamespaceByName(nil, "team")
+		must.NoError(t, err)
+		must.Nil(t, ns)
 	})
 }

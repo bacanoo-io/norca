@@ -141,6 +141,19 @@ type ApplyRequest struct {
 	// without it the server refuses the apply.
 	// As Adopt, a choice of one run that a plan asks with.
 	TakeOwnership bool `json:"-"`
+	// PurgeSecrets deletes the secrets of a namespace that the release no
+	// longer has with it (Change.Purge); without it the server refuses the
+	// apply before it changes anything. As Adopt, a choice of one run that a
+	// plan asks with.
+	PurgeSecrets bool `json:"-"`
+}
+
+// UninstallOptions are the options of the uninstall of a release.
+type UninstallOptions struct {
+	// PurgeSecrets deletes the secrets of the namespaces of the release with
+	// them (Change.Purge); without it the server refuses the uninstall
+	// before it changes anything.
+	PurgeSecrets bool
 }
 
 // SecretsKey is the key of the secrets of a resource in
@@ -190,6 +203,10 @@ type Change struct {
 	// plans (design 6.7). It is no refusal: a token that may write applies
 	// the change, or the server refuses it then.
 	NotChecked string `json:"not_checked,omitempty"`
+	// Purge says which secrets and secret engines go with a namespace the
+	// change deletes, as counts ("2 secret(s), 1 secret engine(s)"): it is
+	// done only when asked to (ApplyRequest.PurgeSecrets).
+	Purge string `json:"purge,omitempty"`
 	// Diff are the lines of what changes in a job, as the server's dry
 	// run compares it; empty for the other kinds and for a new job.
 	Diff []string `json:"diff,omitempty"`
@@ -241,6 +258,10 @@ type ReleasePlanner interface {
 	// Plan returns what applying the request would change. It changes
 	// nothing.
 	Plan(ctx context.Context, req ApplyRequest) (Plan, error)
+	// PlanUninstall returns what uninstalling the release would delete, or
+	// an error matching ErrNotFound when it does not exist. It changes
+	// nothing.
+	PlanUninstall(ctx context.Context, ref ReleaseRef) (Plan, error)
 	// Drift returns the resources of a release that differ in the cluster
 	// from its current revision.
 	Drift(ctx context.Context, ref ReleaseRef) (Drift, error)
@@ -255,7 +276,7 @@ type ReleaseWriter interface {
 	// Rollback makes an earlier revision current again, as a new revision.
 	Rollback(ctx context.Context, ref ReleaseRef, number uint64) (Revision, error)
 	// Uninstall removes a release and its resources.
-	Uninstall(ctx context.Context, ref ReleaseRef) error
+	Uninstall(ctx context.Context, ref ReleaseRef, opts UninstallOptions) error
 }
 
 // Releases is the release API of the cluster: the releases of today's

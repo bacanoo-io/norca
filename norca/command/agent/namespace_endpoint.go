@@ -122,6 +122,14 @@ func (s *HTTPServer) namespaceDelete(resp http.ResponseWriter, req *http.Request
 	}
 	s.parseWriteRequest(req, &args.WriteRequest)
 
+	// Norca: ?purge_secrets=true deletes the secrets and the secret engines of
+	// the namespace with it.
+	if purge, err := parseBool(req, "purge_secrets"); err != nil {
+		return nil, CodedError(http.StatusBadRequest, err.Error())
+	} else if purge != nil {
+		args.PurgeSecrets = *purge
+	}
+
 	var out structs.GenericResponse
 	if err := s.agent.RPC("Namespace.DeleteNamespaces", &args, &out); err != nil {
 		return nil, err

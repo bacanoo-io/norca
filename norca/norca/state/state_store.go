@@ -7320,13 +7320,22 @@ func (s *StateStore) upsertNamespaceImpl(index uint64, txn *txn, namespace *stru
 
 // DeleteNamespaces is used to remove a set of namespaces
 func (s *StateStore) DeleteNamespaces(index uint64, names []string) error {
-	// Norca: with its message type, so that the deletions of the objects that
-	// go with a namespace (the ended operations of Rigger) are published.
+	return s.ApplyNamespaceDelete(index, &structs.NamespaceDeleteRequest{Namespaces: names})
+}
+
+// ApplyNamespaceDelete removes the namespaces of the request, all of them or
+// none (Norca). A namespace that still has something in it stays, and the error
+// says what; the check and the removal are one transaction, so a write at the
+// same time is either seen here or finds no namespace (requireNamespaceTxn).
+func (s *StateStore) ApplyNamespaceDelete(index uint64, req *structs.NamespaceDeleteRequest) error {
+	// With its message type, so that the deletions of what goes with a namespace
+	// are published.
 	txn := s.db.WriteTxnMsgT(structs.NamespaceDeleteRequestType, index)
 	defer txn.Abort()
 
-	for _, name := range names {
-		// Lookup the namespace
+	var namespaces []*structs.Namespace
+	var contents []*structs.NamespaceContents
+	for _, name := range req.Namespaces {
 		existing, err := txn.First(TableNamespaces, "id", name)
 		if err != nil {
 			return fmt.Errorf("namespace lookup failed: %v", err)
@@ -7339,60 +7348,31 @@ func (s *StateStore) DeleteNamespaces(index uint64, names []string) error {
 		if ns.Name == structs.DefaultNamespace {
 			return fmt.Errorf("default namespace can not be deleted")
 		}
-
-		// Ensure that the namespace doesn't have any non-terminal jobs
-		iter, err := s.jobsByNamespaceImpl(nil, name, txn)
+		c, err := s.namespaceContentsTxn(txn, nil, name)
 		if err != nil {
 			return err
 		}
+		contents = append(contents, c)
+		namespaces = append(namespaces, ns)
+	}
+	if err := structs.CheckNamespaceDelete(contents, req.PurgeSecrets); err != nil {
+		return err
+	}
 
-		for {
-			raw := iter.Next()
-			if raw == nil {
-				break
-			}
-			job := raw.(*structs.Job)
-
-			if job.Status != structs.JobStatusDead {
-				return fmt.Errorf("namespace %q contains at least one non-terminal job %q. "+
-					"All jobs must be terminal in namespace before it can be deleted", name, job.ID)
-			}
-		}
-
-		vIter, err := s.csiVolumesByNamespaceImpl(txn, nil, name, "")
-		if err != nil {
+	for _, ns := range namespaces {
+		// The ended operations of Rigger and the records of its stacks.
+		if err := deleteNamespaceObjectsTxn(txn, index, ns.Name); err != nil {
 			return err
 		}
-		rawVol := vIter.Next()
-		if rawVol != nil {
-			vol := rawVol.(*structs.CSIVolume)
-			return fmt.Errorf("namespace %q contains at least one CSI volume %q. "+
-				"All CSI volumes in namespace must be deleted before it can be deleted", name, vol.ID)
-		}
-
-		varIter, err := s.getVariablesByNamespaceImpl(txn, nil, name)
-		if err != nil {
+		if err := deleteNamespaceRiggerStackRecordsTxn(txn, index, ns.Name); err != nil {
 			return err
 		}
-		if varIter.Next() != nil {
-			// unlike job/volume, don't show the path here because the user may
-			// not have List permissions on the vars in this namespace
-			return fmt.Errorf("namespace %q contains at least one variable. "+
-				"All variables in namespace must be deleted before it can be deleted", name)
-		}
-
-		// Norca: custom objects keep the namespace, but the ended
-		// operations of Rigger, which go with it.
-		if err := deleteNamespaceObjectsTxn(txn, index, name); err != nil {
-			return err
-		}
-		// Norca: and the records of its stacks of Rigger.
-		if err := deleteNamespaceRiggerStackRecordsTxn(txn, index, name); err != nil {
+		if err := deleteNamespaceRowsTxn(txn, index, ns.Name, req.LeasesIndex); err != nil {
 			return err
 		}
 
 		// Delete the namespace
-		if err := txn.Delete(TableNamespaces, existing); err != nil {
+		if err := txn.Delete(TableNamespaces, ns); err != nil {
 			return fmt.Errorf("namespace deletion failed: %v", err)
 		}
 

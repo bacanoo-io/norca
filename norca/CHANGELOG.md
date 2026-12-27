@@ -60,6 +60,14 @@ BREAKING CHANGES:
 
 SECURITY:
 
+* namespaces: A namespace that still has secrets, secret engines or external services is not deleted. They stayed on the servers when it was deleted. The service intentions and the network policies of a namespace are now deleted with it. The error says how many of each kind are left, in one message for everything that keeps the namespace, and has the status 409.
+
+* namespaces: `norca namespace delete -purge-secrets`, the parameter `purge_secrets` of `DELETE /v1/namespace/<name>` and `DeleteOpts` of the `api` package delete the secrets of a namespace, with all of their versions, and its secret engines, with their roles and configuration, together with it in one step. The command asks before, unless `-yes` is given. It needs a management token, as each deletion of a namespace. The revocations of the leases are sent to the backends of the engines first. A secret engine with a lease that is not revoked keeps its namespace.
+
+* tenants: The deletion of a tenant waits also for the secrets, the secret engines and the external services of its namespace, and the condition `NamespaceNotEmpty` names them. A tenant never deletes secrets. It no longer waits for the ended operations of Rigger, which go with the namespace.
+
+* releases: An apply, a rollback or an uninstall of a release that would delete the secrets of a namespace with it changes nothing and fails with the status 409, which names the namespaces and says how many secrets and secret engines each has. `--purge-secrets` of `norca rigger stack apply`, `stack destroy`, `install` and `release uninstall` (`PurgeSecrets` in the bodies of the release and Rigger APIs, `purge_secrets` of `DELETE /v1/release/<name>`) deletes them with the namespace, and the release or the operation keeps that it was asked for. A rollback and the restore of a failed atomic apply never delete secrets. A plan shows for each namespace that goes how many secrets go with it, also for a release that a prune uninstalls, whose resources a plan of a stack now lists. `DELETE /v1/release/<name>?dry_run=true` answers what an uninstall would delete.
+
 * clients: The servers check what a node reports about its allocations. It can report an allocation as pending, running, complete or failed, and one that is complete or failed does not run again. A report that does not fit is left out, and the others of the same request are stored. Of the health in a deployment only the health and its time are taken over, and a time in the future is replaced by the time of the servers: it could move the progress deadline of a deployment as far as the clock of the node was wrong.
 
 * acl: A one-time token can be exchanged once, also when two requests for it come at the same time. Both got the ACL token before.

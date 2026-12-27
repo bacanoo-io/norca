@@ -292,7 +292,7 @@ func (w *secretLeaseWatcher) engine(ctx context.Context, engine *structs.SecretE
 	}
 	engine = current.Copy()
 
-	revoked, err := w.srv.secretEngineRevocations(engine.Namespace, engine.Name, now)
+	revoked, err := secretEngineRevocations(w.srv.State(), engine.Namespace, engine.Name, now)
 	if err != nil {
 		return now.Add(secretSyncBackoffMin)
 	}

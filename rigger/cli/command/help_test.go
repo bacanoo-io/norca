@@ -212,7 +212,7 @@ func TestRun_HiddenFlagsAndEnvironment(t *testing.T) {
 	t.Parallel()
 
 	_, sync, _ := runProgram(t, riggerProgram, cmdHelp, cmdStack, cmdSync)
-	if !strings.Contains(sync, "--upgrade") || strings.Contains(sync, "--prune") || strings.Contains(sync, "--server") {
+	if !strings.Contains(sync, "--upgrade") || strings.Contains(sync, optPrune) || strings.Contains(sync, "--server") {
 		t.Errorf("the help of stack sync shows the flags of another command, or not its own:\n%s", sync)
 	}
 

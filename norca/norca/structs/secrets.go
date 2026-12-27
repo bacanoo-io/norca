@@ -82,6 +82,11 @@ const (
 )
 
 const (
+	// SecretKVPrefix is the prefix of the blobs of the secrets in the secret
+	// store: the metadata of a secret is "<prefix>/meta/<namespace>/<path>", a
+	// version of its value is "<prefix>/data/<namespace>/<path>/<version>".
+	SecretKVPrefix = "secrets"
+
 	// MaxSecretSize is the maximum total size of the keys and values of the
 	// items of one secret version.
 	MaxSecretSize = 65536

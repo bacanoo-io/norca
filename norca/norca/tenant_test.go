@@ -573,7 +573,7 @@ func TestTenant_KeepsUnmanagedFields(t *testing.T) {
 
 // A deleted tenant waits for everything the deletion of a namespace refuses,
 // before it deletes anything (review finding TEN-3).
-func TestTenant_DeletionWaitsForVariablesAndObjects(t *testing.T) {
+func TestTenant_DeletionWaitsForContents(t *testing.T) {
 	ci.Parallel(t)
 	c, cleanup := newTenantTest(t)
 	defer cleanup()
@@ -631,8 +631,25 @@ func TestTenant_DeletionWaitsForVariablesAndObjects(t *testing.T) {
 	})
 	intact()
 
+	// Its secrets are never deleted with it: whoever deletes a tenant does not
+	// say so.
+	must.NoError(t, store.ApplySecret(structs.MsgTypeTestSetup, nextIndex(), &structs.SecretApplyRequest{Secret: &structs.Secret{
+		Namespace: "team-v", Path: "app/db", CurrentVersion: 1}}))
+	must.NoError(t, store.UpsertServiceRegistrations(structs.MsgTypeTestSetup, nextIndex(), []*structs.ServiceRegistration{
+		{ID: "db", ServiceName: "db", Namespace: "team-v", Address: "10.0.0.1", External: &structs.ServiceExternal{}}}))
 	must.NoError(t, store.DeleteCustomObject(structs.MsgTypeTestSetup, nextIndex(),
 		structs.OperatorsGroup, structs.CertificateKind, "team-v", "left", 0))
+	waitTenant(c, "team-v", "waiting for the secret and the external service", func(o *structs.CustomObject) bool {
+		return strings.Contains(message(o), "still has 1 external service(s), 1 secret(s)")
+	})
+	intact()
+
+	secret, err := store.SecretByPath(nil, "team-v", "app/db")
+	must.NoError(t, err)
+	must.NotNil(t, secret)
+	must.NoError(t, store.DeleteServiceRegistrationByID(structs.MsgTypeTestSetup, nextIndex(), "team-v", "db"))
+	must.NoError(t, store.PurgeSecret(structs.MsgTypeTestSetup, nextIndex(),
+		&structs.SecretPurgeRequest{Namespace: "team-v", Path: "app/db", ExpectedIndex: secret.ModifyIndex}))
 	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
 		return c.get("", structs.TenantKind, "team-v") == nil
 	}), wait.Timeout(60*time.Second), wait.Gap(100*time.Millisecond)))
@@ -1533,17 +1550,15 @@ func TestTenant_DeleteResourceRefused(t *testing.T) {
 	}
 
 	tenantByHand{c}.namespace("held", "", nil)
-	// The name of what holds the namespace is in the refusal, and is the
-	// choice of whoever may write into the namespace.
 	volume := mock.CSIVolume(mock.CSIPlugin())
-	volume.ID, volume.Namespace = "nonexistent-not-found", "held"
+	volume.Namespace = "held"
 	must.NoError(t, store.UpsertCSIVolume(nextIndex(), []*structs.CSIVolume{volume}))
 
 	ref := tenantResourceRef{Type: structs.TenantResourceNamespace, Name: "held"}
 	p := newTenantPass(t, c.s)
 	err := o.deleteResource(p, ref)
 	must.Error(t, err, must.Sprint("a refused deletion of the namespace counted as done"))
-	must.StrContains(t, err.Error(), "contains at least one CSI volume")
+	must.StrContains(t, err.Error(), "1 volume(s)")
 	ns, _ := store.NamespaceByName(nil, "held")
 	must.NotNil(t, ns)
 

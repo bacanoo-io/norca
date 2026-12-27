@@ -151,6 +151,14 @@ resources another release owns too, as the job of a release renamed in a
 stack that keeps its ID: the plan shows each as "taken over from release
 ...", and without the flag nothing is applied.
 
+A release that no longer has a namespace deletes it, and so does an
+uninstall. When secrets or secret engines are in the namespace, nothing is
+changed without `--purge-secrets` (of `norca rigger stack apply`, `stack
+destroy`, `install` and `release uninstall`), which deletes them with it. The
+plan shows how many go with each namespace. They can't be restored: a
+rollback brings the namespace back without them, and never deletes any
+itself.
+
 A secret of `secrets.hcl` belongs to the stack that created it: the label
 `rigger.stack` of the secret is the namespace and name of the stack. A
 plan refuses a secret another stack owns and names that stack, also with

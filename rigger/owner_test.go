@@ -39,7 +39,7 @@ func TestStack_OwnerHasANamespace(t *testing.T) {
 		t.Errorf("status of other/shop = %v, %v", status, err)
 	}
 
-	if removed, err := e.DestroyStack(t.Context(), s); err != nil || len(removed) != 0 {
+	if removed, err := e.DestroyStack(t.Context(), s, rigger.DestroyOptions{}); err != nil || len(removed) != 0 {
 		t.Errorf("destroy of other/shop removed %v, %v", removed, err)
 	}
 }

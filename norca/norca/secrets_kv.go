@@ -59,7 +59,7 @@ import (
 
 const (
 	// secretKVPrefix is the barrier prefix of the KV engine of the secrets.
-	secretKVPrefix = "secrets"
+	secretKVPrefix = structs.SecretKVPrefix
 
 	// secretHMACKeyPath is the barrier path of the key of the value hashes.
 	secretHMACKeyPath = "norca/secrets-value-hash-key"

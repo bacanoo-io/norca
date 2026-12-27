@@ -82,6 +82,9 @@ type RiggerStackRequest struct {
 	Prune bool
 	// Adopt takes over releases another manager applied (an apply).
 	Adopt bool
+	// PurgeSecrets deletes the secrets of the namespaces that the releases
+	// delete with them (an apply and a destroy); the operation keeps it.
+	PurgeSecrets bool
 	// Origin is where the files of the stack came from; only with Files.
 	Origin *RiggerStackOrigin
 	structs.WriteRequest
@@ -639,12 +642,25 @@ func (s *Server) startRiggerOperation(args *RiggerStackRequest, action string, r
 			return nil, structs.NewErrRPCCodedf(http.StatusConflict, "%v", err)
 		}
 
+		if err := plan.CheckPurge(rigger.ApplyOptions{Prune: args.Prune, PurgeSecrets: args.PurgeSecrets}); err != nil {
+			return nil, structs.NewErrRPCCodedf(http.StatusConflict, "%v", err)
+		}
+
 		for _, rp := range plan.Releases {
 			steps = append(steps, RiggerOperationRelease{
 				Namespace: rp.Release.Namespace, Release: rp.Release.Name, Action: string(rp.Action), Warnings: rp.Warnings,
 			})
 		}
 	default:
+		err := eng.CheckDestroy(planCtx, st, rigger.DestroyOptions{PurgeSecrets: args.PurgeSecrets})
+		if errors.Is(err, rigger.ErrPurgeNeeded) {
+			return nil, structs.NewErrRPCCodedf(http.StatusConflict, "%v", err)
+		}
+
+		if err != nil {
+			return nil, err
+		}
+
 		owned, err := eng.StackStatus(planCtx, st)
 		if err != nil {
 			return nil, err
@@ -660,7 +676,8 @@ func (s *Server) startRiggerOperation(args *RiggerStackRequest, action string, r
 		Name:      riggerOperationName(st.Name()),
 		Spec: RiggerOperationSpec{
 			Stack: st.Name(), Action: action, Source: args.Source, Version: args.Version,
-			Prune: args.Prune, Adopt: args.Adopt, RequestedBy: s.tokenAccessor(args), Sources: st.CheckedSources(),
+			Prune: args.Prune, Adopt: args.Adopt, PurgeSecrets: args.PurgeSecrets,
+			RequestedBy: s.tokenAccessor(args), Sources: st.CheckedSources(),
 		},
 		Status: RiggerOperationStatus{
 			Phase: riggerOpRunning, Plan: steps, LogSubject: subject,
@@ -796,7 +813,9 @@ func (s *Server) runRiggerOperation(ctx context.Context, cancel context.CancelFu
 	)
 
 	if op.Spec.Action == riggerOperationApply {
-		out, diags := eng.ApplyStack(ctx, plan, rigger.ApplyOptions{Prune: op.Spec.Prune, Adopt: op.Spec.Adopt})
+		out, diags := eng.ApplyStack(ctx, plan, rigger.ApplyOptions{
+			Prune: op.Spec.Prune, Adopt: op.Spec.Adopt, PurgeSecrets: op.Spec.PurgeSecrets,
+		})
 		releaseStopped = riggerDiagsInterrupted(diags)
 		for _, o := range out {
 			outcomes = append(outcomes, RiggerOperationRelease{
@@ -809,7 +828,7 @@ func (s *Server) runRiggerOperation(ctx context.Context, cancel context.CancelFu
 			runErr = errors.New(diagsText(diags))
 		}
 	} else {
-		removed, err := eng.DestroyStack(ctx, st)
+		removed, err := eng.DestroyStack(ctx, st, rigger.DestroyOptions{PurgeSecrets: op.Spec.PurgeSecrets})
 		for _, ref := range removed {
 			outcomes = append(outcomes, RiggerOperationRelease{Namespace: ref.Namespace, Release: ref.Name, Action: "remove"})
 		}

@@ -49,10 +49,11 @@ const (
 	cmdLogin    = "login"
 	cmdLogout   = "logout"
 
-	cmdRender   = "render"
-	cmdPublish  = "publish"
-	cmdTest     = "test"
-	cmdValidate = "validate"
+	cmdRender    = "render"
+	cmdPublish   = "publish"
+	cmdTest      = "test"
+	cmdUninstall = "uninstall"
+	cmdValidate  = "validate"
 )
 
 // The flags of the program, which every command takes.

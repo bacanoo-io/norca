@@ -11,7 +11,6 @@ import (
 
 	"github.com/hashicorp/go-memdb"
 	"github.com/hashicorp/go-metrics"
-	"github.com/hashicorp/go-multierror"
 
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -125,23 +124,13 @@ func (n *Namespace) DeleteNamespaces(args *structs.NamespaceDeleteRequest, reply
 		}
 	}
 
-	// Check that the deleting namespaces do not have non-terminal jobs
-	var mErr multierror.Error
-	for _, ns := range args.Namespaces {
-		terminal, err := n.namespaceTerminal(ns)
-		if err != nil {
-			_ = multierror.Append(&mErr, err)
-		} else if !terminal {
-			_ = multierror.Append(&mErr, fmt.Errorf("namespace %q has non-terminal jobs", ns))
-		}
-	}
-
-	if err := mErr.ErrorOrNil(); err != nil {
-		return err
-	}
-
 	// Update via Raft
-	_, index, err := n.srv.raftApply(structs.NamespaceDeleteRequestType, args)
+	var index uint64
+	if args.PurgeSecrets {
+		index, err = n.purgeDelete(args)
+	} else if err = checkNamespaceDelete(&snap.StateStore, args); err == nil {
+		_, index, err = n.srv.raftApply(structs.NamespaceDeleteRequestType, args)
+	}
 	if err != nil {
 		return err
 	}
@@ -149,33 +138,6 @@ func (n *Namespace) DeleteNamespaces(args *structs.NamespaceDeleteRequest, reply
 	// Update the index
 	reply.Index = index
 	return nil
-}
-
-// namespaceTerminal returns if the namespace contains only terminal jobs.
-func (n *Namespace) namespaceTerminal(namespace string) (bool, error) {
-	snap, err := n.srv.fsm.State().Snapshot()
-	if err != nil {
-		return false, err
-	}
-
-	iter, err := snap.JobsByNamespace(nil, namespace)
-	if err != nil {
-		return false, err
-	}
-
-	for {
-		raw := iter.Next()
-		if raw == nil {
-			break
-		}
-
-		job := raw.(*structs.Job)
-		if job.Status != structs.JobStatusDead {
-			return false, nil
-		}
-	}
-
-	return true, nil
 }
 
 // ListNamespaces is used to list the namespaces
