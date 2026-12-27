@@ -196,6 +196,9 @@ type Config struct {
 	//
 	// If set, it expected to be configured for tls already, and TLSConfig is ignored.
 	// You may use ConfigureTLS() function to aid with initialization.
+	//
+	// The Client uses a copy, which also refuses a redirect that would turn a
+	// write into a read, or send a secret to another host or from https to http.
 	HttpClient *http.Client
 
 	// HttpAuth is the auth info to use for http access.
@@ -494,7 +497,7 @@ func NewClient(config *Config) (*Client, error) {
 
 	client := &Client{
 		config:     *config,
-		httpClient: httpClient,
+		httpClient: withCheckedRedirects(httpClient),
 	}
 	return client, nil
 }
@@ -843,13 +846,17 @@ func (c *Client) doRequest(r *request) (time.Duration, *http.Response, error) {
 	start := time.Now()
 	resp, err := c.httpClient.Do(req)
 	diff := time.Since(start)
+	if err != nil {
+		// A refused redirect has an answer too, whose body is closed.
+		return diff, nil, err
+	}
 
 	// If the response is compressed, we swap the body's reader.
 	if zipErr := c.autoUnzip(resp); zipErr != nil {
 		return 0, nil, zipErr
 	}
 
-	return diff, resp, err
+	return diff, resp, nil
 }
 
 // autoUnzip modifies resp in-place, wrapping the response body with a gzip
