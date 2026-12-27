@@ -1456,6 +1456,8 @@ func (c *Client) restoreState() error {
 		c.heartbeatStop.allocHook(alloc)
 	}
 
+	c.avoidOldDynamicUsers()
+
 	// All allocs restored successfully, run them! The runners of a resumed
 	// resync run too: their destroy waits for Run.
 	c.allocLock.Lock()

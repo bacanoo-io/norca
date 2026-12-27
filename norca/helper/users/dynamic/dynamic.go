@@ -99,6 +99,10 @@ type Pool interface {
 	// restart. It returns false for an ID outside of the range, which the pool never hands out.
 	Restore(holder Holder, id UGID) bool
 
+	// Avoid tells the pool that files of a task that ended before the client started may belong
+	// to id. The pool hands it out again only when it has no other.
+	Avoid(id UGID)
+
 	// Release takes id from holder. It does nothing when holder does not have it.
 	Release(holder Holder, id UGID)
 }
@@ -121,15 +125,24 @@ func (c PoolConfig) Validate() error {
 }
 
 // New returns a Pool over the range of c, which must be valid.
+//
+// The first ID is the one behind the highest that Restore and Avoid name before, and the
+// pool goes round at the end of the range.
 func New(c PoolConfig) Pool {
-	return &pool{min: c.Min, max: c.Max, next: c.Min, holders: make(map[UGID]map[Holder]struct{})}
+	return &pool{
+		min: c.Min, max: c.Max, next: c.Min,
+		holders: make(map[UGID]map[Holder]struct{}),
+		avoid:   make(map[UGID]struct{}),
+	}
 }
 
 type pool struct {
 	lock     sync.Mutex
 	min, max UGID
 	next     UGID                         // where the search for a free ID starts
+	highest  UGID                         // of the IDs from before the start of the client, or 0
 	holders  map[UGID]map[Holder]struct{} // the IDs in use; none has an empty set
+	avoid    map[UGID]struct{}            // the IDs that are taken only when there is no other
 }
 
 func (p *pool) Acquire(holder Holder) (UGID, error) {
@@ -143,14 +156,18 @@ func (p *pool) Acquire(holder Holder) (UGID, error) {
 
 	// round robin from the last handed out ID, so that an ID just released
 	// is not handed out again right away
-	id := p.next
-	for range size {
-		if _, taken := p.holders[id]; !taken {
-			p.holders[id] = map[Holder]struct{}{holder: {}}
-			p.next = p.wrap(id + 1)
-			return id, nil
+	for _, last := range []bool{false, true} {
+		id := p.next
+		for range size {
+			_, taken := p.holders[id]
+			if _, avoid := p.avoid[id]; !taken && (!avoid || last) {
+				p.holders[id] = map[Holder]struct{}{holder: {}}
+				delete(p.avoid, id)
+				p.next = p.wrap(id + 1)
+				return id, nil
+			}
+			id = p.wrap(id + 1)
 		}
-		id = p.wrap(id + 1)
 	}
 	return 0, ErrPoolExhausted
 }
@@ -163,7 +180,7 @@ func (p *pool) wrap(id UGID) UGID {
 }
 
 func (p *pool) Restore(holder Holder, id UGID) bool {
-	if id < p.min || id > p.max {
+	if !p.inRange(id) {
 		return false
 	}
 	p.lock.Lock()
@@ -172,7 +189,27 @@ func (p *pool) Restore(holder Holder, id UGID) bool {
 		p.holders[id] = make(map[Holder]struct{})
 	}
 	p.holders[id][holder] = struct{}{}
+	p.beginBehind(id)
 	return true
+}
+
+func (p *pool) Avoid(id UGID) {
+	if !p.inRange(id) {
+		return
+	}
+	p.lock.Lock()
+	defer p.lock.Unlock()
+	p.avoid[id] = struct{}{}
+	p.beginBehind(id)
+}
+
+func (p *pool) inRange(id UGID) bool { return id >= p.min && id <= p.max }
+
+func (p *pool) beginBehind(id UGID) {
+	if id > p.highest {
+		p.highest = id
+		p.next = p.wrap(id + 1)
+	}
 }
 
 func (p *pool) Release(holder Holder, id UGID) {

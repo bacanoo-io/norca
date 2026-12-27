@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/bacanoo-io/norca/norca/client/allocrunner/interfaces"
+	"github.com/bacanoo-io/norca/norca/client/allocrunner/taskrunner/state"
 	"github.com/bacanoo-io/norca/norca/helper/users/dynamic"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	hclog "github.com/hashicorp/go-hclog"
@@ -22,6 +23,10 @@ const (
 
 	// dynamicUserStateKey holds the handed out ID in the hook state.
 	dynamicUserStateKey = "ugid"
+
+	// dynamicUserEndedStateKey holds instead the ID that the task had and
+	// gave back. Files of the task on the disk belong to it.
+	dynamicUserEndedStateKey = "ended_ugid"
 )
 
 // dynamicUser is the anonymous user a task runs as, shared by the hook and
@@ -68,25 +73,37 @@ func (tr *TaskRunner) dynamicUserHolder() dynamic.Holder {
 
 // restoreDynamicUser takes back the ID a task held before the client
 // restarted, so that the pool does not hand it out to another task while
-// this one may still be running. A task that gave its ID back has none
-// saved. Called by Restore.
+// this one may still be running. A task that gave its ID back holds none; the
+// pool only learns that files may belong to that ID. Called by Restore.
 func (tr *TaskRunner) restoreDynamicUser() {
-	hs := tr.hookState(dynamicUserHookName)
-	if hs == nil || hs.Data[dynamicUserStateKey] == "" {
+	pool := tr.clientConfig.DynamicUserPool
+	if id := tr.savedDynamicUser(dynamicUserEndedStateKey); id != 0 && pool != nil {
+		pool.Avoid(id)
+	}
+	id := tr.savedDynamicUser(dynamicUserStateKey)
+	if id == 0 {
 		return
 	}
-	n, err := strconv.Atoi(hs.Data[dynamicUserStateKey])
-	if err != nil || n <= 0 {
-		tr.logger.Warn("ignoring invalid saved dynamic user", "value", hs.Data[dynamicUserStateKey])
-		return
-	}
-	id := dynamic.UGID(n)
-	if pool := tr.clientConfig.DynamicUserPool; pool != nil {
+	if pool != nil {
 		if !pool.Restore(tr.dynamicUserHolder(), id) {
 			tr.logger.Warn("the task keeps a dynamic user that is outside of the configured range", "ugid", id)
 		}
 	}
 	tr.dynamicUser.set(id)
+}
+
+// savedDynamicUser returns the ID that the hook has saved with the key, or 0.
+func (tr *TaskRunner) savedDynamicUser(key string) dynamic.UGID {
+	hs := tr.hookState(dynamicUserHookName)
+	if hs == nil || hs.Data[key] == "" {
+		return 0
+	}
+	n, err := strconv.Atoi(hs.Data[key])
+	if err != nil || n <= 0 {
+		tr.logger.Warn("ignoring invalid saved dynamic user", "value", hs.Data[key])
+		return 0
+	}
+	return dynamic.UGID(n)
 }
 
 // dynamicUserHook hands out a dynamic user before the task first starts and
@@ -127,8 +144,8 @@ func (h *dynamicUserHook) Prestart(_ context.Context, req *interfaces.TaskPresta
 	return nil
 }
 
-// Stop gives the ID back. It is taken out of the saved state first: a restarted client would
-// take it back for this task, when another one may run with it already.
+// Stop gives the ID back. The saved state says so first: a restarted client would take it back
+// for this task, when another one may run with it already.
 func (h *dynamicUserHook) Stop(context.Context, *interfaces.TaskStopRequest, *interfaces.TaskStopResponse) error {
 	id := h.tr.dynamicUser.get()
 	if id == 0 {
@@ -138,7 +155,8 @@ func (h *dynamicUserHook) Stop(context.Context, *interfaces.TaskStopRequest, *in
 		h.logger.Warn("keeping the dynamic user, because processes of the task may be left", "ugid", id)
 		return nil
 	}
-	if err := h.tr.forgetHookState(dynamicUserHookName); err != nil {
+	ended := &state.HookState{Data: map[string]string{dynamicUserEndedStateKey: strconv.Itoa(int(id))}}
+	if err := h.tr.replaceHookState(dynamicUserHookName, ended); err != nil {
 		return fmt.Errorf("keeping the dynamic user %d, because its release cannot be saved: %w", id, err)
 	}
 	if h.pool != nil {
@@ -157,15 +175,12 @@ func (tr *TaskRunner) mayHaveProcesses() bool {
 	return tr.localState.PendingStart != nil || tr.getKillErr() != nil
 }
 
-// forgetHookState removes what a hook has saved, also from the disk.
-func (tr *TaskRunner) forgetHookState(name string) error {
+// replaceHookState changes what a hook has saved, also on the disk.
+func (tr *TaskRunner) replaceHookState(name string, hs *state.HookState) error {
 	tr.stateLock.Lock()
 	defer tr.stateLock.Unlock()
-	saved, ok := tr.localState.Hooks[name]
-	if !ok {
-		return nil
-	}
-	delete(tr.localState.Hooks, name)
+	saved := tr.localState.Hooks[name]
+	tr.localState.Hooks[name] = hs
 	if err := tr.stateDB.PutTaskRunnerLocalState(tr.allocID, tr.taskName, tr.localState); err != nil {
 		tr.localState.Hooks[name] = saved
 		return err

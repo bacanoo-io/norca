@@ -268,6 +268,8 @@ BUG FIXES:
 
 * exec, java: A script check or a `change_script` that runs into its timeout no longer ends the supervision of its task. Before, the task counted as failed and was started again, while its first process went on.
 
+* client: After its start a client hands out dynamic users (tasks of the `exec2` driver without a `user`) from the one behind the highest that an allocation on its disk has, also one that has ended, and goes round at the end of the range. Before, it began with `dynamic_user_min` at each start, so a new task could have the user that files of an ended one belong to. Such a user is taken again only when no other is free. For an allocation whose saved state cannot be read, the owners of its files tell it.
+
 * client: Two running tasks no longer get the same dynamic user after restarts of the client. Before, a task that had ended took its user back at each restart of the client and then freed it, also when another task was running with it. A user is also kept while processes of its task may be left, because they could not be stopped.
 
 * exec2: A task has the `oom_score_adj` of its configuration from its start, 0 by default. Before, a task without one had the value of the agent, so it was protected from the end by the kernel when the agent was, and one with a value got it after its command had started.
