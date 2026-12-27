@@ -328,26 +328,6 @@ test-nomad-module: dev ## Run Nomad unit tests on sub-module
 		-tags "$(GO_TAGS)" \
 		./...
 
-.PHONY: e2e-test
-e2e-test: dev ## Run the Nomad e2e test suite
-	@echo "==> Running Nomad E2E test suites:"
-	go test \
-		$(if $(ENABLE_RACE),-race) $(if $(VERBOSE),-v) \
-		-timeout=900s \
-		-tags "$(GO_TAGS)" \
-		github.com/bacanoo-io/norca/norca/e2e
-
-.PHONY: integration-test
-integration-test: dev ## Run Nomad integration tests
-	@echo "==> Running Nomad integration test suites:"
-	NORCA_E2E_VAULTCOMPAT=1 go test \
-		-v \
-		-race \
-		-timeout=900s \
-		-count=1 \
-		-tags "$(GO_TAGS)" \
-		github.com/bacanoo-io/norca/norca/e2e/vaultcompat
-
 .PHONY: clean
 clean: GOPATH=$(shell go env GOPATH)
 clean: ## Remove build artifacts

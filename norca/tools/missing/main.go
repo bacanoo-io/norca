@@ -158,7 +158,6 @@ var uninteresting = []string{
 	"ci",
 	"client/testutil",
 	"client/vaultclient",
-	"e2e",
 	"norca/mock",
 	"plugins/csi/fake",
 
