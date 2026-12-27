@@ -5,7 +5,6 @@ package norca
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"math/rand/v2"
 	"net/http"
@@ -869,13 +868,8 @@ func (c *CustomObject) reapplyDefaults(kind *structs.ObjectKind, obj, existing *
 // the schema and the CEL rules of its kind.
 func (c *CustomObject) validateObject(kind *structs.ObjectKind, obj, existing *structs.CustomObject, operation string, w *objectWrite) error {
 	doc := objectDocument(obj)
-	size, err := json.Marshal(doc)
-	if err != nil {
-		return structs.NewErrRPCCodedf(http.StatusBadRequest, "object can't be encoded as JSON: %v", err)
-	}
-	if len(size) > structs.MaxCustomObjectSize {
-		return structs.NewErrRPCCodedf(http.StatusRequestEntityTooLarge,
-			"object is larger than %d bytes", structs.MaxCustomObjectSize)
+	if err := structs.CheckObjectSize(doc); err != nil {
+		return err
 	}
 
 	schema, err := c.srv.objects.schema(kind)
@@ -1238,45 +1232,11 @@ func (c *CustomObject) UpdateStatus(args *structs.CustomObjectStatusRequest, rep
 				}
 				obj.Status, _ = doc["status"].(map[string]any)
 			}
-			if err := validateObjectStatus(obj); err != nil {
+			if err := obj.ValidateStatus(); err != nil {
 				return nil, "", structs.NewErrRPCCodedf(http.StatusBadRequest, "invalid status: %v", err)
 			}
 			return obj, objectOperationStatus, nil
 		},
 	}
 	return c.writeObject(w, reply)
-}
-
-// validateObjectStatus checks the status fields with a meaning defined by
-// the framework.
-func validateObjectStatus(obj *structs.CustomObject) error {
-	if raw, ok := obj.Status[structs.ObjectStatusObservedGeneration]; ok {
-		g, ok := structs.ObjectCount(raw)
-		if !ok {
-			return fmt.Errorf("%s must be a non-negative integer", structs.ObjectStatusObservedGeneration)
-		}
-		if uint64(g) > obj.Generation {
-			return fmt.Errorf("%s %d is greater than the generation %d",
-				structs.ObjectStatusObservedGeneration, uint64(g), obj.Generation)
-		}
-	}
-	if raw, ok := obj.Status[structs.ObjectStatusConditions]; ok {
-		conditions, isList := raw.([]any)
-		if !isList {
-			return fmt.Errorf("%s must be a list", structs.ObjectStatusConditions)
-		}
-		for i, rawCond := range conditions {
-			cond, isMap := rawCond.(map[string]any)
-			if !isMap {
-				return fmt.Errorf("condition %d must be an object", i)
-			}
-			if t, ok := cond["type"].(string); !ok || t == "" {
-				return fmt.Errorf("condition %d: missing type", i)
-			}
-			if s, ok := cond["status"].(string); !ok || s == "" {
-				return fmt.Errorf("condition %d: missing status", i)
-			}
-		}
-	}
-	return nil
 }

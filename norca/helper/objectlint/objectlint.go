@@ -174,6 +174,10 @@ func lintConventions(r *Report, kind *structs.ObjectKind) {
 
 // lintSample fills in the defaults of a sample object and validates it.
 func lintSample(r *Report, kind *structs.ObjectKind, schema *objectschema.Schema, rules *admission.PreparedRules, sample *api.CustomObject) {
+	if sample == nil {
+		r.add(SeverityError, "object", "a sample is empty")
+		return
+	}
 	subject := "object " + sample.Name
 	if sample.Namespace != "" {
 		subject = "object " + sample.Namespace + "/" + sample.Name
@@ -184,7 +188,7 @@ func lintSample(r *Report, kind *structs.ObjectKind, schema *objectschema.Schema
 	}
 	obj := &structs.CustomObject{
 		Group: kind.Group, Kind: kind.Kind, Namespace: sample.Namespace, Name: sample.Name,
-		Labels: sample.Labels, ManagedBy: sample.ManagedBy, Finalizers: sample.Finalizers, Generation: 1,
+		Labels: sample.Labels, ManagedBy: sample.ManagedBy, Finalizers: sample.Finalizers, Generation: max(sample.Generation, 1),
 		KindVersion: kind.SchemaVersion(),
 	}
 	if err := obj.ValidateMetadata(); err != nil {
@@ -200,14 +204,30 @@ func lintSample(r *Report, kind *structs.ObjectKind, schema *objectschema.Schema
 	if spec == nil {
 		spec = map[string]any{}
 	}
+	status, err := structs.NormalizeObjectMap(sample.Status)
+	if err != nil {
+		r.add(SeverityError, subject, "status can't be encoded as JSON: %v", err)
+		return
+	}
 	doc := map[string]any{"spec": spec}
+	if status != nil {
+		doc["status"] = status
+	}
 	if err := schema.ApplyDefaults(doc); err != nil {
 		r.add(SeverityError, subject, "%v", err)
 		return
 	}
 	obj.Spec, _ = doc["spec"].(map[string]any)
-	if err := schema.Validate(map[string]any{"spec": obj.Spec}); err != nil {
+	obj.Status, _ = doc["status"].(map[string]any)
+	if err := structs.CheckObjectSize(doc); err != nil {
 		r.add(SeverityError, subject, "%v", err)
+		return
+	}
+	if err := schema.Validate(doc); err != nil {
+		r.add(SeverityError, subject, "%v", err)
+	}
+	if err := obj.ValidateStatus(); err != nil {
+		r.add(SeverityError, subject, "invalid status: %v", err)
 	}
 
 	self, err := admission.ObjectValue(map[string]any{
@@ -231,7 +251,7 @@ func lintSample(r *Report, kind *structs.ObjectKind, schema *objectschema.Schema
 
 	out := *sample
 	out.Group, out.Kind = kind.Group, kind.Kind
-	out.Spec = obj.Spec
+	out.Spec, out.Status = obj.Spec, obj.Status
 	r.Objects = append(r.Objects, &out)
 }
 

@@ -11,6 +11,7 @@ import (
 	"io"
 	"maps"
 	"math"
+	"net/http"
 	"regexp"
 	"slices"
 	"strconv"
@@ -436,6 +437,54 @@ func (o *CustomObject) ObservedGeneration() uint64 {
 		}
 	}
 	return 0
+}
+
+// ValidateStatus checks the status fields with a meaning defined by
+// the framework.
+func (o *CustomObject) ValidateStatus() error {
+	if raw, ok := o.Status[ObjectStatusObservedGeneration]; ok {
+		g, ok := ObjectCount(raw)
+		if !ok {
+			return fmt.Errorf("%s must be a non-negative integer", ObjectStatusObservedGeneration)
+		}
+		if uint64(g) > o.Generation {
+			return fmt.Errorf("%s %d is greater than the generation %d",
+				ObjectStatusObservedGeneration, uint64(g), o.Generation)
+		}
+	}
+	if raw, ok := o.Status[ObjectStatusConditions]; ok {
+		conditions, isList := raw.([]any)
+		if !isList {
+			return fmt.Errorf("%s must be a list", ObjectStatusConditions)
+		}
+		for i, rawCond := range conditions {
+			cond, isMap := rawCond.(map[string]any)
+			if !isMap {
+				return fmt.Errorf("condition %d must be an object", i)
+			}
+			if t, ok := cond["type"].(string); !ok || t == "" {
+				return fmt.Errorf("condition %d: missing type", i)
+			}
+			if s, ok := cond["status"].(string); !ok || s == "" {
+				return fmt.Errorf("condition %d: missing status", i)
+			}
+		}
+	}
+	return nil
+}
+
+// CheckObjectSize checks the size of an object as its schema sees it: the spec and
+// the status.
+func CheckObjectSize(doc map[string]any) error {
+	b, err := json.Marshal(doc)
+	if err != nil {
+		return NewErrRPCCodedf(http.StatusBadRequest, "object can't be encoded as JSON: %v", err)
+	}
+	if len(b) > MaxCustomObjectSize {
+		return NewErrRPCCodedf(http.StatusRequestEntityTooLarge,
+			"object is larger than %d bytes", MaxCustomObjectSize)
+	}
+	return nil
 }
 
 // ValidateMetadata validates the user-writable metadata of the object.

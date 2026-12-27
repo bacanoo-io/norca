@@ -226,6 +226,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* object kinds: The dry run of a migration reports the objects whose migrated status the framework refuses, or that are too large after the migration. Before, the kind was accepted and the migration of these objects then failed, or stored an object that no later write accepted. `norca object-kind lint` checks the status and the size of its samples as the servers do, and no longer ends with a panic for an empty sample.
+
 * seal: Two unseal shares that arrive at the same time no longer give an error for a server that they unsealed, and none of them stays behind for the next unseal.
 
 * seal: The recovery of a restored secret store with old shares works also if one or two of the shares entered belong to another key. Before, one wrong share made the recovery impossible, and nothing said so. `norca operator unseal -recover` says what to do when all old shares are entered and do not fit.
