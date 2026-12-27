@@ -5001,6 +5001,7 @@ func TestClientEndpoint_UpdateAlloc_Evals_ByTrigger(t *testing.T) {
 		name               string
 		clientStatus       string
 		serverClientStatus string
+		jobType            string // service when it is empty
 		triggerBy          string
 		missingJob         bool
 		missingAlloc       bool
@@ -5016,6 +5017,20 @@ func TestClientEndpoint_UpdateAlloc_Evals_ByTrigger(t *testing.T) {
 			missingJob:         false,
 			missingAlloc:       false,
 			invalidTaskGroup:   false,
+		},
+		{
+			name:               "failed-system-alloc",
+			clientStatus:       structs.AllocClientStatusFailed,
+			serverClientStatus: structs.AllocClientStatusRunning,
+			jobType:            structs.JobTypeSystem,
+			triggerBy:          structs.EvalTriggerRetryFailedAlloc,
+		},
+		{
+			name:               "failed-sysbatch-alloc",
+			clientStatus:       structs.AllocClientStatusFailed,
+			serverClientStatus: structs.AllocClientStatusRunning,
+			jobType:            structs.JobTypeSysBatch,
+			triggerBy:          "",
 		},
 		{
 			name:               "unknown-alloc",
@@ -5102,6 +5117,9 @@ func TestClientEndpoint_UpdateAlloc_Evals_ByTrigger(t *testing.T) {
 
 			job := mock.Job()
 			job.ID = tc.name + "-test-job"
+			if tc.jobType != "" {
+				job.Type, job.TaskGroups[0].ReschedulePolicy = tc.jobType, nil
+			}
 
 			if !tc.missingJob {
 				err = fsmState.UpsertJob(structs.MsgTypeTestSetup, 101, nil, job)

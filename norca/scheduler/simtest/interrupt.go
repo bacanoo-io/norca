@@ -373,7 +373,7 @@ func (s *Sim) clientEvals(c *check.Cluster, a, up *structs.Allocation) []*struct
 	}
 	tg := job.LookupTaskGroup(a.TaskGroup)
 	if up.ClientStatus == structs.AllocClientStatusFailed && a.FollowupEvalID == "" && tg != nil &&
-		a.RescheduleEligible(tg.ReschedulePolicy, time.Now()) {
+		a.RescheduleEligible(job.ReschedulePolicyOf(tg.Name), time.Now()) {
 		return []*structs.Evaluation{s.NewEval(job, structs.EvalTriggerRetryFailedAlloc)}
 	}
 	if a.EndNeedsEval(up, job) {

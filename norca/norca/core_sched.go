@@ -741,12 +741,7 @@ func allocGCEligible(a *structs.Allocation, job *structs.Job, gcTime time.Time, 
 		return true
 	}
 
-	var reschedulePolicy *structs.ReschedulePolicy
-	tg := job.LookupTaskGroup(a.TaskGroup)
-
-	if tg != nil {
-		reschedulePolicy = tg.ReschedulePolicy
-	}
+	reschedulePolicy := job.ReschedulePolicyOf(a.TaskGroup)
 	// No reschedule policy or rescheduling is disabled
 	if reschedulePolicy == nil || (!reschedulePolicy.Unlimited && reschedulePolicy.Attempts == 0) {
 		return true
@@ -755,6 +750,13 @@ func allocGCEligible(a *structs.Allocation, job *structs.Job, gcTime time.Time, 
 	// replacement of an allocation that its client came back with.
 	if _, returned := a.LastReconnect(); a.NextAllocation != "" && !returned {
 		return true
+	}
+
+	// (Norca) That of a system job is replaced on its own node only, which may take no work
+	// any more or be gone.
+	if job.Type == structs.JobTypeSystem {
+		at, _ := a.NextRescheduleTime()
+		return gcTime.After(at.Add(reschedulePolicy.MaxDelay))
 	}
 
 	// This task has unlimited rescheduling and the alloc has not been replaced, so we can't GC it yet
