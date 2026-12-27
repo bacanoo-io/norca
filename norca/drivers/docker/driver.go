@@ -62,9 +62,6 @@ var (
 	// taskHandleVersion is the version of task handle which this driver sets
 	// and understands how to decode driver state
 	taskHandleVersion = 1
-
-	// Nvidia-container-runtime environment variable names
-	nvidiaVisibleDevices = "NVIDIA_VISIBLE_DEVICES"
 )
 
 const (
@@ -1032,6 +1029,9 @@ func (d *Driver) createContainerConfig(task *drivers.TaskConfig, driverConfig *T
 	if _, ok := d.config.allowRuntimes[containerRuntime]; !ok && containerRuntime != "" {
 		return c, fmt.Errorf("requested runtime %q is not allowed", containerRuntime)
 	}
+	if err := checkGPUMounts(driverConfig); err != nil {
+		return c, err
+	}
 
 	// Only windows supports alternative isolations modes
 	isolationMode := driverConfig.Isolation
@@ -1413,7 +1413,7 @@ func (d *Driver) createContainerConfig(task *drivers.TaskConfig, driverConfig *T
 	config.Labels = labels
 	logger.Debug("applied labels on the container", "labels", config.Labels)
 
-	config.Env = task.EnvList()
+	config.Env = containerEnv(task)
 
 	name := containerName(task.Name, task.AllocID)
 	logger.Debug("setting container name", "container_name", name)
