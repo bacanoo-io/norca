@@ -143,9 +143,9 @@ func (d *demandRun) staysFor(g *demandGroup) bool {
 		return false
 	}
 	c.setHeld(held)
-	names := []any{"node_group", g.name, "node", held.node.Name, "reason", held.reason}
+	names := []any{"node_group", g.name, "node_name", held.node.Name, "reason", held.reason}
 	if held.alloc != nil {
-		names = append(names, "allocation", held.alloc.ID, "namespace", held.alloc.Namespace, "job", held.alloc.JobID, "refused_for", held.refused)
+		names = append(names, "alloc_id", held.alloc.ID, "namespace", held.alloc.Namespace, "job_id", held.alloc.JobID, "refused_for", held.refused)
 	}
 	d.r.logger.Info("a node group is not lowered", names...)
 	if c.told == held.reason {

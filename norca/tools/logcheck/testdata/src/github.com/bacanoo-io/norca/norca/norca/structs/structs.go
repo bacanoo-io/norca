@@ -14,4 +14,6 @@ type NamespacedID struct{ ID, Namespace string }
 
 type ACLToken struct{ AccessorID, SecretID string }
 
+type Login struct{ LoginToken string }
+
 type Plan struct{ EvalID string }

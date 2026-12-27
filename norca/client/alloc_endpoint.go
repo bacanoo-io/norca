@@ -227,10 +227,10 @@ func (a *Allocations) execImpl(encoder *codec.Encoder, decoder *codec.Decoder, e
 				)
 			} else if ident.Claims != nil {
 				logArgs = append(logArgs,
-					"ns", ident.Claims.Namespace,
-					"job", ident.Claims.JobID,
-					"alloc", ident.Claims.AllocationID,
-					"task", ident.Claims.TaskName,
+					"caller_namespace", ident.Claims.Namespace,
+					"caller_job_id", ident.Claims.JobID,
+					"caller_alloc_id", ident.Claims.AllocationID,
+					"caller_task", ident.Claims.TaskName,
 				)
 			}
 		}

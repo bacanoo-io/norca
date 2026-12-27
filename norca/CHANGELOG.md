@@ -278,6 +278,9 @@ BUG FIXES:
 * client: A task runs once also when the client was killed while it started it. The client saves that it is about to start the task before the driver starts it. When it finds this without a running task after a restart, it stops the process or the container that was left, with the `kill_signal` and the `kill_timeout` of the task, and starts the task after that. The new task event `Start Interrupted` tells it, and it does not count against the restart policy. Before, the process stayed without a client that watched it, beside the second one. The drivers `raw_exec`, `exec`, `exec2`, `java`, `qemu` and `docker` can look for what was left; with another driver the client logs a warning and starts the task as before.
 
 * client: A task whose start cannot be saved in the client state, because the disk is full for example, is not started: the event `Setup Failure` names the cause, and the restart policy decides on the next try. Before, the task was started, and the client did not know it after a restart.
+* client: The log line of the client about an exec session names the task that is entered and, apart from it, the workload that asked: `caller_namespace`, `caller_job_id`, `caller_alloc_id` and `caller_task`. Before, `task` was in the line twice, and with JSON logs only one of the two was left.
+
+* autoscaler: The log line that names what holds a node group has the keys of the other log lines: `node_name`, `alloc_id` and `job_id` instead of `node`, `allocation` and `job`.
 
 * csi: A volume stays claimed until the client of the allocation that used it has unmounted it, or its node is down or removed. Before, the claim was released as soon as the allocation had to stop, or when the unmount failed, so another allocation could write to the volume while the first one still did.
 

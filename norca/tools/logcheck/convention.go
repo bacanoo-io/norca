@@ -113,7 +113,23 @@ var objectTypes = map[string]objectKey{
 }
 
 // secretFields lists field names whose values are secrets and never logged.
+// An unexported field of the same name (nodeSecret) counts too.
 var secretFields = map[string]bool{
-	"SecretID":  true,
-	"AuthToken": true,
+	"AuthToken":        true,
+	"BootstrapSecret":  true,
+	"ConsulToken":      true,
+	"DirectToken":      true,
+	"IdentityToken":    true,
+	"LoginToken":       true,
+	"MigrateToken":     true,
+	"NodeSecret":       true,
+	"NodeSecretID":     true,
+	"NomadToken":       true,
+	"OIDCClientSecret": true,
+	"OneTimeSecretID":  true,
+	"Password":         true,
+	"SecretID":         true,
+	"SecretKey":        true,
+	"SessionToken":     true,
+	"VaultToken":       true,
 }

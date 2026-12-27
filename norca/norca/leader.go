@@ -16,7 +16,6 @@ import (
 	"github.com/bacanoo-io/norca/norca/helper"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
-	"github.com/hashicorp/go-hclog"
 	"github.com/hashicorp/go-memdb"
 	"github.com/hashicorp/go-metrics"
 	"github.com/hashicorp/go-version"
@@ -991,6 +990,7 @@ func (s *Server) reapDupBlockedEvaluations(stopCh chan struct{}) {
 			}
 
 			cancel := make([]*structs.Evaluation, len(dups))
+			evalIDs := make([]string, len(dups))
 			for i, dup := range dups {
 				// Update the status to cancelled
 				newEval := dup.Copy()
@@ -998,6 +998,7 @@ func (s *Server) reapDupBlockedEvaluations(stopCh chan struct{}) {
 				newEval.StatusDescription = fmt.Sprintf("existing blocked evaluation exists for job %q", newEval.JobID)
 				newEval.UpdateModifyTime()
 				cancel[i] = newEval
+				evalIDs[i] = newEval.ID
 			}
 
 			// Update via Raft
@@ -1005,7 +1006,7 @@ func (s *Server) reapDupBlockedEvaluations(stopCh chan struct{}) {
 				Evals: cancel,
 			}
 			if _, _, err := s.raftApply(structs.EvalUpdateRequestType, &req); err != nil {
-				s.logger.Error("failed to update duplicate evals", "evals", hclog.Fmt("%#v", cancel), "error", err)
+				s.logger.Error("failed to update duplicate evals", "eval_ids", evalIDs, "error", err)
 				continue
 			}
 		}
