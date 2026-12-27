@@ -41,6 +41,9 @@ func evalRule(t *testing.T, e *PolicyEngine, expr string, job any) string {
 // A call that does too much work is refused before it is made, with an error
 // that names the function.
 func TestPolicyEngine_CallLimit(t *testing.T) {
+	if raceDetector {
+		t.Skip("the race detector is too slow for it")
+	}
 	e, err := NewPolicyEngine()
 	must.NoError(t, err)
 
