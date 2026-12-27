@@ -92,6 +92,7 @@ func TestBus_LeafNodeCluster(t *testing.T) {
 		}
 		return true, nil
 	}, func(err error) { t.Fatal(err) })
+	waitRoutes(t, servers...)
 
 	stream := EventStreamName("global")
 	nc, err := servers[1].Connect()
@@ -125,7 +126,7 @@ func TestBus_LeafNodeCluster(t *testing.T) {
 		}
 		must.NoError(t, app.Flush())
 		testutil.WaitForResult(func() (bool, error) {
-			if _, err := js.Publish(ctx, "norca.global.default.Job", []byte("job")); err != nil {
+			if err := publishJob(ctx, js); err != nil {
 				return false, err
 			}
 			_, err := live.NextMsg(300 * time.Millisecond)

@@ -22,6 +22,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/testutil"
 	"github.com/hashicorp/go-hclog"
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/shoenig/test/must"
@@ -256,6 +257,28 @@ func TestBus_Revalidate(t *testing.T) {
 	}, func(err error) { t.Fatal(err) })
 }
 
+// waitRoutes waits until every two servers have all their connections: those of
+// the pool, and the one of the system account, which carries the requests to
+// JetStream. NATS makes them one after the other. It counts the other server when
+// it has one, and what is sent for an account whose connection is missing gets no
+// answer, for up to a second.
+func waitRoutes(t *testing.T, servers ...*Server) {
+	t.Helper()
+	testutil.WaitForResult(func() (bool, error) {
+		for _, s := range servers {
+			rz, err := s.server().Routez(nil)
+			if err != nil {
+				return false, err
+			}
+			want := (len(servers) - 1) * (natsserver.DEFAULT_ROUTE_POOL_SIZE + 1)
+			if rz.NumRoutes != want {
+				return false, fmt.Errorf("%s has %d connections to other servers, not %d", s.config.ServerName, rz.NumRoutes, want)
+			}
+		}
+		return true, nil
+	}, func(err error) { t.Fatal(err) })
+}
+
 func TestBus_Cluster(t *testing.T) {
 	ci.Parallel(t)
 	authz := newTestAuthz()
@@ -295,6 +318,8 @@ func TestBus_Cluster(t *testing.T) {
 		}
 		return true, nil
 	}, func(err error) { t.Fatal(err) })
+
+	waitRoutes(t, servers...)
 
 	// The routes are counted by server, not by the connections of the pool.
 	testutil.WaitForResult(func() (bool, error) {
@@ -409,6 +434,7 @@ func TestBus_StandaloneToCluster(t *testing.T) {
 		}
 		return true, nil
 	}, func(err error) { t.Fatal(err) })
+	waitRoutes(t, s1, s2)
 
 	// The streams of the standalone bus are not carried over; new ones work.
 	// A meta leader answers the API only after it processed its first

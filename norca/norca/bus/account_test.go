@@ -163,6 +163,7 @@ func TestBus_ReaderAccount(t *testing.T) {
 			}
 			return true, nil
 		}, func(err error) { t.Fatal(err) })
+		waitRoutes(t, servers...)
 		// The stream is written through one server, the reader account is on
 		// the other.
 		testReaderAccount(t, authz, servers[0], servers[1], 2)
@@ -369,6 +370,16 @@ func TestBus_RouteChangeKeepsReaders(t *testing.T) {
 	}, func(err error) { t.Fatal(err) })
 }
 
+// publishJob publishes a Job event, as one try of a loop. The acknowledgement
+// gets lost when the connection is closed at that moment, as at a reload: without
+// a time of its own the try would take all that is left of ctx.
+func publishJob(ctx context.Context, js jetstream.JetStream) error {
+	short, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	_, err := js.Publish(short, "norca.global.default.Job", []byte("job"))
+	return err
+}
+
 // leafReads reports why a client of the leaf's NATS does not receive a Job
 // event live or can't fetch one from the consumer leaf-leafer; nil when it
 // does both.
@@ -387,7 +398,7 @@ func leafReads(ctx context.Context, js jetstream.JetStream, leafURL, stream stri
 	}
 	// The interest of the leaf reaches the bus after a moment.
 	for deadline := time.Now().Add(3 * time.Second); ; {
-		if _, err := js.Publish(ctx, "norca.global.default.Job", []byte("job")); err != nil {
+		if err := publishJob(ctx, js); err != nil {
 			return err
 		}
 		if _, err := live.NextMsg(300 * time.Millisecond); err == nil {
@@ -466,6 +477,7 @@ func TestBus_RouteChangeKeepsLeafReaders(t *testing.T) {
 		}
 		return true, nil
 	}, func(err error) { t.Fatal(err) })
+	waitRoutes(t, servers...)
 
 	stream := EventStreamName("global")
 	nc, err := servers[1].Connect()
@@ -670,7 +682,7 @@ func TestBus_ReaderAccountCompaction(t *testing.T) {
 	// readerReads reports why the client reader does not receive a Job event
 	// live or can't fetch one from its consumer.
 	readerReads := func() error {
-		if _, err := js.Publish(ctx, "norca.global.default.Job", []byte("job")); err != nil {
+		if err := publishJob(ctx, js); err != nil {
 			return err
 		}
 		if _, err := liveSub.NextMsg(300 * time.Millisecond); err != nil {
