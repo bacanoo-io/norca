@@ -41,6 +41,10 @@ Delete Options:
     namespace, after a question. They can't be restored. A secret engine whose
     leases are not revoked keeps the namespace: revoke them first with
     "norca secret lease revoke -namespace <namespace> -engine <engine>".
+
+  -yes
+    Automatic yes to prompts. Only -purge-secrets asks a question: without it
+    this option changes nothing.
 `
 	return strings.TrimSpace(helpText)
 }
@@ -49,6 +53,7 @@ func (c *NamespaceDeleteCommand) AutocompleteFlags() complete.Flags {
 	return mergeAutocompleteFlags(c.Meta.AutocompleteFlags(FlagSetClient),
 		complete.Flags{
 			"-purge-secrets": complete.PredictNothing,
+			"-yes":           complete.PredictNothing,
 		})
 }
 
@@ -64,10 +69,11 @@ func (c *NamespaceDeleteCommand) Synopsis() string {
 func (c *NamespaceDeleteCommand) Name() string { return "namespace delete" }
 
 func (c *NamespaceDeleteCommand) Run(args []string) int {
-	var purgeSecrets bool
+	var purgeSecrets, autoYes bool
 	flags := c.Meta.FlagSet(c.Name(), FlagSetClient)
 	flags.Usage = func() { c.Ui.Output(c.Help()) }
 	flags.BoolVar(&purgeSecrets, "purge-secrets", false, "")
+	flags.BoolVar(&autoYes, "yes", false, "")
 
 	if err := flags.Parse(args); err != nil {
 		return 1
@@ -90,7 +96,7 @@ func (c *NamespaceDeleteCommand) Run(args []string) int {
 		return 1
 	}
 
-	if purgeSecrets {
+	if purgeSecrets && !autoYes {
 		if code, ok := c.confirmPurge(namespace); !ok {
 			return code
 		}

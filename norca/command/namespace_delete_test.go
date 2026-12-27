@@ -180,3 +180,38 @@ func TestNamespaceDeleteCommand_PurgeSecrets(t *testing.T) {
 		must.Eq(t, tc.gone, ns == nil, must.Sprint(tc.name))
 	}
 }
+
+// With -yes the secrets go without a question, but only with -purge-secrets.
+func TestNamespaceDeleteCommand_PurgeSecretsYes(t *testing.T) {
+	ci.Parallel(t)
+
+	srv, client, url := testServer(t, false, nil)
+	_, err := client.Namespaces().Register(&api.Namespace{Name: "team"}, nil)
+	must.NoError(t, err)
+	store := srv.Agent.Server().State()
+	index, err := store.LatestIndex()
+	must.NoError(t, err)
+	must.NoError(t, store.ApplySecret(structs.MsgTypeTestSetup, index+1, &structs.SecretApplyRequest{
+		Secret: &structs.Secret{Namespace: "team", Path: "app/db", CurrentVersion: 1}}))
+
+	// No answer can be read.
+	run := func(args ...string) (int, string) {
+		ui := cli.NewMockUi()
+		ui.InputReader = strings.NewReader("")
+		cmd := &NamespaceDeleteCommand{Meta: Meta{Ui: ui}}
+		code := cmd.Run(append([]string{"-address=" + url}, args...))
+		return code, ui.OutputWriter.String() + ui.ErrorWriter.String()
+	}
+
+	code, out := run("-yes", "team")
+	must.Eq(t, 1, code)
+	must.StrContains(t, out, "it still has 1 secret(s)")
+
+	code, out = run("-purge-secrets", "-yes", "team")
+	must.Eq(t, 0, code, must.Sprint(out))
+	must.StrContains(t, out, "Successfully deleted")
+	must.StrNotContains(t, out, "Are you sure")
+	ns, err := store.NamespaceByName(nil, "team")
+	must.NoError(t, err)
+	must.Nil(t, ns)
+}
