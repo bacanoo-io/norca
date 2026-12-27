@@ -7875,6 +7875,16 @@ func TestEphemeralDisk_Equal(t *testing.T) {
 	}})
 }
 
+func TestDNSConfig_IsZero(t *testing.T) {
+	ci.Parallel(t)
+
+	must.True(t, (*DNSConfig)(nil).IsZero())
+	must.True(t, (&DNSConfig{Servers: []string{}}).IsZero())
+	must.False(t, (&DNSConfig{Servers: []string{"10.0.0.2"}}).IsZero())
+	must.False(t, (&DNSConfig{Searches: []string{"example.com"}}).IsZero())
+	must.False(t, (&DNSConfig{Options: []string{"ndots:2"}}).IsZero())
+}
+
 func TestDNSConfig_Equal(t *testing.T) {
 	ci.Parallel(t)
 
