@@ -36,7 +36,8 @@ type Context interface {
 	// placements.
 	ProposedAllocs(nodeID string) ([]*structs.Allocation, error)
 
-	// RegexpCache is a cache of regular expressions
+	// RegexpCache is a cache of regular expressions. One that is not used,
+	// because it does not compile or is too large, is in it as nil.
 	RegexpCache() map[string]*regexp.Regexp
 
 	// VersionConstraintCache is a cache of version constraints

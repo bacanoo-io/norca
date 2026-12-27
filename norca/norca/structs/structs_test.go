@@ -8431,3 +8431,87 @@ func TestNodeCpuResources_SharesPerCore(t *testing.T) {
 		must.Eq(t, tc.want, (&NodeCpuResources{CpuShares: tc.shares, TotalCpuCores: tc.cores}).SharesPerCore())
 	}
 }
+
+// TestJob_Validate_Patterns: the regular expressions of a job are limited, each
+// of them and all together, wherever they stand.
+func TestJob_Validate_Patterns(t *testing.T) {
+	ci.Parallel(t)
+
+	places := map[string]func(j *Job, pattern string){
+		"job constraint": func(j *Job, pattern string) {
+			j.Constraints = append(j.Constraints, &Constraint{"${attr.a}", pattern, ConstraintRegex})
+		},
+		"job affinity": func(j *Job, pattern string) {
+			j.Affinities = append(j.Affinities, &Affinity{"${attr.a}", pattern, ConstraintRegex, 10})
+		},
+		"group constraint": func(j *Job, pattern string) {
+			tg := j.TaskGroups[0]
+			tg.Constraints = append(tg.Constraints, &Constraint{"${attr.a}", pattern, ConstraintRegex})
+		},
+		"group affinity": func(j *Job, pattern string) {
+			tg := j.TaskGroups[0]
+			tg.Affinities = append(tg.Affinities, &Affinity{"${attr.a}", pattern, ConstraintRegex, 10})
+		},
+		"task constraint": func(j *Job, pattern string) {
+			task := j.TaskGroups[0].Tasks[0]
+			task.Constraints = append(task.Constraints, &Constraint{"${attr.a}", pattern, ConstraintRegex})
+		},
+		"task affinity": func(j *Job, pattern string) {
+			task := j.TaskGroups[0].Tasks[0]
+			task.Affinities = append(task.Affinities, &Affinity{"${attr.a}", pattern, ConstraintRegex, 10})
+		},
+		"device constraint": func(j *Job, pattern string) {
+			r := j.TaskGroups[0].Tasks[0].Resources
+			r.Devices = append(r.Devices, &RequestedDevice{Name: "gpu", Count: 1,
+				Constraints: Constraints{{"${device.model}", pattern, ConstraintRegex}}})
+		},
+		"device affinity": func(j *Job, pattern string) {
+			r := j.TaskGroups[0].Tasks[0].Resources
+			r.Devices = append(r.Devices, &RequestedDevice{Name: "gpu", Count: 1,
+				Affinities: Affinities{{"${device.model}", pattern, ConstraintRegex, 10}}})
+		},
+	}
+	largest := strings.Repeat("a", 10_000)
+	for name, add := range places {
+		t.Run(name, func(t *testing.T) {
+			job := limitsTestJob()
+			add(job, largest+"a")
+			err := job.Validate()
+			must.ErrorContains(t, err, `"aaaaaaaa`)
+			must.ErrorContains(t, err, "10001")
+			must.ErrorContains(t, err, "10000")
+			must.Less(t, 1000, len(err.Error()))
+
+			job = limitsTestJob()
+			for range 10 {
+				add(job, largest)
+			}
+			must.NoError(t, job.Validate())
+			add(job, "a")
+			err = job.Validate()
+			must.ErrorContains(t, err, "100001")
+			must.ErrorContains(t, err, "100000")
+		})
+	}
+
+	t.Run("all places together", func(t *testing.T) {
+		job := limitsTestJob()
+		for _, add := range places {
+			add(job, largest)
+			add(job, largest)
+		}
+		must.ErrorContains(t, job.Validate(), "160000")
+	})
+
+	t.Run("usual patterns", func(t *testing.T) {
+		names := make([]string, 100)
+		for i := range names {
+			names[i] = fmt.Sprintf("worker-%03d.east", i)
+		}
+		job := limitsTestJob()
+		for _, add := range places {
+			add(job, "^("+strings.Join(names, "|")+")$")
+		}
+		must.NoError(t, job.Validate())
+	})
+}

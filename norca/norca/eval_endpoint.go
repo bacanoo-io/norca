@@ -17,6 +17,7 @@ import (
 	"github.com/hashicorp/go-multierror"
 
 	"github.com/bacanoo-io/norca/norca/acl"
+	"github.com/bacanoo-io/norca/norca/helper/regexplimit"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/state/paginator"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -598,9 +599,10 @@ func (e *Eval) deleteEvalsByFilter(args *structs.EvalDeleteRequest) (int, uint64
 	count := 0
 	index := uint64(0)
 
-	filter, err := bexpr.CreateEvaluator(args.Filter)
+	// A filter that is refused deletes nothing.
+	filter, err := regexplimit.NewFilter(args.Filter)
 	if err != nil {
-		return count, index, err
+		return count, index, structs.NewErrRPCCodedf(http.StatusBadRequest, "failed to read filter expression: %v", err)
 	}
 
 	snap, err := e.srv.State().Snapshot()
@@ -803,9 +805,9 @@ func (e *Eval) Count(args *structs.EvalCountRequest, reply *structs.EvalCountRes
 
 	var filter *bexpr.Evaluator
 	if args.Filter != "" {
-		filter, err = bexpr.CreateEvaluator(args.Filter)
+		filter, err = regexplimit.NewFilter(args.Filter)
 		if err != nil {
-			return err
+			return structs.NewErrRPCCodedf(http.StatusBadRequest, "failed to read filter expression: %v", err)
 		}
 	}
 

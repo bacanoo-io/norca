@@ -7,6 +7,7 @@ package scheduler
 import (
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -1389,6 +1390,38 @@ func TestCheckRegexpConstraint(t *testing.T) {
 		if res := checkRegexpMatch(ctx, tc.lVal, tc.rVal); res != tc.result {
 			t.Fatalf("TC: %#v, Result: %v", tc, res)
 		}
+	}
+}
+
+// TestConstraintChecker_PatternOfNode: a pattern that comes from the node is
+// not checked with the job. One that is too large or does not compile matches
+// nothing, and is looked at once for all nodes.
+func TestConstraintChecker_PatternOfNode(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tc := range []struct {
+		name, pattern string
+		want          bool
+	}{
+		{"largest", strings.Repeat("b", 9_998) + "|a", true},
+		{"too large", strings.Repeat("b", 9_999) + "|a", false},
+		{"does not compile", "a(", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, ctx := testContext(t)
+			checker := NewConstraintChecker(ctx, []*structs.Constraint{{
+				LTarget: "${meta.value}", RTarget: "${meta.pattern}", Operand: structs.ConstraintRegex,
+			}})
+			for range 2 {
+				node := mock.Node()
+				node.Meta["value"] = "a"
+				node.Meta["pattern"] = tc.pattern
+				must.Eq(t, tc.want, checker.Feasible(node))
+			}
+			re, looked := ctx.RegexpCache()[tc.pattern]
+			must.True(t, looked)
+			must.Eq(t, tc.want, re != nil)
+		})
 	}
 }
 

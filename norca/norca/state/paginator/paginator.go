@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/bacanoo-io/norca/norca/helper/regexplimit"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/hashicorp/go-bexpr"
 )
@@ -49,7 +50,7 @@ func NewPaginator(iter Iterator, tokenizer Tokenizer, filters []Filter,
 	var err error
 
 	if opts.Filter != "" {
-		evaluator, err = bexpr.CreateEvaluator(opts.Filter)
+		evaluator, err = regexplimit.NewFilter(opts.Filter)
 		if err != nil {
 			return nil, fmt.Errorf("failed to read filter expression: %v", err)
 		}

@@ -239,3 +239,17 @@ func TestPaginator_NamespaceTokens(t *testing.T) {
 	require.Equal(t, want, got)
 	require.Empty(t, opts.NextToken)
 }
+
+func TestNewPaginator_FilterPattern(t *testing.T) {
+	ci.Parallel(t)
+
+	create := func(pattern string) error {
+		_, err := NewPaginator(newTestIterator(nil), testTokenizer{}, nil,
+			structs.QueryOptions{Filter: fmt.Sprintf("ID matches %q", pattern)}, nil)
+		return err
+	}
+	must.NoError(t, create(strings.Repeat("a", 10_000)))
+	err := create(strings.Repeat("a", 10_001))
+	must.ErrorContains(t, err, "10001")
+	must.ErrorContains(t, err, "10000")
+}

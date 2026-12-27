@@ -4,9 +4,9 @@
 package autoscaler
 
 import (
-	"regexp"
 	"strings"
 
+	"github.com/bacanoo-io/norca/norca/helper/regexplimit"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
@@ -142,7 +142,7 @@ func (c ClassConstraint) check(class string) (ok, known bool) {
 	case "!=", "not":
 		return class != c.Value, true
 	case structs.ConstraintRegex:
-		re, err := regexp.Compile(c.Value)
+		re, err := regexplimit.Compile(c.Value)
 		return err == nil && re.MatchString(class), true
 	case structs.ConstraintSetContains, structs.ConstraintSetContainsAll:
 		have := splitSet(class)

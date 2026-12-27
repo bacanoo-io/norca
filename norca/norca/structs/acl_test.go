@@ -7,6 +7,7 @@ package structs
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -1391,6 +1392,23 @@ func TestACLBindingRule_Validate(t *testing.T) {
 			must.Eq(t, tc.expectedError, tc.inputACLBindingRule.Validate())
 		})
 	}
+}
+
+func TestACLBindingRule_Validate_Pattern(t *testing.T) {
+	ci.Parallel(t)
+
+	rule := &ACLBindingRule{
+		AuthMethod: "auth0",
+		Selector:   fmt.Sprintf("value.name matches %q", strings.Repeat("a", 10_000)),
+		BindType:   ACLBindingRuleBindTypeManagement,
+	}
+	must.NoError(t, rule.Validate())
+
+	rule.Selector = fmt.Sprintf("value.name matches %q", strings.Repeat("a", 10_001))
+	err := rule.Validate()
+	must.ErrorContains(t, err, "selector is invalid")
+	must.ErrorContains(t, err, "10001")
+	must.ErrorContains(t, err, "10000")
 }
 
 func TestACLBindingRule_Merge(t *testing.T) {

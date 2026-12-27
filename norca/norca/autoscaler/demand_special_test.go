@@ -5,6 +5,7 @@ package autoscaler
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -439,6 +440,8 @@ func TestDemandClass_OperandsAreChecked(t *testing.T) {
 		{ClassConstraint{"not", "a"}, "a", false},
 		{ClassConstraint{"regexp", "^gpu-"}, "gpu-a100", true},
 		{ClassConstraint{"regexp", "^gpu-"}, "cpu", false},
+		{ClassConstraint{"regexp", strings.Repeat("b", 9_998) + "|a"}, "a", true},
+		{ClassConstraint{"regexp", strings.Repeat("b", 9_999) + "|a"}, "a", false}, // too large
 		{ClassConstraint{"set_contains_any", "a, b"}, "b", true},
 		{ClassConstraint{"set_contains_any", "a,b"}, "c", false},
 		{ClassConstraint{"set_contains_any", "b"}, "a, b", true}, // the class is a list too
