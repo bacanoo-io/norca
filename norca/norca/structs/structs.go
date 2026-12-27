@@ -6516,6 +6516,10 @@ var (
 		DelayFunction: "constant",
 		Interrupted:   RescheduleInterruptedRerun,
 	}
+
+	// SystemJobReschedulePolicy tells when a failed allocation of a system job is tried
+	// again (Norca). It stays on its node, so the job has no reschedule block.
+	SystemJobReschedulePolicy = DefaultServiceJobReschedulePolicy
 )
 
 // The values of ReschedulePolicy.Interrupted (Norca).
@@ -11853,13 +11857,22 @@ func (a *Allocation) LastEventTime() time.Time {
 	return lastEventTime
 }
 
-// ReschedulePolicy returns the reschedule policy based on the task group
-func (a *Allocation) ReschedulePolicy() *ReschedulePolicy {
-	tg := a.Job.LookupTaskGroup(a.TaskGroup)
-	if tg == nil {
+// ReschedulePolicyOf returns the policy after which a failed allocation of a group is
+// replaced, nil for none (Norca).
+func (j *Job) ReschedulePolicyOf(group string) *ReschedulePolicy {
+	tg := j.LookupTaskGroup(group)
+	switch {
+	case tg == nil:
 		return nil
+	case j.Type == JobTypeSystem:
+		return &SystemJobReschedulePolicy
 	}
 	return tg.ReschedulePolicy
+}
+
+// ReschedulePolicy returns the reschedule policy based on the task group
+func (a *Allocation) ReschedulePolicy() *ReschedulePolicy {
+	return a.Job.ReschedulePolicyOf(a.TaskGroup)
 }
 
 // MigrateStrategy returns the migrate strategy based on the task group

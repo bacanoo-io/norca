@@ -2155,9 +2155,15 @@ func (a *allocReconciler) createTimeoutEvals(timeouts []*delayedRescheduleInfo, 
 	return allocIDToFollowupEvalID
 }
 
-// timeoutEvals returns the evaluations of the job that wait for the timeouts, and
-// the one of each allocation (Norca). It sorts the timeouts.
-func timeoutEvals(job *structs.Job, priority int, timeouts []*delayedRescheduleInfo) (evals []*structs.Evaluation, evalOf map[string]*structs.Evaluation) {
+// timeoutEvals returns the evaluations of the job that wait for the timeouts of
+// max_client_disconnect, and the one of each allocation (Norca). It sorts the timeouts.
+func timeoutEvals(job *structs.Job, priority int, timeouts []*delayedRescheduleInfo) ([]*structs.Evaluation, map[string]*structs.Evaluation) {
+	return waitingEvals(job, priority, structs.EvalTriggerMaxDisconnectTimeout, disconnectTimeoutFollowupEvalDesc, timeouts)
+}
+
+// waitingEvals returns evaluations of the job that wait until the times of the
+// allocations, and the one of each allocation (Norca). It sorts the times.
+func waitingEvals(job *structs.Job, priority int, trigger, description string, timeouts []*delayedRescheduleInfo) (evals []*structs.Evaluation, evalOf map[string]*structs.Evaluation) {
 	sort.Slice(timeouts, func(i, j int) bool {
 		return timeouts[i].rescheduleTime.Before(timeouts[j].rescheduleTime)
 	})
@@ -2173,16 +2179,16 @@ func timeoutEvals(job *structs.Job, priority int, timeouts []*delayedRescheduleI
 				Namespace:         job.Namespace,
 				Priority:          priority,
 				Type:              job.Type,
-				TriggeredBy:       structs.EvalTriggerMaxDisconnectTimeout,
+				TriggeredBy:       trigger,
 				JobID:             job.ID,
 				JobModifyIndex:    job.ModifyIndex,
 				Status:            structs.EvalStatusPending,
-				StatusDescription: disconnectTimeoutFollowupEvalDesc,
+				StatusDescription: description,
 			}
 			evals = append(evals, eval)
 		}
-		// It waits for the last one of the batch: an allocation that is not
-		// expired yet when it runs would stay unknown.
+		// It waits for the last one of the batch: nothing would be done for an
+		// allocation whose time has not come yet when it runs.
 		eval.WaitUntil = timeoutInfo.rescheduleTime
 		evalOf[timeoutInfo.allocID] = eval
 	}

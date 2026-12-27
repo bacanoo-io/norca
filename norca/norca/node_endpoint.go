@@ -1803,7 +1803,7 @@ func (n *Node) UpdateAlloc(args *structs.AllocUpdateRequest, reply *structs.Gene
 			}
 
 			// Set trigger by failed if not an orphan.
-			if alloc.RescheduleEligible(taskGroup.ReschedulePolicy, now) {
+			if alloc.RescheduleEligible(job.ReschedulePolicyOf(taskGroup.Name), now) {
 				evalTriggerBy = structs.EvalTriggerRetryFailedAlloc
 			}
 		}

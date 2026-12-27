@@ -2388,6 +2388,22 @@ func TestAllocation_GCEligible_ClientMayStillRun(t *testing.T) {
 	must.False(t, olderVersionTerminal(alloc, newer, time.Now(), math.MaxUint64))
 }
 
+// A failed allocation of a system job is kept until it is tried again: the next one takes
+// over how often that was. It is not kept for ever, as its node may take no work any more.
+func TestAllocation_GCEligible_FailedSystemJob(t *testing.T) {
+	ci.Parallel(t)
+	alloc := mock.SystemAlloc()
+	failed := time.Now()
+	alloc.ClientStatus = structs.AllocClientStatusFailed
+	alloc.TaskStates = map[string]*structs.TaskState{"web": {State: structs.TaskStateDead, Failed: true, FinishedAt: failed}}
+	alloc.RescheduleTracker = &structs.RescheduleTracker{Events: []*structs.RescheduleEvent{
+		{RescheduleTime: failed.UnixNano(), Delay: time.Hour}}}
+	must.False(t, allocGCEligible(alloc, alloc.Job, failed.Add(time.Hour+time.Minute), 1000))
+	must.True(t, allocGCEligible(alloc, alloc.Job, failed.Add(2*time.Hour+time.Minute), 1000))
+	alloc.NextAllocation = uuid.Generate()
+	must.True(t, allocGCEligible(alloc, alloc.Job, failed, 1000))
+}
+
 // A failed allocation waits to be rescheduled. It names a replacement from the
 // time when its client was away, which was stopped when the client came back.
 func TestAllocation_GCEligible_FailedAfterReturn(t *testing.T) {

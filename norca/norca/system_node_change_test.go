@@ -4,7 +4,7 @@
 package norca
 
 import (
-	"fmt"
+	"errors"
 	"testing"
 	"time"
 
@@ -190,14 +190,16 @@ func TestSystemJob_StoppedAllocIsReplaced(t *testing.T) {
 	}
 }
 
-// An allocation of a system job fails on its node. The failure by itself brings no
-// evaluation, so nothing runs there until the job is evaluated for another reason.
-func TestSystemJob_FailedAllocWaitsForNextEval(t *testing.T) {
+// An allocation of a system job fails on its node. It is tried again there after a while,
+// or at once when the node changes or an operator asks for it.
+func TestSystemJob_FailedAllocIsTriedAgain(t *testing.T) {
 	ci.Parallel(t)
 	for _, tc := range []struct {
-		name string
-		next func(w *waitServer, job *structs.Job)
+		name  string
+		since time.Duration // the failure
+		next  func(w *waitServer, job *structs.Job)
 	}{
+		{name: "the time has come", since: structs.SystemJobReschedulePolicy.Delay - 3*time.Second, next: func(*waitServer, *structs.Job) {}},
 		{name: "the node changes", next: func(w *waitServer, _ *structs.Job) {
 			n, err := w.s.State().NodeByID(nil, w.node.ID)
 			must.NoError(w.t, err)
@@ -216,30 +218,27 @@ func TestSystemJob_FailedAllocWaitsForNextEval(t *testing.T) {
 			w.register(job)
 			w.placed(job)
 			w.settled(job)
-			evals := func() int {
-				evals, err := w.s.State().EvalsByJob(nil, job.Namespace, job.ID)
-				must.NoError(t, err)
-				return len(evals)
-			}
-			before := evals()
-
 			failed := affLiveAllocs(t, w.s, job)[0].Copy()
 			failed.ClientStatus = structs.AllocClientStatusFailed
 			failed.TaskStates = map[string]*structs.TaskState{
-				job.TaskGroups[0].Tasks[0].Name: {State: structs.TaskStateDead, Failed: true, FinishedAt: time.Now()},
+				job.TaskGroups[0].Tasks[0].Name: {State: structs.TaskStateDead, Failed: true, FinishedAt: time.Now().Add(-tc.since)},
 			}
 			must.NoError(t, w.s.RPC("Node.UpdateAlloc", &structs.AllocUpdateRequest{Alloc: []*structs.Allocation{failed},
 				WriteRequest: structs.WriteRequest{Region: "global", AuthToken: w.node.SecretID}}, &structs.GenericResponse{}))
-			must.Wait(t, wait.ContinualSuccess(wait.ErrorFunc(func() error {
-				if live, now := len(affLiveAllocs(t, w.s, job)), evals(); live != 0 || now != before {
-					return fmt.Errorf("%d allocations live, %d evaluations after the failure", live, now-before)
+			must.Wait(t, wait.InitialSuccess(wait.ErrorFunc(func() error {
+				alloc, err := w.s.State().AllocByID(nil, failed.ID)
+				must.NoError(t, err)
+				if alloc.FollowupEvalID == "" {
+					return errors.New("no evaluation waits for the allocation")
 				}
 				return nil
-			}), wait.Timeout(500*time.Millisecond), wait.Gap(20*time.Millisecond)))
+			}), wait.Timeout(2*time.Second), wait.Gap(20*time.Millisecond)))
+			must.Wait(t, wait.ContinualSuccess(wait.BoolFunc(func() bool { return len(affLiveAllocs(t, w.s, job)) == 0 }),
+				wait.Timeout(500*time.Millisecond), wait.Gap(20*time.Millisecond)))
 
 			tc.next(w, job)
 			w.placed(job)
-			must.NotEq(t, failed.ID, affLiveAllocs(t, w.s, job)[0].ID)
+			must.Eq(t, failed.ID, affLiveAllocs(t, w.s, job)[0].PreviousAllocation)
 		})
 	}
 }

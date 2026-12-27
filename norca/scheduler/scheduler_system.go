@@ -68,7 +68,8 @@ type SystemScheduler struct {
 	nextEval   *structs.Evaluation
 
 	// followUpEvals wait for the end of max_client_disconnect of the
-	// allocations that become unknown (Norca).
+	// allocations that become unknown, and for the next try of those that
+	// failed (Norca).
 	followUpEvals []*structs.Evaluation
 
 	failedTGAllocs map[string]*structs.AllocMetric
@@ -247,10 +248,10 @@ func (s *SystemScheduler) process() (bool, error) {
 	for _, eval := range s.followUpEvals {
 		eval.PreviousEval = s.eval.ID
 		if err := s.planner.CreateEval(eval); err != nil {
-			s.logger.Error("failed to make next eval for disconnected allocations", "error", err)
+			s.logger.Error("failed to make next eval for disconnected or failed allocations", "error", err)
 			return false, err
 		}
-		s.logger.Debug("allocations are unknown, followup eval created", "followup_eval_id", eval.ID)
+		s.logger.Debug("allocations are unknown or failed, followup eval created", "followup_eval_id", eval.ID)
 	}
 
 	// Submit the plan
@@ -370,6 +371,8 @@ func (s *SystemScheduler) computeJobAllocs() error {
 		// (Norca) Its allocations stay as they are, and no node gets a new one
 		diff.place, diff.update = nil, nil
 	}
+	var retries []allocTuple
+	diff.place, retries = s.splitRetries(diff.place, now)
 	s.logger.Debug("reconciled current state with desired state", "results", log.Fmt("%#v", diff))
 
 	// Add all the allocs to stop
@@ -401,6 +404,10 @@ func (s *SystemScheduler) computeJobAllocs() error {
 	for _, e := range diff.disconnecting {
 		e.Alloc.FollowupEvalID = evalOf[e.Alloc.ID].ID
 		s.plan.AppendUnknownAlloc(e.Alloc)
+	}
+
+	if err := s.waitForRetries(retries); err != nil {
+		return err
 	}
 
 	// Attempt to do the upgrades in place.
@@ -449,7 +456,7 @@ func (s *SystemScheduler) computeJobAllocs() error {
 		}
 		s.annotate(desiredUpdates(diff, inplaceUpdates, destructiveUpdates), selected)
 	}
-	kept := groupsKeepingAllocs(diff.ignore, diff.disconnecting, inplaceUpdates, waiting)
+	kept := groupsKeepingAllocs(diff.ignore, diff.disconnecting, inplaceUpdates, waiting, retries)
 	if s.sysbatch && !s.job.Stopped() && !s.job.Finished() {
 		s.reportNotRun(kept, allocs)
 	}
@@ -776,6 +783,9 @@ func (s *SystemScheduler) selectOn(node *structs.Node, missing allocTuple) selec
 	// older allocation id so that they are chained
 	if missing.Alloc != nil {
 		alloc.PreviousAllocation = missing.Alloc.ID
+		if s.isRetryOf(missing.Alloc) {
+			updateRescheduleTracker(alloc, missing.Alloc, time.Now())
+		}
 	}
 
 	// If this placement involves preemption, set DesiredState to evict for those allocations
@@ -934,6 +944,7 @@ func (s *SystemScheduler) canHandle(trigger string) bool {
 	case structs.EvalTriggerScaling:
 	case structs.EvalTriggerReconnect:
 	case structs.EvalTriggerMaxDisconnectTimeout:
+	case structs.EvalTriggerRetryFailedAlloc:
 	default:
 		switch s.sysbatch {
 		case true:
