@@ -222,7 +222,7 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
-* backup: A backup that lacks a root key that its state still needs, or the key of the secret store, has the status `partial` instead of `complete`. The backup and the status of the schedule name the IDs of the missing keys and what they are needed for, and so does a restore. Such a backup is no success for the status and the age metric, counts as a failure in the metrics, and pushes no backup with all its keys out of the retention.
+* backup: A backup that lacks a root key that its state still needs, or the key of the secret store, has the status `partial` instead of `complete`. The backup and the status of the schedule name the IDs of the missing keys and what they are needed for, and so does a restore. Such a backup is no success for the status and the age metric, counts as a failure in the metrics, sends the event `BackupFailed` instead of `BackupCompleted`, and pushes no backup with all its keys out of the retention.
 
 * secrets: The rotation of the audit file only deletes files that it has rotated itself, not other files with a similar name beside it. The file is rotated by age also when the server starts more often than `audit_rotate_duration`.
 
