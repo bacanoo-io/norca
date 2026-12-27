@@ -11,7 +11,6 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/google/cel-go/cel"
-	"github.com/google/cel-go/ext"
 	"github.com/hashicorp/go-multierror"
 )
 
@@ -70,7 +69,7 @@ type compiledPolicy struct {
 // programs are cached per policy and modify index. It is safe for
 // concurrent use.
 type PolicyEngine struct {
-	env *cel.Env
+	env *celEnv
 
 	lock  sync.Mutex
 	cache map[string]*compiledPolicy
@@ -78,20 +77,15 @@ type PolicyEngine struct {
 
 // NewPolicyEngine returns a new policy engine.
 func NewPolicyEngine() (*PolicyEngine, error) {
-	env, err := cel.NewEnv(
+	env, err := newCELEnv(
 		cel.Variable(VarJob, cel.DynType),
 		cel.Variable(VarRequest, cel.MapType(cel.StringType, cel.DynType)),
 		cel.Variable(VarVariable, cel.DynType),
 		cel.Variable(VarOldVariable, cel.DynType),
 		cel.Variable(VarRelease, cel.DynType),
-		cel.CrossTypeNumericComparisons(true),
-		cel.DefaultUTCTimeZone(true),
-		ext.Strings(),
-		ext.Sets(),
-		ext.Lists(),
 	)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create CEL environment: %w", err)
+		return nil, err
 	}
 	return &PolicyEngine{
 		env:   env,
@@ -110,11 +104,7 @@ func (e *PolicyEngine) compileRule(expr string) (cel.Program, error) {
 	if !out.IsExactType(cel.BoolType) && !out.IsExactType(cel.DynType) {
 		return nil, fmt.Errorf("expression must evaluate to a bool, not %s", out)
 	}
-	return e.env.Program(ast,
-		cel.EvalOptions(cel.OptOptimize),
-		cel.CostLimit(celCostLimit),
-		cel.InterruptCheckFrequency(100),
-	)
+	return e.env.program(ast)
 }
 
 // Compile compiles all the rules of the policy and returns an error that

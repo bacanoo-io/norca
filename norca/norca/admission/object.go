@@ -19,7 +19,6 @@ import (
 	"github.com/google/cel-go/common/operators"
 	"github.com/google/cel-go/common/types"
 	"github.com/google/cel-go/common/types/ref"
-	"github.com/google/cel-go/ext"
 	"github.com/google/cel-go/parser"
 )
 
@@ -54,21 +53,16 @@ type ObjectRuleEngine struct {
 
 // NewObjectRuleEngine returns a new object rule engine.
 func NewObjectRuleEngine() (*ObjectRuleEngine, error) {
-	env, err := cel.NewEnv(
+	env, err := newCELEnv(
 		cel.ClearMacros(),
 		cel.Macros(objectMacros()...),
 		cel.Variable(VarSelf, cel.DynType),
 		cel.Variable(VarOldSelf, cel.DynType),
 		cel.Variable(VarRequest, cel.MapType(cel.StringType, cel.DynType)),
-		cel.CrossTypeNumericComparisons(true),
-		cel.DefaultUTCTimeZone(true),
-		ext.Strings(),
-		ext.Sets(),
-		ext.Lists(),
 		quantityFunction(),
 	)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create CEL environment: %w", err)
+		return nil, err
 	}
 	return &ObjectRuleEngine{
 		rules: &PolicyEngine{env: env, cache: make(map[string]*compiledPolicy)},

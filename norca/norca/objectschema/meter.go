@@ -6,9 +6,9 @@ package objectschema
 import (
 	"errors"
 	"regexp"
-	"regexp/syntax"
 	"sync"
 
+	"github.com/bacanoo-io/norca/norca/helper/regexpsize"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
@@ -387,18 +387,17 @@ func (r *meteredRegexp) MatchString(s string) bool {
 
 // work returns the work of matching a string.
 func (r *meteredRegexp) work(s string) int64 {
-	return 1 + int64(len(s))*(r.size+8)/256
+	return regexpsize.MatchWork(r.size, len(s))
 }
 
 // compileRegexp compiles a pattern. A short one can compile to millions of
 // instructions, so its size is found out first.
 func (m *meter) compileRegexp(expr string) (jsonschema.Regexp, error) {
-	re, err := syntax.Parse(expr, syntax.Perl)
+	size, classes, err := regexpsize.Of(expr)
 	if err != nil {
 		return nil, err
 	}
-	size, classes := regexpSize(re)
-	if !m.charge(4 * (size + classes)) {
+	if !m.charge(regexpsize.CompileWork(size, classes)) {
 		return nil, ErrTooComplex
 	}
 	compiled, err := regexp.Compile(expr)
@@ -406,30 +405,4 @@ func (m *meter) compileRegexp(expr string) (jsonschema.Regexp, error) {
 		return nil, err
 	}
 	return &meteredRegexp{Regexp: compiled, meter: m, size: size}, nil
-}
-
-// regexpSize returns about how many instructions an expression compiles to, and
-// the size of its character classes, which repeated instructions share.
-func regexpSize(re *syntax.Regexp) (size, classes int64) {
-	for _, sub := range re.Sub {
-		s, c := regexpSize(sub)
-		size += s
-		classes += c
-	}
-	switch re.Op {
-	case syntax.OpLiteral:
-		size = int64(len(re.Rune))
-	case syntax.OpCharClass:
-		size, classes = 1, int64(len(re.Rune))/4
-	case syntax.OpRepeat:
-		// x{2,5} is xx(x(x(x)?)?)?, and x{2,} is xx+.
-		n := max(re.Min, 1)
-		if re.Max > re.Min {
-			n = re.Max
-		}
-		size = int64(n) * (size + 1)
-	default:
-		size++
-	}
-	return size, classes
 }
