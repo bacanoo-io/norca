@@ -95,6 +95,8 @@ func MinAlloc() *structs.Allocation {
 		ID:            uuid.Generate(),
 		EvalID:        uuid.Generate(),
 		NodeID:        uuid.Generate(),
+		Namespace:     job.Namespace,
+		JobID:         job.ID,
 		Job:           job,
 		TaskGroup:     group.Name,
 		ClientStatus:  structs.AllocClientStatusPending,

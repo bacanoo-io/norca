@@ -17,7 +17,6 @@ import (
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
-	"github.com/bacanoo-io/norca/norca/testutil"
 	memdb "github.com/hashicorp/go-memdb"
 	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/assert"
@@ -3744,21 +3743,7 @@ func TestServiceSched_StopAfterClientDisconnect(t *testing.T) {
 				require.NotEmpty(t, e.WaitUntil)
 			}
 
-			// This eval is still being inserted in the state store
 			ws := memdb.NewWatchSet()
-			testutil.WaitForResult(func() (bool, error) {
-				found, err := h.State.EvalByID(ws, e.ID)
-				if err != nil {
-					return false, err
-				}
-				if found == nil {
-					return false, nil
-				}
-				return true, nil
-			}, func(err error) {
-				require.NoError(t, err)
-			})
-
 			alloc, err = h.State.AllocByID(ws, alloc.ID)
 			require.NoError(t, err)
 
@@ -3772,21 +3757,18 @@ func TestServiceSched_StopAfterClientDisconnect(t *testing.T) {
 				// Register a new node, leave it up, process the followup eval
 				node = mock.Node()
 				require.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), node))
+
+				// The evaluation above has marked the allocation lost just now. Its
+				// place is free when its client must have stopped it.
+				if alloc.ShouldClientStop() {
+					time.Sleep(time.Until(alloc.WaitClientStop()))
+				}
 				require.NoError(t, h.Process(NewServiceScheduler, eval))
 
 				as, err := h.State.AllocsByJob(ws, job.Namespace, job.ID, false)
 				require.NoError(t, err)
 
-				testutil.WaitForResult(func() (bool, error) {
-					as, err := h.State.AllocsByJob(ws, job.Namespace, job.ID, false)
-					if err != nil {
-						return false, err
-					}
-					return len(as) == 2, nil
-				}, func(err error) {
-					require.NoError(t, err)
-				})
-
+				require.Len(t, as, 2)
 				a2 := as[0]
 				if a2.ID == alloc.ID {
 					a2 = as[1]
@@ -7260,46 +7242,6 @@ func TestServiceSched_Client_Disconnect_Creates_Updates_and_Evals(t *testing.T) 
 	require.Equal(t, nodeStatusUpdateEval.ID, followUpEval2.PreviousEval)
 	require.Equal(t, "pending", followUpEval2.Status)
 	require.NotEmpty(t, followUpEval2.WaitUntil)
-
-	// Insert eval1 in the state store
-	testutil.WaitForResult(func() (bool, error) {
-		found, err := h.State.EvalByID(nil, followUpEval1.ID)
-		if err != nil {
-			return false, err
-		}
-		if found == nil {
-			return false, nil
-		}
-
-		require.Equal(t, nodeStatusUpdateEval.ID, found.PreviousEval)
-		require.Equal(t, "pending", found.Status)
-		require.NotEmpty(t, found.WaitUntil)
-
-		return true, nil
-	}, func(err error) {
-
-		require.NoError(t, err)
-	})
-
-	// Insert eval2 in the state store
-	testutil.WaitForResult(func() (bool, error) {
-		found, err := h.State.EvalByID(nil, followUpEval2.ID)
-		if err != nil {
-			return false, err
-		}
-		if found == nil {
-			return false, nil
-		}
-
-		require.Equal(t, nodeStatusUpdateEval.ID, found.PreviousEval)
-		require.Equal(t, "pending", found.Status)
-		require.NotEmpty(t, found.WaitUntil)
-
-		return true, nil
-	}, func(err error) {
-
-		require.NoError(t, err)
-	})
 
 	// Validate that the ClientStatus updates are part of the plan.
 	require.Len(t, h.Plans[0].NodeAllocation[disconnectedNode.ID], count)

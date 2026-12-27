@@ -328,9 +328,9 @@ func (s *systemRun) allocsByID() map[string]*structs.Allocation {
 func (s *systemRun) process(h *Harness, eval *structs.Evaluation) {
 	events := make(chan any, 100)
 	before, plans := h.Snapshot(), len(h.Plans)
-	h.setGuard()
+	h.guard.set(h.State)
 	must.NoError(s.t, sr6Factory(s.job.Type)(testlog.HCLogger(s.t), events, h.Snapshot(), h).Process(eval))
-	h.checkGuard()
+	h.guard.check()
 	close(events)
 	for _, plan := range h.Plans[min(plans, len(h.Plans)):] {
 		refused, err := NewAllocAffinityChecker(before, testlog.HCLogger(s.t)).Violations(plan)
@@ -351,7 +351,9 @@ func (s *systemRun) process(h *Harness, eval *structs.Evaluation) {
 func (s *systemRun) dryRun(eval *structs.Evaluation) (*structs.Plan, *structs.Evaluation) {
 	snap, err := s.State.Snapshot()
 	must.NoError(s.t, err)
-	planner := &Harness{t: s.t, State: &snap.StateStore, serversMeetMinimumVersion: true, nextIndex: s.nextIndex + 1}
+	planner := NewHarnessWithState(s.t, &snap.StateStore)
+	planner.serversMeetMinimumVersion = true
+	planner.nextIndex = s.nextIndex + 1
 	dry := eval.Copy()
 	dry.AnnotatePlan = true
 	s.process(planner, dry)

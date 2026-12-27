@@ -279,6 +279,9 @@ func SystemBatchJob() *structs.Job {
 		TaskGroups: []*structs.TaskGroup{{
 			Count: 1,
 			Name:  "pinger",
+			// what the api package fills in
+			RestartPolicy:    structs.NewRestartPolicy(structs.JobTypeBatch),
+			ReschedulePolicy: &structs.ReschedulePolicy{},
 			Tasks: []*structs.Task{{
 				Name:   "ping-example",
 				Driver: "exec",
@@ -587,7 +590,7 @@ func BigBenchmarkJob() *structs.Job {
 			Percent: 90,
 		}, {
 			Value:   "x2",
-			Percent: 99,
+			Percent: 10,
 		}},
 	}, {
 		Attribute: "foo.y",
@@ -620,7 +623,7 @@ func BigBenchmarkJob() *structs.Job {
 			Percent: 90,
 		}, {
 			Value:   "x2",
-			Percent: 99,
+			Percent: 10,
 		}},
 	}, {
 		Attribute: "bar.y",

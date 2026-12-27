@@ -31,6 +31,19 @@ type StateStore interface {
 	UpsertACLTokens(msgType structs.MessageType, index uint64, tokens []*structs.ACLToken) error
 }
 
+// quoteCapabilities returns the capabilities as the items of an HCL list. Some
+// callers have quoted them already.
+func quoteCapabilities(capabilities []string) string {
+	quoted := make([]string, len(capabilities))
+	for i, s := range capabilities {
+		if !strings.HasPrefix(s, "\"") {
+			s = strconv.Quote(s)
+		}
+		quoted[i] = s
+	}
+	return strings.Join(quoted, ",")
+}
+
 // NamespacePolicy is a helper for generating the policy hcl for a given
 // namespace. Either policy or capabilities may be nil but not both.
 func NamespacePolicy(namespace string, policy string, capabilities []string) string {
@@ -39,13 +52,7 @@ func NamespacePolicy(namespace string, policy string, capabilities []string) str
 		policyHCL += fmt.Sprintf("\n\tpolicy = %q", policy)
 	}
 	if len(capabilities) != 0 {
-		for i, s := range capabilities {
-			if !strings.HasPrefix(s, "\"") {
-				capabilities[i] = strconv.Quote(s)
-			}
-		}
-
-		policyHCL += fmt.Sprintf("\n\tcapabilities = [%v]", strings.Join(capabilities, ","))
+		policyHCL += fmt.Sprintf("\n\tcapabilities = [%v]", quoteCapabilities(capabilities))
 	}
 	policyHCL += "\n}"
 	return policyHCL
@@ -59,12 +66,7 @@ func NamespacePolicyWithVariables(namespace string, policy string, capabilities 
 		policyHCL += fmt.Sprintf("\n\tpolicy = %q", policy)
 	}
 	if len(capabilities) != 0 {
-		for i, s := range capabilities {
-			if !strings.HasPrefix(s, "\"") {
-				capabilities[i] = strconv.Quote(s)
-			}
-		}
-		policyHCL += fmt.Sprintf("\n\tcapabilities = [%v]", strings.Join(capabilities, ","))
+		policyHCL += fmt.Sprintf("\n\tcapabilities = [%v]", quoteCapabilities(capabilities))
 	}
 
 	policyHCL += VariablePolicy(svars)
@@ -113,12 +115,7 @@ func VariablePolicy(svars map[string][]string) string {
 	if len(svars) > 0 {
 		policyHCL = "\n\n\tvariables {"
 		for p, c := range svars {
-			for i, s := range c {
-				if !strings.HasPrefix(s, "\"") {
-					c[i] = strconv.Quote(s)
-				}
-			}
-			policyHCL += fmt.Sprintf("\n\t\tpath %q { capabilities = [%v]}", p, strings.Join(c, ","))
+			policyHCL += fmt.Sprintf("\n\t\tpath %q { capabilities = [%v]}", p, quoteCapabilities(c))
 		}
 		policyHCL += "\n\t}"
 	}
@@ -133,13 +130,7 @@ func HostVolumePolicy(vol string, policy string, capabilities []string) string {
 		policyHCL += fmt.Sprintf("\n\tpolicy = %q", policy)
 	}
 	if len(capabilities) != 0 {
-		for i, s := range capabilities {
-			if !strings.HasPrefix(s, "\"") {
-				capabilities[i] = strconv.Quote(s)
-			}
-		}
-
-		policyHCL += fmt.Sprintf("\n\tcapabilities = [%v]", strings.Join(capabilities, ","))
+		policyHCL += fmt.Sprintf("\n\tcapabilities = [%v]", quoteCapabilities(capabilities))
 	}
 	policyHCL += "\n}"
 	return policyHCL

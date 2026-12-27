@@ -166,6 +166,11 @@ check: ## Lint the source code
 
 	@$(MAKE) logcheck
 
+	@$(MAKE) check-release-deps
+
+	@echo "==> Building with the tags of the release (without the helpers for tests)..."
+	@go build -tags "ui codegen_generated release" -o /dev/null .
+
 	@echo "==> Checking for breaking changes in protos..."
 	@buf breaking --config tools/buf/buf.yaml --against-config tools/buf/buf.yaml --against .git#tag=$(PROTO_COMPARE_TAG)
 
@@ -204,6 +209,24 @@ logcheck: ## Check the hclog calls against the log convention (tools/logcheck)
 	@echo "==> Checking hclog calls (logcheck)..."
 	@go -C $(PROJECT_ROOT)/tools build -o $(LOGCHECK) ./logcheck/cmd/logcheck
 	@go vet -vettool=$(LOGCHECK) ./...
+
+# What the packages of the release build must not import: the fixtures and helpers
+# for tests, and the libraries that those use. A file outside _test.go that needs
+# one of them gets the line "//go:build !release". (go-cmp and testing/fstest are
+# in use outside of tests, and some libraries of others import testify.)
+TEST_PACKAGES := testing|net/http/httptest
+TEST_PACKAGES := $(TEST_PACKAGES)|$(GO_MODULE)/(ci|testutil|norca/mock|helper/testlog|drivers/mock|plugins/drivers/testutils)
+TEST_PACKAGES := $(TEST_PACKAGES)|github.com/(stretchr/testify|shoenig/test|kr/pretty|brianvoe/gofakeit|mitchellh/go-testing-interface)(/.*)?
+
+.PHONY: check-release-deps
+check-release-deps: ## Check that the release build contains no package for tests
+	@echo "==> Checking the packages of the release build..."
+	@for os in linux windows darwin; do \
+		imports=$$(GOOS=$$os CGO_ENABLED=1 go list -deps -tags "ui codegen_generated release" \
+			-f '{{range .Imports}}{{$$.ImportPath}} imports {{.}}{{"\n"}}{{end}}' .) || exit 1; \
+		if echo "$$imports" | grep '^github.com/bacanoo-io/norca/' | grep -E ' imports ($(TEST_PACKAGES))$$'; then \
+			echo "  the release build for $$os contains the ^^ above packages for tests"; exit 1; fi; \
+	done
 
 .PHONY: checkscripts
 checkscripts: ## Lint shell scripts

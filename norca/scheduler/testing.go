@@ -2,20 +2,18 @@
 // Modifications Copyright (c) 2026 Norca contributors
 // SPDX-License-Identifier: MPL-2.0
 
+//go:build !release
+
 package scheduler
 
 import (
-	"fmt"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
-	"github.com/hashicorp/go-memdb"
 	"github.com/hashicorp/go-version"
 )
 
@@ -46,38 +44,13 @@ func (r *RejectPlan) ReblockEval(*structs.Evaluation) error {
 	return nil
 }
 
-// Harness is a lightweight testing harness for schedulers. It manages a state
-// store copy and provides the planner interface. It can be extended for various
-// testing uses or for invoking the scheduler without side effects.
-type Harness struct {
-	t     testing.TB
-	State *state.StateStore
-
-	Planner  Planner
-	planLock sync.Mutex
-
-	Plans        []*structs.Plan
-	Evals        []*structs.Evaluation
-	CreateEvals  []*structs.Evaluation
-	ReblockEvals []*structs.Evaluation
-
-	nextIndex     uint64
-	nextIndexLock sync.Mutex
-
-	// guard finds a scheduler that writes to the objects of the state.
-	guard *StateGuard
-
-	optimizePlan              bool
-	serversMeetMinimumVersion bool
-}
-
 // NewHarness is used to make a new testing harness
 func NewHarness(t testing.TB) *Harness {
 	state := state.TestStateStore(t)
 	h := &Harness{
-		t:                         t,
 		State:                     state,
 		nextIndex:                 1,
+		guard:                     &testGuard{t: t},
 		serversMeetMinimumVersion: true,
 	}
 	return h
@@ -87,213 +60,49 @@ func NewHarness(t testing.TB) *Harness {
 // purposes.
 func NewHarnessWithState(t testing.TB, state *state.StateStore) *Harness {
 	return &Harness{
-		t:         t,
 		State:     state,
 		nextIndex: 1,
+		guard:     &testGuard{t: t},
 	}
 }
 
-// SubmitPlan is used to handle plan submission
-func (h *Harness) SubmitPlan(plan *structs.Plan) (*structs.PlanResult, State, error) {
-	// Ensure sequential plan application
-	h.planLock.Lock()
-	defer h.planLock.Unlock()
-
-	// Store the plan
-	h.Plans = append(h.Plans, plan)
-
-	// Check for custom planner
-	if h.Planner != nil {
-		return h.Planner.SubmitPlan(plan)
-	}
-
-	// Get the index
-	index := h.NextIndex()
-
-	// Prepare the result
-	result := new(structs.PlanResult)
-	result.NodeUpdate = plan.NodeUpdate
-	result.NodeAllocation = plan.NodeAllocation
-	result.NodePreemptions = plan.NodePreemptions
-	result.PlacesGone = plan.PlacesGone
-	result.AllocIndex = index
-
-	// Flatten evicts and allocs
-	now := time.Now().UTC().UnixNano()
-
-	allocsUpdated := make([]*structs.Allocation, 0, len(result.NodeAllocation))
-	for _, allocList := range plan.NodeAllocation {
-		allocsUpdated = append(allocsUpdated, allocList...)
-	}
-	updateCreateTimestamp(allocsUpdated, now)
-
-	// Setup the update request
-	req := structs.ApplyPlanResultsRequest{
-		AllocUpdateRequest: structs.AllocUpdateRequest{
-			Job: plan.Job,
-		},
-		Deployment:        plan.Deployment,
-		DeploymentUpdates: plan.DeploymentUpdates,
-		PlacesGone:        plan.PlacesGone,
-		EvalID:            plan.EvalID,
-	}
-
-	if h.optimizePlan {
-		stoppedAllocDiffs := make([]*structs.AllocationDiff, 0, len(result.NodeUpdate))
-		for _, updateList := range plan.NodeUpdate {
-			for _, stoppedAlloc := range updateList {
-				// As the servers send it: with the rest, a preempted allocation
-				// that is lost now would be stored as preempted once more
-				stoppedAllocDiffs = append(stoppedAllocDiffs, &structs.AllocationDiff{
-					ID:                 stoppedAlloc.ID,
-					DesiredDescription: stoppedAlloc.DesiredDescription,
-					ClientStatus:       stoppedAlloc.ClientStatus,
-					ModifyTime:         now,
-					FollowupEvalID:     stoppedAlloc.FollowupEvalID,
-				})
-			}
-		}
-		req.AllocsStopped = stoppedAllocDiffs
-
-		req.AllocsUpdated = allocsUpdated
-
-		preemptedAllocDiffs := make([]*structs.AllocationDiff, 0, len(result.NodePreemptions))
-		for _, preemptions := range plan.NodePreemptions {
-			for _, preemptedAlloc := range preemptions {
-				allocDiff := preemptedAlloc.AllocationDiff()
-				allocDiff.ModifyTime = now
-				preemptedAllocDiffs = append(preemptedAllocDiffs, allocDiff)
-			}
-		}
-		req.AllocsPreempted = preemptedAllocDiffs
-	} else {
-		// COMPAT 0.11: Handles unoptimized log format
-		var allocs []*structs.Allocation
-
-		allocsStopped := make([]*structs.Allocation, 0, len(result.NodeUpdate))
-		for _, updateList := range plan.NodeUpdate {
-			allocsStopped = append(allocsStopped, updateList...)
-		}
-		allocs = append(allocs, allocsStopped...)
-
-		allocs = append(allocs, allocsUpdated...)
-		updateCreateTimestamp(allocs, now)
-
-		req.Alloc = allocs
-
-		// Set modify time for preempted allocs and flatten them
-		var preemptedAllocs []*structs.Allocation
-		for _, preemptions := range result.NodePreemptions {
-			for _, alloc := range preemptions {
-				alloc.ModifyTime = now
-				preemptedAllocs = append(preemptedAllocs, alloc)
-			}
-		}
-
-		req.NodePreemptions = preemptedAllocs
-	}
-
-	// Apply the full plan. The state store canonicalizes the job of the plan,
-	// here without a copy as the servers make it: that is no write of the
-	// scheduler.
-	h.checkGuard()
-	err := h.State.UpsertPlanResults(structs.MsgTypeTestSetup, index, &req)
-	h.setGuard()
-	return result, nil, err
+// testGuard is the guard of a harness that a test made.
+type testGuard struct {
+	t       testing.TB
+	objects *StateGuard
 }
 
-// OptimizePlan is a function used only for Harness to help set the optimzePlan field,
-// since Harness doesn't have access to a Server object
-func (h *Harness) OptimizePlan(optimize bool) {
-	h.optimizePlan = optimize
-}
-
-func updateCreateTimestamp(allocations []*structs.Allocation, now int64) {
-	// Set the time the alloc was applied for the first time. This can be used
-	// to approximate the scheduling time.
-	for _, alloc := range allocations {
-		if alloc.CreateTime == 0 {
-			alloc.CreateTime = now
-		}
+func (g *testGuard) set(s *state.StateStore) {
+	g.t.Helper()
+	if _, ok := g.t.(*testing.B); ok {
+		return // it would be a part of what is measured
 	}
+	objects, err := NewStateGuard(s)
+	require.NoError(g.t, err)
+	g.objects = objects
 }
 
-func (h *Harness) UpdateEval(eval *structs.Evaluation) error {
-	// Ensure sequential plan application
-	h.planLock.Lock()
-	defer h.planLock.Unlock()
-
-	// Store the eval
-	h.Evals = append(h.Evals, eval)
-
-	// Check for custom planner
-	if h.Planner != nil {
-		return h.Planner.UpdateEval(eval)
+func (g *testGuard) check() {
+	if g.objects == nil {
+		return // SubmitPlan without Process
 	}
-	return nil
-}
-
-func (h *Harness) CreateEval(eval *structs.Evaluation) error {
-	// Ensure sequential plan application
-	h.planLock.Lock()
-	defer h.planLock.Unlock()
-
-	// Store the eval
-	h.CreateEvals = append(h.CreateEvals, eval)
-
-	// Check for custom planner
-	if h.Planner != nil {
-		return h.Planner.CreateEval(eval)
+	g.t.Helper()
+	for _, changed := range g.objects.Changed() {
+		g.t.Errorf("the scheduler wrote to an object of the state: %s", changed)
 	}
-	return nil
+	g.objects = nil
 }
 
-func (h *Harness) ReblockEval(eval *structs.Evaluation) error {
-	// Ensure sequential plan application
-	h.planLock.Lock()
-	defer h.planLock.Unlock()
-
-	// Check that the evaluation was already blocked.
-	ws := memdb.NewWatchSet()
-	old, err := h.State.EvalByID(ws, eval.ID)
-	if err != nil {
-		return err
-	}
-
-	if old == nil {
-		return fmt.Errorf("evaluation does not exist to be reblocked")
-	}
-	if old.Status != structs.EvalStatusBlocked {
-		return fmt.Errorf("evaluation %q is not already in a blocked state", old.ID)
-	}
-
-	h.ReblockEvals = append(h.ReblockEvals, eval)
-	return nil
-}
-
-func (h *Harness) ServersMeetMinimumVersion(_ *version.Version, _ bool) bool {
-	return h.serversMeetMinimumVersion
-}
-
-// NextIndex returns the next index
-func (h *Harness) NextIndex() uint64 {
-	h.nextIndexLock.Lock()
-	defer h.nextIndexLock.Unlock()
-	idx := h.nextIndex
-	h.nextIndex += 1
-	return idx
-}
-
-// Snapshot is used to snapshot the current state
-func (h *Harness) Snapshot() State {
-	snap, _ := h.State.Snapshot()
-	return snap
+// test returns the test that made the harness.
+func (h *Harness) test() testing.TB {
+	return h.guard.(*testGuard).t
 }
 
 // Scheduler is used to return a new scheduler from
 // a snapshot of current state using the harness for planning.
 func (h *Harness) Scheduler(factory Factory) Scheduler {
-	logger := testlog.HCLogger(h.t)
+	t := h.test()
+	logger := testlog.HCLogger(t)
 	eventsCh := make(chan interface{})
 
 	// Listen for and log events from the scheduler.
@@ -301,7 +110,7 @@ func (h *Harness) Scheduler(factory Factory) Scheduler {
 		for e := range eventsCh {
 			switch event := e.(type) {
 			case *PortCollisionEvent:
-				h.t.Errorf("unexpected worker eval event: %v", event.Reason)
+				t.Errorf("unexpected worker eval event: %v", event.Reason)
 			}
 		}
 	}()
@@ -313,39 +122,12 @@ func (h *Harness) Scheduler(factory Factory) Scheduler {
 // function to create the scheduler. It fails the test when the scheduler
 // writes to an object of the state.
 func (h *Harness) Process(factory Factory, eval *structs.Evaluation) error {
-	h.t.Helper()
-	h.setGuard()
+	h.test().Helper()
+	h.guard.set(h.State)
 	sched := h.Scheduler(factory)
 	err := sched.Process(eval)
-	h.checkGuard()
+	h.guard.check()
 	return err
-}
-
-// setGuard remembers the objects of the state as they are now.
-func (h *Harness) setGuard() {
-	if h.t == nil {
-		return // the servers plan with a harness too, and that is no test
-	}
-	h.t.Helper()
-	if _, ok := h.t.(*testing.B); ok {
-		return // it would be a part of what is measured
-	}
-	guard, err := NewStateGuard(h.State)
-	require.NoError(h.t, err)
-	h.guard = guard
-}
-
-// checkGuard fails the test when an object of the state was written to since
-// setGuard.
-func (h *Harness) checkGuard() {
-	if h.guard == nil {
-		return // SubmitPlan without Process, or no test
-	}
-	h.t.Helper()
-	for _, changed := range h.guard.Changed() {
-		h.t.Errorf("the scheduler wrote to an object of the state: %s", changed)
-	}
-	h.guard = nil
 }
 
 func (h *Harness) AssertEvalStatus(t testing.TB, state string) {

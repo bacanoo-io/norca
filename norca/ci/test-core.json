@@ -51,6 +51,7 @@
     "norca/drainer/...",
     "norca/drainplan/...",
     "norca/metricsstore/...",
+    "norca/mock/...",
     "norca/objectgc/...",
     "norca/objectschema/...",
     "norca/rebalancer/...",

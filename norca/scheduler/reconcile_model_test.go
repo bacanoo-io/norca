@@ -157,9 +157,9 @@ func (r *modelRun) run(eval *structs.Evaluation) bool {
 		factory = NewBatchScheduler
 	}
 	// Harness.Process starts a goroutine that never ends, which a bubble does not allow
-	r.h.setGuard()
+	r.h.guard.set(r.h.State)
 	must.NoError(r.t, factory(testlog.HCLogger(r.t), make(chan any, 100), r.h.Snapshot(), r.h).Process(eval))
-	r.h.checkGuard()
+	r.h.guard.check()
 	done := eval.Copy()
 	done.Status = structs.EvalStatusComplete
 	must.NoError(r.t, r.h.State.UpsertEvals(structs.MsgTypeTestSetup, r.h.NextIndex(), []*structs.Evaluation{done}))
