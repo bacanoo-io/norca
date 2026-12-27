@@ -91,7 +91,8 @@ func normalizeNetworkPorts(networks []*api.NetworkResource) {
 		var reserved []api.Port
 
 		for _, p := range n.DynamicPorts {
-			if p.Value > 0 {
+			// The servers refuse a port below 0; it is not a dynamic one.
+			if p.Value != 0 {
 				reserved = append(reserved, p)
 			} else {
 				dynamic = append(dynamic, p)

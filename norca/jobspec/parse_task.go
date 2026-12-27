@@ -27,10 +27,8 @@ var (
 		"meta",
 		"logs",
 		"kill_timeout",
-		"kill_exit_done",
 		"shutdown_delay",
 		"kill_signal",
-		"scaling",
 	}
 
 	normalTaskKeys = append(commonTaskKeys,
@@ -45,7 +43,9 @@ var (
 		"service",
 		"template",
 		"vault",
+		"kill_exit_done",
 		"kind",
+		"scaling",
 		"volume_mount",
 		"csi_plugin",
 	)
@@ -160,6 +160,18 @@ func parseTask(item *ast.ObjectItem, keys []string) (*api.Task, error) {
 			return nil, fmt.Errorf("csi_plugin -> Expected single block, got %d", len(o.Items))
 		}
 		i := o.Elem().Items[0]
+		valid := []string{
+			"id",
+			"type",
+			"mount_dir",
+			"stage_publish_base_dir",
+			"health_timeout",
+			"stats_interval",
+			"capacity_interval",
+		}
+		if err := checkHCLKeys(i.Val, valid); err != nil {
+			return nil, multierror.Prefix(err, "csi_plugin ->")
+		}
 
 		var m map[string]interface{}
 		var cfg api.TaskCSIPluginConfig

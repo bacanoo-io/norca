@@ -104,7 +104,8 @@ func parsePorts(networkObj *ast.ObjectList, nw *api.NetworkResource) error {
 		}
 
 		res.Label = label
-		if res.Value > 0 {
+		// The servers refuse a port below 0; it is not a dynamic one.
+		if res.Value != 0 {
 			nw.ReservedPorts = append(nw.ReservedPorts, res)
 		} else {
 			nw.DynamicPorts = append(nw.DynamicPorts, res)

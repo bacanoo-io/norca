@@ -6,6 +6,7 @@ package jobspec
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/bacanoo-io/norca/norca/api"
 	multierror "github.com/hashicorp/go-multierror"
@@ -88,6 +89,11 @@ func parseGroups(result *api.Job, list *ast.ObjectList) error {
 		delete(m, "service")
 		delete(m, "volume")
 		delete(m, "scaling")
+
+		// The decode would cut the part after the point.
+		if count, ok := m["count"].(float64); ok && count != math.Trunc(count) {
+			return fmt.Errorf("'%s': count: %v is not a whole number", n, count)
+		}
 
 		// Build the group with the basic decode
 		var g api.TaskGroup

@@ -1,4 +1,5 @@
 // Copyright (c) HashiCorp, Inc.
+// Modifications Copyright (c) 2026 Norca contributors
 // SPDX-License-Identifier: MPL-2.0
 
 package jobspec2
@@ -101,13 +102,7 @@ func interfaceFromCtyValue(val cty.Value) (interface{}, error) {
 		case cty.String:
 			return val.AsString(), nil
 		case cty.Number:
-			if val.RawEquals(cty.PositiveInfinity) {
-				return math.Inf(1), nil
-			} else if val.RawEquals(cty.NegativeInfinity) {
-				return math.Inf(-1), nil
-			} else {
-				return smallestNumber(val.AsBigFloat()), nil
-			}
+			return smallestNumber(val.AsBigFloat())
 		case cty.Bool:
 			return val.True(), nil
 		default:
@@ -197,15 +192,19 @@ func isCollectionOfMaps(t cty.Type) bool {
 	}
 }
 
-func smallestNumber(b *big.Float) interface{} {
+func smallestNumber(b *big.Float) (interface{}, error) {
 	if v, acc := b.Int64(); acc == big.Exact {
 		// check if it fits in int
 		if int64(int(v)) == v {
-			return int(v)
+			return int(v), nil
 		}
-		return v
+		return v, nil
 	}
 
+	// JSON has no infinity, so the job could not be sent to the servers.
 	v, _ := b.Float64()
-	return v
+	if math.IsInf(v, 0) {
+		return nil, fmt.Errorf("the number %s is too large", b.Text('g', 10))
+	}
+	return v, nil
 }

@@ -1333,6 +1333,38 @@ func TestParse_MigrateRebalance(t *testing.T) {
 	must.Nil(t, cache.Migrate.RebalanceScope)
 }
 
+// The short forms of the constraints mean the same as the form with an
+// operator.
+func TestParse_ConstraintShortForms(t *testing.T) {
+	t.Parallel()
+	parse := func(constraint string) (*api.Job, error) {
+		return ParseWithConfig(&ParseConfig{Path: "input.hcl", Strict: true,
+			Body: []byte("job \"j\" {\n  constraint {\n" + constraint + "\n  }\n}\n")})
+	}
+	for short, want := range map[string]*api.Constraint{
+		`attribute = "${meta.tags}"
+         set_contains_all = "a,b"`: {LTarget: "${meta.tags}", Operand: "set_contains_all", RTarget: "a,b"},
+		`attribute = "${meta.tags}"
+         set_contains_any = "a,b"`: {LTarget: "${meta.tags}", Operand: "set_contains_any", RTarget: "a,b"},
+		`is_set = "${attr.driver.docker}"`:     {LTarget: "${attr.driver.docker}", Operand: "is_set"},
+		`is_not_set = "${attr.driver.docker}"`: {LTarget: "${attr.driver.docker}", Operand: "is_not_set"},
+	} {
+		job, err := parse(short)
+		require.NoError(t, err, short)
+		require.Equal(t, []*api.Constraint{want}, job.Constraints, short)
+	}
+
+	// is_set takes the attribute itself. Any other text would always be set.
+	for _, wrong := range []string{
+		"attribute = \"${attr.driver.docker}\"\nis_set = true",
+		`is_set = true`,
+		`is_not_set = "attr.driver.docker"`,
+	} {
+		_, err := parse(wrong)
+		require.ErrorContains(t, err, "the attribute itself", wrong)
+	}
+}
+
 // The locals of a file are evaluated in the order in which they need each
 // other, however many there are and wherever they stand.
 func TestParse_LocalsInAnyOrder(t *testing.T) {
@@ -1385,4 +1417,82 @@ func TestParse_LocalsInAnyOrder(t *testing.T) {
 			require.NotContains(t, err.Error(), `"b"`)
 		}
 	})
+}
+
+// A port below 0 is not a dynamic port: the servers refuse it as a static one.
+func TestParse_NegativeStaticPort(t *testing.T) {
+	t.Parallel()
+	job, err := ParseWithConfig(&ParseConfig{Path: "input.hcl", Strict: true, Body: []byte(`
+job "j" {
+  group "g" {
+    network {
+      port "http" { static = -80 }
+      port "any" {}
+    }
+  }
+}`)})
+	require.NoError(t, err)
+	require.Equal(t, []api.Port{{Label: "http", Value: -80}}, job.TaskGroups[0].Networks[0].ReservedPorts)
+	require.Equal(t, []api.Port{{Label: "any"}}, job.TaskGroups[0].Networks[0].DynamicPorts)
+}
+
+func driverConfig(config string) (map[string]interface{}, error) {
+	job, err := ParseWithConfig(&ParseConfig{Path: "input.hcl", Strict: true, Body: []byte(`
+job "j" {
+  group "g" {
+    task "t" {
+      driver = "docker"
+      config {
+` + config + `
+      }
+    }
+  }
+}`)})
+	if err != nil {
+		return nil, err
+	}
+	return job.TaskGroups[0].Tasks[0].Config, nil
+}
+
+// An attribute and a block of the same name in the config of a driver were not
+// both kept.
+func TestParse_DriverConfigNameTwice(t *testing.T) {
+	t.Parallel()
+	for _, config := range []string{
+		"labels = { a = \"1\" }\nlabels {\n b = \"2\"\n}",
+		"outer {\n labels = { a = \"1\" }\n labels {\n b = \"2\"\n}\n}",
+	} {
+		_, err := driverConfig(config)
+		require.ErrorContains(t, err, `"labels" is given as an attribute and as a block`, config)
+	}
+	_, err := driverConfig("labels {\n a = \"1\"\n}\nlabels {\n b = \"2\"\n}")
+	require.NoError(t, err)
+}
+
+func TestParse_DriverConfigNumberTooLarge(t *testing.T) {
+	t.Parallel()
+	for _, number := range []string{"1e400", "-1e400"} {
+		_, err := driverConfig("size = " + number)
+		require.ErrorContains(t, err, "too large", number)
+	}
+	config, err := driverConfig("size = 1e300\nsmall = 1e-400")
+	require.NoError(t, err)
+	require.Equal(t, 1e300, config["size"])
+}
+
+func TestParse_JSONAfterSpace(t *testing.T) {
+	t.Parallel()
+	for _, space := range []string{"", " ", "\n", "\t", "\r\n  "} {
+		job, err := ParseWithConfig(&ParseConfig{Path: "input.hcl", Strict: true,
+			Body: []byte(space + `{"job": {"j": {"region": "x"}}}`)})
+		require.NoError(t, err, "%q", space)
+		require.Equal(t, "x", *job.Region)
+	}
+}
+
+func TestParse_VarWithoutValue(t *testing.T) {
+	t.Parallel()
+	_, err := ParseWithConfig(&ParseConfig{Path: "input.hcl", Strict: true, ArgVars: []string{"region"},
+		Body: []byte("variable \"region\" {\n  default = \"x\"\n}\njob \"j\" {}\n")})
+	require.ErrorContains(t, err, `"region" is not of the form name=value`)
 }

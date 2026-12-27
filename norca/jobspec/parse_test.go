@@ -13,6 +13,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/norca/ci"
 	capi "github.com/hashicorp/consul/api"
+	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/require"
 )
 
@@ -2181,4 +2182,55 @@ func TestPortParsing(t *testing.T) {
 	require.Len(t, job.TaskGroups[0].Networks[0].DynamicPorts, 1)
 	require.Equal(t, 9000, job.TaskGroups[0].Networks[0].ReservedPorts[0].Value)
 	require.Equal(t, 0, job.TaskGroups[0].Networks[0].DynamicPorts[0].Value)
+}
+
+// The short forms of the constraints mean the same as in HCL 2.
+func TestParse_ConstraintShortForms(t *testing.T) {
+	ci.Parallel(t)
+	parse := func(constraint string) (*api.Job, error) {
+		return Parse(strings.NewReader("job \"j\" {\n  constraint {\n" + constraint + "\n  }\n}\n"))
+	}
+	for short, want := range map[string]*api.Constraint{
+		"attribute = \"${meta.tags}\"\nset_contains_all = \"a,b\"": {LTarget: "${meta.tags}", Operand: "set_contains_all", RTarget: "a,b"},
+		"attribute = \"${meta.tags}\"\nset_contains_any = \"a,b\"": {LTarget: "${meta.tags}", Operand: "set_contains_any", RTarget: "a,b"},
+		`is_set = "${attr.driver.docker}"`:                         {LTarget: "${attr.driver.docker}", Operand: "is_set"},
+		`is_not_set = "${attr.driver.docker}"`:                     {LTarget: "${attr.driver.docker}", Operand: "is_not_set"},
+	} {
+		job, err := parse(short)
+		must.NoError(t, err)
+		must.Eq(t, []*api.Constraint{want}, job.Constraints)
+	}
+	for _, wrong := range []string{
+		"attribute = \"${attr.driver.docker}\"\nis_set = true",
+		`is_set = true`,
+		`is_not_set = "attr.driver.docker"`,
+	} {
+		_, err := parse(wrong)
+		must.ErrorContains(t, err, "the attribute itself")
+	}
+}
+
+// What a job file says and the parser can't keep is an error.
+func TestParse_NothingIsDropped(t *testing.T) {
+	ci.Parallel(t)
+	for name, tc := range map[string]struct{ group, task, want string }{
+		"a wrong name in csi_plugin": {task: "csi_plugin {\n id = \"x\"\n typo = \"y\"\n}", want: "invalid key: typo"},
+		"scaling of a sidecar task": {
+			group: "service {\n connect {\n sidecar_task {\n scaling \"cpu\" {\n max = 1\n}\n}\n}\n}", want: "invalid key: scaling"},
+		"kill_exit_done of a sidecar task": {
+			group: "service {\n connect {\n sidecar_task {\n kill_exit_done = true\n}\n}\n}", want: "invalid key: kill_exit_done"},
+		"a part of a count": {group: "count = 1.7", want: "1.7 is not a whole number"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := Parse(strings.NewReader("job \"j\" {\n group \"g\" {\n" + tc.group +
+				"\n task \"t\" {\n driver = \"docker\"\n" + tc.task + "\n}\n}\n}\n"))
+			must.ErrorContains(t, err, tc.want)
+		})
+	}
+
+	job, err := Parse(strings.NewReader("job \"j\" {\n group \"g\" {\n count = 2.0\n network {\n port \"http\" {\n static = -80\n}\n}\n}\n}\n"))
+	must.NoError(t, err)
+	must.Eq(t, 2, *job.TaskGroups[0].Count)
+	// The servers refuse it; it is not a dynamic port.
+	must.Eq(t, []api.Port{{Label: "http", Value: -80}}, job.TaskGroups[0].Networks[0].ReservedPorts)
 }

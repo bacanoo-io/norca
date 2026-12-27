@@ -95,6 +95,12 @@ func (c *ParseConfig) normalize() {
 func decode(c *jobConfig) error {
 	config := c.ParseConfig
 
+	for _, arg := range config.ArgVars {
+		if !strings.Contains(arg, "=") {
+			return fmt.Errorf("the variable %q is not of the form name=value", arg)
+		}
+	}
+
 	file, diags := parseHCLOrJSON(config.Body, config.Path)
 
 	for _, varFile := range config.VarFiles {
@@ -169,12 +175,5 @@ func parseHCLOrJSON(src []byte, filename string) (*hcl.File, hcl.Diagnostics) {
 }
 
 func isJSON(src []byte) bool {
-	for _, c := range src {
-		if c == ' ' {
-			continue
-		}
-
-		return c == '{'
-	}
-	return false
+	return bytes.HasPrefix(bytes.TrimLeft(src, " \t\r\n"), []byte("{"))
 }

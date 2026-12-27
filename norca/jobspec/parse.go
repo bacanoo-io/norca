@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 
 	"github.com/bacanoo-io/norca/norca/api"
 	multierror "github.com/hashicorp/go-multierror"
@@ -140,6 +141,10 @@ func parseConstraints(result *[]*api.Constraint, list *ast.ObjectList) error {
 			"operator",
 			"regexp",
 			"set_contains",
+			"set_contains_all",
+			"set_contains_any",
+			"is_set",
+			"is_not_set",
 			"value",
 			"version",
 			"semver",
@@ -183,6 +188,28 @@ func parseConstraints(result *[]*api.Constraint, list *ast.ObjectList) error {
 		if constraint, ok := m[api.ConstraintSetContains]; ok {
 			m["Operand"] = api.ConstraintSetContains
 			m["RTarget"] = constraint
+		}
+
+		for _, operand := range []string{api.ConstraintSetContainsAll, api.ConstraintSetContainsAny} {
+			if constraint, ok := m[operand]; ok {
+				m["Operand"] = operand
+				m["RTarget"] = constraint
+			}
+		}
+
+		// These have no value, so the short form names the attribute. Any other
+		// text would be a constraint that every node meets.
+		for _, operand := range []string{api.ConstraintAttributeIsSet, api.ConstraintAttributeIsNotSet} {
+			constraint, ok := m[operand]
+			if !ok {
+				continue
+			}
+			target, _ := constraint.(string)
+			if m["attribute"] != nil || !strings.Contains(target, "${") {
+				return fmt.Errorf(`%s takes the attribute itself, as in %s = "${attr.driver.docker}"`, operand, operand)
+			}
+			m["Operand"] = operand
+			m["LTarget"] = target
 		}
 
 		if value, ok := m[api.ConstraintDistinctHosts]; ok {

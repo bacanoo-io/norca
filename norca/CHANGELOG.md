@@ -704,6 +704,10 @@ BUG FIXES:
 
 * jobspec: The `locals` of a job file can refer to each other in any order and number. A file with more than about 100 that build on each other failed by chance with `This object does not have an attribute named ...`, and `try(local.a, "x")` was by chance `x` although `local.a` had a value. Locals that need each other in a circle are an error that names the circle.
 
+* jobspec: The short forms `set_contains_all`, `set_contains_any`, `is_set` and `is_not_set` of a `constraint` work, in HCL 1 too. The last two take the attribute itself, as in `is_set = "${attr.driver.docker}"`. Before, HCL 2 took them and made an empty constraint of them, which the servers refused with `Operator "=" requires an RTarget`.
+
+* jobspec: What the parser of a job file cannot keep is an error: an attribute and a block of the same name in the `config` of a task, a number there that is too large, such as `1e400`, and `-var name` without a value. In HCL 1 also an unknown key in `csi_plugin`, `scaling` and `kill_exit_done` in a `sidecar_task`, and a `count` that is not a whole number. Before, a part was dropped or changed without a word. A `static` port below 0 is refused by the servers; it became a dynamic port. A job file in the JSON form of HCL 2 can begin with a line break or a tab.
+
 * jobspec: An empty list as the `config` of a Connect proxy in an HCL 1 job file is an error. Before, the parser crashed.
 
 * jobspec: A mistake in one `volume` block of an HCL 1 job file is an error. Before, the group lost all its volumes without a word.

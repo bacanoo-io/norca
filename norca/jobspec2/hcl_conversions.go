@@ -302,6 +302,33 @@ func decodeConstraint(body hcl.Body, ctx *hcl.EvalContext, val interface{}) hcl.
 		c.RTarget = constraint
 	}
 
+	for _, operand := range []string{api.ConstraintSetContainsAll, api.ConstraintSetContainsAny} {
+		if constraint := attr(operand); constraint != "" {
+			c.Operand = operand
+			c.RTarget = constraint
+		}
+	}
+
+	// These have no value, so the shortcut form names the attribute. Any other
+	// text would be a constraint that every node meets.
+	for _, operand := range []string{api.ConstraintAttributeIsSet, api.ConstraintAttributeIsNotSet} {
+		constraint := attr(operand)
+		if constraint == "" {
+			continue
+		}
+		if c.LTarget != "" || !strings.Contains(constraint, "${") {
+			diags = append(diags, &hcl.Diagnostic{
+				Severity: hcl.DiagError,
+				Summary:  "Invalid constraint",
+				Detail:   fmt.Sprintf(`%s takes the attribute itself, as in %s = "${attr.driver.docker}".`, operand, operand),
+				Subject:  body.MissingItemRange().Ptr(),
+			})
+			continue
+		}
+		c.Operand = operand
+		c.LTarget = constraint
+	}
+
 	// The shortcut form of the distinct_hosts constraint is a cty.Bool
 	// so it can not use the `attr` func defined earlier
 	if d := v.GetAttr(api.ConstraintDistinctHosts); !d.IsNull() {

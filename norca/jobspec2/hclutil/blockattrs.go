@@ -1,9 +1,12 @@
 // Copyright (c) HashiCorp, Inc.
+// Modifications Copyright (c) 2026 Norca contributors
 // SPDX-License-Identifier: MPL-2.0
 
 package hclutil
 
 import (
+	"fmt"
+
 	"github.com/hashicorp/hcl/v2"
 	hcls "github.com/hashicorp/hcl/v2/hclsyntax"
 )
@@ -104,6 +107,12 @@ func (b *blockAttrs) JustAttributes() (hcl.Attributes, hcl.Diagnostics) {
 		if _, hidden := b.hiddenBlocks[blocks[0].Type]; hidden {
 			continue
 		}
+		if _, ok := attrs[blocks[0].Type]; ok {
+			diags = append(diags, nameTwice(blocks[0]))
+		}
+		for _, block := range blocks {
+			diags = append(diags, namesTwice(block.Body)...)
+		}
 
 		b := blocks[0]
 		attr := &hcls.Attribute{
@@ -118,6 +127,29 @@ func (b *blockAttrs) JustAttributes() (hcl.Attributes, hcl.Diagnostics) {
 	}
 
 	return attrs, diags
+}
+
+// namesTwice returns an error for each attribute in the body, or in a block of
+// it, that has the name of a block beside it: only one of the two can be in the
+// map that the body becomes.
+func namesTwice(body *hcls.Body) hcl.Diagnostics {
+	var diags hcl.Diagnostics
+	for _, block := range body.Blocks {
+		if _, ok := body.Attributes[block.Type]; ok {
+			diags = append(diags, nameTwice(block))
+		}
+		diags = append(diags, namesTwice(block.Body)...)
+	}
+	return diags
+}
+
+func nameTwice(block *hcls.Block) *hcl.Diagnostic {
+	return &hcl.Diagnostic{
+		Severity: hcl.DiagError,
+		Summary:  "Name used twice",
+		Detail:   fmt.Sprintf("%q is given as an attribute and as a block. Use one of the two.", block.Type),
+		Subject:  block.TypeRange.Ptr(),
+	}
 }
 
 func (b *blockAttrs) MissingItemRange() hcl.Range {
