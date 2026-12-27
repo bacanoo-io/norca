@@ -25,6 +25,7 @@ func TestClearServerOwnedFields(t *testing.T) {
 		job.Gated = true
 		job.WorkVersions = map[string]uint64{"web": 0}
 		job.Stable = true
+		job.Version = 1<<64 - 1
 		return &structs.JobRegisterRequest{
 			Submission:     &structs.JobSubmission{Source: "job {}"},
 			Job:            job,
@@ -91,6 +92,12 @@ func TestClearServerOwnedFields(t *testing.T) {
 			of:            func(r *structs.JobRegisterRequest) any { return r.Job.Stable },
 			afterRegister: false,
 			afterRevert:   true,
+		},
+		{
+			field:         "Job.Version",
+			of:            func(r *structs.JobRegisterRequest) any { return r.Job.Version },
+			afterRegister: uint64(0),
+			afterRevert:   uint64(0),
 		},
 		{
 			field:         "Submission.Source",

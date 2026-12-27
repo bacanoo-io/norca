@@ -220,6 +220,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* jobs: The version of a job is counted by the servers only. A client of the RPC interface could send one with a registration, and a very high one was followed by version 0. The HTTP API never passed it on.
+
 * acl: One request can take the default from an auth method and give it to another one. Before, it was refused, because the old default was still there when the request was checked. A request with two new default methods is refused: both were stored, and which of them a login took depended on their names.
 
 * objects: `max_objects_per_namespace` of an object kind holds for objects that are created at the same time. Each create counted the objects before the others were stored, so several could go past the limit together. The limit also no longer costs more time with the number of the objects that are there.
