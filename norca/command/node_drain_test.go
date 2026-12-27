@@ -15,9 +15,12 @@ import (
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/command/agent"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
+	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/testutil"
 	"github.com/mitchellh/cli"
 	"github.com/posener/complete"
+	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -300,6 +303,62 @@ func TestNodeDrainCommand_Monitor_NoDrainStrategy(t *testing.T) {
 	t.Logf("Output:\n%s", out)
 
 	require.Contains(out, "No drain strategy set")
+}
+
+// TestNodeDrainCommand_Disable_Eligibility ends a drain that still waits for an
+// allocation. The node takes new work again, unless the user says that it
+// should not.
+func TestNodeDrainCommand_Disable_Eligibility(t *testing.T) {
+	ci.Parallel(t)
+
+	srv, client, url := testServer(t, false, func(c *agent.Config) {
+		// Nothing moves the allocation away, so the drain goes on.
+		c.Server.NumSchedulers = pointer.Of(0)
+	})
+	defer srv.Shutdown()
+	state := srv.Agent.Server().State()
+
+	cases := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "eligible again", want: api.NodeSchedulingEligible},
+		{name: "kept ineligible", args: []string{"-keep-ineligible"}, want: api.NodeSchedulingIneligible},
+	}
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			index := uint64(1000 + 10*i)
+			node := mock.Node()
+			must.NoError(t, state.UpsertNode(structs.MsgTypeTestSetup, index, node))
+			alloc := mock.Alloc()
+			alloc.NodeID = node.ID
+			alloc.ClientStatus = structs.AllocClientStatusRunning
+			must.NoError(t, state.UpsertJob(structs.MsgTypeTestSetup, index+1, nil, alloc.Job))
+			must.NoError(t, state.UpsertAllocs(structs.MsgTypeTestSetup, index+2, []*structs.Allocation{alloc}))
+
+			drain := func(args ...string) {
+				t.Helper()
+				ui := cli.NewMockUi()
+				cmd := &NodeDrainCommand{Meta: Meta{Ui: ui}}
+				args = append(append([]string{"-address=" + url}, args...), node.ID)
+				must.Zero(t, cmd.Run(args), must.Sprint(ui.ErrorWriter.String()))
+			}
+
+			drain("-enable", "-no-deadline", "-detach")
+			got, _, err := client.Nodes().Info(node.ID, nil)
+			must.NoError(t, err)
+			must.NotNil(t, got.DrainStrategy)
+			must.Eq(t, api.NodeSchedulingIneligible, got.SchedulingEligibility)
+
+			drain(append([]string{"-disable"}, tc.args...)...)
+			got, _, err = client.Nodes().Info(node.ID, nil)
+			must.NoError(t, err)
+			must.Nil(t, got.DrainStrategy)
+			must.Eq(t, tc.want, got.SchedulingEligibility)
+			must.Eq(t, api.DrainStatusCanceled, got.LastDrain.Status)
+		})
+	}
 }
 
 func TestNodeDrainCommand_Fails(t *testing.T) {
