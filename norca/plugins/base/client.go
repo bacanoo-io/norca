@@ -7,10 +7,22 @@ package base
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/helper/pluginutils/grpcutils"
 	"github.com/bacanoo-io/norca/norca/plugins/base/proto"
 	"github.com/bacanoo-io/norca/norca/plugins/shared/hclspec"
+)
+
+// The agent waits for these calls when it loads its plugins. The limits are for
+// a plugin that hangs, not for a slow one on a busy host (Norca).
+const (
+	// infoTimeout is for what the plugin knows by itself.
+	infoTimeout = time.Minute
+
+	// setConfigTimeout is longer, as a plugin may look for its devices or
+	// connect to a service with its new configuration.
+	setConfigTimeout = 5 * time.Minute
 )
 
 // BasePluginClient implements the client side of a remote base plugin, using
@@ -23,9 +35,13 @@ type BasePluginClient struct {
 }
 
 func (b *BasePluginClient) PluginInfo() (*PluginInfoResponse, error) {
-	presp, err := b.Client.PluginInfo(b.DoneCtx, &proto.PluginInfoRequest{})
+	var presp *proto.PluginInfoResponse
+	err := grpcutils.CallWithLimit(b.DoneCtx, "PluginInfo", infoTimeout, func(ctx context.Context) (err error) {
+		presp, err = b.Client.PluginInfo(ctx, &proto.PluginInfoRequest{})
+		return err
+	})
 	if err != nil {
-		return nil, grpcutils.HandleGrpcErr(err, b.DoneCtx)
+		return nil, err
 	}
 
 	var ptype string
@@ -49,21 +65,25 @@ func (b *BasePluginClient) PluginInfo() (*PluginInfoResponse, error) {
 }
 
 func (b *BasePluginClient) ConfigSchema() (*hclspec.Spec, error) {
-	presp, err := b.Client.ConfigSchema(b.DoneCtx, &proto.ConfigSchemaRequest{})
+	var presp *proto.ConfigSchemaResponse
+	err := grpcutils.CallWithLimit(b.DoneCtx, "ConfigSchema", infoTimeout, func(ctx context.Context) (err error) {
+		presp, err = b.Client.ConfigSchema(ctx, &proto.ConfigSchemaRequest{})
+		return err
+	})
 	if err != nil {
-		return nil, grpcutils.HandleGrpcErr(err, b.DoneCtx)
+		return nil, err
 	}
 
 	return presp.GetSpec(), nil
 }
 
 func (b *BasePluginClient) SetConfig(c *Config) error {
-	// Send the config
-	_, err := b.Client.SetConfig(b.DoneCtx, &proto.SetConfigRequest{
-		MsgpackConfig:    c.PluginConfig,
-		NomadConfig:      c.AgentConfig.toProto(),
-		PluginApiVersion: c.ApiVersion,
+	return grpcutils.CallWithLimit(b.DoneCtx, "SetConfig", setConfigTimeout, func(ctx context.Context) error {
+		_, err := b.Client.SetConfig(ctx, &proto.SetConfigRequest{
+			MsgpackConfig:    c.PluginConfig,
+			NomadConfig:      c.AgentConfig.toProto(),
+			PluginApiVersion: c.ApiVersion,
+		})
+		return err
 	})
-
-	return grpcutils.HandleGrpcErr(err, b.DoneCtx)
 }

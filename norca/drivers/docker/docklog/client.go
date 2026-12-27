@@ -6,8 +6,20 @@ package docklog
 
 import (
 	"context"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/drivers/docker/docklog/proto"
+	"github.com/bacanoo-io/norca/norca/helper/pluginutils/grpcutils"
+)
+
+const (
+	// startTimeout is how long the logger process has to take the start, which
+	// it answers before it asks Docker for anything.
+	startTimeout = time.Minute
+
+	// stopTimeout is how long it has to stop: the wait for the last output, and
+	// some time to close the pipes. The end of the task waits for it.
+	stopTimeout = drainTimeout + 5*time.Second
 )
 
 // dockerLoggerClient implements the dockerLogger interface for client side requests
@@ -30,13 +42,16 @@ func (c *dockerLoggerClient) Start(opts *StartOpts) error {
 
 		StartTime: opts.StartTime,
 	}
-	_, err := c.client.Start(context.Background(), req)
-	return err
+	return grpcutils.CallWithLimit(context.Background(), "Start", startTimeout, func(ctx context.Context) error {
+		_, err := c.client.Start(ctx, req)
+		return err
+	})
 }
 
 // Stop proxies the Stop client side func to the protobuf interface
 func (c *dockerLoggerClient) Stop() error {
-	req := &proto.StopRequest{}
-	_, err := c.client.Stop(context.Background(), req)
-	return err
+	return grpcutils.CallWithLimit(context.Background(), "Stop", stopTimeout, func(ctx context.Context) error {
+		_, err := c.client.Stop(ctx, &proto.StopRequest{})
+		return err
+	})
 }

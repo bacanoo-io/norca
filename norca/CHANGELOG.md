@@ -1422,6 +1422,8 @@ REMOVED:
 
 * devices: A device plugin may answer a reservation without data, when its device needs nothing in the container. Before, that ended the client. Statistics of a device without a time or without details are shown, and no longer end `norca node status`.
 
+* plugins: A driver or device plugin that does not answer no longer blocks the agent or a task for ever. The plugin has one minute to describe itself, and 5 minutes to take its configuration or to reserve devices; the error names the call. A stop of the task ends the wait for a reservation at once.
+
 ## 1.6.5 (December 13, 2023)
 
 BUG FIXES:

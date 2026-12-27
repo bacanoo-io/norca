@@ -10,6 +10,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/client/allocrunner/interfaces"
 	"github.com/bacanoo-io/norca/norca/client/devicemanager"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/plugins/device"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
 	log "github.com/hashicorp/go-hclog"
@@ -50,9 +51,9 @@ func (h *deviceHook) Prestart(ctx context.Context, req *interfaces.TaskPrestartR
 	var reservations []*device.ContainerReservation
 	for _, req := range req.TaskResources.Devices {
 		// Ask the device manager for the reservation information
-		res, err := h.dm.Reserve(req)
+		res, err := h.reserve(ctx, req)
 		if err != nil {
-			return fmt.Errorf("failed to reserve device %s: %v", req.ID(), err)
+			return fmt.Errorf("failed to reserve device %s: %w", req.ID(), err)
 		}
 
 		reservations = append(reservations, res)
@@ -79,6 +80,28 @@ func (h *deviceHook) Prestart(ctx context.Context, req *interfaces.TaskPrestartR
 
 	resp.Done = true
 	return nil
+}
+
+// reserve asks the device manager for the reservation. The stop of the task does
+// not wait for a plugin that does not answer: the call ends by its own time
+// limit then (Norca).
+func (h *deviceHook) reserve(ctx context.Context, req *structs.AllocatedDeviceResource) (*device.ContainerReservation, error) {
+	type answer struct {
+		res *device.ContainerReservation
+		err error
+	}
+	answerCh := make(chan answer, 1)
+	go func() {
+		res, err := h.dm.Reserve(req)
+		answerCh <- answer{res, err}
+	}()
+
+	select {
+	case a := <-answerCh:
+		return a.res, a.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 func convertMount(in *device.Mount) *drivers.MountConfig {

@@ -6,6 +6,7 @@ package device
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/shoenig/test/must"
@@ -38,6 +39,28 @@ func TestDevicePluginClient_ReserveEmptyAnswer(t *testing.T) {
 	res, err := c.Reserve([]string{"a"})
 	must.NoError(t, err)
 	must.Eq(t, &ContainerReservation{}, res)
+}
+
+func TestDevicePluginClient_ReserveLimit(t *testing.T) {
+	t.Run("slow", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			c := &devicePluginClient{
+				client:  &answeringPlugin{delay: 2 * time.Minute, resp: &proto.ReserveResponse{}},
+				doneCtx: t.Context(),
+			}
+			_, err := c.Reserve([]string{"a"})
+			must.NoError(t, err)
+		})
+	})
+	t.Run("hangs", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			c := &devicePluginClient{client: &answeringPlugin{delay: 24 * time.Hour}, doneCtx: t.Context()}
+			start := time.Now()
+			_, err := c.Reserve([]string{"a"})
+			must.ErrorContains(t, err, "the plugin did not answer Reserve")
+			must.LessEq(t, reserveTimeout, time.Since(start))
+		})
+	})
 }
 
 // Statistics without a time are kept, as those of now.

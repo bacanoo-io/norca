@@ -16,6 +16,10 @@ import (
 	"google.golang.org/protobuf/types/known/durationpb"
 )
 
+// reserveTimeout is how long a plugin has to reserve devices, which may include
+// to set them up. The start of the task waits for it (Norca).
+const reserveTimeout = 5 * time.Minute
+
 // devicePluginClient implements the client side of a remote device plugin, using
 // gRPC to communicate to the remote plugin.
 type devicePluginClient struct {
@@ -100,9 +104,13 @@ func (d *devicePluginClient) Reserve(deviceIDs []string) (*ContainerReservation,
 	}
 
 	// Make the request
-	resp, err := d.client.Reserve(d.doneCtx, req)
+	var resp *proto.ReserveResponse
+	err := grpcutils.CallWithLimit(d.doneCtx, "Reserve", reserveTimeout, func(ctx context.Context) (err error) {
+		resp, err = d.client.Reserve(ctx, req)
+		return err
+	})
 	if err != nil {
-		return nil, grpcutils.HandleGrpcErr(err, d.doneCtx)
+		return nil, err
 	}
 
 	// Convert the response

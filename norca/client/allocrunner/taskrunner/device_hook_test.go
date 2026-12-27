@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/client/allocrunner/interfaces"
@@ -133,4 +134,32 @@ func TestDeviceHook_IncorrectDevice(t *testing.T) {
 	var resp interfaces.TaskPrestartResponse
 	err := h.Prestart(context.Background(), req, &resp)
 	require.Error(err)
+}
+
+// A device plugin that does not answer must not hold up the stop of the task.
+func TestDeviceHook_StopWhileReserving(t *testing.T) {
+	ci.Parallel(t)
+
+	hang := make(chan struct{})
+	defer close(hang)
+	dm := devicemanager.NoopMockManager()
+	dm.ReserveF = func(*structs.AllocatedDeviceResource) (*device.ContainerReservation, error) {
+		<-hang
+		return nil, nil
+	}
+	h := newDeviceHook(dm, testlog.HCLogger(t))
+	req := &interfaces.TaskPrestartRequest{TaskResources: &structs.AllocatedTaskResources{
+		Devices: []*structs.AllocatedDeviceResource{{Vendor: "foo", Type: "bar", Name: "baz", DeviceIDs: []string{"123"}}},
+	}}
+
+	ctx, stop := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() { errCh <- h.Prestart(ctx, req, &interfaces.TaskPrestartResponse{}) }()
+	stop()
+	select {
+	case err := <-errCh:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the hook still waits for the plugin")
+	}
 }

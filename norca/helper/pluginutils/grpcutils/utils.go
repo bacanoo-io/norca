@@ -6,6 +6,8 @@ package grpcutils
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/plugins/base/structs"
@@ -63,6 +65,21 @@ func HandleReqCtxGrpcErr(err error, reqCtx, pluginCtx context.Context) error {
 	}
 
 	return err
+}
+
+// CallWithLimit makes a call to a plugin that has to answer within limit, so
+// that a plugin that hangs does not block its caller for ever. The name of the
+// call is part of the error then. Every other error is the one of HandleGrpcErr
+// (Norca).
+func CallWithLimit(pluginCtx context.Context, name string, limit time.Duration, call func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(pluginCtx, limit)
+	defer cancel()
+
+	err := call(ctx)
+	if status.Code(err) == codes.DeadlineExceeded && errors.Is(ctx.Err(), context.DeadlineExceeded) && pluginCtx.Err() == nil {
+		return fmt.Errorf("the plugin did not answer %s within %v: %w", name, limit, err)
+	}
+	return HandleGrpcErr(err, pluginCtx)
 }
 
 // HandleGrpcErr is used to handle errors made to a remote gRPC plugin. It
