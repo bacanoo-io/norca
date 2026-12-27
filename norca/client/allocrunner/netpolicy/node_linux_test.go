@@ -282,7 +282,8 @@ func TestNode_IngressPolicyHoldsForForwardedConnections(t *testing.T) {
 			must.False(t, dial(t, from, addr), must.Sprintf("default deny: %s to %s", name, addr))
 		}
 	}
-	for _, addr := range []string{direct4, direct6, fmt.Sprintf("10.98.0.1:%d", testHostPort)} {
+	// To its own address the node connects from that address.
+	for _, addr := range append(all, fmt.Sprintf("10.98.0.1:%d", testHostPort)) {
 		must.True(t, dial(t, n.ns, addr), must.Sprintf("a process of the node to %s", addr))
 	}
 	for _, addr := range all {

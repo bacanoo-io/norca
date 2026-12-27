@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -362,9 +363,68 @@ func portExprs(p PortRange) []expr.Any {
 }
 
 // NodeAddrs returns the addresses that connections of the node itself to the
-// allocation come from.
+// allocation come from: the gateway of the allocation, and the addresses of
+// the node. A connection of the node to one of its own addresses, such as a
+// health check of a host port, has that address as its source too.
 func (f *Firewall) NodeAddrs(alloc Alloc) ([]netip.Addr, error) {
-	return gateways(alloc.NSPath)
+	addrs, err := gateways(alloc.NSPath)
+	if err != nil {
+		return nil, err
+	}
+	own, err := nodeAddrs(f.NodeNS)
+	if err != nil {
+		return nil, err
+	}
+	for _, addr := range own {
+		if !slices.Contains(addrs, addr) {
+			addrs = append(addrs, addr)
+		}
+	}
+	return addrs, nil
+}
+
+// nodeAddrs returns the addresses of the interfaces of the network namespace
+// at nsPath (the current one if empty) that are valid beyond their link.
+func nodeAddrs(nsPath string) ([]netip.Addr, error) {
+	ns := netns.None()
+	if nsPath != "" {
+		var err error
+		if ns, err = netns.GetFromPath(nsPath); err != nil {
+			return nil, fmt.Errorf("failed to open network namespace %q: %w", nsPath, err)
+		}
+		defer ns.Close()
+	}
+	handle, err := netlink.NewHandleAt(ns)
+	if err != nil {
+		return nil, err
+	}
+	defer handle.Close()
+	found, err := list(func() ([]netlink.Addr, error) { return handle.AddrList(nil, netlink.FAMILY_ALL) })
+	if err != nil {
+		return nil, err
+	}
+	var out []netip.Addr
+	for _, a := range found {
+		if a.IPNet == nil || a.Scope != unix.RT_SCOPE_UNIVERSE {
+			continue
+		}
+		if addr, ok := netip.AddrFromSlice(a.IP); ok && !addr.IsLoopback() {
+			out = append(out, addr.Unmap())
+		}
+	}
+	slices.SortFunc(out, netip.Addr.Compare)
+	return slices.Compact(out), nil
+}
+
+// list repeats a listing that a change interrupted: it may lack entries. On a
+// node that starts and stops allocations that is usual.
+func list[T any](get func() ([]T, error)) ([]T, error) {
+	for range 10 {
+		if out, err := get(); !errors.Is(err, netlink.ErrDumpInterrupted) {
+			return out, err
+		}
+	}
+	return nil, netlink.ErrDumpInterrupted
 }
 
 // gateways returns the gateways of the default routes of the network
@@ -382,7 +442,7 @@ func gateways(nsPath string) ([]netip.Addr, error) {
 	}
 	defer handle.Close()
 
-	routes, err := handle.RouteList(nil, netlink.FAMILY_ALL)
+	routes, err := list(func() ([]netlink.Route, error) { return handle.RouteList(nil, netlink.FAMILY_ALL) })
 	if err != nil {
 		return nil, err
 	}
