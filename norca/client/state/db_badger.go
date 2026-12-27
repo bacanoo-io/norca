@@ -37,6 +37,7 @@ by a zero byte (shown as /); values are MessagePack encoded:
 	a/<alloc-id>/alloc                allocEntry{*structs.Allocation}
 	a/<alloc-id>/deploy_status        deployStatusEntry
 	a/<alloc-id>/network_status       networkStatusEntry
+	a/<alloc-id>/network_policy_rules networkPolicyRulesEntry
 	a/<alloc-id>/acknowledged_state   acknowledgedStateEntry
 	a/<alloc-id>/alloc_volume         allocVolumeStatesEntry
 	a/<alloc-id>/t/<task>/local_state *trstate.LocalState
@@ -103,6 +104,7 @@ var (
 	allocNameAlloc         = "alloc"
 	allocNameDeployStatus  = "deploy_status"
 	allocNameNetworkStatus = "network_status"
+	allocNamePolicyRules   = "network_policy_rules"
 	allocNameAckState      = "acknowledged_state"
 	allocNameVolumes       = "alloc_volume"
 	taskNameLocalState     = "local_state"
@@ -343,6 +345,11 @@ type networkStatusEntry struct {
 	NetworkStatus *structs.AllocNetworkStatus
 }
 
+// networkPolicyRulesEntry wraps values for the network policy rules.
+type networkPolicyRulesEntry struct {
+	Rules *arstate.NetworkPolicyRules
+}
+
 // acknowledgedStateEntry wraps values in the acknowledged_state bucket, so we
 // can expand it in the future if need be
 type acknowledgedStateEntry struct {
@@ -440,6 +447,22 @@ func (s *BadgerStateDB) GetNetworkStatus(allocID string) (*structs.AllocNetworkS
 		return nil, err
 	}
 	return entry.NetworkStatus, nil
+}
+
+// PutNetworkPolicyRules stores the last network policy rules of an allocation.
+func (s *BadgerStateDB) PutNetworkPolicyRules(allocID string, rules *arstate.NetworkPolicyRules, _ ...WriteOption) error {
+	return s.put(allocKeyOf(allocID, allocNamePolicyRules), &networkPolicyRulesEntry{Rules: rules})
+}
+
+// GetNetworkPolicyRules retrieves the last network policy rules of an
+// allocation, nil if there are none.
+func (s *BadgerStateDB) GetNetworkPolicyRules(allocID string) (*arstate.NetworkPolicyRules, error) {
+	var entry networkPolicyRulesEntry
+	found, err := s.get(allocKeyOf(allocID, allocNamePolicyRules), &entry)
+	if err != nil || !found {
+		return nil, err
+	}
+	return usableNetworkPolicyRules(&entry)
 }
 
 // PutAcknowledgedState stores an allocation's last acknowledged state or

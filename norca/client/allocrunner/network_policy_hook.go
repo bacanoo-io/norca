@@ -6,6 +6,7 @@ package allocrunner
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -15,7 +16,9 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/client/allocrunner/interfaces"
 	"github.com/bacanoo-io/norca/norca/client/allocrunner/netpolicy"
+	arstate "github.com/bacanoo-io/norca/norca/client/allocrunner/state"
 	"github.com/bacanoo-io/norca/norca/client/config"
+	cstate "github.com/bacanoo-io/norca/norca/client/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
 	hclog "github.com/hashicorp/go-hclog"
@@ -35,6 +38,16 @@ const (
 	// rules before it fails.
 	networkPolicyStartWait = 5 * time.Minute
 
+	// networkPolicyAskWait is how long an allocation whose last rules are known
+	// waits for the servers before it goes on with those.
+	networkPolicyAskWait = 5 * time.Second
+
+	// networkPolicyKeepWait is the least time between two writes of the rules to
+	// the client state for a change of the peers alone. In a deployment those
+	// change with every allocation of the node that starts or stops, for all
+	// the allocations of the node, and each write holds all the rules.
+	networkPolicyKeepWait = time.Minute
+
 	// networkPolicyCounterInterval is the interval of the drop counter
 	// metrics.
 	networkPolicyCounterInterval = 10 * time.Second
@@ -45,6 +58,14 @@ const (
 type networkGetter interface {
 	networkSpec() *drivers.NetworkIsolationSpec
 	networkStatus() *structs.AllocNetworkStatus
+	networkCreated() bool
+}
+
+// networkPolicyStore keeps the last rules of the allocation in the client
+// state.
+type networkPolicyStore interface {
+	GetNetworkPolicyRules(allocID string) (*arstate.NetworkPolicyRules, error)
+	PutNetworkPolicyRules(allocID string, rules *arstate.NetworkPolicyRules, opts ...cstate.WriteOption) error
 }
 
 // taskEventEmitter emits an event on every task of the allocation.
@@ -72,6 +93,12 @@ func (h *networkHook) networkSpec() *drivers.NetworkIsolationSpec {
 // restart those of the client state.
 func (h *networkHook) networkStatus() *structs.AllocNetworkStatus {
 	return h.networkStatusSetter.NetworkStatus()
+}
+
+// networkCreated reports whether the network is a new one: nothing of an
+// earlier network of the allocation is in it, no rules either.
+func (h *networkHook) networkCreated() bool {
+	return h.networkIsNew
 }
 
 // allocTaskEvents emits task events on every task of an allocation.
@@ -102,8 +129,11 @@ type networkPolicyHook struct {
 	backend    networkPolicyBackend
 
 	// restored reports whether the allocation was there before the client
-	// started: its tasks may run, with the rules that they had.
+	// started, running whether one of its tasks was found running then.
 	restored func() bool
+	running  func() bool
+
+	store networkPolicyStore
 
 	publishMetrics bool
 
@@ -121,6 +151,16 @@ type networkPolicyHook struct {
 	counts   map[string]uint64
 	warned   string
 
+	// What the client state has of the rules: hashes, because the rules may be
+	// large. unkept are newer ones that are still to be stored, by keepTimer.
+	keepLock     sync.Mutex
+	isKept       bool
+	keptPolicies [sha256.Size]byte
+	keptPeers    [sha256.Size]byte
+	keptAt       time.Time
+	unkept       *arstate.NetworkPolicyRules
+	keepTimer    *time.Timer
+
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
@@ -129,7 +169,8 @@ type networkPolicyHook struct {
 // newNetworkPolicyHook returns the hook. ctx ends when the allocation is
 // stopped or destroyed, or the client shuts down.
 func newNetworkPolicyHook(ctx context.Context, logger hclog.Logger, alloc *structs.Allocation, rpc config.RPCer,
-	clientConfig *config.Config, network networkGetter, events taskEventEmitter, restored func() bool) *networkPolicyHook {
+	clientConfig *config.Config, network networkGetter, events taskEventEmitter,
+	store networkPolicyStore, restored, running func() bool) *networkPolicyHook {
 	ctx, cancel := context.WithCancel(ctx)
 	h := &networkPolicyHook{
 		logger:   logger.Named("network_policy"),
@@ -137,7 +178,9 @@ func newNetworkPolicyHook(ctx context.Context, logger hclog.Logger, alloc *struc
 		network:  network,
 		events:   events,
 		backend:  &netpolicy.Firewall{},
+		store:    store,
 		restored: restored,
+		running:  running,
 		alloc:    alloc,
 		counts:   make(map[string]uint64),
 		ctx:      ctx,
@@ -196,21 +239,41 @@ func (h *networkPolicyHook) Prerun() error {
 	}
 
 	failed := false
-	rules, index, err := h.firstRules()
+	apply := func(rules *structs.NetworkPolicyAllocRules, index uint64) error {
+		err := h.sync(target, rules, index)
+		failed = err != nil
+		if err != nil && requiresEnforcement(rules) {
+			return fmt.Errorf("failed to enforce network policies: %w", err)
+		}
+		if err != nil {
+			h.logger.Warn("failed to enforce best effort network policies", "error", err)
+		}
+		return nil
+	}
+
+	// Tasks that ran on while the client was away have their rules in the
+	// network namespace, which stay until the servers answer. In all other
+	// cases the kept ones hold until then.
+	kept := h.keptRules()
+	known := h.restored() && h.running() && !h.network.networkCreated()
+	var keptIndex uint64
+	if kept != nil && !known {
+		if err := apply(kept.Rules, kept.Index); err != nil {
+			return err
+		}
+		known, keptIndex = true, kept.Index
+	}
+
+	rules, index, err := h.firstRules(known, keptIndex)
 	switch {
-	case err != nil && (h.ctx.Err() != nil || !h.restored()):
+	case err != nil && (h.ctx.Err() != nil || !known):
 		return fmt.Errorf("the network policies of the allocation are not known: %w", err)
 	case err != nil:
-		// The rules programmed before a client restart stay in the network
-		// namespace; keep them and retry in the background.
-		h.logger.Warn("failed to fetch network policies, retrying in the background", "error", err)
+		index = keptIndex // the next query answers with something newer
+		h.logger.Warn("failed to fetch network policies, going on with the last known ones and retrying in the background", "error", err)
 	default:
-		if err := h.sync(target, rules); err != nil {
-			if requiresEnforcement(rules) {
-				return fmt.Errorf("failed to enforce network policies: %w", err)
-			}
-			h.logger.Warn("failed to enforce best effort network policies", "error", err)
-			failed = true
+		if err := apply(rules, index); err != nil {
+			return err
 		}
 	}
 
@@ -235,6 +298,95 @@ func (h *networkPolicyHook) Update(req *interfaces.RunnerUpdateRequest) error {
 func (h *networkPolicyHook) stop() {
 	h.cancel()
 	h.wg.Wait()
+
+	// Nothing is written to the client state from here on: it goes with the
+	// allocation.
+	h.keepLock.Lock()
+	defer h.keepLock.Unlock()
+	if h.keepTimer != nil {
+		h.keepTimer.Stop()
+	}
+}
+
+// keptRules returns the last rules of a restored allocation, nil if they are
+// not known.
+func (h *networkPolicyHook) keptRules() *arstate.NetworkPolicyRules {
+	if !h.restored() {
+		return nil
+	}
+	kept, err := h.store.GetNetworkPolicyRules(h.alloc.ID)
+	if err != nil {
+		h.logger.Warn("failed to read the last network policies of the allocation from the client state", "error", err)
+		return nil
+	}
+	if kept != nil {
+		h.keepLock.Lock()
+		h.keptPolicies, h.keptPeers = hashNetworkPolicyRules(kept.Rules)
+		h.isKept = true
+		h.keepLock.Unlock()
+	}
+	return kept
+}
+
+// keep stores the rules in the client state if they changed: those of changed
+// policies at once, a change of the peers alone after networkPolicyKeepWait at
+// most.
+func (h *networkPolicyHook) keep(rules *structs.NetworkPolicyAllocRules, index uint64) {
+	if rules == nil {
+		rules = &structs.NetworkPolicyAllocRules{}
+	}
+	policies, peers := hashNetworkPolicyRules(rules)
+
+	h.keepLock.Lock()
+	defer h.keepLock.Unlock()
+	h.unkept = nil
+	samePolicies := h.isKept && policies == h.keptPolicies
+	if samePolicies && peers == h.keptPeers {
+		return
+	}
+	h.unkept = &arstate.NetworkPolicyRules{Rules: rules, Index: index}
+	if wait := networkPolicyKeepWait - time.Since(h.keptAt); samePolicies && wait > 0 {
+		if h.keepTimer == nil {
+			h.keepTimer = time.AfterFunc(wait, func() {
+				h.keepLock.Lock()
+				defer h.keepLock.Unlock()
+				h.keepTimer = nil
+				if h.ctx.Err() == nil {
+					h.writeUnkept()
+				}
+			})
+		}
+		return
+	}
+	h.writeUnkept()
+}
+
+// writeUnkept stores the rules that keep left. The caller holds keepLock.
+func (h *networkPolicyHook) writeUnkept() {
+	if h.unkept == nil {
+		return
+	}
+	if err := h.store.PutNetworkPolicyRules(h.alloc.ID, h.unkept); err != nil {
+		// The next answer of the servers brings them again.
+		h.logger.Warn("failed to store the network policies of the allocation in the client state", "error", err)
+	} else {
+		h.keptPolicies, h.keptPeers = hashNetworkPolicyRules(h.unkept.Rules)
+		h.isKept, h.keptAt = true, time.Now()
+	}
+	h.unkept = nil
+}
+
+// hashNetworkPolicyRules returns the hashes of the policies and of the peers.
+// The rules themselves may be large.
+func hashNetworkPolicyRules(rules *structs.NetworkPolicyAllocRules) (policies, peers [sha256.Size]byte) {
+	hash := func(v any) [sha256.Size]byte {
+		data, err := json.Marshal(v) // sorts the keys of maps
+		if err != nil {
+			return [sha256.Size]byte{} // cannot be: the types are plain data
+		}
+		return sha256.Sum256(data)
+	}
+	return hash([]any{rules.Policies, rules.AdminPolicies}), hash(rules.Peers)
 }
 
 // remove removes the rules from the network namespace of the node.
@@ -266,27 +418,45 @@ func (h *networkPolicyHook) Destroy() error {
 }
 
 // Shutdown stops the hook when the client shuts down; the allocation keeps
-// running with its rules.
-func (h *networkPolicyHook) Shutdown() { h.stop() }
+// running with its rules. The node may go down next.
+func (h *networkPolicyHook) Shutdown() {
+	h.stop()
+	h.keepLock.Lock()
+	defer h.keepLock.Unlock()
+	h.writeUnkept()
+}
 
-// firstRules returns the rules that the allocation starts with. A new one waits
-// for them, or its tasks would run without the policies for a time.
-func (h *networkPolicyHook) firstRules() (*structs.NetworkPolicyAllocRules, uint64, error) {
-	if h.restored() {
-		return h.fetch(0, networkPolicyQueryWait)
+// firstRules returns the rules that the servers have for the allocation before
+// its tasks start. If some are known, it asks once, and rules older than
+// keptIndex, of a server that is behind, are an error. Otherwise it waits for
+// them, or the tasks would run without the policies for a time.
+//
+// A new allocation fails if that takes too long, and the servers place it
+// again. A restored one waits for as long as it takes: the servers, if they
+// cannot be reached, would not replace it, and most of its tasks wait for them
+// as well before they start again.
+func (h *networkPolicyHook) firstRules(known bool, keptIndex uint64) (*structs.NetworkPolicyAllocRules, uint64, error) {
+	if known {
+		ctx, cancel := context.WithTimeout(h.ctx, networkPolicyAskWait)
+		defer cancel()
+		rules, index, err := h.fetch(ctx, 0, networkPolicyQueryWait)
+		if err == nil && index < keptIndex {
+			return nil, 0, errors.New("the server is behind")
+		}
+		return rules, index, err
 	}
 	// The servers have the allocation; one that is behind has it soon.
 	h.mu.Lock()
 	minIndex := max(h.alloc.CreateIndex, 1) - 1
 	h.mu.Unlock()
-	deadline := time.Now().Add(networkPolicyStartWait)
+	restored, deadline := h.restored(), time.Now().Add(networkPolicyStartWait)
 	for retry := 1; ; retry++ {
-		rules, index, err := h.fetch(minIndex, networkPolicyRetryWait(retry))
+		rules, index, err := h.fetch(h.ctx, minIndex, networkPolicyRetryWait(retry))
 		if err == nil || h.ctx.Err() != nil {
 			return rules, index, err
 		}
 		backoff := networkPolicyRetryWait(retry)
-		if time.Now().Add(backoff).After(deadline) {
+		if !restored && time.Now().Add(backoff).After(deadline) {
 			return nil, 0, err
 		}
 		h.logger.Warn("failed to fetch network policies, the allocation waits for them", "error", err, "retry_in", backoff)
@@ -309,7 +479,7 @@ func networkPolicyRetryWait(failures int) time.Duration {
 // may not have the allocation yet, and then knows of no rules for it. That is
 // an error. One that has the index of the allocation also has the policies from
 // before it.
-func (h *networkPolicyHook) fetch(minIndex uint64, wait time.Duration) (*structs.NetworkPolicyAllocRules, uint64, error) {
+func (h *networkPolicyHook) fetch(ctx context.Context, minIndex uint64, wait time.Duration) (*structs.NetworkPolicyAllocRules, uint64, error) {
 	h.mu.Lock()
 	allocID, createIndex := h.alloc.ID, h.alloc.CreateIndex
 	h.mu.Unlock()
@@ -348,8 +518,8 @@ func (h *networkPolicyHook) fetch(minIndex uint64, wait time.Duration) (*structs
 			return nil, minIndex, errors.New("the server does not have the allocation yet")
 		}
 		return r.resp.Rules, r.resp.Index, nil
-	case <-h.ctx.Done():
-		return nil, minIndex, h.ctx.Err()
+	case <-ctx.Done():
+		return nil, minIndex, ctx.Err()
 	}
 }
 
@@ -371,8 +541,10 @@ func requiresEnforcement(rules *structs.NetworkPolicyAllocRules) bool {
 }
 
 // sync compiles the rules and applies them if they changed. After a failure the
-// caller tries again.
-func (h *networkPolicyHook) sync(target netpolicy.Alloc, rules *structs.NetworkPolicyAllocRules) error {
+// caller tries again. The rules are kept first, so that the kept ones are not
+// older than those in the kernel.
+func (h *networkPolicyHook) sync(target netpolicy.Alloc, rules *structs.NetworkPolicyAllocRules, index uint64) error {
+	h.keep(rules, index)
 	err := h.trySync(target, rules)
 	h.mu.Lock()
 	h.synced = err == nil
@@ -493,7 +665,7 @@ func (h *networkPolicyHook) watch(target netpolicy.Alloc, index uint64, failed b
 		if failures > 0 {
 			wait = networkPolicyRetryWait(failures)
 		}
-		rules, next, err := h.fetch(index, wait)
+		rules, next, err := h.fetch(h.ctx, index, wait)
 		if h.ctx.Err() != nil {
 			return
 		}
@@ -507,7 +679,7 @@ func (h *networkPolicyHook) watch(target netpolicy.Alloc, index uint64, failed b
 			continue
 		}
 		retry = 0
-		if err := h.sync(target, rules); err != nil {
+		if err := h.sync(target, rules, next); err != nil {
 			failures++
 			h.logger.Error("failed to apply network policies", "error", err, "retry_in", networkPolicyRetryWait(failures))
 		} else {

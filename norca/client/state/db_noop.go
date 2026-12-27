@@ -50,6 +50,14 @@ func (n NoopDB) PutNetworkStatus(allocID string, ds *structs.AllocNetworkStatus,
 	return nil
 }
 
+func (n NoopDB) GetNetworkPolicyRules(allocID string) (*arstate.NetworkPolicyRules, error) {
+	return nil, nil
+}
+
+func (n NoopDB) PutNetworkPolicyRules(allocID string, rules *arstate.NetworkPolicyRules, opts ...WriteOption) error {
+	return nil
+}
+
 func (n NoopDB) PutAcknowledgedState(allocID string, state *arstate.State, opts ...WriteOption) error {
 	return nil
 }

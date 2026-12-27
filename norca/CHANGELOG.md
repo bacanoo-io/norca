@@ -60,6 +60,8 @@ BREAKING CHANGES:
 
 SECURITY:
 
+* network policies: After a restart of a node that cannot reach the servers, its allocations start with the network policies that the client knew last. The client keeps them in its state. Before, an allocation that starts without the servers, such as one of a system job, ran without any rules until the servers answered. If the client does not know the policies of an allocation, the allocation waits for the servers.
+
 * network policies: The rules of an allocation follow its policies in three cases in which they did not. A new allocation waits for its policies before its tasks start, and fails after 5 minutes without them; it could start without rules while the servers did not answer or the server asked was behind. The rules of a policy that was deleted while the client was down are removed when it starts. Rules that could not be written are tried again until they are, each minute at the latest; before, the client waited for the next change of the policies.
 
 * dns: Lookups of names that no service has are limited in the DNS server of the client: 4096 different names at a time, and 1024 of one client address. Such a name keeps no query open at the servers any more. It is asked for again when it is looked up, after 1 second at first and after 30 seconds at most, so a service that is registered for the first time is found within that time. Over the limit, new names are answered with `SERVFAIL` until the others were not asked for during 5 seconds; services that are in use are answered as before.

@@ -55,6 +55,14 @@ func (m *ErrDB) PutNetworkStatus(allocID string, ns *structs.AllocNetworkStatus,
 	return fmt.Errorf("Error!")
 }
 
+func (m *ErrDB) GetNetworkPolicyRules(allocID string) (*arstate.NetworkPolicyRules, error) {
+	return nil, fmt.Errorf("Error!")
+}
+
+func (m *ErrDB) PutNetworkPolicyRules(allocID string, rules *arstate.NetworkPolicyRules, opts ...WriteOption) error {
+	return fmt.Errorf("Error!")
+}
+
 func (m *ErrDB) PutAcknowledgedState(allocID string, state *arstate.State, opts ...WriteOption) error {
 	return fmt.Errorf("Error!")
 }

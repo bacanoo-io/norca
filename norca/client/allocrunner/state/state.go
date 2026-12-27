@@ -84,6 +84,16 @@ func (s *State) ClientTerminalStatus() bool {
 	}
 }
 
+// NetworkPolicyRules are the last effective network policy rules of an
+// allocation that the servers sent. Rules without a policy are an answer too:
+// that none selects the allocation.
+type NetworkPolicyRules struct {
+	Rules *structs.NetworkPolicyAllocRules
+
+	// Index is the one that the servers sent the rules with.
+	Index uint64
+}
+
 type AllocVolumes struct {
 	CSIVolumes map[string]*CSIVolumeStub // volume request name -> CSIVolumeStub
 }

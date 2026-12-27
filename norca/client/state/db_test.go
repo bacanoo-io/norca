@@ -5,6 +5,7 @@
 package state
 
 import (
+	"fmt"
 	"reflect"
 	"sync"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	driverstate "github.com/bacanoo-io/norca/norca/client/pluginmanager/drivermanager/state"
 	cstructs "github.com/bacanoo-io/norca/norca/client/structs"
 	"github.com/bacanoo-io/norca/norca/helper/badgerdb"
+	"github.com/bacanoo-io/norca/norca/helper/boltdd"
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -149,6 +151,79 @@ func TestStateDB_Allocations(t *testing.T) {
 		require.NotNil(errs)
 		require.Empty(errs)
 	})
+}
+
+// The rules come back as they were sent, and "no policy" is told apart from
+// "not known". They go with the allocation.
+func TestStateDB_NetworkPolicyRules(t *testing.T) {
+	ci.Parallel(t)
+
+	testDB(t, func(t *testing.T, db StateDB) {
+		alloc := mock.Alloc()
+		must.NoError(t, db.PutAllocation(alloc))
+		get := func() *arstate.NetworkPolicyRules {
+			rules, err := db.GetNetworkPolicyRules(alloc.ID)
+			must.NoError(t, err)
+			return rules
+		}
+		must.Nil(t, get())
+
+		none := &arstate.NetworkPolicyRules{Rules: &structs.NetworkPolicyAllocRules{}, Index: 7}
+		must.NoError(t, db.PutNetworkPolicyRules(alloc.ID, none))
+		must.Eq(t, none, get())
+
+		// The most that policies of the largest size give: several of them.
+		rules := &structs.NetworkPolicyAllocRules{Peers: []*structs.NetworkPolicyPeerAlloc{
+			{ID: "a", Namespace: "default", Meta: map[string]string{"app": "web"}, Address: "172.26.64.3"},
+		}}
+		for i := range 4 {
+			peer := &structs.NetworkPolicyPeer{}
+			for j := range 16384 {
+				peer.CIDR = append(peer.CIDR, fmt.Sprintf("2001:db8:%x:%x:ffff:ffff:ffff:0/112", i, j))
+			}
+			rules.Policies = append(rules.Policies, &structs.NetworkPolicy{
+				Name: fmt.Sprint(i), Namespace: "default", ModifyIndex: 8,
+				Ingress: []*structs.NetworkPolicyRule{{Peers: []*structs.NetworkPolicyPeer{peer}, Ports: []string{"443/tcp"}}},
+			})
+		}
+		large := &arstate.NetworkPolicyRules{Rules: rules, Index: 9}
+		must.NoError(t, db.PutNetworkPolicyRules(alloc.ID, large))
+		must.Eq(t, large, get())
+
+		must.NoError(t, db.DeleteAllocationBucket(alloc.ID))
+		must.Nil(t, get())
+	})
+}
+
+// A damaged entry is an error, not "no policy".
+func TestStateDB_NetworkPolicyRules_Damaged(t *testing.T) {
+	ci.Parallel(t)
+
+	badger, bolt := setupBadgerStateDB(t), setupBoltStateDB(t)
+	putBolt := func(id string, v any) error {
+		return bolt.db.Update(func(tx *boltdd.Tx) error {
+			bkt, err := getAllocationBucket(tx, id)
+			if err != nil {
+				return err
+			}
+			return bkt.Put([]byte("network_policy_rules"), v)
+		})
+	}
+	for name, v := range map[string]any{
+		"another type": "x",
+		"no rules":     &networkPolicyRulesEntry{},
+		"empty policy": &networkPolicyRulesEntry{Rules: &arstate.NetworkPolicyRules{
+			Rules: &structs.NetworkPolicyAllocRules{Policies: []*structs.NetworkPolicy{nil}}}},
+		"empty peer": &networkPolicyRulesEntry{Rules: &arstate.NetworkPolicyRules{
+			Rules: &structs.NetworkPolicyAllocRules{Peers: []*structs.NetworkPolicyPeerAlloc{nil}}}},
+	} {
+		must.NoError(t, badger.put(allocKeyOf(name, "network_policy_rules"), v))
+		must.NoError(t, putBolt(name, v))
+		for _, db := range []StateDB{badger, bolt} {
+			_, err := db.GetNetworkPolicyRules(name)
+			must.Error(t, err, must.Sprint(db.Name(), name))
+		}
+	}
 }
 
 // TestStateDB_Batch asserts the behavior of PutAllocation, PutNetworkStatus and
@@ -568,6 +643,7 @@ func TestStateDB_DeleteAllAllocations(t *testing.T) {
 			must.NoError(t, db.PutAllocation(alloc))
 			must.NoError(t, db.PutDeploymentStatus(alloc.ID, &structs.AllocDeploymentStatus{Canary: true}))
 			must.NoError(t, db.PutNetworkStatus(alloc.ID, mock.AllocNetworkStatus()))
+			must.NoError(t, db.PutNetworkPolicyRules(alloc.ID, &arstate.NetworkPolicyRules{Rules: &structs.NetworkPolicyAllocRules{}}))
 			must.NoError(t, db.PutAcknowledgedState(alloc.ID, &arstate.State{ClientStatus: "running"}))
 			must.NoError(t, db.PutAllocVolumes(alloc.ID, &arstate.AllocVolumes{}))
 			ts := structs.NewTaskState()
@@ -608,6 +684,9 @@ func TestStateDB_DeleteAllAllocations(t *testing.T) {
 			ns, err := db.GetNetworkStatus(alloc.ID)
 			must.NoError(t, err)
 			must.Nil(t, ns)
+			rules, err := db.GetNetworkPolicyRules(alloc.ID)
+			must.NoError(t, err)
+			must.Nil(t, rules)
 			as, err := db.GetAcknowledgedState(alloc.ID)
 			must.NoError(t, err)
 			must.Nil(t, as)
