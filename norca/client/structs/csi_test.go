@@ -217,6 +217,7 @@ func TestClientCSIControllerDetachVolumeRequest_ToCSIRequest(t *testing.T) {
 	must.Eq(t, &csi.ControllerUnpublishVolumeRequest{
 		ExternalID: "ext-vol",
 		NodeID:     "csi-node",
+		Secrets:    structs.CSISecrets{"key": "secret"},
 	}, req.ToCSIRequest())
 }
 
