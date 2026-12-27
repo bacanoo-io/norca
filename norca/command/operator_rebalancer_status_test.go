@@ -24,12 +24,16 @@ func TestOperatorRebalancerStatusCommand(t *testing.T) {
 	var _ cli.Command = &OperatorRebalancerStatusCommand{}
 
 	s, client, addr := testServer(t, true, func(c *agent.Config) {
-		c.Server.Rebalancer = &agent.RebalancerConfig{
-			Enabled:  pointer.Of(true),
-			Interval: "50ms",
-		}
+		c.Server.Rebalancer = &agent.RebalancerConfig{Enabled: pointer.Of(true)}
 	})
 	defer s.Shutdown()
+
+	// The configuration of an agent cannot have an interval so short
+	conf := *s.Agent.Server().GetConfig()
+	settings := *conf.Rebalancer
+	settings.Interval = 50 * time.Millisecond
+	conf.Rebalancer = &settings
+	must.NoError(t, s.Agent.Server().Reload(&conf))
 
 	testutil.WaitForResult(func() (bool, error) {
 		st, _, err := client.Operator().RebalancerStatus(nil)
