@@ -8,6 +8,7 @@ import (
 	"context"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/acl"
@@ -99,6 +100,39 @@ func TestEventBroker_ShutdownClosesSubscriptions(t *testing.T) {
 
 	_, err = sub2.Next(context.Background())
 	require.Equal(t, err, ErrSubscriptionClosed)
+}
+
+// A broker that has stopped, as that of a state that a snapshot replaced, gives no
+// subscription, as nothing would end it, and holds up nobody who still publishes.
+func TestEventBroker_UseAfterShutdown(t *testing.T) {
+	ci.Parallel(t)
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		broker, err := NewEventBroker(ctx, nil, EventBrokerCfg{})
+		must.NoError(t, err)
+		cancel()
+		synctest.Wait()
+
+		_, err = broker.Subscribe(&SubscribeRequest{Topics: map[structs.Topic][]string{"*": {"*"}}})
+		must.ErrorIs(t, err, ErrSubscriptionClosed)
+		must.MapEmpty(t, broker.subscriptions.byToken)
+
+		published := make(chan struct{})
+		go func() {
+			defer close(published)
+			for range 2 * cap(broker.publishCh) {
+				broker.Publish(&structs.Events{Index: 1, Events: []structs.Event{{Topic: "Test"}}})
+			}
+		}()
+		select {
+		case <-published:
+		case <-time.After(time.Minute):
+			for range 2 * cap(broker.publishCh) {
+				<-broker.publishCh // so that the goroutine ends
+			}
+			t.Fatal("a publisher waits for good")
+		}
+	})
 }
 
 // TestEventBroker_EmptyReqToken_DistinctSubscriptions tests subscription

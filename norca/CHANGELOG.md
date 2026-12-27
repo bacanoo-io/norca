@@ -404,6 +404,8 @@ BUG FIXES:
 
 * event stream: `*` beside another key of a topic stands for all keys. A subscription with `topic=Job&topic=Job:web` got only the events of the job `web`, and one that named the same topic twice got none.
 
+* event stream: A subscription that is made at the moment a server restores a snapshot ends, so that the client subscribes again. Before, it could stay open without ever getting an event.
+
 * jobs: Rebuilding the summaries of the jobs (`PUT /v1/system/reconcile/summaries`) counts for a periodic or parameterized job only its own children. Before, it counted those of a job with the same ID in another namespace too.
 
 * csi: The list of the volumes of a plugin (`GET /v1/volumes?type=csi&plugin_id=<id>`) wakes a reader that waits for a change, has only the volumes whose ID begins with the `prefix`, and works for all namespaces (`namespace=*`). Before, the reader waited until its time was over, volumes with another prefix were in the list, and the list of all namespaces was empty.

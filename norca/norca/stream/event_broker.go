@@ -87,6 +87,9 @@ type EventBroker struct {
 	// the Commit call in the FSM hot path.
 	publishCh chan *structs.Events
 
+	// done is closed when the broker stops.
+	done <-chan struct{}
+
 	aclDelegate ACLDelegate
 	aclCache    *structs.ACLCache[*acl.ACL]
 
@@ -112,6 +115,7 @@ func NewEventBroker(ctx context.Context, aclDelegate ACLDelegate, cfg EventBroke
 		logger:      cfg.Logger.Named("event_broker"),
 		eventBuf:    buffer,
 		publishCh:   make(chan *structs.Events, 64),
+		done:        ctx.Done(),
 		aclDelegate: aclDelegate,
 		aclCache:    structs.NewACLCache[*acl.ACL](aclCacheSize),
 		subscriptions: &subscriptions{
@@ -130,13 +134,17 @@ func (e *EventBroker) Len() int {
 }
 
 // Publish events to all subscribers of the event Topic. The changes that the
-// events are about must be in the state already.
+// events are about must be in the state already. A broker that has stopped
+// drops them.
 func (e *EventBroker) Publish(events *structs.Events) {
 	if len(events.Events) == 0 {
 		return
 	}
 
-	e.publishCh <- events
+	select {
+	case e.publishCh <- events:
+	case <-e.done:
+	}
 }
 
 // SubscribeWithACLCheck validates the SubscribeRequest's token and requested
@@ -176,6 +184,8 @@ func (e *EventBroker) SubscribeWithACLCheck(req *SubscribeRequest) (*Subscriptio
 // requested topics at or after that index may have been dropped from the
 // buffer or predate it. A requested index the buffer has not reached yet is
 // not an error; the subscription waits for it.
+//
+// A broker that has stopped returns ErrSubscriptionClosed.
 //
 // When a caller is finished with the subscription it must call Subscription.Unsubscribe
 // to free ACL tracking resources.
@@ -224,6 +234,14 @@ func (e *EventBroker) subscribeLocked(req *SubscribeRequest, aclObj *acl.ACL, ex
 	}
 
 	e.subscriptions.add(req, sub)
+
+	// Asked after the subscription is there: a broker that stops later closes it.
+	select {
+	case <-e.done:
+		sub.Unsubscribe()
+		return nil, ErrSubscriptionClosed
+	default:
+	}
 	return sub, nil
 }
 
