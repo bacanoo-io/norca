@@ -179,24 +179,24 @@ func (c *ExecCommand) GetWriters() (stdout io.WriteCloser, stderr io.WriteCloser
 	return c.stdout, c.stderr
 }
 
-type nopCloser struct {
-	io.Writer
+// openOutput opens the fifo for the output of a command, or the null device when nobody wants
+// it. That is a file too: with a writer of this program the wait for the command would go on
+// until each process that has its output has ended.
+func openOutput(path string) (io.WriteCloser, error) {
+	if path == "" || path == os.DevNull {
+		return os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	}
+	return fifo.OpenWriter(path)
 }
-
-func (nopCloser) Close() error { return nil }
 
 // Stdout returns a writer for the configured file descriptor
 func (c *ExecCommand) Stdout() (io.WriteCloser, error) {
 	if c.stdout == nil {
-		if c.StdoutPath != "" && c.StdoutPath != os.DevNull {
-			f, err := fifo.OpenWriter(c.StdoutPath)
-			if err != nil {
-				return nil, fmt.Errorf("failed to create stdout: %v", err)
-			}
-			c.stdout = f
-		} else {
-			c.stdout = nopCloser{io.Discard}
+		f, err := openOutput(c.StdoutPath)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create stdout: %v", err)
 		}
+		c.stdout = f
 	}
 	return c.stdout, nil
 }
@@ -204,15 +204,11 @@ func (c *ExecCommand) Stdout() (io.WriteCloser, error) {
 // Stderr returns a writer for the configured file descriptor
 func (c *ExecCommand) Stderr() (io.WriteCloser, error) {
 	if c.stderr == nil {
-		if c.StderrPath != "" && c.StderrPath != os.DevNull {
-			f, err := fifo.OpenWriter(c.StderrPath)
-			if err != nil {
-				return nil, fmt.Errorf("failed to create stderr: %v", err)
-			}
-			c.stderr = f
-		} else {
-			c.stderr = nopCloser{io.Discard}
+		f, err := openOutput(c.StderrPath)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create stderr: %v", err)
 		}
+		c.stderr = f
 	}
 	return c.stderr, nil
 }
