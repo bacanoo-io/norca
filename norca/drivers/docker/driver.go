@@ -130,6 +130,11 @@ type Driver struct {
 	// pauseContainers keeps track of pause container IDs in use by allocations
 	pauseContainers *pauseContainerStore
 
+	// pausesRecovered is true once the pause containers that ran before the start of the
+	// client are known. pausesLock guards it.
+	pausesRecovered bool
+	pausesLock      sync.Mutex
+
 	// coordinator is what tracks multiple image pulls against the same docker image
 	coordinator *dockerCoordinator
 
@@ -864,71 +869,63 @@ func bindWithLabel(bind, mode, selinuxLabel string) string {
 	return bind
 }
 
-func (d *Driver) findPauseContainer(allocID string) (string, error) {
-
+// listPauseContainers lists the pause containers of the allocations of this driver.
+func (d *Driver) listPauseContainers(ctx context.Context, all bool) ([]docker.APIContainers, error) {
 	dockerClient, err := d.getDockerClient()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
-	containers, listErr := dockerClient.ListContainers(docker.ListContainersOptions{
-		Context: d.ctx,
-		All:     false, // running only
+	containers, err := dockerClient.ListContainers(docker.ListContainersOptions{
+		Context: ctx,
+		All:     all,
 		Filters: map[string][]string{
 			"label": {dockerLabelAllocID},
 		},
 	})
-	if listErr != nil {
-		d.logger.Error("failed to list pause containers for recovery", "error", listErr)
-		return "", listErr
+	if err != nil {
+		return nil, fmt.Errorf("failed to list pause containers: %w", err)
 	}
+	return slices.DeleteFunc(containers, func(c docker.APIContainers) bool {
+		return !slices.Contains(c.Names, "/"+pauseContainerName(c.Labels[dockerLabelAllocID]))
+	}), nil
+}
 
+func (d *Driver) findPauseContainer(allocID string) (string, error) {
+	// One that does not run has to be removed as well
+	containers, err := d.listPauseContainers(d.ctx, true)
+	if err != nil {
+		return "", err
+	}
 	for _, c := range containers {
-		if !slices.ContainsFunc(c.Names, func(s string) bool {
-			return strings.HasPrefix(s, "/nomad_init_")
-		}) {
-			continue
-		}
 		if c.Labels[dockerLabelAllocID] == allocID {
 			return c.ID, nil
 		}
 	}
-
 	return "", nil
 }
 
 // recoverPauseContainers gets called when we start up the plugin. On client
 // restarts we need to rebuild the set of pause containers we are
 // tracking. Basically just scan all containers and pull the ID from anything
-// that has the Nomad Label and has Name with prefix "/nomad_init_".
-func (d *Driver) recoverPauseContainers(ctx context.Context) {
-	dockerClient, err := d.getDockerClient()
+// that has the Nomad Label and the name of a pause container. The Docker daemon can come
+// up after the client: the removal of dangling containers calls it again until it has
+// worked once, and does nothing before that.
+func (d *Driver) recoverPauseContainers(ctx context.Context) error {
+	d.pausesLock.Lock()
+	defer d.pausesLock.Unlock()
+	if d.pausesRecovered {
+		return nil
+	}
+	containers, err := d.listPauseContainers(ctx, false)
 	if err != nil {
-		d.logger.Error("failed to recover pause containers", "error", err)
-		return
+		return fmt.Errorf("failed to recover the pause containers: %w", err)
 	}
-
-	containers, listErr := dockerClient.ListContainers(docker.ListContainersOptions{
-		Context: ctx,
-		All:     false, // running only
-		Filters: map[string][]string{
-			"label": {dockerLabelAllocID},
-		},
-	})
-	if listErr != nil && listErr != ctx.Err() {
-		d.logger.Error("failed to list pause containers for recovery", "error", listErr)
-		return
-	}
-
-CONTAINER:
 	for _, c := range containers {
-		for _, name := range c.Names {
-			if strings.HasPrefix(name, "/nomad_init_") {
-				d.pauseContainers.add(c.ID)
-				continue CONTAINER
-			}
-		}
+		d.pauseContainers.add(c.ID)
 	}
+	d.pausesRecovered = true
+	return nil
 }
 
 var userMountToUnixMount = map[string]string{

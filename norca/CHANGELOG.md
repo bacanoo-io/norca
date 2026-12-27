@@ -1534,6 +1534,8 @@ BUG FIXES:
 
 * client: A node does not wait up to 50 seconds any more for a driver or device plugin that does not start.
 
+* docker: The pause container of an allocation is not taken for a dangling one, and removed after some minutes with the network of the allocation, when the Docker daemon starts after the client. One that does not start is removed at once.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

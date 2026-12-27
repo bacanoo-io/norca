@@ -28,8 +28,9 @@ import (
 )
 
 // fakeDaemon is a Docker daemon that answers with what handle writes. It keeps the
-// requests, as "GET /containers/c1/json".
+// requests, as "GET /containers/c1/json?size=1".
 type fakeDaemon struct {
+	url    string
 	client *docker.Client
 	mu     sync.Mutex
 	calls  []string
@@ -40,14 +41,14 @@ func newFakeDaemon(t *testing.T, handle func(w http.ResponseWriter, r *http.Requ
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		call := r.Method + " " + r.URL.Path
 		d.mu.Lock()
-		d.calls = append(d.calls, call)
+		d.calls = append(d.calls, r.Method+" "+r.URL.RequestURI())
 		d.mu.Unlock()
 		handle(w, r, call)
 	}))
 	t.Cleanup(srv.Close)
 	client, err := docker.NewClient(srv.URL)
 	must.NoError(t, err)
-	d.client = client
+	d.client, d.url = client, srv.URL
 	return d
 }
 
@@ -67,6 +68,16 @@ func hangUp(w http.ResponseWriter) {
 	if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
 		_ = conn.Close()
 	}
+}
+
+// driver returns a driver that uses the daemon.
+func (d *fakeDaemon) driver(t *testing.T) *Driver {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	impl := NewDockerDriver(ctx, testlog.HCLogger(t)).(*Driver)
+	impl.config = &DriverConfig{Endpoint: d.url, InfraImage: "pause:1"}
+	impl.coordinator = newDockerCoordinator(&dockerCoordinatorConfig{ctx: ctx, client: d.client, logger: impl.logger})
+	return impl
 }
 
 func fakeHandle(t *testing.T, d *fakeDaemon) *taskHandle {

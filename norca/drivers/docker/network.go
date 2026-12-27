@@ -66,6 +66,7 @@ func (d *Driver) CreateNetwork(allocID string, createSpec *drivers.NetworkCreate
 		return nil, false, err
 	}
 	if container != nil && container.State.Running {
+		d.pauseContainers.add(container.ID)
 		return specFromContainer(container, createSpec.Hostname), false, nil
 	}
 
@@ -74,18 +75,29 @@ func (d *Driver) CreateNetwork(allocID string, createSpec *drivers.NetworkCreate
 		return nil, false, err
 	}
 
+	// The reconciliation only looks at containers that run
+	remove := func() {
+		opts := docker.RemoveContainerOptions{ID: container.ID, Force: true}
+		if err := dockerClient.RemoveContainer(opts); err != nil {
+			d.logger.Warn("failed to remove pause container", "container_id", opts.ID, "error", err)
+		}
+	}
+
 	if err = d.startContainer(container); err != nil {
+		remove()
 		return nil, false, err
 	}
 
 	// until the container is started, InspectContainerWithOptions
 	// returns a mostly-empty struct
-	container, err = dockerClient.InspectContainerWithOptions(docker.InspectContainerOptions{
+	started, err := dockerClient.InspectContainerWithOptions(docker.InspectContainerOptions{
 		ID: container.ID,
 	})
 	if err != nil {
+		remove()
 		return nil, false, err
 	}
+	container = started
 
 	// keep track of this pause container for reconciliation
 	d.pauseContainers.add(container.ID)
@@ -157,11 +169,13 @@ func (d *Driver) DestroyNetwork(allocID string, spec *drivers.NetworkIsolationSp
 	return nil
 }
 
+func pauseContainerName(allocID string) string { return "nomad_init_" + allocID }
+
 // createSandboxContainerConfig creates a docker container configuration which
 // starts a container with an empty network namespace.
 func (d *Driver) createSandboxContainerConfig(allocID string, createSpec *drivers.NetworkCreateRequest) (*docker.CreateContainerOptions, error) {
 	return &docker.CreateContainerOptions{
-		Name: fmt.Sprintf("nomad_init_%s", allocID),
+		Name: pauseContainerName(allocID),
 		Config: &docker.Config{
 			Image:    d.config.InfraImage,
 			Hostname: createSpec.Hostname,

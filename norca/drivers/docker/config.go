@@ -799,7 +799,11 @@ func (d *Driver) SetConfig(c *base.Config) error {
 
 	d.cpusetFixer = newCpusetFixer(d)
 
-	go d.recoverPauseContainers(d.ctx)
+	go func() {
+		if err := d.recoverPauseContainers(d.ctx); err != nil {
+			d.logger.Warn("pause containers are not known yet", "error", err)
+		}
+	}()
 
 	return nil
 }

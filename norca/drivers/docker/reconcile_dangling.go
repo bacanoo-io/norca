@@ -1,4 +1,5 @@
 // Copyright (c) HashiCorp, Inc.
+// Modifications Copyright (c) 2026 Norca contributors
 // SPDX-License-Identifier: MPL-2.0
 
 package docker
@@ -28,6 +29,7 @@ type containerReconciler struct {
 	getClient func() (*docker.Client, error)
 
 	isDriverHealthy   func() bool
+	recoverTracked    func(context.Context) error
 	trackedContainers func() *set.Set[string]
 	isNomadContainer  func(c docker.APIContainers) bool
 
@@ -42,6 +44,7 @@ func newReconciler(d *Driver) *containerReconciler {
 		logger:    d.logger,
 
 		isDriverHealthy:   func() bool { return d.previouslyDetected() && d.fingerprintSuccessful() },
+		recoverTracked:    d.recoverPauseContainers,
 		trackedContainers: d.trackedContainers,
 		isNomadContainer:  isNomadContainer,
 	}
@@ -93,6 +96,13 @@ func (r *containerReconciler) removeDanglingContainersGoroutine() {
 }
 
 func (r *containerReconciler) removeDanglingContainersIteration() error {
+	ctx, cancel := r.dockerAPIQueryContext()
+	err := r.recoverTracked(ctx)
+	cancel()
+	if err != nil {
+		return err
+	}
+
 	cutoff := time.Now().Add(-r.config.CreationGrace)
 	tracked := r.trackedContainers()
 	untracked, err := r.untrackedContainers(tracked, cutoff)
