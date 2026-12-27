@@ -285,6 +285,18 @@ func (a *clientAuth) authorize(c natsserver.ClientAuthentication, creds Credenti
 	s.l.Lock()
 	s.clients[c.GetID()] = &client{creds: creds, grant: grant, at: time.Now(), acc: acc}
 	s.l.Unlock()
+
+	// The TLS configuration may have been reloaded since the handshake. The
+	// client is in the list first: either recheckTrust sees it there, or this
+	// check sees the reloaded configuration.
+	if err := verifyPeerAgain(s.reloadedClientTLS.Load(), creds.TLS); err != nil {
+		s.logger.Info("bus connection refused: the reloaded TLS configuration refuses its certificate",
+			"identity", grant.Kind+":"+grant.Name, "remote", addrString(creds.Remote), "error", err)
+		s.l.Lock()
+		delete(s.clients, c.GetID())
+		s.l.Unlock()
+		return false
+	}
 	return true
 }
 

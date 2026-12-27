@@ -19,6 +19,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -273,6 +275,17 @@ func TestBusTLS_RouteDistrustedCA(t *testing.T) {
 // configuration and returns it with the address of its route listener.
 func startTLSBus(t *testing.T, name string, conf *config.TLSConfig) (*bus.Server, string) {
 	t.Helper()
+	return startTLSBusAuth(t, name, conf, func(c bus.Credentials) (*bus.Grant, error) {
+		if c.Token == "ok" {
+			return &bus.Grant{Kind: bus.KindToken, Name: "ok", All: true}, nil
+		}
+		return nil, errors.New("denied")
+	})
+}
+
+// startTLSBusAuth is startTLSBus with an authorizer.
+func startTLSBusAuth(t *testing.T, name string, conf *config.TLSConfig, authz bus.Authorizer) (*bus.Server, string) {
+	t.Helper()
 	clientTLS, clusterTLS, err := busTLS(conf, "global")
 	must.NoError(t, err)
 	cfg := bus.DefaultConfig()
@@ -296,12 +309,7 @@ func startTLSBus(t *testing.T, name string, conf *config.TLSConfig) (*bus.Server
 	for attempt := 1; ; attempt++ {
 		ports := ci.PortAllocator.Grab(2)
 		cfg.Port, cfg.ClusterPort = ports[0], ports[1]
-		b, err := bus.New(cfg, testlog.HCLogger(t), func(c bus.Credentials) (*bus.Grant, error) {
-			if c.Token == "ok" {
-				return &bus.Grant{Kind: bus.KindToken, Name: "ok", All: true}, nil
-			}
-			return nil, errors.New("denied")
-		})
+		b, err := bus.New(cfg, testlog.HCLogger(t), authz)
 		if err != nil && attempt < 3 {
 			t.Logf("starting bus %s: %v; retrying with new ports", name, err)
 			continue
@@ -464,4 +472,192 @@ func TestBusServer_ReloadTLSDistrustedCA(t *testing.T) {
 	must.False(t, thief.IsConnected(), must.Sprint("the client of the distrusted CA is connected"))
 	must.True(t, trusted.IsConnected(), must.Sprint("the client of a trusted CA is not connected"))
 	must.True(t, plain.IsConnected(), must.Sprint("the client without a certificate is not connected"))
+}
+
+// TestBusServer_ReloadTLSDuringConnect checks a client whose TLS handshake
+// passed before its CA was distrusted and which is authenticated after the
+// reload has checked the open connections: it is refused.
+func TestBusServer_ReloadTLSDuringConnect(t *testing.T) {
+	ci.Parallel(t)
+	p := newBusPKI(t)
+	good, stolen, other := p.nodeCA("node CA 1"), p.nodeCA("node CA 2"), p.nodeCA("node CA 3")
+	conf := p.agent("s1", "server.global.norca", good, p.distrust(0, other))
+	p.agent("s2", "server.global.norca", stolen, "")
+
+	asked, answer := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	s1, _ := startTLSBusAuth(t, "s1", conf, func(c bus.Credentials) (*bus.Grant, error) {
+		if c.Token != "ok" {
+			return nil, errors.New("denied")
+		}
+		once.Do(func() {
+			close(asked)
+			<-answer
+		})
+		return &bus.Grant{Kind: bus.KindToken, Name: "ok", All: true}, nil
+	})
+
+	pool := x509.NewCertPool()
+	pool.AddCert(p.ca)
+	cert, err := tls.LoadX509KeyPair(filepath.Join(p.dir, "s2.pem"), filepath.Join(p.dir, "s2-key.pem"))
+	must.NoError(t, err)
+	connected := make(chan error, 1)
+	go func() {
+		nc, err := nats.Connect(s1.ClientURL(), nats.Token("ok"), nats.Timeout(20*time.Second), nats.NoReconnect(),
+			nats.Secure(&tls.Config{RootCAs: pool, ServerName: "server.global.norca", MinVersion: tls.VersionTLS12,
+				Certificates: []tls.Certificate{cert}}))
+		if err == nil {
+			nc.Close()
+		}
+		connected <- err
+	}()
+	<-asked
+
+	p.distrust(1, stolen)
+	clientTLS, clusterTLS, err := busTLS(conf, "global")
+	must.NoError(t, err)
+	reloaded := make(chan error, 1)
+	go func() { reloaded <- s1.ReloadTLS(clientTLS, clusterTLS) }()
+	select {
+	case err := <-reloaded:
+		must.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		close(answer)
+		t.Fatal("the reload waits for the authentication of a client")
+	}
+	close(answer)
+	must.Error(t, <-connected, must.Sprint("the client of the distrusted CA was let in"))
+}
+
+// TestBusServer_ReloadTLSLateRoute checks a route this server dialled whose
+// TLS handshake passed before the CA of the peer was distrusted, while the
+// peer starts the protocol only after the reload: nats-server does not list the
+// route when the reload closes the routes.
+func TestBusServer_ReloadTLSLateRoute(t *testing.T) {
+	ci.Parallel(t)
+	p := newBusPKI(t)
+	good, stolen, other := p.nodeCA("node CA 1"), p.nodeCA("node CA 2"), p.nodeCA("node CA 3")
+	conf := p.agent("s1", "server.global.norca", good, p.distrust(0, other))
+	s1, _ := startTLSBus(t, "s1", conf)
+	s2, addr2 := startTLSBus(t, "s2", p.agent("s2", "server.global.norca", stolen, ""))
+
+	proxy := newHoldingProxy(t, addr2)
+	must.NoError(t, s1.SetRoutes([]string{proxy.addr}))
+	<-proxy.holding
+
+	p.distrust(1, stolen)
+	clientTLS, clusterTLS, err := busTLS(conf, "global")
+	must.NoError(t, err)
+	must.NoError(t, s1.ReloadTLS(clientTLS, clusterTLS))
+	must.SliceEmpty(t, busRouteNames(t, s1))
+
+	close(proxy.release)
+	waitNoRoute(t, s1, s2)
+}
+
+// TestBusServer_ReloadTLSLearnedRoute checks a route to a server that is not
+// among the configured ones: s1 learned its address from s2.
+func TestBusServer_ReloadTLSLearnedRoute(t *testing.T) {
+	ci.Parallel(t)
+	p := newBusPKI(t)
+	good, stolen, other := p.nodeCA("node CA 1"), p.nodeCA("node CA 2"), p.nodeCA("node CA 3")
+	conf := p.agent("s1", "server.global.norca", good, p.distrust(0, other))
+	s1, _ := startTLSBus(t, "s1", conf)
+	s2, addr2 := startTLSBus(t, "s2", p.agent("s2", "server.global.norca", good, ""))
+	s3, _ := startTLSBus(t, "s3", p.agent("s3", "server.global.norca", stolen, ""))
+	must.NoError(t, s1.SetRoutes([]string{addr2}))
+	must.NoError(t, s3.SetRoutes([]string{addr2}))
+	waitBus(t, func() (bool, error) {
+		names := busRouteNames(t, s1)
+		return slices.Equal(names, []string{"s2", "s3"}), fmt.Errorf("routes of s1: %v", names)
+	})
+
+	p.distrust(1, stolen)
+	clientTLS, clusterTLS, err := busTLS(conf, "global")
+	must.NoError(t, err)
+	must.NoError(t, s1.ReloadTLS(clientTLS, clusterTLS))
+	waitNoRoute(t, s1, s3)
+	waitBus(t, func() (bool, error) {
+		names := busRouteNames(t, s1)
+		return slices.Equal(names, []string{"s2"}), fmt.Errorf("routes of s1: %v", names)
+	})
+	must.SliceContains(t, busRouteNames(t, s2), "s3", must.Sprint("s2 does not distrust the CA"))
+}
+
+// waitNoRoute waits until s has had no route to the other server for three
+// seconds. A route may be listed only a while after it was made, and goes at
+// the next check of the routes (once a second).
+func waitNoRoute(t *testing.T, s, other *bus.Server) {
+	t.Helper()
+	st, err := other.Status()
+	must.NoError(t, err)
+	seen := time.Now()
+	waitBus(t, func() (bool, error) {
+		names := busRouteNames(t, s)
+		if slices.Contains(names, st.Server) {
+			seen = time.Now()
+		}
+		return time.Since(seen) > 3*time.Second, fmt.Errorf("the route of the distrusted CA stayed: %v", names)
+	})
+}
+
+// holdingProxy forwards connections to a server. It holds what the server
+// sends from the second message of the client on: that one ends the TLS 1.3
+// handshake for the client, and the protocol of the server comes after it.
+type holdingProxy struct {
+	addr    string
+	holding chan struct{} // closed when the first connection is held
+	release chan struct{} // close it to forward again
+}
+
+func newHoldingProxy(t *testing.T, to string) *holdingProxy {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	must.NoError(t, err)
+	t.Cleanup(func() { _ = l.Close() })
+	p := &holdingProxy{addr: l.Addr().String(), holding: make(chan struct{}), release: make(chan struct{})}
+	var once sync.Once
+	forward := func(client net.Conn) {
+		defer client.Close()
+		server, err := net.Dial("tcp", to)
+		if err != nil {
+			return
+		}
+		defer server.Close()
+		var held atomic.Bool
+		go func() {
+			defer client.Close()
+			buf := make([]byte, 64<<10)
+			for {
+				n, err := server.Read(buf)
+				if held.Load() {
+					<-p.release
+				}
+				if _, werr := client.Write(buf[:n]); err != nil || werr != nil {
+					return
+				}
+			}
+		}()
+		buf := make([]byte, 64<<10)
+		for i := 0; ; i++ {
+			n, err := client.Read(buf)
+			if i == 1 {
+				held.Store(true)
+				once.Do(func() { close(p.holding) })
+			}
+			if _, werr := server.Write(buf[:n]); err != nil || werr != nil {
+				return
+			}
+		}
+	}
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go forward(c)
+		}
+	}()
+	return p
 }

@@ -8,13 +8,25 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"net"
+	"net/url"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
+
+	natsserver "github.com/nats-io/nats-server/v2/server"
 )
 
-// routeTrustMax bounds the dialled routes routeTrust remembers.
-const routeTrustMax = 256
+const (
+	// routeTrustMax bounds the dialled routes routeTrust remembers.
+	routeTrustMax = 256
+
+	// routeWatchInterval is how often the routes are checked for one from
+	// before the last redial (routeWatchLoop). The wait doubles, up to
+	// routeWatchMaxInterval, while one is there at every check.
+	routeWatchInterval    = time.Second
+	routeWatchMaxInterval = time.Minute
+)
 
 // routeTrust remembers the route connections with the TLS state they were
 // verified with, so that a reloaded TLS configuration checks them again
@@ -35,6 +47,11 @@ type routeTrust struct {
 	// because there were routeTrustMax already.
 	dialled  map[[32]byte]tls.ConnectionState
 	overflow bool
+
+	// verify is the route verification of the last reload, nil before the
+	// first one. A handshake that began under an older configuration may end
+	// after recheck: it is checked with verify too, when it is remembered.
+	verify func(tls.ConnectionState) error
 }
 
 type acceptedRoute struct {
@@ -62,8 +79,7 @@ func (t *routeTrust) wrap(base *tls.Config) *tls.Config {
 		if err := check(cs); err != nil {
 			return err
 		}
-		t.dialledRoute(cs)
-		return nil
+		return t.dialledRoute(cs)
 	}
 	conf.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
 		c := base.Clone()
@@ -72,41 +88,59 @@ func (t *routeTrust) wrap(base *tls.Config) *tls.Config {
 			if err := check(cs); err != nil {
 				return err
 			}
-			t.acceptedRoute(conn, cs)
-			return nil
+			return t.acceptedRoute(conn, cs)
 		}
 		return c, nil
 	}
 	return conf
 }
 
-func (t *routeTrust) dialledRoute(cs tls.ConnectionState) {
-	if len(cs.PeerCertificates) == 0 {
-		return
-	}
-	key := sha256.Sum256(cs.PeerCertificates[0].Raw)
+// dialledRoute remembers a route this server dialled, unless the last reload
+// refuses it.
+func (t *routeTrust) dialledRoute(cs tls.ConnectionState) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if err := t.verifyLocked(cs); err != nil {
+		return err
+	}
+	if len(cs.PeerCertificates) == 0 {
+		return nil
+	}
+	key := sha256.Sum256(cs.PeerCertificates[0].Raw)
 	if t.dialled == nil {
 		t.dialled = map[[32]byte]tls.ConnectionState{}
 	}
 	if _, ok := t.dialled[key]; !ok && len(t.dialled) >= routeTrustMax {
 		t.overflow = true
-		return
+		return nil
 	}
 	t.dialled[key] = cs
+	return nil
 }
 
-func (t *routeTrust) acceptedRoute(conn net.Conn, cs tls.ConnectionState) {
-	if conn == nil {
-		return
-	}
+// acceptedRoute remembers a route this server accepted, unless the last
+// reload refuses it.
+func (t *routeTrust) acceptedRoute(conn net.Conn, cs tls.ConnectionState) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if err := t.verifyLocked(cs); err != nil {
+		return err
+	}
+	if conn == nil {
+		return nil
+	}
 	if t.accepted == nil {
 		t.accepted = map[net.Conn]acceptedRoute{}
 	}
 	t.accepted[conn] = acceptedRoute{state: cs, at: time.Now()}
+	return nil
+}
+
+func (t *routeTrust) verifyLocked(cs tls.ConnectionState) error {
+	if t.verify == nil {
+		return nil
+	}
+	return t.verify(cs)
 }
 
 // prune forgets the accepted routes that are closed: not among the live
@@ -126,12 +160,14 @@ func (t *routeTrust) prune(live map[string]bool) {
 // of a reloaded configuration. It closes the accepted routes it refuses and
 // returns them, and reports whether the dialled routes must be made again:
 // one of them is refused, or not all were remembered. The dialled routes
-// are forgotten then; they are remembered again when they are made.
+// are forgotten then; they are remembered again when they are made. The
+// handshakes that end from now on are checked with verify as well.
 func (t *routeTrust) recheck(verify func(tls.ConnectionState) error) (closed []net.Conn, redial bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.verify = verify
 	for conn, r := range t.accepted {
-		if verify != nil && verify(r.state) != nil {
+		if t.verifyLocked(r.state) != nil {
 			_ = conn.Close()
 			delete(t.accepted, conn)
 			closed = append(closed, conn)
@@ -139,7 +175,7 @@ func (t *routeTrust) recheck(verify func(tls.ConnectionState) error) (closed []n
 	}
 	redial = t.overflow
 	for _, cs := range t.dialled {
-		if verify != nil && verify(cs) != nil {
+		if t.verifyLocked(cs) != nil {
 			redial = true
 		}
 	}
@@ -232,18 +268,100 @@ func (s *Server) recheckTrust(clientTLS, clusterTLS *tls.Config) error {
 	if !redial {
 		return nil
 	}
-	// The routes this server dialled are made again: NATS closes the
-	// routes of the URLs a reload removes, and dials the ones it adds.
 	s.logger.Info("making the routes this server dialled again under the reloaded TLS configuration")
-	without := s.opts.Clone()
-	without.Routes = s.routeURLs(nil)
-	if err := s.reload(s.ns, without); err != nil {
-		return err
+	if s.redialledAt.IsZero() {
+		go s.routeWatchLoop()
 	}
-	opts := s.opts.Clone()
-	if err := s.reload(s.ns, opts); err != nil {
-		return err
+	s.redialledAt = time.Now()
+	return s.redialRoutes()
+}
+
+// redialRoutes makes the routes this server dialled again: NATS closes the
+// routes of the URLs a reload removes, and dials the ones it adds. A route to
+// a server that this one learned of from another has a URL that is not
+// configured, so it is added before it is removed. After an error
+// routeWatchLoop tries again. The caller holds routesLock.
+func (s *Server) redialRoutes() error {
+	s.redialPending = true
+	configured := s.opts.Routes
+	steps := [][]*url.URL{s.routeURLs(nil), configured}
+	if learned := s.learnedRoutes(); len(learned) > 0 {
+		steps = slices.Insert(steps, 0, slices.Concat(configured, learned))
+	}
+	var opts *natsserver.Options
+	for _, routes := range steps {
+		opts = s.opts.Clone()
+		opts.Routes = routes
+		if err := s.reload(s.ns, opts); err != nil {
+			return err
+		}
 	}
 	s.opts = opts
+	s.redialPending = false
 	return nil
+}
+
+// learnedRoutes returns the URLs of the routes this server dialled that are
+// not configured, as nats-server makes them of the address in the INFO of the
+// other server. The caller holds routesLock.
+func (s *Server) learnedRoutes() []*url.URL {
+	var urls []*url.URL
+	known := map[string]bool{}
+	for _, r := range s.dialledRoutes() {
+		host := net.JoinHostPort(r.IP, strconv.Itoa(r.Port))
+		if !r.IsConfigured && !known[host] {
+			known[host] = true
+			urls = append(urls, &url.URL{Scheme: "nats-route", Host: host, Path: "/"})
+		}
+	}
+	return urls
+}
+
+// dialledRoutes returns the routes of the embedded server that this server
+// dialled. The caller holds routesLock.
+func (s *Server) dialledRoutes() []*natsserver.RouteInfo {
+	routez, err := s.ns.Routez(nil)
+	if err != nil {
+		return nil
+	}
+	return slices.DeleteFunc(routez.Routes, func(r *natsserver.RouteInfo) bool { return !r.DidSolicit })
+}
+
+// routeWatchLoop makes the dialled routes again whenever one from before the
+// last redial is there, until the bus shuts down. nats-server lists a route,
+// and closes it when its URL is removed, only once the other server has sent
+// its INFO, for which it may take any time after the TLS handshake.
+func (s *Server) routeWatchLoop() {
+	wait := routeWatchInterval
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	for {
+		select {
+		case <-s.stopCh:
+			return
+		case <-timer.C:
+		}
+		if s.closeLateRoutes() {
+			wait = min(2*wait, routeWatchMaxInterval)
+		} else {
+			wait = routeWatchInterval
+		}
+		timer.Reset(wait)
+	}
+}
+
+// closeLateRoutes makes the dialled routes again when one from before the last
+// redial is there, or when the last redial failed, and reports whether it did.
+func (s *Server) closeLateRoutes() bool {
+	s.routesLock.Lock()
+	defer s.routesLock.Unlock()
+	late := func(r *natsserver.RouteInfo) bool { return r.Start.Before(s.redialledAt) }
+	if !s.redialPending && !slices.ContainsFunc(s.dialledRoutes(), late) {
+		return false
+	}
+	s.logger.Warn("making the routes this server dialled again: one from before the TLS configuration was reloaded was still there")
+	if err := s.redialRoutes(); err != nil {
+		s.logger.Warn("failed to make the routes again, trying once more", "error", err)
+	}
+	return true
 }

@@ -31,6 +31,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hashicorp/go-hclog"
@@ -56,6 +57,13 @@ type Server struct {
 	routesLock sync.Mutex
 	routes     []string
 
+	// redialledAt is when a reloaded TLS configuration refused a route this
+	// server had dialled, zero before the first time. No dialled route from
+	// before it may stay (routeWatchLoop). redialPending is set while the
+	// routes were not all made again. Both are guarded by routesLock.
+	redialledAt   time.Time
+	redialPending bool
+
 	// storeAside is set once the standalone store was moved aside, so a
 	// retried restart does not replace it with the store of the failed one.
 	storeAside bool
@@ -68,6 +76,10 @@ type Server struct {
 	ns        *natsserver.Server
 	opts      *natsserver.Options
 	clustered bool
+
+	// reloadedClientTLS is the TLS configuration of the client listener after
+	// the last reload, nil before the first one (clientAuth.authorize).
+	reloadedClientTLS atomic.Pointer[tls.Config]
 
 	// registerLock serializes the limit check and the registration of a
 	// connection in its account (clientAuth.Check).
@@ -405,6 +417,7 @@ func (s *Server) ReloadTLS(clientTLS, clusterTLS *tls.Config) error {
 	s.nsLock.Lock()
 	s.config.ClientTLS, s.config.ClusterTLS = clientTLS, clusterTLS
 	s.nsLock.Unlock()
+	s.reloadedClientTLS.Store(clientTLS)
 	s.logger.Info("TLS configuration reloaded")
 	if err := s.recheckTrust(clientTLS, clusterTLS); err != nil {
 		return fmt.Errorf("bus: checking the open connections against the reloaded TLS configuration: %w", err)

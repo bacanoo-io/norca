@@ -70,6 +70,8 @@ SECURITY:
 
 * server: A job with an empty entry in one of its lists is refused with the place of the entry when it comes over RPC. A panic while an RPC request is handled ends that request with an error, and the server logs it with its stack. Before, it ended the server.
 
+* bus: When a reload of the TLS configuration distrusts a CA, the connections of the system bus that were being made at that moment are closed too, and so are the routes to servers whose address came from another server. Before, such a connection with a certificate of the distrusted CA could stay open.
+
 * api: The JSON of an allocation, in the answers of the HTTP API and in the event stream, has only the fields that are meant for it, in the release builds too.
 
 * jobs: The agent parses a job file (`/v1/jobs/parse`) and a file of external services (`/v1/service/external/parse`) in a process of its own, with at most 512 MiB of memory and 10 seconds, and four at a time. Before, a small file could end the agent or take all its memory, and the right to read a namespace was enough to send one. A file that needs more is refused with status 400, a request of more than 8 MiB with status 413, and with status 429 one that waits too long for its turn. The limits are `parse_max_memory`, `parse_max_time`, `parse_max_concurrent` and `parse_max_request_size` in the `limits` block of the agent. On systems other than Linux a process may take more memory for a moment.
