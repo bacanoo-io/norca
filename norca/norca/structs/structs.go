@@ -6926,7 +6926,7 @@ func (r *RestartPolicy) Validate() error {
 	}
 	if attemptsTime(r.Attempts, r.Delay) > r.Interval {
 		_ = multierror.Append(&mErr,
-			fmt.Errorf("Norca can't restart the TaskGroup %v times in an interval of %v with a delay of %v", r.Attempts, r.Interval, r.Delay))
+			fmt.Errorf("Norca can't restart a task %v times in an interval of %v with a delay of %v", r.Attempts, r.Interval, r.Delay))
 	}
 	return mErr.ErrorOrNil()
 }
@@ -8511,7 +8511,7 @@ func (t *Task) Validate(jobType string, tg *TaskGroup) error {
 	}
 
 	if t.RestartPolicy != nil {
-		if err := t.RestartPolicy.validateSigns(); err != nil {
+		if err := t.RestartPolicy.Validate(); err != nil {
 			mErr.Errors = append(mErr.Errors, err)
 		}
 	}

@@ -124,7 +124,7 @@ func TestRestartPolicy_Validate_Negative(t *testing.T) {
 	attempts := policy(func(p *RestartPolicy) { p.Attempts = -1 })
 	must.ErrorContains(t, delay.Validate(), "Delay of the restart policy can't be negative (got -1s)")
 	must.ErrorContains(t, attempts.Validate(), "Attempts of the restart policy can't be negative (got -1)")
-	must.ErrorContains(t, policy(func(p *RestartPolicy) { p.Attempts = math.MaxInt }).Validate(), "can't restart the TaskGroup")
+	must.ErrorContains(t, policy(func(p *RestartPolicy) { p.Attempts = math.MaxInt }).Validate(), "can't restart a task")
 	must.NoError(t, policy(func(p *RestartPolicy) { p.Attempts, p.Delay = 0, 0 }).Validate())
 
 	// The policy of a task is refused too.
@@ -135,4 +135,34 @@ func TestRestartPolicy_Validate_Negative(t *testing.T) {
 	must.ErrorContains(t, task.Validate(JobTypeService, tg), "Delay of the restart policy can't be negative")
 	task.RestartPolicy = attempts
 	must.ErrorContains(t, task.Validate(JobTypeService, tg), "Attempts of the restart policy can't be negative")
+}
+
+// A task may have a restart policy of its own. It has the rules of that of the
+// group: with an interval of zero each failure starts a new interval, and the
+// task is started again without an end.
+func TestTask_Validate_RestartPolicy(t *testing.T) {
+	ci.Parallel(t)
+
+	tg := &TaskGroup{Name: "web", EphemeralDisk: DefaultEphemeralDisk()}
+	for name, tc := range map[string]struct {
+		policy RestartPolicy
+		err    string
+	}{
+		"delay":              {RestartPolicy{Attempts: 2, Interval: time.Minute, Delay: time.Second, Mode: RestartPolicyModeDelay}, ""},
+		"no restart":         {RestartPolicy{Attempts: 0, Interval: time.Minute, Mode: RestartPolicyModeFail}, ""},
+		"unknown mode":       {RestartPolicy{Attempts: 2, Interval: time.Minute, Mode: "later"}, `Unsupported restart mode: "later"`},
+		"no interval":        {RestartPolicy{Attempts: 1, Mode: RestartPolicyModeDelay}, "Interval can not be less than 5s"},
+		"delay, no attempts": {RestartPolicy{Attempts: 0, Interval: time.Minute, Mode: RestartPolicyModeDelay}, "is ambiguous"},
+		"long delay":         {RestartPolicy{Attempts: 10, Interval: time.Minute, Delay: time.Minute, Mode: RestartPolicyModeFail}, "can't restart a task 10 times"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			task := &Task{Name: "web", Driver: "exec", Resources: DefaultResources(), LogConfig: DefaultLogConfig(), RestartPolicy: &tc.policy}
+			err := task.Validate(JobTypeService, tg)
+			if tc.err == "" {
+				must.NoError(t, err)
+				return
+			}
+			must.ErrorContains(t, err, tc.err)
+		})
+	}
 }
