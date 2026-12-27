@@ -213,6 +213,11 @@ RETRY:
 			req, _ := http.NewRequest(http.MethodGet, "/v1/agent/self", nil)
 			resp := httptest.NewRecorder()
 			_, err := a.Server.AgentSelfRequest(resp, req)
+			if a.Config.ACL.Enabled && structs.IsErrPermissionDenied(err) {
+				// The request has no token. The agent resolved that with
+				// the policies of the servers, so it is ready.
+				return true, nil
+			}
 			return err == nil && resp.Code == 200, err
 		}, func(err error) {
 			a.T.Logf("failed to find leader: %v", err)
