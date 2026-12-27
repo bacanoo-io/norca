@@ -138,11 +138,7 @@ func withBearer(secret string) http.Header {
 func TestHTTPServer_TaskAPI_Authentication(t *testing.T) {
 	ci.Parallel(t)
 
-	const (
-		path = "/v1/status/leader"
-		// anyRefusal is for credentials whose status code is not settled.
-		anyRefusal = 0
-	)
+	const path = "/v1/status/leader"
 
 	type caller struct {
 		name   string
@@ -165,19 +161,13 @@ func TestHTTPServer_TaskAPI_Authentication(t *testing.T) {
 		for _, tc := range callers {
 			t.Run(tc.name, func(t *testing.T) {
 				code, body := askTaskAPI(t, client, path, tc.header)
-				if tc.code == anyRefusal {
-					must.GreaterEq(t, http.StatusBadRequest, code, must.Sprintf("body: %s", body))
-				} else {
-					must.Eq(t, tc.code, code, must.Sprintf("body: %s", body))
-				}
+				must.Eq(t, tc.code, code, must.Sprintf("body: %s", body))
 				if tc.code == http.StatusOK {
 					must.StrContains(t, body, leader)
 					return
 				}
 				must.StrNotContains(t, body, leader)
-				if tc.code != anyRefusal {
-					must.Eq(t, http.StatusText(tc.code), body)
-				}
+				must.Eq(t, http.StatusText(tc.code), body)
 			})
 		}
 	}
@@ -196,10 +186,10 @@ func TestHTTPServer_TaskAPI_Authentication(t *testing.T) {
 				{name: "another scheme", header: http.Header{"Authorization": {"Basic " + creds.management}}, code: http.StatusUnauthorized},
 				{name: "unknown token", header: withToken(uuid.Generate()), code: http.StatusForbidden},
 				{name: "secret of a node", header: withToken(creds.node), code: http.StatusForbidden},
-				{name: "no token at all but text", header: withToken("nonsense"), code: anyRefusal},
-				{name: "expired token", header: withToken(creds.expired), code: anyRefusal},
-				{name: "identity of an ended allocation", header: withBearer(creds.ended), code: anyRefusal},
-				{name: "identity with a wrong signature", header: withBearer(creds.wrongSigned), code: anyRefusal},
+				{name: "no token at all but text", header: withToken("nonsense"), code: http.StatusForbidden},
+				{name: "expired token", header: withToken(creds.expired), code: http.StatusForbidden},
+				{name: "identity of an ended allocation", header: withBearer(creds.ended), code: http.StatusForbidden},
+				{name: "identity with a wrong signature", header: withBearer(creds.wrongSigned), code: http.StatusForbidden},
 				{name: "management token", header: withToken(creds.management), code: http.StatusOK},
 				{name: "token without rights", header: withBearer(creds.noRights), code: http.StatusOK},
 				{name: "identity of a running allocation", header: withBearer(creds.running), code: http.StatusOK},

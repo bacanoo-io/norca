@@ -70,15 +70,15 @@ func TestHTTPServer_Refusals_ServerAndClientAgent(t *testing.T) {
 	callers := []struct {
 		name   string
 		secret string
-		// reasonGiven is for a secret that an endpoint which resolves it
-		// itself refuses with the reason, and with a code of its own.
-		reasonGiven bool
+		// reason is what an endpoint that resolves the secret itself says of
+		// it. A server that refuses first says only that it is not permitted.
+		reason error
 	}{
 		{name: "no token"},
 		{name: "unknown token", secret: uuid.Generate()},
 		{name: "token of another namespace", secret: unrelated.SecretID},
-		{name: "expired token", secret: expired.SecretID, reasonGiven: true},
-		{name: "no token but text", secret: "nonsense", reasonGiven: true},
+		{name: "expired token", secret: expired.SecretID, reason: structs.ErrTokenExpired},
+		{name: "no token but text", secret: "nonsense", reason: structs.ErrTokenInvalid},
 	}
 
 	for _, target := range []struct {
@@ -180,14 +180,12 @@ func TestHTTPServer_Refusals_ServerAndClientAgent(t *testing.T) {
 				for _, caller := range callers {
 					t.Run(caller.name, func(t *testing.T) {
 						code, answer := send(t, r.method, r.path, caller.secret, r.payload)
-						if r.resolves && caller.reasonGiven {
-							must.GreaterEq(t, http.StatusBadRequest, code, must.Sprintf("answer: %s", answer))
-						} else {
-							must.Eq(t, http.StatusForbidden, code, must.Sprintf("answer: %s", answer))
-							must.SliceContains(t, []string{
-								structs.ErrPermissionDenied.Error(), structs.ErrTokenNotFound.Error(),
-							}, answer)
+						must.Eq(t, http.StatusForbidden, code, must.Sprintf("answer: %s", answer))
+						refusals := []string{structs.ErrPermissionDenied.Error(), structs.ErrTokenNotFound.Error()}
+						if r.resolves && caller.reason != nil {
+							refusals = append(refusals, caller.reason.Error())
 						}
+						must.SliceContains(t, refusals, answer)
 						if r.done != nil {
 							must.False(t, r.done(), must.Sprint("a refused request changed the state"))
 						}
