@@ -72,6 +72,8 @@ BREAKING CHANGES:
 
 SECURITY:
 
+* qemu: The driver sends the shutdown only to a monitor that is a socket in the directory of the task, and no longer follows a link there.
+
 * exec, exec2, java, raw_exec, qemu: The log and the error of a failed start no longer have the arguments of a task, which may have secrets in them, but only their number.
 
 * raw_exec, qemu: The cgroup of a task comes from the client, and no longer from environment variables of the task, which a job could change.

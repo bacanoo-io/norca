@@ -890,6 +890,14 @@ func sendQemuShutdown(logger hclog.Logger, monitorPath string, userPid int) erro
 	if monitorPath == "" {
 		return errors.New("monitorPath not set")
 	}
+	// It is in the directory of the task, where a link could lead to the monitor of another VM
+	info, err := os.Lstat(monitorPath)
+	if err != nil {
+		return err
+	}
+	if info.Mode().Type() != os.ModeSocket {
+		return fmt.Errorf("the monitor %s is not a socket", monitorPath)
+	}
 	monitorSocket, err := net.Dial("unix", monitorPath)
 	if err != nil {
 		logger.Warn("could not connect to qemu monitor", "pid", userPid, "monitor_path", monitorPath, "error", err)

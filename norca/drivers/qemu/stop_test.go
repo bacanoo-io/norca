@@ -105,6 +105,21 @@ func TestQemuDriver_StopTask_GracefulShutdown(t *testing.T) {
 	}
 }
 
+// A link in the directory of the task does not lead to the monitor of another VM.
+func TestSendQemuShutdown_Link(t *testing.T) {
+	ci.Parallel(t)
+	logger := testlog.HCLogger(t)
+	exited := make(chan struct{})
+	monitor := fakeMonitor(t, 0, exited)
+	link := filepath.Join(t.TempDir(), qemuMonitorSocketName)
+	must.NoError(t, os.Symlink(monitor, link))
+	must.ErrorContains(t, sendQemuShutdown(logger, link, 1), "not a socket")
+
+	// it still waits for its first command
+	must.NoError(t, sendQemuShutdown(logger, monitor, 1))
+	<-exited
+}
+
 // A program that hangs does not stop the fingerprint for good, and the end is told.
 func TestQemuDriver_FingerprintHangs(t *testing.T) {
 	bin := t.TempDir()
