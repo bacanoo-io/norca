@@ -384,8 +384,12 @@ func (p *Plugin) StopTask(taskID string, timeout time.Duration, signal string) e
 // all of it in the cgroup of the task.
 func (p *Plugin) StopLeftover(ctx context.Context, start *drivers.TaskStart, timeout time.Duration, signal string) (bool, error) {
 	logger := p.logger.With("alloc_id", start.AllocID, "task", start.Name)
+	cgroup := leftover.TaskCgroup(start)
+	if start.StateLost && cgroup == "" {
+		return false, drivers.ErrLeftoverUnknown
+	}
 	return leftover.Search{
-		Cgroup:    leftover.TaskCgroup(start),
+		Cgroup:    cgroup,
 		SignalAll: true, // as StopTask, which signals the process group
 	}.Stop(ctx, logger, timeout, signal)
 }

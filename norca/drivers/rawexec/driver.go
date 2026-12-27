@@ -19,6 +19,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/drivers/shared/eventer"
 	"github.com/bacanoo-io/norca/norca/drivers/shared/executor"
 	"github.com/bacanoo-io/norca/norca/helper/pluginutils/loader"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/plugins/base"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
 	"github.com/bacanoo-io/norca/norca/plugins/shared/hclspec"
@@ -376,22 +377,18 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 		return nil, nil, fmt.Errorf("failed to create executor: %v", err)
 	}
 
-	// Only use cgroups when running as root on linux - Doing so in other cases
-	// will cause an error.
-	useCgroups := !d.config.NoCgroups && runtime.GOOS == "linux" && syscall.Geteuid() == 0
-
 	execCmd := &executor.ExecCommand{
 		Cmd:                driverConfig.Command,
 		Args:               driverConfig.Args,
 		Env:                cfg.EnvList(),
 		User:               cfg.User,
-		BasicProcessCgroup: useCgroups,
+		BasicProcessCgroup: d.useCgroups(),
 		TaskDir:            cfg.TaskDir().Dir,
 		StdoutPath:         cfg.StdoutPath,
 		StderrPath:         cfg.StderrPath,
 		NetworkIsolation:   cfg.NetworkIsolation,
 	}
-	if useCgroups {
+	if execCmd.BasicProcessCgroup {
 		execCmd.Devices = d.config.taskDevices(cfg)
 	}
 
@@ -492,8 +489,19 @@ func (d *Driver) StopTask(taskID string, timeout time.Duration, signal string) e
 	return nil
 }
 
+// useCgroups tells whether a task runs in the cgroup that the client made for it. That needs
+// root on Linux; elsewhere it would be an error.
+func (d *Driver) useCgroups() bool {
+	return !d.config.NoCgroups && runtime.GOOS == "linux" && syscall.Geteuid() == 0
+}
+
 // StopLeftover stops what an interrupted start of a task has left running.
 func (d *Driver) StopLeftover(ctx context.Context, start *drivers.TaskStart, timeout time.Duration, signal string) (bool, error) {
+	if start.StateLost && !d.useCgroups() {
+		// The cgroup of the task is empty, whatever runs
+		start = pointer.Copy(start)
+		start.CgroupPath = ""
+	}
 	return executor.StopLeftover(ctx, d.logger, start, timeout, signal)
 }
 

@@ -303,6 +303,10 @@ type TaskRunner struct {
 	// startConditionMetCh signals the TaskRunner when it should start the task
 	startConditionMetCh <-chan struct{}
 
+	// lostRun and lostStopped are of a task whose state is lost (LoseState): whether the
+	// servers know that it had started, and whether a process was left and is stopped
+	lostRun, lostStopped bool
+
 	// waitOnServers defaults to false but will be set true if a restore
 	// fails and the Run method should wait until serversContactedCh is
 	// closed.
@@ -1121,6 +1125,7 @@ func (tr *TaskRunner) runDriver() error {
 	started = true
 	tr.stateLock.Lock()
 	tr.localState.PendingStart = nil
+	tr.localState.EndUnknown = false
 	tr.localState.TaskHandle = redactVaultCompatToken(redactSecretEnv(handle, tr.Task()), tr.vaultClient)
 	tr.localState.DriverNetwork = net
 	if err := tr.stateDB.PutTaskRunnerLocalState(tr.allocID, tr.taskName, tr.localState); err != nil {

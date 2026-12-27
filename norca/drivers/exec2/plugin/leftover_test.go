@@ -53,4 +53,13 @@ func TestPlugin_StopLeftover(t *testing.T) {
 	found, err = restarted.StopLeftover(context.Background(), start, 100*time.Millisecond, "")
 	must.NoError(t, err)
 	must.False(t, found)
+
+	// Without the state, the cgroup is what the driver knows the task by
+	start.StateLost = true
+	found, err = restarted.StopLeftover(context.Background(), start, 0, "")
+	must.NoError(t, err)
+	must.False(t, found)
+	start.CgroupPath = ""
+	_, err = restarted.StopLeftover(context.Background(), start, 0, "")
+	must.ErrorIs(t, err, drivers.ErrLeftoverUnknown)
 }

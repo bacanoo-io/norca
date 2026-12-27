@@ -93,6 +93,10 @@ type networkHook struct {
 	// client reattached to still run in the namespace that was lost.
 	namespaceCreated func()
 
+	// stateLost says that the client has lost what it knew of the network of the alloc
+	// (Norca). A network that is there is made again: its address is not known.
+	stateLost bool
+
 	logger hclog.Logger
 }
 
@@ -149,6 +153,13 @@ func (h *networkHook) Prerun() error {
 	}
 
 	spec, created, err := h.manager.CreateNetwork(h.alloc.ID, &networkCreateReq)
+	if err == nil && !created && h.stateLost && spec != nil && tg.Networks[0].Mode != "none" {
+		h.logger.Info("the network of the alloc is made again, as its state is lost", "path", spec.Path)
+		if err := h.manager.DestroyNetwork(h.alloc.ID, spec); err != nil {
+			return fmt.Errorf("failed to remove the earlier network of the alloc: %w", err)
+		}
+		spec, created, err = h.manager.CreateNetwork(h.alloc.ID, &networkCreateReq)
+	}
 	if err != nil {
 		return fmt.Errorf("failed to create network for alloc: %v", err)
 	}
@@ -166,7 +177,7 @@ func (h *networkHook) Prerun() error {
 	// the lost namespace (address reservation, port mappings) is released
 	// first: the IPAM of the bridge refuses a second address for the alloc.
 	if created && tg.Networks[0].Mode != "none" && spec != nil {
-		if earlier := h.networkStatusSetter.NetworkStatus(); earlier != nil && earlier.Address != "" {
+		if earlier := h.networkStatusSetter.NetworkStatus(); h.stateLost || earlier != nil && earlier.Address != "" {
 			h.logger.Info("network namespace of the alloc was created again; releasing the earlier network configuration",
 				"path", spec.Path)
 			if err := h.networkConfigurator.Teardown(context.TODO(), h.alloc, spec); err != nil {

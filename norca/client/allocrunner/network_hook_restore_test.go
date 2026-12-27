@@ -172,3 +172,26 @@ func TestNetworkHook_Prerun_RestoredNoneMode(t *testing.T) {
 	must.SliceEmpty(t, conf.calls)
 	must.NotNil(t, status.status) // not touched
 }
+
+// The state of the alloc is lost, and with it the address of its network, which is still there:
+// the network is made again.
+func TestNetworkHook_Prerun_StateLost(t *testing.T) {
+	ci.Parallel(t)
+	hook, conf, status := restoredHook(t, true)
+	hook.stateLost = true
+	existing := hook.manager.(*testutils.MockDriver)
+	create, destroyed := existing.CreateNetworkF, 0
+	existing.CreateNetworkF = func(id string, req *drivers.NetworkCreateRequest) (*drivers.NetworkIsolationSpec, bool, error) {
+		spec, _, err := create(id, req)
+		return spec, destroyed > 0, err
+	}
+	existing.DestroyNetworkF = func(string, *drivers.NetworkIsolationSpec) error {
+		destroyed++
+		return nil
+	}
+
+	must.NoError(t, hook.Prerun())
+	must.One(t, destroyed)
+	must.Eq(t, []string{"teardown", "setup"}, conf.calls)
+	must.Eq(t, "172.26.64.9", status.status.Address)
+}

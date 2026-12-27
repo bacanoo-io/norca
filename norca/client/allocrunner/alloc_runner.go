@@ -223,6 +223,10 @@ type allocRunner struct {
 	phase    telemetry.SpanTracker
 	restored bool
 
+	// stateLost is set when the client had lost the state of the allocation: Run stops what
+	// is left of its tasks first (Norca)
+	stateLost bool
+
 	// namespaceCreated is set when the network hook created the network
 	// namespace of the alloc (Norca, network_namespace_restart.go).
 	namespaceCreated atomic.Bool
@@ -276,6 +280,7 @@ func NewAllocRunner(config *config.AllocRunnerConfig) (interfaces.AllocRunner, e
 		serversGone:              newServersGone(),
 		checkStore:               config.CheckStore,
 		getter:                   config.Getter,
+		stateLost:                config.StateLost,
 		hookResources:            cstructs.NewAllocHookResources(),
 	}
 
@@ -316,6 +321,9 @@ func NewAllocRunner(config *config.AllocRunnerConfig) (interfaces.AllocRunner, e
 		return nil, err
 	}
 
+	if ar.stateLost {
+		ar.loseState()
+	}
 	return ar, nil
 }
 
@@ -401,9 +409,12 @@ func (ar *allocRunner) Run() {
 	// When handling (potentially restored) terminal alloc, ensure tasks and post-run hooks are run
 	// to perform any cleanup that's necessary, potentially not done prior to earlier termination
 
+	// What is left of an earlier run uses all that the hooks prepare
+	mayRun := !ar.stateLost || ar.stopLost()
+
 	// Run the prestart hooks if non-terminal, in the alloc.start trace of a
 	// runner that was not restored (Norca)
-	if ar.shouldRun() {
+	if mayRun && ar.shouldRun() {
 		startCtx, startSpan := context.Background(), trace.SpanFromContext(context.Background())
 		if !ar.restored {
 			startCtx, startSpan = ar.startPhase(startCtx, telemetry.SpanAllocStart)
@@ -911,6 +922,10 @@ func (ar *allocRunner) clientAllocFrom(st *state.State, taskStates map[string]*s
 		a.ClientStatus, a.ClientDescription = st.ClientStatus, st.ClientDescription
 	} else {
 		a.ClientStatus, a.ClientDescription = getClientStatus(taskStates)
+		if a.ClientStatus == structs.AllocClientStatusComplete && ar.endUnknown() {
+			a.ClientStatus = structs.AllocClientStatusFailed
+			a.ClientDescription = "The client lost its state of the allocation and does not know how it ended"
+		}
 	}
 
 	// If the allocation is terminal, make sure all required fields are properly
@@ -995,15 +1010,6 @@ func getClientStatus(taskStates map[string]*structs.TaskState) (status, descript
 	}
 
 	return "", ""
-}
-
-// SetClientStatus is a helper for forcing a specific client
-// status on the alloc runner. This is used during restore errors
-// when the task state can't be restored.
-func (ar *allocRunner) SetClientStatus(clientStatus string) {
-	ar.stateLock.Lock()
-	defer ar.stateLock.Unlock()
-	ar.state.ClientStatus = clientStatus
 }
 
 func (ar *allocRunner) SetNetworkStatus(s *structs.AllocNetworkStatus) {

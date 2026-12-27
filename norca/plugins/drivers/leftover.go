@@ -5,9 +5,14 @@ package drivers
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"time"
 )
+
+// ErrLeftoverUnknown is the answer of a driver that has no way to tell whether processes of a
+// task are left.
+var ErrLeftoverUnknown = errors.New("the driver cannot tell whether a process is left")
 
 // TaskStart names one start of a task by what finds its processes again. The client saves
 // it before the driver starts the task, so there is no handle and no process ID in it.
@@ -26,6 +31,10 @@ type TaskStart struct {
 	// CgroupPath is the CpusetCgroupPath of the task. Only with cgroups v2 is it a cgroup
 	// of this task alone.
 	CgroupPath string
+
+	// StateLost is set when the client has lost all that it knew of the task: also the ID
+	// is empty. The process may be of any start, and may have run for long.
+	StateLost bool
 }
 
 // NewTaskStart returns the start of the task with the config.
@@ -49,5 +58,8 @@ type LeftoverStopper interface {
 	// the signal, and returns when they are gone. found is false when there was none. It
 	// may be called again for the same start, also after the client ended in the middle of
 	// it. When ctx ends, it returns the error of ctx, and processes may be left.
+	//
+	// With StateLost, found is false only when the driver is sure that there is none. When it
+	// has no way to look, it returns ErrLeftoverUnknown.
 	StopLeftover(ctx context.Context, start *TaskStart, timeout time.Duration, signal string) (found bool, err error)
 }

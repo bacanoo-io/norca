@@ -230,6 +230,10 @@ type Client struct {
 	invalidAllocs     map[string]struct{}
 	invalidAllocsLock sync.Mutex
 
+	// neverStarted has the allocations that the restore found stored and with no
+	// task begun, so that nothing of them can be left (Norca). allocLock guards it.
+	neverStarted map[string]struct{}
+
 	// pendingUpdates stores allocations that need to be synced to the server.
 	pendingUpdates *pendingClientUpdates
 
@@ -496,6 +500,7 @@ func NewClient(cfg *config.Config, consulCatalog consul.CatalogAPI, consulProxie
 		triggerEmitNodeEvent: make(chan *structs.NodeEvent, 8),
 		fpInitialized:        make(chan struct{}),
 		invalidAllocs:        make(map[string]struct{}),
+		neverStarted:         make(map[string]struct{}),
 		serversContactedCh:   make(chan struct{}),
 		serversContactedOnce: sync.Once{},
 		registeredCh:         make(chan struct{}),
@@ -1378,6 +1383,15 @@ func (c *Client) restoreState() error {
 			c.logger.Warn(
 				"found an alloc without any local state, deleting from client state db",
 				"alloc_id", alloc.ID)
+			c.stateDB.DeleteAllocationBucket(alloc.ID, state.WithBatchMode())
+			c.neverStarted[alloc.ID] = struct{}{}
+			continue
+		}
+
+		// The client before this one had lost the state, and ended before it had
+		// stopped what was left. The servers send the alloc again (Norca).
+		if c.stateLostBefore(alloc) {
+			c.logger.Warn("the state of an alloc is still lost; it goes on when the servers send it", "alloc_id", alloc.ID)
 			c.stateDB.DeleteAllocationBucket(alloc.ID, state.WithBatchMode())
 			continue
 		}
@@ -3317,6 +3331,13 @@ func (c *Client) startAlloc(alloc *structs.Allocation, migrateToken string, dire
 		return false, nil
 	}
 
+	lost, ran := c.stateLost(alloc)
+	if lost {
+		if err := c.storeStateLost(alloc); err != nil {
+			return false, err
+		}
+	}
+
 	// Initialize local copy of alloc before creating the alloc runner so
 	// we can't end up with an alloc runner that does not have an alloc.
 	if err := c.stateDB.PutAllocation(alloc); err != nil {
@@ -3345,6 +3366,10 @@ func (c *Client) startAlloc(alloc *structs.Allocation, migrateToken string, dire
 		Logger:           c.logger,
 	}
 	prevAllocWatcher, prevAllocMigrator := allocwatcher.NewAllocWatcher(watcherConfig)
+	if ran {
+		// Its data was moved before its first start, and is of this alloc now
+		prevAllocWatcher, prevAllocMigrator = allocwatcher.NoopPrevAlloc{}, allocwatcher.NoopPrevAlloc{}
+	}
 
 	arConf := &config.AllocRunnerConfig{
 		Alloc:               alloc,
@@ -3368,6 +3393,7 @@ func (c *Client) startAlloc(alloc *structs.Allocation, migrateToken string, dire
 		CheckStore:          c.checkStore,
 		RPCClient:           c,
 		Getter:              c.getter,
+		StateLost:           lost,
 	}
 
 	ar, err := c.allocrunnerFactory(arConf)

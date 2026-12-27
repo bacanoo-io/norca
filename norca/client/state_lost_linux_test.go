@@ -1,0 +1,185 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+//go:build linux
+
+package client
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/dgraph-io/badger/v4"
+	"github.com/shoenig/test/must"
+	"github.com/shoenig/test/wait"
+
+	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/client/config"
+	"github.com/bacanoo-io/norca/norca/client/lib/cgutil"
+	"github.com/bacanoo-io/norca/norca/helper/badgerdb"
+	"github.com/bacanoo-io/norca/norca/helper/pluginutils/singleton"
+	"github.com/bacanoo-io/norca/norca/helper/testlog"
+	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/norca/testutil"
+)
+
+// removeState removes the state database, as an operator does when it does not open. The ID of
+// the node is in a file beside it and stays.
+func removeState(t *testing.T, c *Client, _ string) {
+	must.NoError(t, os.RemoveAll(filepath.Join(c.GetConfig().StateDir, "state")))
+}
+
+// damageState makes an entry of the allocation one that does not decode.
+func damageState(entry string) func(t *testing.T, c *Client, allocID string) {
+	return func(t *testing.T, c *Client, allocID string) {
+		db, err := badgerdb.Open(badgerdb.Options{Path: filepath.Join(c.GetConfig().StateDir, "state")}, badgerdb.Client)
+		must.NoError(t, err)
+		must.NoError(t, db.Update(func(txn *badger.Txn) error {
+			return txn.Set([]byte("a\x00"+allocID+"\x00"+entry), []byte{0xc1})
+		}))
+		must.NoError(t, db.Close())
+	}
+}
+
+// killTask ends the executor of the task and its process: nothing tells of them any more.
+func killTask(t *testing.T, allocID string, processes func() []int) {
+	executors := processesWith(t, "executor", allocID)
+	for _, pid := range append(executors, processes()...) {
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+	}
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool { return len(processes()) == 0 }),
+		wait.Timeout(10*time.Second), wait.Gap(20*time.Millisecond)))
+}
+
+// The servers have an allocation as running, and the client comes back without its state. The
+// task runs once, watched by the client, or the servers hear that the allocation failed.
+func TestClient_StateLost(t *testing.T) {
+	ci.Parallel(t)
+	for _, tc := range []struct {
+		name string
+		lose func(t *testing.T, c *Client, allocID string)
+
+		stop bool // the job is stopped while the client is away
+		kill bool // the task ends while the client is away
+
+		status string // of the allocation, in the end
+		event  string
+	}{
+		{name: "database removed", lose: removeState,
+			status: structs.AllocClientStatusRunning, event: "The process that was left is stopped, and the task starts again"},
+		{name: "database removed and job stopped", lose: removeState, stop: true,
+			status: structs.AllocClientStatusComplete, event: "The process that was left is stopped"},
+		{name: "database removed, job stopped, and nothing left", lose: removeState, stop: true, kill: true,
+			status: structs.AllocClientStatusFailed},
+		{name: "database removed, and no way to look", lose: removeState, kill: true,
+			status: structs.AllocClientStatusFailed, event: "is not known"},
+		{name: "task state does not read", lose: damageState("t\x00t\x00local_state"),
+			status: structs.AllocClientStatusRunning, event: "starts again"},
+		{name: "network status does not read", lose: damageState("network_status"),
+			status: structs.AllocClientStatusRunning, event: "starts again"},
+		{name: "allocation does not read", lose: damageState("alloc"),
+			status: structs.AllocClientStatusRunning, event: "starts again"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ci.Parallel(t)
+			if tc.kill && !tc.stop && cgutil.UseV2 {
+				t.Skip("the cgroup of the task tells that nothing is left")
+			}
+			server, _, cleanup := testServer(t, nil)
+			t.Cleanup(cleanup)
+			testutil.WaitForLeader(t, server.RPC)
+			first, cleanupClient := TestClient(t, func(c *config.Config) {
+				c.DevMode = false
+				c.RPCHandler = server
+				c.Options = map[string]string{
+					"driver.raw_exec.enable": "1",
+					"fingerprint.denylist":   "env_aws,env_azure,env_digitalocean,env_gce", // each waits for an answer
+				}
+			})
+			t.Cleanup(func() { _ = cleanupClient() })
+			waitTilNodeReady(first, t)
+
+			mark := fmt.Sprintf("1000.%d", time.Now().UnixNano())
+			processes := func() []int { return processesWith(t, "sleep", mark) }
+			t.Cleanup(func() {
+				for _, pid := range processes() {
+					_ = syscall.Kill(pid, syscall.SIGKILL)
+				}
+			})
+			job := mock.MinJob()
+			job.TaskGroups[0].ReschedulePolicy = &structs.ReschedulePolicy{}
+			job.TaskGroups[0].RestartPolicy = &structs.RestartPolicy{Attempts: 5, Interval: time.Hour, Delay: time.Second, Mode: structs.RestartPolicyModeFail}
+			task := job.TaskGroups[0].Tasks[0]
+			task.Name, task.Driver = "t", "raw_exec"
+			task.RestartPolicy = nil // that of the group
+			task.Config = map[string]any{"command": "/bin/sleep", "args": []string{mark}}
+			testutil.RegisterJob(t, server.RPC, job)
+			testutil.WaitForJobAllocStatus(t, server.RPC, job, map[string]int{structs.AllocClientStatusRunning: 1})
+			inState := func() *structs.Allocation {
+				allocs, err := server.State().AllocsByJob(nil, job.Namespace, job.ID, true)
+				must.NoError(t, err)
+				must.Len(t, 1, allocs)
+				return allocs[0]
+			}
+			id := inState().ID
+			must.Len(t, 1, processes())
+
+			must.NoError(t, first.Shutdown())
+			tc.lose(t, first, id)
+			old := processes()
+			must.Len(t, 1, old)
+			if tc.kill {
+				killTask(t, id, processes)
+			}
+			if tc.stop {
+				var resp structs.JobDeregisterResponse
+				must.NoError(t, server.RPC("Job.Deregister", &structs.JobDeregisterRequest{JobID: job.ID,
+					WriteRequest: structs.WriteRequest{Region: "global", Namespace: job.Namespace}}, &resp))
+				must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool { return inState().ServerTerminalStatus() }),
+					wait.Timeout(20*time.Second), wait.Gap(20*time.Millisecond)))
+			}
+
+			conf := first.GetConfig().Copy()
+			conf.PluginSingletonLoader = singleton.NewSingletonLoader(testlog.HCLogger(t), conf.PluginLoader)
+			second, err := NewClient(conf, first.consulCatalog, nil, first.consulService, nil)
+			must.NoError(t, err)
+			t.Cleanup(func() { _ = second.Shutdown() })
+
+			text := func() string {
+				var texts []string
+				for _, event := range inState().TaskStates["t"].Events {
+					texts = append(texts, event.DisplayMessage)
+				}
+				return strings.Join(texts, "\n")
+			}
+			most := 0
+			must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
+				now := processes()
+				most = max(most, len(now))
+				ends := tc.status == structs.AllocClientStatusRunning && (len(now) != 1 || now[0] == old[0])
+				return !ends && inState().ClientStatus == tc.status && strings.Contains(text(), tc.event)
+			}), wait.Timeout(60*time.Second), wait.Gap(50*time.Millisecond)), must.Func(func() string {
+				return fmt.Sprintf("status %s, processes %v (before %v), events:\n%s", inState().ClientStatus, processes(), old, text())
+			}))
+			must.LessEq(t, 1, most, must.Sprint("the task ran twice at the same time"))
+			if tc.status != structs.AllocClientStatusRunning {
+				must.SliceEmpty(t, processes())
+				return
+			}
+
+			// The new process is watched: the task starts again when it ends
+			now := processes()
+			must.NoError(t, syscall.Kill(now[0], syscall.SIGKILL))
+			must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
+				again := processes()
+				return len(again) == 1 && again[0] != now[0]
+			}), wait.Timeout(60*time.Second), wait.Gap(50*time.Millisecond)))
+		})
+	}
+}

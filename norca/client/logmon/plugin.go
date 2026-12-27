@@ -26,9 +26,10 @@ func getBin() string {
 	return b
 }
 
-// LaunchLogMon launches a new logmon or reattaches to an existing one.
+// LaunchLogMon launches a new logmon for the task that logs to logDir, or reattaches to an
+// existing one.
 // TODO: Integrate with base plugin loader
-func LaunchLogMon(logger hclog.Logger, reattachConfig *plugin.ReattachConfig) (LogMon, *plugin.Client, error) {
+func LaunchLogMon(logger hclog.Logger, logDir, task string, reattachConfig *plugin.ReattachConfig) (LogMon, *plugin.Client, error) {
 	logger = logger.Named("logmon")
 	conf := &plugin.ClientConfig{
 		HandshakeConfig: base.Handshake,
@@ -43,7 +44,7 @@ func LaunchLogMon(logger hclog.Logger, reattachConfig *plugin.ReattachConfig) (L
 
 	// Only set one of Cmd or Reattach
 	if reattachConfig == nil {
-		conf.Cmd = exec.Command(bin, "logmon")
+		conf.Cmd = exec.Command(bin, "logmon", processName(logDir, task))
 	} else {
 		conf.Reattach = reattachConfig
 	}
