@@ -1865,9 +1865,9 @@ func TestJobRestartCommand_shutdownDelay_reschedule(t *testing.T) {
 					if tc.shutdownDelay {
 						must.GreaterEq(t, shutdownDelay, time.Duration(diff))
 					} else {
-						// Add a bit of slack to account for the actual
-						// shutdown time of the task.
-						must.Between(t, shutdownDelay, time.Duration(diff), shutdownDelay+time.Second)
+						// The delay is skipped; what is left is the shutdown
+						// time of the task.
+						must.Less(t, time.Second, time.Duration(diff))
 					}
 				}
 			}
