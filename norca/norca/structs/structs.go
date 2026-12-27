@@ -1047,6 +1047,10 @@ type JobPlanRequest struct {
 	// placements may be a little behind the leader's state.
 	DryRunCapacity bool
 
+	// PreserveCounts (Norca) plans the job as Job.Register would with
+	// PreserveCounts. It can't be set together with ResetCounts.
+	PreserveCounts bool
+
 	// ResetCounts (Norca) plans the job as Job.Register would with
 	// ResetCounts: with the task group counts of the job spec also for
 	// the groups scaled by an enabled scaling policy.

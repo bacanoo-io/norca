@@ -447,6 +447,11 @@ func (s *Server) secretLeaseCreateOperator(engine *structs.SecretEngine, role *s
 		MaxExpireTime: time.Unix(0, lease.MaxExpireTime),
 		Call:          s.secretOperatorCall(engine),
 	})
+	updated := lease.Copy()
+	if err == nil {
+		updated.BackendRef = c.BackendRef
+		updated.MaxExpireTime, err = secretCredentialEnd(c.Expires, time.Now(), lease.MaxExpireTime)
+	}
 	if err != nil {
 		// The operator may have created it: the revocation reaches it with
 		// the lease ID.
@@ -464,13 +469,7 @@ func (s *Server) secretLeaseCreateOperator(engine *structs.SecretEngine, role *s
 		return nil, nil, 0, secretBackendError(engine, "creating the credential", err)
 	}
 
-	updated := lease.Copy()
-	updated.BackendRef = c.BackendRef
-	if !c.Expires.IsZero() {
-		end := c.Expires.UnixNano()
-		updated.MaxExpireTime = min(updated.MaxExpireTime, end)
-		updated.ExpireTime = min(updated.ExpireTime, end)
-	}
+	updated.ExpireTime = min(updated.ExpireTime, updated.MaxExpireTime)
 	if c.NotRenewable {
 		updated.ExpireTime = updated.MaxExpireTime
 	}

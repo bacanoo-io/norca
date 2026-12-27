@@ -6,6 +6,7 @@ package norca
 import (
 	"context"
 	"errors"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -55,8 +56,17 @@ func (ss *serverSecrets) engineLock(namespace, name string) *sync.Mutex {
 	return l
 }
 
-// secretEngineRevocations returns the backend references of the revoked
-// leases of an engine whose credentials have not expired yet.
+// addSecretRevocation adds a revoked lease to the revocations of its engine: by
+// the reference that the operator gave to the credential, and by the ID of the
+// lease. Another instance of the operator may have created a credential for it
+// whose answer was lost.
+func addSecretRevocation(revoked map[string]time.Time, l *structs.SecretLease) {
+	revoked[l.BackendRef] = time.Unix(0, l.RevokeTime)
+	revoked[l.ID] = time.Unix(0, l.RevokeTime)
+}
+
+// secretEngineRevocations returns the references of the revoked leases of an
+// engine whose credentials have not expired yet, see addSecretRevocation.
 func secretEngineRevocations(store *state.StateStore, namespace, engine string, now time.Time) (map[string]time.Time, error) {
 	iter, err := store.SecretLeasesByEngine(nil, namespace, engine)
 	if err != nil {
@@ -66,7 +76,7 @@ func secretEngineRevocations(store *state.StateStore, namespace, engine string, 
 	for raw := iter.Next(); raw != nil; raw = iter.Next() {
 		l := raw.(*structs.SecretLease)
 		if l.Revoked && l.BackendRef != "" && now.UnixNano() < l.MaxExpireTime {
-			out[l.BackendRef] = time.Unix(0, l.RevokeTime)
+			addSecretRevocation(out, l)
 		}
 	}
 	return out, nil
@@ -231,7 +241,7 @@ func (s *Server) secretEngineDeleteOnce(namespace, name string, checkIndex *uint
 			neverRevoked = append(neverRevoked, l.ID)
 		case l.Revoked && l.BackendRef != "" && now.UnixNano() < l.MaxExpireTime:
 			pending = append(pending, l.ID)
-			revoked[l.BackendRef] = time.Unix(0, l.RevokeTime)
+			addSecretRevocation(revoked, l)
 		}
 	}
 	if live > 0 {
@@ -364,14 +374,19 @@ func (s *Server) secretLeaseRenew(lease *structs.SecretLease) (*structs.SecretLe
 	var items structs.SecretItems
 	if result != nil {
 		items = result.Items
-		if !result.Expires.IsZero() {
-			// A replaced credential has its own end; the old limit does
-			// not hold for it.
-			if len(items) > 0 {
-				renewed.MaxExpireTime = result.Expires.UnixNano()
-			} else {
-				renewed.MaxExpireTime = min(renewed.MaxExpireTime, result.Expires.UnixNano())
+		// A replaced credential has its own end; the old limit does not hold
+		// for it. An end that is too far away for a lease means no end: then
+		// max_ttl decides, from now on.
+		limit := renewed.MaxExpireTime
+		if len(items) > 0 && !result.Expires.IsZero() {
+			limit = math.MaxInt64
+			if result.Expires.After(time.Unix(0, math.MaxInt64)) {
+				limit = now.Add(lease.MaxTTL).UnixNano()
 			}
+		}
+		if renewed.MaxExpireTime, err = secretCredentialEnd(result.Expires, now, limit); err != nil {
+			return nil, nil, 0, structs.NewErrRPCCodedf(http.StatusBadGateway,
+				"secret engine %q: renewing the credential failed: %v", lease.Engine, err)
 		}
 	}
 	renewed.ExpireTime = min(now.Add(lease.TTL).UnixNano(), renewed.MaxExpireTime)
@@ -386,6 +401,20 @@ func (s *Server) secretLeaseRenew(lease *structs.SecretLease) (*structs.SecretLe
 		return nil, nil, 0, errors.Join(structs.ErrSecretLeaseNotFound, err)
 	}
 	return out.Copy(), items, index, nil
+}
+
+// secretCredentialEnd returns when a credential ends, in the form of a lease:
+// when its operator says, zero for nothing said, and at limit at the latest. An
+// operator can mean "no end" with a date so far away that it does not fit into
+// the form.
+func secretCredentialEnd(expires, now time.Time, limit int64) (int64, error) {
+	switch {
+	case expires.IsZero() || expires.After(time.Unix(0, limit)):
+		return limit, nil
+	case !expires.After(now):
+		return 0, errors.New("the credential of the operator has ended already")
+	}
+	return expires.UnixNano(), nil
 }
 
 // secretLeaseRevoked returns the revoked copy of a lease.

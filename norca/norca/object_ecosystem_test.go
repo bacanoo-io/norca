@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -461,6 +462,40 @@ func TestObjectKindMigration(t *testing.T) {
 	must.Eq(t, uint64(2), out.Object.KindVersion)
 	_, err = c.apply(testPGObject("default", "e", map[string]any{"version": "17", "storage": "1Gi"}), nil, false, "")
 	must.Eq(t, 400, errCode(t, err))
+}
+
+// The dry run of a migration reports what a write of the migrated object would
+// refuse: a status that the framework can't read, and an object that is too large.
+func TestObjectKindMigration_DryRunChecksResult(t *testing.T) {
+	ci.Parallel(t)
+	s, cleanupS := TestServer(t, nil)
+	defer cleanupS()
+	c := &objectClient{t: t, codec: rpcClient(t, s)}
+	testutil.WaitForLeader(t, s.RPC)
+
+	kind := testPGKind(true)
+	kind.Rules = nil
+	kind.Schema = `{"type": "object", "properties": {"spec": {"type": "object"}, "status": {"type": "object"}}}`
+	_, err := c.upsertKind(kind, false, "")
+	must.NoError(t, err)
+	_, err = c.apply(testPGObject("default", "a", map[string]any{
+		"text": strings.Repeat("x", structs.MaxCustomObjectSize*2/3)}), nil, false, "")
+	must.NoError(t, err)
+
+	for status, want := range map[string]string{
+		`{"conditions": "ready"}`:  "conditions must be a list",
+		`{"text": self.spec.text}`: "larger than",
+	} {
+		v2 := kind.Copy()
+		v2.Version = 2
+		v2.Migration = &structs.ObjectKindMigration{Status: status}
+		resp, err := c.upsertKind(v2, true, "")
+		must.NoError(t, err)
+		must.Eq(t, 1, resp.Migration.Failed, must.Sprint(status))
+		must.StrContains(t, resp.Migration.Failures[0].Error, want)
+		_, err = c.upsertKind(v2, false, "")
+		must.Eq(t, 409, errCode(t, err))
+	}
 }
 
 func TestObjectKindMigration_FailureRecorded(t *testing.T) {

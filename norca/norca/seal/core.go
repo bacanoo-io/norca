@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/secretstore/ubix/export/core"
@@ -40,6 +41,9 @@ func ParseCoreEnvelope(b []byte) (*CoreEnvelope, error) {
 	}
 	if env.Version != coreEnvelopeVersion {
 		return nil, fmt.Errorf("seal: unknown wrapped secret store key version %d", env.Version)
+	}
+	if slices.Contains(env.Wraps, nil) {
+		return nil, errors.New("seal: invalid wrapped secret store key: a wrap is empty")
 	}
 	return &env, nil
 }

@@ -6,6 +6,7 @@ package norca
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -209,6 +210,64 @@ func TestJobEndpoint_Admission_MutatingWebhook(t *testing.T) {
 	must.NoError(t, err)
 	must.Eq(t, "platform", stored.Meta["team"])
 	must.Eq(t, "armon", stored.Meta["owner"])
+}
+
+// A job that is registered again without a change stays at its version, also when
+// a webhook patches it: the numbers in the config of a task keep their types.
+func TestJobEndpoint_Admission_MutatingWebhook_SameVersion(t *testing.T) {
+	ci.Parallel(t)
+
+	hook := newTestWebhook(t, func(req *admission.ReviewRequest) *admission.ReviewResponse {
+		return &admission.ReviewResponse{Allowed: true, Patch: json.RawMessage(`[{"op":"add","path":"/Meta/team","value":"platform"}]`)}
+	})
+	s, cleanup := admissionServer(t, &config.AdmissionWebhookConfig{
+		Name: "add-team", URL: hook.URL, Mode: config.AdmissionWebhookModeMutate,
+	})
+	defer cleanup()
+
+	job := mock.Job()
+	job.TaskGroups[0].Tasks[0].Config = map[string]any{"command": "/bin/date", "n": 5, "neg": -5, "f": 1.5, "whole": 2.0,
+		"big": uint64(math.MaxUint64), "list": []any{1, map[string]any{"m": 1 << 40}}}
+	for range 3 {
+		_, err := admissionRegisterJob(t, s, job.Copy(), "")
+		must.NoError(t, err)
+		stored, err := s.State().JobByID(nil, job.Namespace, job.ID)
+		must.NoError(t, err)
+		must.Eq(t, "platform", stored.Meta["team"])
+		must.Eq(t, 0, stored.Version)
+	}
+}
+
+// Fields that only the servers write keep their values.
+func TestJobEndpoint_Admission_MutatingWebhook_ServerFields(t *testing.T) {
+	ci.Parallel(t)
+
+	hook := newTestWebhook(t, func(req *admission.ReviewRequest) *admission.ReviewResponse {
+		return &admission.ReviewResponse{Allowed: true, Patch: json.RawMessage(`[
+			{"op":"add","path":"/Meta/team","value":"platform"}, {"op":"add","path":"/Gated","value":true},
+			{"op":"add","path":"/Stable","value":true}, {"op":"add","path":"/Status","value":"dead"},
+			{"op":"add","path":"/Version","value":77}, {"op":"add","path":"/CreateIndex","value":5},
+			{"op":"add","path":"/NomadTokenID","value":"x"},
+			{"op":"add","path":"/WorkVersions","value":{"a":1}}]`)}
+	})
+	s, cleanup := admissionServer(t, &config.AdmissionWebhookConfig{
+		Name: "h", URL: hook.URL, Mode: config.AdmissionWebhookModeMutate,
+	})
+	defer cleanup()
+
+	job := mock.Job()
+	_, err := admissionRegisterJob(t, s, job, "")
+	must.NoError(t, err)
+	stored, err := s.State().JobByID(nil, job.Namespace, job.ID)
+	must.NoError(t, err)
+	must.Eq(t, "platform", stored.Meta["team"])
+	must.False(t, stored.Gated)
+	must.False(t, stored.Stable)
+	must.Eq(t, structs.JobStatusPending, stored.Status)
+	must.Eq(t, 0, stored.Version)
+	must.NotEq(t, 5, stored.CreateIndex)
+	must.Eq(t, "", stored.NomadTokenID)
+	must.MapEmpty(t, stored.WorkVersions)
 }
 
 func TestJobEndpoint_Admission_MutatingWebhook_InvalidPatch(t *testing.T) {

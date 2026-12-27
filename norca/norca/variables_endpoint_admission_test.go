@@ -144,6 +144,45 @@ func TestVariablesEndpoint_Admission_Policies(t *testing.T) {
 	must.StrNotContains(t, err.Error(), "owner-required")
 }
 
+// An expression that fails on a value has the value in its error. The event and
+// the writer do not get it: neither may have the right to read the variable.
+func TestVariablesEndpoint_Admission_FailedRule(t *testing.T) {
+	ci.Parallel(t)
+
+	s, cleanup := admissionServer(t)
+	defer cleanup()
+	broker, err := s.State().EventBroker()
+	must.NoError(t, err)
+	sub, err := broker.Subscribe(&stream.SubscribeRequest{
+		Topics:    map[structs.Topic][]string{structs.TopicAdmissionPolicy: {"*"}},
+		Namespace: "*",
+	})
+	must.NoError(t, err)
+	defer sub.Unsubscribe()
+
+	_, err = admissionApplyVariable(t, s, structs.VarOpSet, "crd/a/b/c", map[string]string{"token": "stored-c4n4ry"}, 0)
+	must.NoError(t, err)
+	upsertAdmissionPolicies(t, s, testVariablePolicy("not-after", "deny",
+		`timestamp(oldVariable.items.token) > timestamp("2020-01-01T00:00:00Z")`, "crd/*"))
+	_, err = admissionApplyVariable(t, s, structs.VarOpSet, "crd/a/b/c", map[string]string{"token": "x"}, 0)
+	must.ErrorContains(t, err, `admission policy "not-after" rule 0 failed to evaluate`)
+	must.StrNotContains(t, err.Error(), "c4n4ry")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for {
+		events, err := sub.Next(ctx)
+		must.NoError(t, err)
+		for _, e := range events.Events {
+			if denied, ok := e.Payload.(*structs.VariableAdmissionDeniedEvent); ok {
+				must.StrContains(t, denied.Message, "failed to evaluate")
+				must.StrNotContains(t, denied.Message, "c4n4ry")
+				return
+			}
+		}
+	}
+}
+
 func TestVariablesEndpoint_Admission_Schema(t *testing.T) {
 	ci.Parallel(t)
 

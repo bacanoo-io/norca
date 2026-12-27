@@ -565,3 +565,38 @@ func TestSeal_AEADDefault(t *testing.T) {
 	}, new(structs.KeyringRewrapResponse))
 	must.ErrorContains(t, err, "not implemented")
 }
+
+// The shares of two operators that arrive together unseal the server, and none of
+// them gets an error.
+func TestSeal_UnsealTogether(t *testing.T) {
+	ci.Parallel(t)
+	s, cleanup := testSealServer(t, filepath.Join(t.TempDir(), "seal"), "", 1, sharesSealConfig(2, 3))
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	resp := sealRewrap(t, s, structs.SealTypeShares)
+	waitRewrapComplete(t, s, structs.SealTypeShares)
+	var shares [][]byte
+	for _, encoded := range resp.Shares {
+		share, err := decodeShare(encoded)
+		must.NoError(t, err)
+		shares = append(shares, share)
+	}
+
+	m := s.seal
+	for range 100 {
+		m.keysLock.Lock()
+		clear(m.shares)
+		m.keysLock.Unlock()
+		must.True(t, m.sealed())
+		must.NoError(t, m.unseal(shares[0]))
+
+		errs := make(chan error, 2)
+		for _, share := range shares[1:] {
+			go func() { errs <- m.unseal(share) }()
+		}
+		must.NoError(t, <-errs)
+		must.NoError(t, <-errs)
+		must.False(t, m.sealed())
+		must.Eq(t, 0, m.unsealer.Progress())
+	}
+}

@@ -13,8 +13,16 @@ import (
 	"strings"
 )
 
-// maxPatchOperations limits the size of a webhook patch.
-const maxPatchOperations = 10000
+const (
+	// maxPatchOperations limits the size of a webhook patch.
+	maxPatchOperations = 10000
+
+	// maxPatchCopied limits the JSON that the copy operations of a patch copy
+	// together. It is the size limit of an answer of a webhook: a patch can add
+	// that much with its values, too. All other operations add only what is in
+	// the patch, but a value that is copied into itself doubles each time.
+	maxPatchCopied = maxResponseSize
+)
 
 // patchOperation is a single RFC 6902 JSON Patch operation.
 type patchOperation struct {
@@ -78,8 +86,9 @@ func ApplyJSONPatch(doc, patch []byte) ([]byte, error) {
 		return nil, fmt.Errorf("invalid document: %w", err)
 	}
 
+	copyLeft := maxPatchCopied
 	for i, op := range ops {
-		root, err = applyOperation(root, op)
+		root, err = applyOperation(root, op, &copyLeft)
 		if err != nil {
 			return nil, fmt.Errorf("JSON patch operation %d (%s %s): %w", i, op.Op, op.Path, err)
 		}
@@ -101,7 +110,9 @@ func decodeJSON(b []byte) (any, error) {
 	return v, nil
 }
 
-func applyOperation(root any, op patchOperation) (any, error) {
+// applyOperation applies one operation and returns the new root. copyLeft is how
+// many bytes may still be copied.
+func applyOperation(root any, op patchOperation, copyLeft *int) (any, error) {
 	value := func() (any, error) {
 		if len(op.Value) == 0 {
 			return nil, errors.New("missing value")
@@ -151,6 +162,9 @@ func applyOperation(root any, op patchOperation) (any, error) {
 		b, err := json.Marshal(v)
 		if err != nil {
 			return nil, err
+		}
+		if *copyLeft -= len(b); *copyLeft < 0 {
+			return nil, fmt.Errorf("the patch copies more than %d bytes", maxPatchCopied)
 		}
 		if v, err = decodeJSON(b); err != nil {
 			return nil, err

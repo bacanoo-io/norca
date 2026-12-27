@@ -5,13 +5,15 @@ package admission
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/google/cel-go/cel"
-	"github.com/google/cel-go/ext"
+	"github.com/google/cel-go/interpreter"
 	"github.com/hashicorp/go-multierror"
 )
 
@@ -19,9 +21,11 @@ const (
 	// celCostLimit bounds the runtime cost of a single rule evaluation.
 	celCostLimit = 1_000_000
 
-	// celEvalTimeout bounds the wall clock time of the evaluation of all
-	// policies for a single job.
-	celEvalTimeout = 2 * time.Second
+	// celEvalTimeout bounds the wall clock time of the evaluation of one
+	// policy, of the rules of an object kind and of a migration, and
+	// celEvalTimeoutAll that of all policies for one request.
+	celEvalTimeout    = 2 * time.Second
+	celEvalTimeoutAll = 6 * time.Second
 
 	// VarJob and VarRequest are the variables available to CEL rules.
 	VarJob     = "job"
@@ -51,12 +55,46 @@ type Violation struct {
 	// Rule is the index of the violated rule.
 	Rule int
 
-	// Message describes the violation.
+	// Message describes the violation, without values of what was evaluated:
+	// it goes into events, and to writers of variables that may not read them.
 	Message string
+
+	// evalErr is the error of a rule that failed to evaluate. Its text can
+	// quote any value that the rule looked at.
+	evalErr error
+
+	// unmet is set for a rule that was evaluated and is not met.
+	unmet bool
 }
 
+// Error describes the violation to somebody who may see all that was evaluated.
 func (v *Violation) Error() string {
+	if v.evalErr != nil {
+		return fmt.Sprintf("%s: %v", strings.TrimSuffix(v.Message, ": "+failureReason(v.evalErr)), v.evalErr)
+	}
 	return v.Message
+}
+
+// Failed reports whether the rule could not be evaluated, so that nobody knows if
+// it is met.
+func (v *Violation) Failed() bool { return !v.unmet }
+
+// failureReason says why a rule failed to evaluate, without the values that the
+// error can quote.
+func failureReason(err error) string {
+	if cancelled, ok := errors.AsType[interpreter.EvalCancelledError](err); ok {
+		return cancelled.Message
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Sprintf("it took longer than %v", celEvalTimeout)
+	}
+	for _, reason := range []string{"no such key", "no such overload", "no such attribute", "no such field",
+		"index out of", "divide by zero", "modulus by zero", "integer overflow"} {
+		if strings.Contains(err.Error(), reason) {
+			return reason
+		}
+	}
+	return "an operation failed on a value"
 }
 
 // compiledPolicy caches the programs of a policy at a given modify index.
@@ -70,7 +108,7 @@ type compiledPolicy struct {
 // programs are cached per policy and modify index. It is safe for
 // concurrent use.
 type PolicyEngine struct {
-	env *cel.Env
+	env *celEnv
 
 	lock  sync.Mutex
 	cache map[string]*compiledPolicy
@@ -78,20 +116,15 @@ type PolicyEngine struct {
 
 // NewPolicyEngine returns a new policy engine.
 func NewPolicyEngine() (*PolicyEngine, error) {
-	env, err := cel.NewEnv(
+	env, err := newCELEnv(
 		cel.Variable(VarJob, cel.DynType),
 		cel.Variable(VarRequest, cel.MapType(cel.StringType, cel.DynType)),
 		cel.Variable(VarVariable, cel.DynType),
 		cel.Variable(VarOldVariable, cel.DynType),
 		cel.Variable(VarRelease, cel.DynType),
-		cel.CrossTypeNumericComparisons(true),
-		cel.DefaultUTCTimeZone(true),
-		ext.Strings(),
-		ext.Sets(),
-		ext.Lists(),
 	)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create CEL environment: %w", err)
+		return nil, err
 	}
 	return &PolicyEngine{
 		env:   env,
@@ -110,11 +143,7 @@ func (e *PolicyEngine) compileRule(expr string) (cel.Program, error) {
 	if !out.IsExactType(cel.BoolType) && !out.IsExactType(cel.DynType) {
 		return nil, fmt.Errorf("expression must evaluate to a bool, not %s", out)
 	}
-	return e.env.Program(ast,
-		cel.EvalOptions(cel.OptOptimize),
-		cel.CostLimit(celCostLimit),
-		cel.InterruptCheckFrequency(100),
-	)
+	return e.env.program(ast)
 }
 
 // Compile compiles all the rules of the policy and returns an error that
@@ -227,48 +256,73 @@ func (e *PolicyEngine) evaluate(ctx context.Context, policies []*structs.Admissi
 		return nil
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, celEvalTimeout)
+	ctx, cancel := context.WithTimeout(ctx, celEvalTimeoutAll)
 	defer cancel()
 
 	var violations []*Violation
+	var slowest string
+	var longest time.Duration
 	for _, policy := range policies {
-		programs, compileErr := e.programs(policy)
-		for i, rule := range policy.Rules {
-			violation := func(msg string) {
-				violations = append(violations, &Violation{
-					Policy:  policy.Name,
-					Action:  policy.Action,
-					Rule:    i,
-					Message: msg,
-				})
-			}
-
-			prg := programs[i]
-			if prg == nil {
-				violation(fmt.Sprintf("admission policy %q rule %d does not compile: %v", policy.Name, i, compileErr))
-				continue
-			}
-
-			out, _, err := prg.ContextEval(ctx, vars)
-			if err != nil {
-				violation(fmt.Sprintf("admission policy %q rule %d failed to evaluate: %v", policy.Name, i, err))
-				continue
-			}
-			ok, isBool := out.Value().(bool)
-			if !isBool {
-				violation(fmt.Sprintf("admission policy %q rule %d did not evaluate to a bool", policy.Name, i))
-				continue
-			}
-			if ok {
-				continue
-			}
-
-			msg := rule.Message
-			if msg == "" {
-				msg = fmt.Sprintf("rule %d failed: %s", i, rule.Expression)
-			}
-			violation(fmt.Sprintf("admission policy %q: %s", policy.Name, msg))
+		start := time.Now()
+		violations = append(violations, e.evaluatePolicy(ctx, policy, vars, slowest)...)
+		if took := time.Since(start); took > longest {
+			slowest, longest = policy.Name, took
 		}
+	}
+	return violations
+}
+
+// evaluatePolicy evaluates the rules of one policy. slowest is the policy that
+// took the longest so far, for the message when the time of all is over.
+func (e *PolicyEngine) evaluatePolicy(ctx context.Context, policy *structs.AdmissionPolicy, vars map[string]any, slowest string) []*Violation {
+	over := ctx.Err() != nil
+	ctx, cancel := context.WithTimeout(ctx, celEvalTimeout)
+	defer cancel()
+
+	programs, compileErr := e.programs(policy)
+	var violations []*Violation
+	for i, rule := range policy.Rules {
+		violation := func(msg string, evalErr error) {
+			violations = append(violations, &Violation{
+				Policy:  policy.Name,
+				Action:  policy.Action,
+				Rule:    i,
+				Message: fmt.Sprintf("admission policy %q%s", policy.Name, msg),
+				evalErr: evalErr,
+			})
+		}
+
+		prg := programs[i]
+		if prg == nil {
+			violation(fmt.Sprintf(" rule %d does not compile: %v", i, compileErr), nil)
+			continue
+		}
+		if over {
+			violation(fmt.Sprintf(" rule %d was not evaluated: all policies together took longer than %v, policy %q the longest",
+				i, celEvalTimeoutAll, slowest), nil)
+			continue
+		}
+
+		out, _, err := prg.ContextEval(ctx, vars)
+		if err != nil {
+			violation(fmt.Sprintf(" rule %d failed to evaluate: %s", i, failureReason(err)), err)
+			continue
+		}
+		ok, isBool := out.Value().(bool)
+		if !isBool {
+			violation(fmt.Sprintf(" rule %d did not evaluate to a bool", i), nil)
+			continue
+		}
+		if ok {
+			continue
+		}
+
+		msg := rule.Message
+		if msg == "" {
+			msg = fmt.Sprintf("rule %d failed: %s", i, rule.Expression)
+		}
+		violation(": "+msg, nil)
+		violations[len(violations)-1].unmet = true
 	}
 	return violations
 }

@@ -80,6 +80,25 @@ func TestOperatorSeal_RewrapStatusUnseal(t *testing.T) {
 	must.True(t, strings.Contains(out, "is recovered") || strings.Contains(out, "nothing to recover"), must.Sprint(out))
 }
 
+// Nobody can say whether more old shares are needed or one of them is wrong, so the
+// command says what to do then.
+func TestOperatorUnsealCommand_RecoverSharesDoNotFit(t *testing.T) {
+	ci.Parallel(t)
+	progress := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		progress++
+		_ = json.NewEncoder(w).Encode(api.SealRecoverResponse{Progress: progress})
+	}))
+	t.Cleanup(srv.Close)
+	for _, hint := range []bool{false, true} {
+		ui := cli.NewMockUi()
+		cmd := &OperatorUnsealCommand{Meta: Meta{Ui: ui}, testStdin: strings.NewReader("share\n")}
+		must.Zero(t, cmd.Run([]string{"-address=" + srv.URL, "-recover"}))
+		must.StrContains(t, ui.OutputWriter.String(), "enter the next one")
+		must.Eq(t, hint, strings.Contains(ui.OutputWriter.String(), "-recover -reset"))
+	}
+}
+
 // fakeRewrapAPI answers a rewrap with three shares, and the confirmations with the status codes in
 // turn, the last one again and again. It returns the number of confirmations.
 func fakeRewrapAPI(t *testing.T, codes ...int) (addr string, confirmed func() int) {

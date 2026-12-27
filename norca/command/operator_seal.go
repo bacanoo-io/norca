@@ -335,6 +335,10 @@ func (c *OperatorUnsealCommand) runRecover(client *api.Client, req *api.UnsealRe
 		c.Ui.Output("Old shares of the secret store recovery discarded")
 	default:
 		c.Ui.Output(fmt.Sprintf("Secret store recovery: %d old shares entered; enter the next one", resp.Progress))
+		if resp.Progress > 1 {
+			c.Ui.Output("If all old shares are entered, some of them do not belong to the key of this store: " +
+				"discard them with -recover -reset, and enter those of the time of the backup")
+		}
 	}
 	return 0
 }

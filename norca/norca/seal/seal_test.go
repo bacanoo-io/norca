@@ -246,3 +246,9 @@ func TestCoreSeal_Rewrap(t *testing.T) {
 	must.NoError(t, err)
 	must.Nil(t, same)
 }
+
+// A damaged key of the secret store is an error where it is read, not later.
+func TestParseCoreEnvelope_EmptyWrap(t *testing.T) {
+	_, err := ParseCoreEnvelope([]byte(`{"norca_seal":1,"wraps":[null]}`))
+	must.ErrorContains(t, err, "a wrap is empty")
+}

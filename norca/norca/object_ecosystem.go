@@ -260,7 +260,8 @@ func objectRuleRequest(operation, namespace string, dryRun bool, user *structs.A
 // the prepared migration, fills in the defaults of the kind's schema and
 // validates the result. It returns the migrated copy (KindVersion set) and
 // whether its spec or status changed. A nil schema skips the defaults and
-// the validation.
+// the validation against it; the status and the size are always checked, as
+// for a write.
 func migrateObject(prepared *admission.PreparedMigration, schema *objectschema.Schema, kind *structs.ObjectKind,
 	obj *structs.CustomObject) (*structs.CustomObject, bool, error) {
 
@@ -308,6 +309,12 @@ func migrateObject(prepared *admission.PreparedMigration, schema *objectschema.S
 	changed := !structs.ObjectMapsEqual(obj.Spec, out.Spec) || !structs.ObjectMapsEqual(obj.Status, out.Status)
 	if !structs.ObjectMapsEqual(obj.Spec, out.Spec) {
 		out.Generation++
+	}
+	if err := out.ValidateStatus(); err != nil {
+		return nil, false, fmt.Errorf("invalid status: %w", err)
+	}
+	if err := structs.CheckObjectSize(objectDocument(out)); err != nil {
+		return nil, false, err
 	}
 	return out, changed, nil
 }
@@ -907,9 +914,6 @@ func (s *Server) migrateStoredObject(kind *structs.ObjectKind, obj *structs.Cust
 		return err
 	}
 	migrated.ModifyTime = time.Now().UnixNano()
-	if err := validateObjectStatus(migrated); err != nil {
-		return err
-	}
 	req := &structs.CustomObjectUpsertStateRequest{
 		Object:              migrated,
 		ExpectedModifyIndex: obj.ModifyIndex,

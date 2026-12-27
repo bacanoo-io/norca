@@ -463,6 +463,10 @@ type PlanOptions struct {
 	// copy of the state, instead of the leader (Norca).
 	DryRunCapacity bool
 
+	// PreserveCounts plans the job as a registration with PreserveCounts
+	// would store it (Norca). It can't be set together with ResetCounts.
+	PreserveCounts bool
+
 	// ResetCounts plans the job as a registration with ResetCounts would
 	// store it (Norca).
 	ResetCounts bool
@@ -492,6 +496,7 @@ func (j *Jobs) PlanOpts(job *Job, opts *PlanOptions, q *WriteOptions) (*JobPlanR
 		req.Diff = opts.Diff
 		req.PolicyOverride = opts.PolicyOverride
 		req.DryRunCapacity = opts.DryRunCapacity
+		req.PreserveCounts = opts.PreserveCounts
 		req.ResetCounts = opts.ResetCounts
 		req.Rerun = opts.Rerun
 	}
@@ -1434,6 +1439,10 @@ type JobPlanRequest struct {
 	// DryRunCapacity runs the plan on the server that receives it, on its
 	// copy of the state, instead of the leader (Norca).
 	DryRunCapacity bool `json:",omitempty"`
+
+	// PreserveCounts plans the job as a registration with PreserveCounts
+	// would store it (Norca). It can't be set together with ResetCounts.
+	PreserveCounts bool `json:",omitempty"`
 
 	// ResetCounts plans the job as a registration with ResetCounts would
 	// store it (Norca).

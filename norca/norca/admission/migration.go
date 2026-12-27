@@ -16,7 +16,6 @@ import (
 	"github.com/google/cel-go/common/types"
 	"github.com/google/cel-go/common/types/ref"
 	"github.com/google/cel-go/common/types/traits"
-	"github.com/google/cel-go/ext"
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
@@ -44,7 +43,7 @@ const (
 // programs are cached per kind and modify index. It is safe for concurrent
 // use.
 type MigrationEngine struct {
-	env *cel.Env
+	env *celEnv
 
 	lock  sync.Mutex
 	cache map[string]*compiledMigration
@@ -58,20 +57,15 @@ type compiledMigration struct {
 
 // NewMigrationEngine returns a new migration engine.
 func NewMigrationEngine() (*MigrationEngine, error) {
-	env, err := cel.NewEnv(
+	env, err := newCELEnv(
 		cel.Variable(VarSelf, cel.DynType),
 		cel.Variable(VarFromVersion, cel.IntType),
 		cel.Variable(VarToVersion, cel.IntType),
-		cel.CrossTypeNumericComparisons(true),
-		cel.DefaultUTCTimeZone(true),
-		ext.Strings(),
-		ext.Sets(),
-		ext.Lists(),
 		quantityFunction(),
 		mapHelperFunctions(),
 	)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create CEL environment: %w", err)
+		return nil, err
 	}
 	return &MigrationEngine{env: env, cache: make(map[string]*compiledMigration)}, nil
 }
@@ -121,20 +115,44 @@ func (mapHelpersLib) CompileOptions() []cel.EnvOption {
 
 // copyEntries copies the entries of m to out, except the keys in skip.
 func copyEntries(out map[ref.Val]ref.Val, m traits.Mapper, skip traits.Lister) {
-	it := m.Iterator()
-	for it.HasNext() == types.True {
+	omit := map[ref.Val]struct{}{}
+	if skip != nil {
+		for it := skip.Iterator(); it.HasNext() == types.True; {
+			for _, k := range sameKeys(it.Next()) {
+				omit[k] = struct{}{}
+			}
+		}
+	}
+	for it := m.Iterator(); it.HasNext() == types.True; {
 		k := it.Next()
-		if skip != nil && skip.Contains(k) == types.True {
+		if _, ok := omit[k]; ok {
 			continue
 		}
-		// Replace an equal key of another type representation.
-		for existing := range out {
-			if existing.Equal(k) == types.True {
-				delete(out, existing)
-			}
+		// Replace an equal key of another number type.
+		for _, same := range sameKeys(k) {
+			delete(out, same)
 		}
 		out[k] = m.Get(k)
 	}
+}
+
+// sameKeys returns the values that are the same key as k: k itself, and a number
+// also in the other number types. It is empty when k can't be a key.
+func sameKeys(k ref.Val) []ref.Val {
+	switch k.(type) {
+	case types.String, types.Bool:
+		return []ref.Val{k}
+	case types.Int, types.Uint, types.Double:
+	default:
+		return nil
+	}
+	var keys []ref.Val
+	for _, t := range []ref.Type{types.IntType, types.UintType, types.DoubleType} {
+		if n := k.ConvertToType(t); n.Equal(k) == types.True {
+			keys = append(keys, n)
+		}
+	}
+	return keys
 }
 
 // compileExpr compiles a migration expression, which must return a map.
@@ -147,11 +165,7 @@ func (e *MigrationEngine) compileExpr(expr string) (cel.Program, error) {
 	if !dynMapType.IsAssignableType(out) && !out.IsExactType(cel.DynType) {
 		return nil, fmt.Errorf("expression must evaluate to a map, not %s", out)
 	}
-	return e.env.Program(ast,
-		cel.EvalOptions(cel.OptOptimize),
-		cel.CostLimit(celCostLimit),
-		cel.InterruptCheckFrequency(100),
-	)
+	return e.env.program(ast)
 }
 
 // PreparedMigration is the compiled migration of a kind.
@@ -265,7 +279,8 @@ func celMapToGo(v ref.Val) (map[string]any, error) {
 	if _, ok := v.(traits.Mapper); !ok {
 		return nil, fmt.Errorf("result is a %s, not a map", v.Type().TypeName())
 	}
-	out, err := celToGo(v)
+	left := structs.MaxCustomObjectSize
+	out, err := celToGo(v, &left)
 	if err != nil {
 		return nil, fmt.Errorf("result can't be converted to JSON: %v", err)
 	}
@@ -275,7 +290,13 @@ func celMapToGo(v ref.Val) (map[string]any, error) {
 // celToGo converts a CEL value to the JSON-like Go form of objects. The JSON
 // form of CEL has a string for an integer that a float64 can't hold; an object
 // keeps the integer.
-func celToGo(v ref.Val) (any, error) {
+//
+// left is how many bytes the JSON may still have, at least. A value can hold the
+// same part many times, so that it is far larger written out than in memory.
+func celToGo(v ref.Val, left *int) (any, error) {
+	if *left -= 1 + textLen(v); *left < 0 {
+		return nil, fmt.Errorf("it is larger than %d bytes", structs.MaxCustomObjectSize)
+	}
 	switch t := v.(type) {
 	case types.Int:
 		return structs.ObjectNumber(int64(t)), nil
@@ -294,17 +315,18 @@ func celToGo(v ref.Val) (any, error) {
 			if !ok {
 				return nil, fmt.Errorf("the key %v of a map is a %s, not a string", key.Value(), key.Type().TypeName())
 			}
-			e, err := celToGo(t.Get(key))
+			e, err := celToGo(t.Get(key), left)
 			if err != nil {
 				return nil, err
 			}
+			*left -= len(name)
 			out[string(name)] = e
 		}
 		return out, nil
 	case traits.Lister:
 		out := []any{}
 		for it := t.Iterator(); it.HasNext() == types.True; {
-			e, err := celToGo(it.Next())
+			e, err := celToGo(it.Next(), left)
 			if err != nil {
 				return nil, err
 			}

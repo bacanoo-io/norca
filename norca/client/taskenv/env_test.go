@@ -1087,3 +1087,14 @@ func TestEnvironment_Meta_KeysOfOneVariable(t *testing.T) {
 		must.Eq(t, "${NORCA_META_foo}", env["NORCA_META_x"])
 	}
 }
+
+// The servers build the environment of a job before they check it: a job that says
+// it was dispatched may have no parameterized block.
+func TestEnvironment_DispatchedWithoutParameterized(t *testing.T) {
+	ci.Parallel(t)
+	a := mock.Alloc()
+	a.Job.Dispatched = true
+	a.Job.Meta = map[string]string{"owner": "web"}
+	env := NewBuilder(mock.Node(), a, a.Job.TaskGroups[0].Tasks[0], "global").Build()
+	must.Eq(t, "web", env.EnvMap[MetaPrefix+"owner"])
+}

@@ -13,6 +13,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -78,6 +80,32 @@ func TestApplyJSONPatch(t *testing.T) {
 			must.EqJSON(t, tc.want, string(out))
 		})
 	}
+}
+
+// A patch can copy a value into itself, so a few operations can ask for more
+// than all memory.
+func TestApplyJSONPatch_CopyLimit(t *testing.T) {
+	ci.Parallel(t)
+
+	patch := func(n int, from, path string) []byte {
+		ops := make([]patchOperation, n)
+		for i := range ops {
+			ops[i] = patchOperation{Op: "copy", From: from, Path: strings.ReplaceAll(path, "N", strconv.Itoa(i))}
+		}
+		raw, err := json.Marshal(ops)
+		must.NoError(t, err)
+		return raw
+	}
+
+	_, err := ApplyJSONPatch([]byte(`{"a":{"x":"0123456789"}}`), patch(24, "/a", "/a/N"))
+	must.ErrorContains(t, err, "copies more than")
+	large := `{"a":{"x":"` + strings.Repeat("0", 1<<20) + `"}}`
+	_, err = ApplyJSONPatch([]byte(large), patch(1000, "/a", "/b"))
+	must.ErrorContains(t, err, "copies more than")
+
+	out, err := ApplyJSONPatch([]byte(large), patch(10, "/a", "/bN"))
+	must.NoError(t, err)
+	must.Greater(t, 11<<20, len(out))
 }
 
 func TestEncodeDecodeJob(t *testing.T) {
@@ -430,4 +458,77 @@ func TestReviewResponse_PatchOperations(t *testing.T) {
 
 	_, err = (&ReviewResponse{Patch: json.RawMessage(`{"op":"add"}`)}).PatchOperations()
 	must.Error(t, err)
+}
+
+// The message of a violation goes into events, so it does not have the values
+// that an expression failed on. The error has them.
+func TestPolicyEngine_MessageWithoutValues(t *testing.T) {
+	ci.Parallel(t)
+
+	engine, err := NewPolicyEngine()
+	must.NoError(t, err)
+	variable := &VariableInput{Path: "p", Items: map[string]string{"token": "c4n4ry("}}
+	for _, tc := range []struct{ expr, reason string }{
+		{`timestamp(variable.items.token) > timestamp("2020-01-01T00:00:00Z")`, ""},
+		{`duration(variable.items.token) > duration("1s")`, ""},
+		{`int(variable.items.token) > 5`, ""},
+		{`"abc".matches(variable.items.token)`, ""},
+		{`{"dev": true}[variable.items.token]`, "no such key"},
+		{`variable.items.other == ""`, "no such key"},
+		{`variable.items.token`, "did not evaluate to a bool"},
+		{`variable.items > 5`, "no such overload"},
+		{`lists.range(900000).sort().size() > 5`, "cost limit"},
+	} {
+		violations := engine.EvaluateVariable(context.Background(), []*structs.AdmissionPolicy{{Name: "p",
+			Rules: []*structs.AdmissionPolicyRule{{Expression: tc.expr}}}}, variable.Value("set"), nil, nil)
+		must.Len(t, 1, violations, must.Sprint(tc.expr))
+		must.StrNotContains(t, violations[0].Message, "c4n4ry")
+		must.StrContains(t, violations[0].Message, `admission policy "p" rule 0`)
+		must.StrContains(t, violations[0].Message, tc.reason)
+	}
+
+	violations := engine.Evaluate(context.Background(), []*structs.AdmissionPolicy{{Name: "p",
+		Rules: []*structs.AdmissionPolicyRule{{Expression: `int(job.Name) > 5`}}}}, map[string]any{"Name": "web"}, nil)
+	must.Len(t, 1, violations)
+	must.ErrorContains(t, violations[0], "type conversion error from 'string' to 'int'")
+}
+
+// A slow policy uses up its own time, not that of the others.
+func TestPolicyEngine_TimeOfEachPolicy(t *testing.T) {
+	ci.Parallel(t)
+
+	engine, err := NewPolicyEngine()
+	must.NoError(t, err)
+	rule := func(expr string) []*structs.AdmissionPolicyRule {
+		return []*structs.AdmissionPolicyRule{{Expression: expr}}
+	}
+	big := func() map[string]any {
+		m := map[string]any{}
+		for i := range 50_000 {
+			m[strconv.Itoa(i)] = i
+		}
+		return map[string]any{"m": m}
+	}
+	job := map[string]any{"a": big(), "b": big(), "list": []any{1, 2}}
+	slow := rule(`lists.range(10000).all(x, job.a == job.b)`)
+	good := &structs.AdmissionPolicy{Name: "good", Action: "deny", Rules: rule(`job.list == [1, 2] && job.list.all(x, x > 0)`)}
+
+	violations := engine.Evaluate(context.Background(), []*structs.AdmissionPolicy{
+		{Name: "slow", Action: "warn", Rules: slow}, good}, job, nil)
+	must.Len(t, 1, violations)
+	must.Eq(t, "slow", violations[0].Policy)
+	must.StrContains(t, violations[0].Message, "took longer than")
+
+	// The time of all has an end too: what is not evaluated is not met, and the
+	// message names the policy that is slow.
+	policies := []*structs.AdmissionPolicy{}
+	for range 4 {
+		policies = append(policies, &structs.AdmissionPolicy{Name: "slow", Action: "warn", Rules: slow})
+	}
+	start := time.Now()
+	violations = engine.Evaluate(context.Background(), append(policies, good), job, nil)
+	must.Less(t, celEvalTimeoutAll+3*time.Second, time.Since(start))
+	must.Len(t, 5, violations)
+	must.Eq(t, "good", violations[4].Policy)
+	must.StrContains(t, violations[4].Message, `"slow"`)
 }

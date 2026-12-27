@@ -90,6 +90,14 @@ SECURITY:
 
 * autoscaler: The headers and the basic authentication of a Prometheus source go only to the scheme, host and port of its `address`. Before, a redirect of that server sent them to every host that it named. Where Prometheus is reached through a redirect to another host, port or scheme, set the `address` to where it leads.
 
+* admission policies: An event of a refused variable, and the answer to its writer, no longer have the text of the error when a rule fails to evaluate: it could quote a value of the variable, also of the stored one. They say which rule failed and what kind of error it was, for example `no such key`. The submitter of a job still gets the whole error; the event of a refused job has the short form.
+
+* admission webhooks: The copy operations in the patch of a mutating or defaulting webhook may copy at most 16 MiB together, the size limit of an answer. A short patch that copied a value into itself several times could use all memory of the leader.
+
+* admission policies: The limits of a CEL rule also hold for one single call, in admission policies and in the rules and migrations of object kinds. Functions such as `distinct`, `sort`, `replace`, `join`, `format`, `matches`, `lists.range` and `sets.contains`, and comparisons of whole lists and maps, could take any time and memory for large lists or strings, although a rule has a limit for its cost and 2 seconds. A call that is too much is now refused before it is made, with an error that names the function. No function was taken away, and rules on jobs of ordinary size work as before. `merge` and `omit` of migrations are fast for large maps, and the result of a migration may not be larger than an object.
+
+* object kinds, releases, variables: The work of checking something against a JSON Schema has a limit: for a schema of an object kind when it is written, and for each object, release and `crd/` variable that is checked. Before, a small schema that refers to itself often could keep the leader busy without an end, or take all its memory. A schema that needs too much work is refused with `the schema is too complex`, and one nested deeper than 128 levels is refused too; ordinary schemas are far from both. An object kind that is stored with such a schema can still be read and replaced, and its objects can be read and deleted. Texts of errors that quote a schema or a document are cut.
+
 * api: The Go client and the CLI do not follow a redirect to another host, or from `https` to `http`, with a request that has a token or another secret in its headers. The error names the target, which is the address to use then.
 
 * acl: A policy with a key that its block does not have, with a value given twice in one block, or with a block without its label is refused when it is written, with the name of the key and the block. A block in JSON that has nothing but blocks inside is refused too, because it can't be read as it is written: add `"capabilities": []` to it, or write the policy in HCL. Before, a misspelled key was passed over, and the policy granted something other than what it says. Policies that are stored already keep working; a policy of this kind is refused when it is written again, also when it is restored from a backup.
@@ -375,6 +383,26 @@ BUG FIXES:
 * autoscaler: An external plugin (`plugin_dir`) whose process stands still is killed after three calls without an answer and started again. Before, the scaling of all policies stopped until the leader changed. The plugins start beside the autoscaler, so one that starts slowly delays only its own policies, and a start has one minute in all. The server waits for the end of its plugin processes when it shuts down, for 20 seconds at most, and after a change of the leader or of the configuration a new set of them starts when the old one has ended.
 
 * client: A driver or device plugin, a log collector (`logmon`) or a Docker logger whose process stands still is killed five seconds after it was asked to end. Before, the client waited for its answer without a limit: the stop of the task, or the shutdown of the client, did not end.
+
+* admission: A job that was scaled up can be updated after a policy or a quota was tightened, without scaling it down first. The admission policies, the validating webhooks and a quota that is enforced at submission see the counts that a job keeps (`-preserve-counts`, or an enabled scaling policy) and that will be stored; before, they saw those of the job file. What a policy or the quota refuses only because of a kept count is a warning, if the running version does not meet it either and no group asks for more than in that version: no new group, no higher count, and no more for an allocation. Otherwise the job is refused, and the message says where the count comes from, what is asked for, whether the running version meets the limit, and the ways out; for `norca job revert`, it names those of a revert. No admission policy refuses to scale a group down; a rule that is not met gives a warning. Webhooks decide themselves in both cases. `norca job plan` has `-preserve-counts` and gives the same answers.
+
+* jobs: A job that says it was dispatched and has no `parameterized` block gets the error of the validation instead of an internal error.
+
+* object kinds: The dry run of a migration reports the objects whose migrated status the framework refuses, or that are too large after the migration. Before, the kind was accepted and the migration of these objects then failed, or stored an object that no later write accepted. `norca object-kind lint` checks the status and the size of its samples as the servers do, and no longer ends with a panic for an empty sample.
+
+* seal: Two unseal shares that arrive at the same time no longer give an error for a server that they unsealed, and none of them stays behind for the next unseal.
+
+* seal: The recovery of a restored secret store with old shares works also if one or two of the shares entered belong to another key. Before, one wrong share made the recovery impossible, and nothing said so. `norca operator unseal -recover` says what to do when all old shares are entered and do not fit.
+
+* secrets: An operator of a secret engine that takes a call and does not answer no longer holds up the revocations of the other engines, nor the end of leases. The leader calls the operators beside each other, and those that failed before have places of their own.
+
+* secrets: The credential of an operator with an end after the year 2262, which operators send for "no end", gets a lease up to `max_ttl`. Its lease had ended the moment it was made, so the credential was never revoked. A credential that has ended already, or a reference longer than 1 KiB, is an error now. Revocations name a credential by its reference and also by its lease ID, so that a credential whose answer was lost is revoked too.
+
+* admission webhooks: A job with a whole number in the `config` of a task gets no new version, evaluation and deployment any more each time it is registered without a change while a mutating webhook patches it. The patch can also no longer set fields that only the servers write, such as `Stable` and `Version`.
+
+* admission policies: Each policy has 2 seconds of its own, and all policies of a request 6 seconds together. Before, all shared the 2 seconds, so one slow policy, even one that only warns, let the `deny` policies after it refuse every job. When the time of all is over, the message names the policy that took the longest.
+
+* object kinds: The default values of a schema are filled in where the schema applies. The schema of `additionalProperties` no longer fills in properties that a pattern of `patternProperties` covers, nor that of `items` the first items, which `prefixItems` covers: a correct object could be refused after that. The defaults of `patternProperties` and `prefixItems` are filled in too, and so are those of properties beside a `$ref`, of a `$ref` to an `$anchor` or an `$id`, or with an escaped name such as `#/$defs/a%20b`, and those in deeply nested objects. Before, they were left out without a word. Filling in the defaults has a limit for its work as well.
 
 * api: Reading a network policy whose name ends in `/status` through the HTTP API answers that there is none; before, it answered with the status of the policy named by the rest.
 

@@ -112,7 +112,7 @@ func (m *releaseManager) admitRelease(snap *state.StateSnapshot, op *releaseOp, 
 			release["sources"] = releaseSourceSummary(in.sources)
 		}
 		for _, v := range engine.EvaluateRelease(context.Background(), withRules, release, request) {
-			verdict(&structs.AdmissionPolicy{Action: v.Action}, v.Message)
+			verdict(&structs.AdmissionPolicy{Action: v.Action}, v.Error())
 		}
 	}
 

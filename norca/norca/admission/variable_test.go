@@ -6,10 +6,13 @@ package admission
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/objectschema"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/shoenig/test/must"
 )
@@ -157,7 +160,7 @@ func TestVariableSchema(t *testing.T) {
 
 	err = s.Validate(map[string]string{"spec": `{"replicas":7}`})
 	t.Logf("validation error: %v", err)
-	must.ErrorContains(t, err, `at "/spec/replicas"`)
+	must.ErrorContains(t, err, `at /spec/replicas:`)
 	must.ErrorContains(t, s.Validate(map[string]string{"owner": `"team-a"`}), "spec")
 	must.ErrorContains(t, s.Validate(map[string]string{"spec": `{"replicas":`}), `item "spec" is not valid JSON`)
 
@@ -175,9 +178,9 @@ func TestVariableSchema(t *testing.T) {
 	_, err = CompileVariableSchema(map[string]string{})
 	must.ErrorContains(t, err, `missing "schema" item`)
 	_, err = CompileVariableSchema(map[string]string{"schema": `{`})
-	must.ErrorContains(t, err, "invalid JSON")
+	must.ErrorContains(t, err, "failed to parse schema")
 	_, err = CompileVariableSchema(map[string]string{"schema": `{"type": 7}`})
-	must.ErrorContains(t, err, "invalid JSON Schema")
+	must.ErrorContains(t, err, "invalid schema")
 	_, err = CompileVariableSchema(map[string]string{"schema": `{}`, "encoding": "yaml"})
 	must.ErrorContains(t, err, "invalid")
 
@@ -192,6 +195,32 @@ func TestVariableSchema(t *testing.T) {
 	}`})
 	must.NoError(t, err)
 	must.Error(t, s.Validate(map[string]string{"a": "abcd"}))
+}
+
+// The work of a schema for a variable is limited, whatever the schema and the
+// variable are.
+func TestVariableSchema_WorkLimit(t *testing.T) {
+	ci.Parallel(t)
+
+	var b strings.Builder
+	b.WriteString(`{"$ref":"#/$defs/l0","$defs":{"l30":{}`)
+	for i := range 30 {
+		fmt.Fprintf(&b, `,"l%d":{"allOf":[{"$ref":"#/$defs/l%d"},{"$ref":"#/$defs/l%d"}]}`, i, i+1, i+1)
+	}
+	_, err := CompileVariableSchema(map[string]string{"schema": b.String() + `}}`})
+	must.ErrorIs(t, err, objectschema.ErrTooComplex)
+
+	s, err := CompileVariableSchema(map[string]string{"encoding": "json", "schema": `{"properties":` +
+		`{"a":{"allOf":[{"$ref":"#"},{"$ref":"#"}]},"n":{"minimum":1}}}`})
+	must.NoError(t, err)
+	must.ErrorIs(t, s.Validate(map[string]string{"a": strings.Repeat(`{"a":`, 60) + `{}` + strings.Repeat(`}`, 60)}),
+		objectschema.ErrTooComplex)
+
+	for _, n := range []string{"1e2000000", "-1e2000000"} {
+		must.ErrorContains(t, s.Validate(map[string]string{"n": n}), "out of range")
+	}
+	must.ErrorContains(t, s.Validate(map[string]string{"n": "1e-2000000"}), "minimum")
+	must.NoError(t, s.Validate(map[string]string{"n": "1e300"}))
 }
 
 func TestSchemaCache(t *testing.T) {

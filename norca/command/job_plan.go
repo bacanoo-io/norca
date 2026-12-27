@@ -106,6 +106,10 @@ Plan Options:
     Has no effect: overriding admission policies is not supported. The flag is
     still accepted for compatibility and prints a warning.
 
+  -preserve-counts
+    Plan the job as "job run -preserve-counts" would store it: with the counts
+    of the running job. Can't be used together with -reset-counts.
+
   -reset-counts
     Plan the job as "job run -reset-counts" would store it: with the counts
     of the job file also for the task groups scaled by an enabled scaling
@@ -153,6 +157,7 @@ func (c *JobPlanCommand) AutocompleteFlags() complete.Flags {
 			"-diff":             complete.PredictNothing,
 			"-dry-run-capacity": complete.PredictNothing,
 			"-policy-override":  complete.PredictNothing,
+			"-preserve-counts":  complete.PredictNothing,
 			"-reset-counts":     complete.PredictNothing,
 			"-rerun":            complete.PredictNothing,
 			"-verbose":          complete.PredictNothing,
@@ -176,7 +181,7 @@ func (c *JobPlanCommand) AutocompleteArgs() complete.Predictor {
 
 func (c *JobPlanCommand) Name() string { return "job plan" }
 func (c *JobPlanCommand) Run(args []string) int {
-	var diff, policyOverride, verbose, dryRunCapacity, resetCounts, rerun bool
+	var diff, policyOverride, verbose, dryRunCapacity, preserveCounts, resetCounts, rerun bool
 	var vaultToken, vaultNamespace string
 
 	flagSet := c.Meta.FlagSet(c.Name(), FlagSetClient)
@@ -185,6 +190,7 @@ func (c *JobPlanCommand) Run(args []string) int {
 	flagSet.BoolVar(&policyOverride, "policy-override", false, "")
 	flagSet.BoolVar(&verbose, "verbose", false, "")
 	flagSet.BoolVar(&dryRunCapacity, "dry-run-capacity", false, "")
+	flagSet.BoolVar(&preserveCounts, "preserve-counts", false, "")
 	flagSet.BoolVar(&resetCounts, "reset-counts", false, "")
 	flagSet.BoolVar(&rerun, "rerun", false, "")
 	flagSet.BoolVar(&c.JobGetter.JSON, "json", false, "")
@@ -201,6 +207,12 @@ func (c *JobPlanCommand) Run(args []string) int {
 
 	if policyOverride {
 		c.Ui.Warn(policyOverrideWarning)
+	}
+
+	if preserveCounts && resetCounts {
+		c.Ui.Error("-preserve-counts and -reset-counts can't be used together")
+		c.Ui.Error(commandErrorText(c))
+		return 255
 	}
 
 	// Check that we got exactly one job
@@ -266,6 +278,7 @@ func (c *JobPlanCommand) Run(args []string) int {
 		// Always request the diff so we can tell if there are changes.
 		Diff:           true,
 		DryRunCapacity: dryRunCapacity,
+		PreserveCounts: preserveCounts,
 		ResetCounts:    resetCounts,
 		Rerun:          rerun,
 	}
@@ -277,6 +290,9 @@ func (c *JobPlanCommand) Run(args []string) int {
 	}
 
 	runArgs := strings.Builder{}
+	if preserveCounts {
+		runArgs.WriteString("-preserve-counts ")
+	}
 	if resetCounts {
 		// Without it the run keeps the scaled counts: not the planned job.
 		runArgs.WriteString("-reset-counts ")

@@ -5,7 +5,9 @@ package norca
 
 import (
 	"fmt"
+	"net/http"
 	"net/rpc"
+	"strings"
 	"sync"
 	"testing"
 
@@ -154,6 +156,76 @@ func errCode(t *testing.T, err error) int {
 	code, _, ok := structs.CodeFromRPCCodedErr(err)
 	must.True(t, ok, must.Sprintf("not a coded error: %v", err))
 	return code
+}
+
+// doublingSchema returns a schema of n levels, each of which refers twice to
+// the next.
+func doublingSchema(n int) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, `{"$ref":"#/$defs/l0","$defs":{"l%d":{}`, n)
+	for i := range n {
+		fmt.Fprintf(&b, `,"l%d":{"allOf":[{"$ref":"#/$defs/l%d"},{"$ref":"#/$defs/l%d"}]}`, i, i+1, i+1)
+	}
+	return b.String() + `}}`
+}
+
+// A kind whose schema takes too much work is refused. One that is stored
+// already stays readable, as its objects do, and can be replaced; only what
+// needs the schema fails, at once.
+func TestObjectKindEndpoint_SchemaTooComplex(t *testing.T) {
+	ci.Parallel(t)
+
+	s, cleanupS := TestServer(t, nil)
+	defer cleanupS()
+	c := &objectClient{t: t, codec: rpcClient(t, s)}
+	testutil.WaitForLeader(t, s.RPC)
+
+	good := testPGKind(true)
+	good.Rules = nil
+	_, err := c.upsertKind(good, false, "")
+	must.NoError(t, err)
+	for _, name := range []string{"a", "b"} {
+		_, err = c.apply(testPGObject("default", name, map[string]any{"version": "16"}), nil, false, "")
+		must.NoError(t, err)
+	}
+
+	bad := good.Copy()
+	bad.Schema = doublingSchema(40)
+	_, err = c.upsertKind(bad, false, "")
+	must.Eq(t, http.StatusBadRequest, errCode(t, err))
+	must.ErrorContains(t, err, "too complex")
+
+	// The kind as an older server would have stored it.
+	stored, err := s.State().ObjectKindByName(nil, good.Group, good.Kind)
+	must.NoError(t, err)
+	bad.Version = 2
+	bad.Migration = &structs.ObjectKindMigration{Spec: `self.spec.merge({"replicas": 2})`}
+	bad.Canonicalize()
+	bad.CreateIndex = stored.CreateIndex
+	must.NoError(t, s.State().UpsertObjectKind(structs.MsgTypeTestSetup, stored.ModifyIndex+100, bad))
+
+	got, err := c.get("default", "a", "")
+	must.NoError(t, err)
+	must.NotNil(t, got)
+	objs, err := c.list("default", nil, "", "")
+	must.NoError(t, err)
+	must.Len(t, 2, objs)
+
+	_, err = c.apply(testPGObject("default", "a", map[string]any{"version": "17"}), nil, false, "")
+	must.ErrorContains(t, err, "too complex")
+	stopCh := make(chan struct{})
+	defer close(stopCh)
+	failed := map[string]string{}
+	must.NoError(t, s.migrateObjectsOnce(stopCh, failed))
+	must.MapLen(t, 2, failed)
+
+	must.NoError(t, c.delete("default", "b", nil, ""))
+	fixed := good.Copy()
+	fixed.Version = 2
+	_, err = c.upsertKind(fixed, false, "")
+	must.NoError(t, err)
+	_, err = c.apply(testPGObject("default", "a", map[string]any{"version": "17"}), nil, false, "")
+	must.NoError(t, err)
 }
 
 func TestObjectKindEndpoint_CRUD(t *testing.T) {

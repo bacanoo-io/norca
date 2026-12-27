@@ -4,6 +4,7 @@
 package norca
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -12,21 +13,26 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/secretengine"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	memdb "github.com/hashicorp/go-memdb"
 	"github.com/shoenig/test/must"
+	"github.com/shoenig/test/wait"
 )
 
 // mockOperatorPassword is the password of the credentials of mockOperator.
@@ -47,6 +53,7 @@ type mockOperator struct {
 
 	status    atomic.Int32
 	expires   time.Time
+	refPrefix string
 	renewable *bool
 	newItems  structs.SecretItems
 	delay     time.Duration
@@ -163,7 +170,7 @@ func (op *mockOperator) handle(w http.ResponseWriter, r *http.Request) {
 		op.issued = append(op.issued, &req)
 		_ = json.NewEncoder(w).Encode(&secretengine.OperatorIssueResponse{
 			Items: structs.SecretItems{"username": "v-" + req.Task, "password": mockOperatorPassword},
-			Ref:   "ref-" + req.LeaseID, Expires: op.expires, Renewable: op.renewable,
+			Ref:   op.refPrefix + "ref-" + req.LeaseID, Expires: op.expires, Renewable: op.renewable,
 		})
 	case secretengine.OperatorPathRenew:
 		var req secretengine.OperatorRenewRequest
@@ -265,6 +272,108 @@ func TestSecretEngine_OperatorIssueFails(t *testing.T) {
 	must.True(t, lease.Revoked)
 	must.Eq(t, secretLeaseIssueFailed, lease.RevokeReason)
 	must.Eq(t, lease.ID, lease.BackendRef)
+}
+
+// An operator can say "no end" with a far date, which does not fit into the time
+// of a lease: max_ttl decides then.
+func TestSecretEngine_OperatorFarEnd(t *testing.T) {
+	ci.Parallel(t)
+	et := newEngineTest(t, nil)
+	_, err := et.upsert(et.root.SecretID, operatorEngine())
+	must.NoError(t, err)
+	op := startMockOperator(t, et, "")
+
+	for _, end := range []time.Time{
+		time.Date(2262, 1, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(2300, 1, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC),
+	} {
+		op.lock.Lock()
+		op.expires, op.newItems = end, nil
+		op.lock.Unlock()
+		_, token := et.alloc(true)
+		resp, err := et.create(token)
+		must.NoError(t, err)
+		lease := et.lease(resp.Lease.ID)
+		must.Eq(t, lease.IssueTime+lease.MaxTTL.Nanoseconds(), lease.MaxExpireTime)
+
+		renewed, _, _, err := et.s.secretLeaseRenew(lease)
+		must.NoError(t, err)
+		must.Eq(t, lease.MaxExpireTime, renewed.MaxExpireTime)
+
+		// A credential that the renewal replaced has its own end.
+		op.lock.Lock()
+		op.newItems = structs.SecretItems{"password": "x"}
+		op.lock.Unlock()
+		renewed, _, _, err = et.s.secretLeaseRenew(renewed)
+		must.NoError(t, err)
+		if end.Year() == 2262 {
+			must.Eq(t, end.UnixNano(), renewed.MaxExpireTime)
+		} else {
+			must.Eq(t, renewed.RenewTime+lease.MaxTTL.Nanoseconds(), renewed.MaxExpireTime)
+		}
+
+		// The operator hears of the end.
+		later := time.Unix(0, renewed.ExpireTime).Add(time.Second)
+		w := testLeaseWatcher(et.s, func() time.Time { return later })
+		w.evaluate(context.Background(), memdb.NewWatchSet())
+		must.True(t, op.isRevoked("ref-"+lease.ID))
+	}
+}
+
+// A credential that has ended is of no use to the task, and an answer without
+// limits must not fill the state. The operator is told that it is not used.
+func TestSecretEngine_OperatorBadAnswer(t *testing.T) {
+	ci.Parallel(t)
+	et := newEngineTest(t, nil)
+	_, err := et.upsert(et.root.SecretID, operatorEngine())
+	must.NoError(t, err)
+	op := startMockOperator(t, et, "")
+
+	for _, tc := range []struct {
+		name, want string
+		set        func()
+	}{
+		{"end in the past", "has ended already", func() { op.expires = time.Now().Add(-time.Hour) }},
+		{"long reference", "the reference of the operator is longer", func() {
+			op.expires, op.refPrefix = time.Time{}, strings.Repeat("r", 100<<10)
+		}},
+	} {
+		op.lock.Lock()
+		tc.set()
+		op.lock.Unlock()
+		_, token := et.alloc(true)
+		_, err = et.create(token)
+		must.ErrorContains(t, err, tc.want, must.Sprint(tc.name))
+
+		testLeaseWatcher(et.s, time.Now).evaluate(context.Background(), memdb.NewWatchSet())
+		op.lock.Lock()
+		leaseID := op.issued[len(op.issued)-1].LeaseID
+		op.lock.Unlock()
+		must.True(t, op.isRevoked(leaseID), must.Sprint(tc.name))
+		must.True(t, et.lease(leaseID).Revoked)
+	}
+}
+
+// The first of two instances creates a credential, but its answer is lost. The
+// task gets that of the second. The revocation reaches both: it has the reference
+// and the lease ID.
+func TestSecretEngine_OperatorRevokesByLeaseID(t *testing.T) {
+	ci.Parallel(t)
+	et := newEngineTest(t, nil)
+	_, err := et.upsert(et.root.SecretID, operatorEngine())
+	must.NoError(t, err)
+	op := startMockOperator(t, et, "")
+	_, token := et.alloc(true)
+	resp, err := et.create(token)
+	must.NoError(t, err)
+
+	lease := et.lease(resp.Lease.ID)
+	_, err = et.s.secretLeaseApply([]*structs.SecretLease{secretLeaseRevoked(lease, structs.SecretLeaseRevokeOperator, time.Now())})
+	must.NoError(t, err)
+	testLeaseWatcher(et.s, time.Now).evaluate(context.Background(), memdb.NewWatchSet())
+	must.True(t, op.isRevoked("ref-"+lease.ID))
+	must.True(t, op.isRevoked(lease.ID))
 }
 
 // A certificate that does not belong to the service is refused.
@@ -514,4 +623,78 @@ func TestSecretEngine_OperatorRefuses(t *testing.T) {
 	code, _, ok := structs.CodeFromRPCCodedErr(err)
 	must.True(t, ok, must.Sprint(err))
 	must.Eq(t, http.StatusBadRequest, code)
+}
+
+// An operator that takes the revocations and does not answer holds up neither the
+// other engines nor the end of leases.
+func TestSecretEngine_OperatorHangs(t *testing.T) {
+	ci.Parallel(t)
+	et := newEngineTest(t, nil)
+	op := startMockOperator(t, et, "")
+	_, err := et.upsert(et.root.SecretID, operatorEngine())
+	must.NoError(t, err)
+	hanging := operatorEngine()
+	hanging.Name = "aa"
+	_, err = et.upsert(et.root.SecretID, hanging)
+	must.NoError(t, err)
+
+	_, token := et.alloc(true)
+	resp, err := et.create(token)
+	must.NoError(t, err)
+	lease := et.lease(resp.Lease.ID)
+	stuck := lease.Copy()
+	stuck.ID, stuck.Engine, stuck.BackendRef = uuid.Generate(), "aa", "stuck-credential"
+
+	called := make(chan struct{})
+	inner := op.srv.Config.Handler
+	op.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == secretengine.OperatorPathRevoke {
+			body, _ := io.ReadAll(r.Body)
+			if bytes.Contains(body, []byte("stuck-credential")) {
+				close(called)
+				<-r.Context().Done()
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+		}
+		inner.ServeHTTP(w, r)
+	})
+
+	_, err = et.s.secretLeaseApply([]*structs.SecretLease{secretLeaseRevoked(stuck, structs.SecretLeaseRevokeOperator, time.Now())})
+	must.NoError(t, err)
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		newSecretLeaseWatcher(et.s).run(stop)
+	}()
+	<-called
+
+	// The lease of the other engine ends now: its allocation is gone.
+	store := et.s.fsm.State()
+	index, err := store.LatestIndex()
+	must.NoError(t, err)
+	alloc, err := store.AllocByID(nil, lease.AllocID)
+	must.NoError(t, err)
+	alloc = alloc.Copy()
+	alloc.ClientStatus = structs.AllocClientStatusComplete
+	must.NoError(t, store.UpdateAllocsFromClient(structs.MsgTypeTestSetup, index+1, []*structs.Allocation{alloc}))
+	must.Wait(t, wait.InitialSuccess(
+		wait.ErrorFunc(func() error {
+			if !et.lease(lease.ID).Revoked {
+				return errors.New("the lease is not revoked")
+			}
+			if !op.isRevoked(lease.BackendRef) {
+				return errors.New("the operator does not know of the revocation")
+			}
+			return nil
+		}),
+		wait.Timeout(10*time.Second), wait.Gap(20*time.Millisecond)))
+
+	// The end of the term ends the call too.
+	close(stop)
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the watcher still runs")
+	}
 }

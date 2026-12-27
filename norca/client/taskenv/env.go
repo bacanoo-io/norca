@@ -772,7 +772,7 @@ func (b *Builder) setAlloc(alloc *structs.Allocation) *Builder {
 	b.taskMeta = structs.MetaVariables(alloc.Job.CombinedTaskMeta(alloc.TaskGroup, b.taskName))
 
 	// if job is parameterized initialize optional meta to empty strings
-	if alloc.Job.Dispatched {
+	if alloc.Job.Dispatched && alloc.Job.ParameterizedJob != nil {
 		for _, k := range alloc.Job.ParameterizedJob.MetaOptional {
 			for _, name := range []string{MetaPrefix + strings.ToUpper(k), MetaPrefix + k} {
 				if _, ok := b.taskMeta[name]; !ok {

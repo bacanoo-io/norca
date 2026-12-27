@@ -19,7 +19,6 @@ import (
 	"github.com/google/cel-go/common/operators"
 	"github.com/google/cel-go/common/types"
 	"github.com/google/cel-go/common/types/ref"
-	"github.com/google/cel-go/ext"
 	"github.com/google/cel-go/parser"
 )
 
@@ -54,21 +53,16 @@ type ObjectRuleEngine struct {
 
 // NewObjectRuleEngine returns a new object rule engine.
 func NewObjectRuleEngine() (*ObjectRuleEngine, error) {
-	env, err := cel.NewEnv(
+	env, err := newCELEnv(
 		cel.ClearMacros(),
 		cel.Macros(objectMacros()...),
 		cel.Variable(VarSelf, cel.DynType),
 		cel.Variable(VarOldSelf, cel.DynType),
 		cel.Variable(VarRequest, cel.MapType(cel.StringType, cel.DynType)),
-		cel.CrossTypeNumericComparisons(true),
-		cel.DefaultUTCTimeZone(true),
-		ext.Strings(),
-		ext.Sets(),
-		ext.Lists(),
 		quantityFunction(),
 	)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create CEL environment: %w", err)
+		return nil, err
 	}
 	return &ObjectRuleEngine{
 		rules: &PolicyEngine{env: env, cache: make(map[string]*compiledPolicy)},
@@ -281,12 +275,13 @@ func evaluateObjectRules(ctx context.Context, kind *structs.ObjectKind, programs
 
 	var violations []*Violation
 	for i, rule := range kind.Rules {
-		violation := func(msg string) {
+		violation := func(msg string, evalErr error) {
 			violations = append(violations, &Violation{
 				Policy:  kind.KindRef(),
 				Action:  structs.AdmissionPolicyActionDeny,
 				Rule:    i,
 				Message: msg,
+				evalErr: evalErr,
 			})
 		}
 
@@ -295,23 +290,23 @@ func evaluateObjectRules(ctx context.Context, kind *structs.ObjectKind, programs
 			prg = programs[i]
 		}
 		if prg == nil {
-			violation(fmt.Sprintf("rule %d does not compile: %v", i, compileErr))
+			violation(fmt.Sprintf("rule %d does not compile: %v", i, compileErr), nil)
 			continue
 		}
 
 		out, _, err := prg.ContextEval(ctx, vars)
 		if err != nil {
-			violation(fmt.Sprintf("rule %d failed to evaluate: %v", i, err))
+			violation(fmt.Sprintf("rule %d failed to evaluate: %s", i, failureReason(err)), err)
 			continue
 		}
 		ok, isBool := out.Value().(bool)
 		switch {
 		case !isBool:
-			violation(fmt.Sprintf("rule %d did not evaluate to a bool", i))
+			violation(fmt.Sprintf("rule %d did not evaluate to a bool", i), nil)
 		case !ok && rule.Message != "":
-			violation(rule.Message)
+			violation(rule.Message, nil)
 		case !ok:
-			violation(fmt.Sprintf("rule %d failed: %s", i, rule.Expression))
+			violation(fmt.Sprintf("rule %d failed: %s", i, rule.Expression), nil)
 		}
 	}
 	return violations

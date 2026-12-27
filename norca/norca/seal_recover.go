@@ -34,6 +34,10 @@ import (
 // maxRecoveryShares bounds the old shares collected toward a recovery.
 const maxRecoveryShares = 255
 
+// maxRecoveryLeaveOut is up to how many entered shares the recovery also tries to
+// do without some of them: it bounds the work.
+const maxRecoveryLeaveOut = 32
+
 // secretCoreEnvelope returns the stored, wrapped key of the secret store
 // core, or nil if the core is not initialized with Norca's seal.
 func (s *Server) secretCoreEnvelope() *seal.CoreEnvelope {
@@ -94,8 +98,9 @@ func (m *sealManager) resetRecovery() {
 // addRecoveryShare adds an old share and returns the key of the secret
 // store core once the shares entered reconstruct an unseal key that unwraps
 // it, or nil. The shares are kept until then: a backup records no
-// threshold the core key can be checked against, so every combination of
-// two or more shares is tried.
+// threshold, so nobody can say after a share whether more are needed or one of
+// them belongs to another key. All shares are tried together, then without each
+// one, then without each two of them.
 func (m *sealManager) addRecoveryShare(env *seal.CoreEnvelope, share []byte) ([]byte, int) {
 	m.recoveryLock.Lock()
 	defer m.recoveryLock.Unlock()
@@ -105,27 +110,63 @@ func (m *sealManager) addRecoveryShare(env *seal.CoreEnvelope, share []byte) ([]
 		}
 		m.recovery = append(m.recovery, slices.Clone(share))
 	}
-	if len(m.recovery) < 2 {
+	key := recoverCoreKey(env, m.recovery)
+	if key == nil {
 		return nil, len(m.recovery)
 	}
-	unsealKey, err := shamir.Combine(m.recovery)
+	for _, p := range m.recovery {
+		clear(p)
+	}
+	m.recovery = nil
+	return key, 0
+}
+
+// recoverCoreKey returns the key of the secret store core that the shares, or all
+// but one or two of them, unwrap, or nil.
+func recoverCoreKey(env *seal.CoreEnvelope, shares [][]byte) []byte {
+	if key := combineCoreKey(env, shares); key != nil {
+		return key
+	}
+	if len(shares) > maxRecoveryLeaveOut {
+		return nil
+	}
+	without := make([][][]byte, len(shares))
+	for i := range shares {
+		without[i] = slices.Delete(slices.Clone(shares), i, i+1)
+		if key := combineCoreKey(env, without[i]); key != nil {
+			return key
+		}
+	}
+	for i, rest := range without {
+		for j := i; j < len(rest); j++ {
+			if key := combineCoreKey(env, slices.Delete(slices.Clone(rest), j, j+1)); key != nil {
+				return key
+			}
+		}
+	}
+	return nil
+}
+
+// combineCoreKey returns the key of the secret store core if the shares together
+// give an unseal key that unwraps it, or nil.
+func combineCoreKey(env *seal.CoreEnvelope, shares [][]byte) []byte {
+	if len(shares) < 2 {
+		return nil
+	}
+	unsealKey, err := shamir.Combine(shares)
 	if err != nil {
-		return nil, len(m.recovery)
+		return nil
 	}
 	defer clear(unsealKey)
 	for _, w := range env.Wraps {
-		if w == nil || w.Seal != structs.SealTypeShares {
+		if w.Seal != structs.SealTypeShares {
 			continue
 		}
 		if key, err := seal.UnwrapCoreKeyWith(unsealKey, w); err == nil {
-			for _, p := range m.recovery {
-				clear(p)
-			}
-			m.recovery = nil
-			return key, 0
+			return key
 		}
 	}
-	return nil, len(m.recovery)
+	return nil
 }
 
 // verifySecretCoreKey checks that a key unlocks the barrier keyring of the

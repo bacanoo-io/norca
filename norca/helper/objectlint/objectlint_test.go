@@ -87,3 +87,40 @@ func TestLint(t *testing.T) {
 	warns = strings.Join(findings(r, SeverityWarning), "\n")
 	must.StrContains(t, warns, "raise the version")
 }
+
+// The samples are checked as the servers check an object: with the status and the
+// limit of the size.
+func TestLint_SampleAsOnServer(t *testing.T) {
+	kind := &api.ObjectKind{
+		Group: "norca.io", Kind: "LoadBalancer", Namespaced: true, Description: "x",
+		Schema: `{"type": "object", "properties": {"spec": {"type": "object"},
+			"status": {"type": "object", "properties": {"ready": {"type": "boolean"}, "phase": {"default": "new"}}}}}`,
+	}
+	spec := map[string]any{"port": 80}
+	for _, tc := range []struct {
+		name, want string
+		sample     *api.CustomObject
+	}{
+		{"good", "", &api.CustomObject{Name: "a", Spec: spec, Generation: 3,
+			Status: map[string]any{"ready": true, "observedGeneration": 3}}},
+		{"empty file", "empty", nil},
+		{"status against the schema", "/status/ready", &api.CustomObject{Name: "a", Spec: spec,
+			Status: map[string]any{"ready": "yes"}}},
+		{"conditions", "conditions must be a list", &api.CustomObject{Name: "a", Spec: spec,
+			Status: map[string]any{"conditions": "x"}}},
+		{"size", "larger than", &api.CustomObject{Name: "a",
+			Spec: map[string]any{"text": strings.Repeat("x", 256<<10)}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := Lint(kind, []*api.CustomObject{tc.sample})
+			must.NoError(t, err)
+			errs := strings.Join(findings(r, SeverityError), "\n")
+			if tc.want == "" {
+				must.Eq(t, "", errs)
+				must.Eq(t, "new", r.Objects[0].Status["phase"])
+				return
+			}
+			must.StrContains(t, errs, tc.want)
+		})
+	}
+}

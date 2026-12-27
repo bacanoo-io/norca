@@ -32,8 +32,20 @@ func EncodeJob(job *structs.Job) ([]byte, error) {
 
 // DecodeJob decodes a job from the JSON form produced by EncodeJob.
 func DecodeJob(b []byte) (*structs.Job, error) {
+	var fromJSON structs.Job
+	if err := codec.NewDecoder(bytes.NewReader(b), structs.JsonHandle).Decode(&fromJSON); err != nil {
+		return nil, fmt.Errorf("failed to decode job: %w", err)
+	}
+
+	// JSON gives other types to the numbers in the config of a task than the
+	// form in which jobs are sent and stored. The job would differ from the
+	// stored one each time it is registered.
+	var buf bytes.Buffer
+	if err := codec.NewEncoder(&buf, structs.MsgpackHandle).Encode(&fromJSON); err != nil {
+		return nil, fmt.Errorf("failed to encode job: %w", err)
+	}
 	var job structs.Job
-	if err := codec.NewDecoder(bytes.NewReader(b), structs.JsonHandle).Decode(&job); err != nil {
+	if err := codec.NewDecoder(&buf, structs.MsgpackHandle).Decode(&job); err != nil {
 		return nil, fmt.Errorf("failed to decode job: %w", err)
 	}
 	return &job, nil
