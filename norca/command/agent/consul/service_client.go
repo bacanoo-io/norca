@@ -6,6 +6,7 @@ package consul
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -453,7 +454,7 @@ type ServiceClient struct {
 	explicitlyDeregisteredChecks   *set.Set[string]
 
 	// changedConnectServices are the services with a Connect block that were
-	// handed over since the last successful sync. They are registered without
+	// handed over and not registered since. They are registered without
 	// a look at what Consul has: the comparison does not cover the whole block,
 	// and Consul does not show all of it.
 	changedConnectServices *set.Set[string]
@@ -671,8 +672,6 @@ INIT:
 				failures = 0
 			}
 
-			c.clearSynced()
-
 			// Reset timer to periodic interval to periodically
 			// reconile with Consul
 			if !retryTimer.Stop() {
@@ -726,12 +725,21 @@ func (c *ServiceClient) commit(ops *operations) {
 	}
 }
 
-// clearSynced forgets which services and checks were handed over or removed; it
-// is called after a successful sync.
-func (c *ServiceClient) clearSynced() {
-	c.explicitlyDeregisteredServices = set.New[string](0)
-	c.explicitlyDeregisteredChecks = set.New[string](0)
-	c.changedConnectServices = set.New[string](0)
+// clearSynced forgets which services and checks were handed over or removed,
+// except the ones that Consul refused, whose turn comes again in the next pass.
+// It is called at the end of a pass.
+func (c *ServiceClient) clearSynced(refusedServices, refusedChecks *set.Set[string]) {
+	c.explicitlyDeregisteredServices = c.explicitlyDeregisteredServices.Intersect(refusedServices)
+	c.explicitlyDeregisteredChecks = c.explicitlyDeregisteredChecks.Intersect(refusedChecks)
+	c.changedConnectServices = c.changedConnectServices.Intersect(refusedServices)
+}
+
+// refusedByConsul returns whether err is the answer of the Consul agent to this
+// one request. Any other error means that there was no answer, and the next
+// request would not get one either.
+func refusedByConsul(err error) bool {
+	var status api.StatusError
+	return errors.As(err, &status)
 }
 
 // merge registrations into state map prior to sync'ing with Consul
@@ -757,17 +765,28 @@ func (c *ServiceClient) merge(ops *operations) {
 	metrics.SetGauge([]string{"client", "consul", "checks"}, float32(len(c.checks)))
 }
 
-// sync enqueued operations.
+// sync enqueued operations. What Consul refuses, such as a service whose name
+// the token may not write, stops only that service or check: the pass goes on
+// with the others, which may be of other jobs, and returns the errors at its end.
 func (c *ServiceClient) sync(reason syncReason) error {
+	err := c.syncPass(reason)
+	if err != nil {
+		metrics.IncrCounter([]string{"client", "consul", "sync_failure"}, 1)
+	}
+	return err
+}
+
+func (c *ServiceClient) syncPass(reason syncReason) error {
 	c.logger.Trace("execute sync", "reason", reason)
 
+	var refusals []error
+	refusedServices, refusedChecks := set.New[string](0), set.New[string](0)
+
 	sreg, creg, sdereg, cdereg := 0, 0, 0, 0
-	var err error
 
 	// Get the list of all namespaces created so we can iterate them.
 	namespaces, err := c.namespacesClient.List()
 	if err != nil {
-		metrics.IncrCounter([]string{"client", "consul", "sync_failure"}, 1)
 		return fmt.Errorf("failed to query Consul namespaces: %w", err)
 	}
 
@@ -775,7 +794,6 @@ func (c *ServiceClient) sync(reason syncReason) error {
 	servicesInConsul := make(map[string]*api.AgentService)
 	for _, namespace := range namespaces {
 		if nsServices, err := c.agentAPI.ServicesWithFilterOpts("", &api.QueryOptions{Namespace: normalizeNamespace(namespace)}); err != nil {
-			metrics.IncrCounter([]string{"client", "consul", "sync_failure"}, 1)
 			return fmt.Errorf("failed to query Consul services: %w", err)
 		} else {
 			for k, v := range nsServices {
@@ -810,7 +828,7 @@ func (c *ServiceClient) sync(reason syncReason) error {
 		}
 
 		// Ignore if this is a service for a Nomad managed sidecar proxy.
-		if maybeConnectSidecar(id) {
+		if isConnectSidecar(id, servicesInConsul) {
 			continue
 		}
 
@@ -825,8 +843,12 @@ func (c *ServiceClient) sync(reason syncReason) error {
 		// implicitly through the parent service.
 		if sidecar := getNomadSidecar(id, servicesInConsul); sidecar != nil {
 			if err := c.agentAPI.ServiceDeregisterOpts(sidecar.ID, &api.QueryOptions{Namespace: ns}); err != nil {
-				metrics.IncrCounter([]string{"client", "consul", "sync_failure"}, 1)
-				return err
+				if !refusedByConsul(err) {
+					return err
+				}
+				refusedServices.Insert(id)
+				refusals = append(refusals, fmt.Errorf("failed to deregister sidecar of service %q: %w", id, err))
+				continue
 			}
 		}
 
@@ -836,9 +858,12 @@ func (c *ServiceClient) sync(reason syncReason) error {
 				// Don't hard-fail on old entries. See #3620
 				continue
 			}
-
-			metrics.IncrCounter([]string{"client", "consul", "sync_failure"}, 1)
-			return err
+			if !refusedByConsul(err) {
+				return err
+			}
+			refusedServices.Insert(id)
+			refusals = append(refusals, fmt.Errorf("failed to deregister service %q: %w", id, err))
+			continue
 		}
 		sdereg++
 		metrics.IncrCounter([]string{"client", "consul", "service_deregistrations"}, 1)
@@ -852,9 +877,13 @@ func (c *ServiceClient) sync(reason syncReason) error {
 		if !exists || c.agentServiceUpdateRequired(reason, serviceInNomad, serviceInConsul, sidecarInConsul) ||
 			c.changedConnectServices.Contains(id) {
 			c.logger.Trace("must register service", "service_id", id, "exists", exists, "reason", reason)
-			if err = c.agentAPI.ServiceRegister(serviceInNomad); err != nil {
-				metrics.IncrCounter([]string{"client", "consul", "sync_failure"}, 1)
-				return err
+			if err := c.agentAPI.ServiceRegister(serviceInNomad); err != nil {
+				if !refusedByConsul(err) {
+					return err
+				}
+				refusedServices.Insert(id)
+				refusals = append(refusals, fmt.Errorf("failed to register service %q (%s): %w", serviceInNomad.Name, id, err))
+				continue
 			}
 			sreg++
 			metrics.IncrCounter([]string{"client", "consul", "service_registrations"}, 1)
@@ -866,7 +895,6 @@ func (c *ServiceClient) sync(reason syncReason) error {
 	for _, namespace := range namespaces {
 		nsChecks, err := c.agentAPI.ChecksWithFilterOpts("", &api.QueryOptions{Namespace: normalizeNamespace(namespace)})
 		if err != nil {
-			metrics.IncrCounter([]string{"client", "consul", "sync_failure"}, 1)
 			return fmt.Errorf("failed to query Consul checks: %w", err)
 		}
 		for k, v := range nsChecks {
@@ -906,9 +934,12 @@ func (c *ServiceClient) sync(reason syncReason) error {
 				// Don't hard-fail on old entries.
 				continue
 			}
-
-			metrics.IncrCounter([]string{"client", "consul", "sync_failure"}, 1)
-			return err
+			if !refusedByConsul(err) {
+				return err
+			}
+			refusedChecks.Insert(id)
+			refusals = append(refusals, fmt.Errorf("failed to deregister check %q: %w", id, err))
+			continue
 		}
 		cdereg++
 		metrics.IncrCounter([]string{"client", "consul", "check_deregistrations"}, 1)
@@ -920,9 +951,16 @@ func (c *ServiceClient) sync(reason syncReason) error {
 			// Already in Consul; skipping
 			continue
 		}
+		if refusedServices.Contains(check.ServiceID) {
+			// Consul takes no check of a service that it does not have.
+			continue
+		}
 		if err := c.agentAPI.CheckRegister(check); err != nil {
-			metrics.IncrCounter([]string{"client", "consul", "sync_failure"}, 1)
-			return err
+			if !refusedByConsul(err) {
+				return err
+			}
+			refusals = append(refusals, fmt.Errorf("failed to register check %q of service %q: %w", check.Name, check.ServiceID, err))
+			continue
 		}
 		creg++
 		metrics.IncrCounter([]string{"client", "consul", "check_registrations"}, 1)
@@ -933,7 +971,8 @@ func (c *ServiceClient) sync(reason syncReason) error {
 		c.logger.Debug("sync complete", "registered_services", sreg, "deregistered_services", sdereg,
 			"registered_checks", creg, "deregistered_checks", cdereg)
 	}
-	return nil
+	c.clearSynced(refusedServices, refusedChecks)
+	return errors.Join(refusals...)
 }
 
 // RegisterAgent registers Nomad agents (client or server). The
@@ -1793,13 +1832,13 @@ const (
 	sidecarSuffix = "-sidecar-proxy"
 )
 
-// maybeConnectSidecar returns true if the ID is likely of a Connect sidecar proxy.
-// This function should only be used to determine if Nomad should skip managing
-// service id; it could produce false negatives for non-Nomad managed services
-// (i.e. someone set the ID manually), but Nomad does not manage those anyway.
+// isConnectSidecar returns true if id is the Connect sidecar proxy of a service
+// in services, the services of Consul: the one that Consul made for it. The end
+// of the ID alone does not tell, as the ID of a service ends with its port label.
+// A sidecar whose service is gone is none any more, and is removed as any other
+// service that Nomad does not know.
 //
-// It is important not to reference the parent service, which may or may not still
-// be tracked by Nomad internally.
+// Whether the parent service is still tracked by Nomad does not matter.
 //
 // For example if you have a Connect enabled service with the ID:
 //
@@ -1808,8 +1847,9 @@ const (
 // Consul will create a service for the sidecar proxy with the ID:
 //
 //	_nomad-task-5229c7f8-376b-3ccc-edd9-981e238f7033-cache-redis-cache-db-sidecar-proxy
-func maybeConnectSidecar(id string) bool {
-	return strings.HasSuffix(id, sidecarSuffix)
+func isConnectSidecar(id string, services map[string]*api.AgentService) bool {
+	parent, ok := strings.CutSuffix(id, sidecarSuffix)
+	return ok && getNomadSidecar(parent, services) != nil
 }
 
 var (
@@ -1853,8 +1893,12 @@ func getNomadSidecar(id string, services map[string]*api.AgentService) *api.Agen
 		return nil
 	}
 
-	sidecarID := id + sidecarSuffix
-	return services[sidecarID]
+	// a service whose port label ends like a sidecar is none
+	sidecar := services[id+sidecarSuffix]
+	if sidecar == nil || sidecar.Kind != api.ServiceKindConnectProxy {
+		return nil
+	}
+	return sidecar
 }
 
 func parseAddress(raw string, port int) (api.ServiceAddress, error) {

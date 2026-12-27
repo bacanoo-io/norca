@@ -1026,6 +1026,10 @@ BUG FIXES:
 
 * connect: A native Connect service must name a port.
 
+* consul: A stopped service whose port label ends with `sidecar-proxy` is removed from Consul, and one is no longer removed together with a service that has the first part of its label.
+
+* consul: A service or check that Consul refuses, for example because the token of the agent may not write its name, holds up no other. Before, each pass of the client ended at the first error, so checks that other jobs of the node added or removed in place never came to Consul, and new services came late. The log names the service.
+
 * consul: A service can register the IPv4 or the IPv6 address of the allocation network with `address_family = "ipv4"` or `"ipv6"` and `address_mode = "alloc"`.
 
 * csi: The mount directory of a CSI plugin is checked by path, not by text prefix.

@@ -111,21 +111,13 @@ func (t *testFakeCtx) syncOnce(reason syncReason) error {
 	switch reason {
 
 	case syncPeriodic:
-		err := t.ServiceClient.sync(syncPeriodic)
-		if err == nil {
-			t.ServiceClient.clearSynced()
-		}
-		return err
+		return t.ServiceClient.sync(syncPeriodic)
 
 	case syncNewOps:
 		select {
 		case ops := <-t.ServiceClient.opCh:
 			t.ServiceClient.merge(ops)
-			err := t.ServiceClient.sync(syncNewOps)
-			if err == nil {
-				t.ServiceClient.clearSynced()
-			}
-			return err
+			return t.ServiceClient.sync(syncNewOps)
 		default:
 			return errNoOps
 		}

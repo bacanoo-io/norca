@@ -46,7 +46,9 @@ func (a *sidecarAgent) ServicesWithFilterOpts(filter string, q *api.QueryOptions
 		if len(tags) == 0 {
 			tags = reg.Tags
 		}
-		services[id+sidecarSuffix] = &api.AgentService{ID: id + sidecarSuffix, Tags: tags, Meta: sidecar.Meta, Proxy: sidecar.Proxy}
+		services[id+sidecarSuffix] = &api.AgentService{
+			Kind: api.ServiceKindConnectProxy, ID: id + sidecarSuffix, Tags: tags, Meta: sidecar.Meta, Proxy: sidecar.Proxy,
+		}
 	}
 	return services, nil
 }
