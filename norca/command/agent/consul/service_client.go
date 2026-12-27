@@ -1405,28 +1405,21 @@ func (c *ServiceClient) UpdateWorkload(old, newWorkload *serviceregistration.Wor
 		// a change of the check may change the Consul ID and keep it.
 		watched := make(map[string]struct{})
 
-		// Register new checks
+		// Register all checks: a new one may be on an unchanged service. This
+		// also notes the on_update of each check.
+		checkRegs, err := c.checkRegs(existingID, newSvc, newWorkload, sreg)
+		if err != nil {
+			return err
+		}
+		for _, registration := range checkRegs {
+			sreg.CheckIDs[registration.ID] = struct{}{}
+			ops.regChecks = append(ops.regChecks, registration)
+		}
+
 		for _, check := range newSvc.Checks {
-			checkID := MakeCheckID(existingID, check)
-			if _, exists := existingChecks[checkID]; exists {
-				// Check is still required. Remove it from the map so it doesn't get
-				// deleted later.
-				delete(existingChecks, checkID)
-				sreg.CheckIDs[checkID] = struct{}{}
-				sreg.CheckOnUpdate[checkID] = check.OnUpdate
-			}
-
-			// New check on an unchanged service; add them now
-			checkRegs, err := c.checkRegs(existingID, newSvc, newWorkload, sreg)
-			if err != nil {
-				return err
-			}
-
-			for _, registration := range checkRegs {
-				sreg.CheckIDs[registration.ID] = struct{}{}
-				sreg.CheckOnUpdate[registration.ID] = check.OnUpdate
-				ops.regChecks = append(ops.regChecks, registration)
-			}
+			// Check is still required. Remove it from the map so it doesn't get
+			// deleted later.
+			delete(existingChecks, MakeCheckID(existingID, check))
 
 			// Update all watched checks as CheckRestart fields aren't part of ID
 			if check.TriggersRestarts() {

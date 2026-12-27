@@ -1030,6 +1030,8 @@ BUG FIXES:
 
 * connect: A native Connect service must name a port.
 
+* consul: After an update of a job in place each check of a service keeps its own `on_update`. All checks had the one of the last check, so a deployment could succeed with a failing check, or wait for one that it should ignore.
+
 * consul: A stopped service whose port label ends with `sidecar-proxy` is removed from Consul, and one is no longer removed together with a service that has the first part of its label.
 
 * consul: A service or check that Consul refuses, for example because the token of the agent may not write its name, holds up no other. Before, each pass of the client ended at the first error, so checks that other jobs of the node added or removed in place never came to Consul, and new services came late. The log names the service.
