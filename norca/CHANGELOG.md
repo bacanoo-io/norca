@@ -192,6 +192,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* api: `Nodes.MonitorDrain` of the Go client ends its two queries with its context. Before, each went on for as long as it waited for a change, five minutes by default.
+
 * api: `Allocations.GC`, `Nodes.GC` and `Nodes.GcAlloc` of the Go client no longer return an error after a garbage collection that worked, and `Allocations.GC` uses its options (region, token, context).
 
 * api: `Allocations.Stop` of the Go client sends the parameters of its options. `alloc stop -no-shutdown-delay` and `job restart -no-shutdown-delay` waited for the `shutdown_delay` all the same.

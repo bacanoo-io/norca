@@ -256,13 +256,16 @@ func (n *Nodes) monitorDrainNode(ctx context.Context, nodeID string,
 	defer close(nodeCh)
 
 	var lastStrategy *DrainStrategy
-	q := QueryOptions{
+	q := (&QueryOptions{
 		AllowStale: true,
 		WaitIndex:  index,
-	}
+	}).WithContext(ctx)
 	for {
-		node, meta, err := n.Info(nodeID, &q)
+		node, meta, err := n.Info(nodeID, q)
 		if err != nil {
+			if ctx.Err() != nil {
+				return // the caller ended it
+			}
 			msg := Messagef(MonitorMsgLevelError, "Error monitoring node: %v", err)
 			select {
 			case nodeCh <- msg:
@@ -310,12 +313,15 @@ func (n *Nodes) monitorDrainNode(ctx context.Context, nodeID string,
 func (n *Nodes) monitorDrainAllocs(ctx context.Context, nodeID string, ignoreSys bool, allocCh chan<- *MonitorMessage) {
 	defer close(allocCh)
 
-	q := QueryOptions{AllowStale: true}
+	q := (&QueryOptions{AllowStale: true}).WithContext(ctx)
 	initial := make(map[string]*Allocation, 4)
 
 	for {
-		allocs, meta, err := n.Allocations(nodeID, &q)
+		allocs, meta, err := n.Allocations(nodeID, q)
 		if err != nil {
+			if ctx.Err() != nil {
+				return // the caller ended it
+			}
 			msg := Messagef(MonitorMsgLevelError, "Error monitoring allocations: %v", err)
 			select {
 			case allocCh <- msg:
