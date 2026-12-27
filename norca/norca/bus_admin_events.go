@@ -38,6 +38,7 @@ var busAdminTopics = []struct {
 	{structs.TopicServer, (*acl.ACL).AllowOperatorRead},
 	{structs.TopicSchedulerConfig, (*acl.ACL).AllowOperatorRead},
 	{structs.TopicAutopilotConfig, (*acl.ACL).AllowOperatorRead},
+	{structs.TopicMTLSLinkCA, (*acl.ACL).AllowOperatorRead},
 	{structs.TopicBackup, (*acl.ACL).AllowBackupRead},
 	{structs.TopicRebalance, (*acl.ACL).AllowNodeRead},
 	// Only the admin network policies; those of a namespace stay in the

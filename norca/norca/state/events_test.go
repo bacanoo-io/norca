@@ -1198,6 +1198,8 @@ func Test_eventsFromChanges_ACLAuthMethod(t *testing.T) {
 
 	// Generate a test ACL auth method
 	authMethod := mock.ACLOIDCAuthMethod()
+	secret := authMethod.Config.OIDCClientSecret
+	must.NotEq(t, "", secret)
 
 	// Upsert the auth method straight into state
 	writeTxn := testState.db.WriteTxn(10)
@@ -1219,7 +1221,14 @@ func Test_eventsFromChanges_ACLAuthMethod(t *testing.T) {
 	must.Eq(t, uint64(10), receivedChange.Events[0].Index)
 
 	eventPayload := receivedChange.Events[0].Payload.(*structs.ACLAuthMethodEvent)
-	must.Eq(t, authMethod, eventPayload.AuthMethod)
+	inEvent := authMethod.Copy() // as the event has it, without the secret
+	inEvent.Config.OIDCClientSecret = ""
+	must.Eq(t, *inEvent, *eventPayload.AuthMethod) // not the pointers, whose Equal looks at the hash only
+
+	// The state still has it
+	stored, err := testState.GetACLAuthMethodByName(nil, authMethod.Name)
+	must.NoError(t, err)
+	must.Eq(t, secret, stored.Config.OIDCClientSecret)
 
 	// Delete the previously upserted auth method
 	deleteTxn := testState.db.WriteTxn(20)
@@ -1239,8 +1248,8 @@ func Test_eventsFromChanges_ACLAuthMethod(t *testing.T) {
 	must.Eq(t, structs.TypeACLAuthMethodDeleted, receivedDeleteChange.Events[0].Type)
 	must.Eq(t, uint64(20), receivedDeleteChange.Events[0].Index)
 
-	eventPayload = receivedChange.Events[0].Payload.(*structs.ACLAuthMethodEvent)
-	must.Eq(t, authMethod, eventPayload.AuthMethod)
+	eventPayload = receivedDeleteChange.Events[0].Payload.(*structs.ACLAuthMethodEvent)
+	must.Eq(t, *inEvent, *eventPayload.AuthMethod)
 }
 
 func Test_eventsFromChanges_ACLBindingRule(t *testing.T) {

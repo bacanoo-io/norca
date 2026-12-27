@@ -187,7 +187,7 @@ func eventFromChange(change memdb.Change) (structs.Event, bool) {
 				Topic: structs.TopicACLAuthMethod,
 				Key:   before.Name,
 				Payload: &structs.ACLAuthMethodEvent{
-					AuthMethod: before,
+					AuthMethod: before.WithoutSecret(),
 				},
 			}, true
 		case TableACLBindingRules:
@@ -337,7 +337,7 @@ func eventFromChange(change memdb.Change) (structs.Event, bool) {
 			Topic: structs.TopicACLAuthMethod,
 			Key:   after.Name,
 			Payload: &structs.ACLAuthMethodEvent{
-				AuthMethod: after,
+				AuthMethod: after.WithoutSecret(),
 			},
 		}, true
 	case TableACLBindingRules:
