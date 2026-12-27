@@ -67,3 +67,34 @@ func TestTaskGroup_Validate_ServiceAddress(t *testing.T) {
 		}
 	}
 }
+
+// Two services whose names and ports give the same ID when they are joined are
+// refused.
+func TestTaskGroup_Validate_ServiceIDs(t *testing.T) {
+	ci.Parallel(t)
+	service := func(name, port string) *Service {
+		return &Service{Name: name, PortLabel: port, Provider: ServiceProviderNomad}
+	}
+	validate := func(inGroup, inWeb, inWebAPI []*Service) error {
+		tg := &TaskGroup{
+			Name:     "g",
+			Services: inGroup,
+			Tasks:    []*Task{{Name: "web", Services: inWeb}, {Name: "web-api", Services: inWebAPI}},
+		}
+		return tg.validateServices()
+	}
+	one, two := service("api", "http-admin"), service("api-http", "admin")
+
+	must.ErrorContains(t, validate(nil, []*Service{one, two}, nil),
+		`"api" with the port "http-admin" and "api-http" with the port "admin" have the same ID`)
+	must.ErrorContains(t, validate([]*Service{one, two}, nil, nil), "have the same ID")
+	must.ErrorContains(t, validate(nil, []*Service{service("api-x", "p")}, []*Service{service("x", "p")}), "have the same ID")
+
+	must.NoError(t, validate(nil, []*Service{one}, []*Service{two}))
+	must.NoError(t, validate([]*Service{one}, []*Service{two}, nil))
+	must.NoError(t, validate(nil, []*Service{service("api", "http"), service("api", "admin")}, nil))
+
+	err := validate(nil, []*Service{one, one}, nil)
+	must.ErrorContains(t, err, "Services are not unique")
+	must.StrNotContains(t, err.Error(), "have the same ID")
+}

@@ -246,6 +246,8 @@ BUG FIXES:
 
 * exec: An exec session ends with the connection of its user, with and without a terminal. It went on in the agent, the client and the driver until the task ended, with the command that it had started. The end of the input alone still does not end the command.
 
+* jobs: Two services of a task or a group whose names and ports give the same ID are refused, such as `web` with the port `http-admin` and `web-http` with the port `admin`. Before, the second took the place of the first in the catalog.
+
 * jobs: The `meta`, `canary_meta` and `address` of a service with the `consul` provider are checked against the rules of Consul when the job is registered or planned, and the error names the service and the field. Before, the job was taken, and Consul refused the service on the client. Interpolated values are still left to the client.
 
 * jobs: A `restart` block of a task is validated as that of the group is: an unknown `mode`, an `interval` below 5 seconds, `mode = "delay"` with no `attempts`, and more attempts than fit into the interval are refused. Before, only a negative value was, and the task could be restarted without an end.
