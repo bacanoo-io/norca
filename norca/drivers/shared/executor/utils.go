@@ -162,20 +162,23 @@ func CgroupResources(cfg *drivers.TaskConfig) *drivers.Resources {
 	return &drivers.Resources{LinuxResources: &drivers.LinuxResources{CpusetCgroupPath: path}}
 }
 
-// nodeCaps are the capabilities with which root in a task reaches more of the node than the
-// task shows it, so root has them only when a job names them.
-var nodeCaps = []string{"CAP_DAC_READ_SEARCH", "CAP_SYS_ADMIN", "CAP_SYS_MODULE"}
-
-// missingNodeCaps returns those of nodeCaps that are not in caps.
-func missingNodeCaps(caps []string) []string {
-	return slices.DeleteFunc(slices.Clone(nodeCaps), func(name string) bool { return slices.Contains(caps, name) })
+// missingNodeCaps returns the capabilities with which root in a task reaches more of the node than
+// the task shows it, and that are not in caps: root has them only when a job names them. With the
+// one to trace a task reaches what other processes see, so it counts where the task has no PID
+// namespace of its own.
+func missingNodeCaps(caps []string, modePID string) []string {
+	node := []string{"CAP_DAC_READ_SEARCH", "CAP_SYS_ADMIN", "CAP_SYS_BOOT", "CAP_SYS_MODULE", "CAP_SYS_RAWIO"}
+	if modePID != IsolationModePrivate {
+		node = append(node, "CAP_SYS_PTRACE")
+	}
+	return slices.DeleteFunc(node, func(name string) bool { return slices.Contains(caps, name) })
 }
 
 // LogCapabilities logs the capabilities that a task has by its cap_add. Root has most of the
 // others too, and the log tells the operator which it does not have, and what that means.
-func LogCapabilities(logger hclog.Logger, user string, caps []string) {
+func LogCapabilities(logger hclog.Logger, user string, caps []string, modePID string) {
 	logger.Debug("task capabilities", "capabilities", caps)
-	missing := missingNodeCaps(caps)
+	missing := missingNodeCaps(caps, modePID)
 	if name, _ := users.SplitSpec(user); !users.IsRootUser(name) || len(missing) == 0 {
 		return
 	}

@@ -182,7 +182,7 @@ func (l *LibcontainerExecutor) Launch(command *ExecCommand) (*ProcessState, erro
 	if process.Stderr, err = command.Stderr(); err != nil {
 		return nil, err
 	}
-	configureCapabilities(containerCfg, process.UID, command.Capabilities)
+	configureCapabilities(containerCfg, process.UID, command.Capabilities, command.ModePID)
 	l.userProc = process
 
 	// create the container, storing its state in the allocDir, but not in the shared
@@ -558,12 +558,12 @@ func (l *LibcontainerExecutor) handleExecWait(ch chan *waitResult, process *libc
 
 // configureCapabilities sets the capabilities of all processes in the container, by the
 // user of the task.
-func configureCapabilities(cfg *lconfigs.Config, uid int, caps []string) {
+func configureCapabilities(cfg *lconfigs.Config, uid int, caps []string, modePID string) {
 	if uid == 0 {
 		// when running as root, use the legacy set of system capabilities, so
 		// that we do not break existing nomad clusters using this "feature"
 		legacy := capabilities.LegacySupported()
-		legacy.Remove(missingNodeCaps(caps))
+		legacy.Remove(missingNodeCaps(caps, modePID))
 		legacyCaps := legacy.Slice(true)
 		cfg.Capabilities = &lconfigs.Capabilities{
 			Bounding:    legacyCaps,

@@ -506,7 +506,8 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 	if err != nil {
 		return nil, nil, err
 	}
-	executor.LogCapabilities(d.logger.With("task", cfg.Name, "alloc_id", cfg.AllocID), user, caps)
+	modePID := executor.IsolationMode(d.config.DefaultModePID, driverConfig.ModePID)
+	executor.LogCapabilities(d.logger.With("task", cfg.Name, "alloc_id", cfg.AllocID), user, caps, modePID)
 
 	exec, pluginClient, err := executor.CreateExecutor(
 		d.logger.With("task", handle.Config.Name, "alloc_id", handle.Config.AllocID),
@@ -529,7 +530,7 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 		Mounts:           cfg.Mounts,
 		Devices:          cfg.Devices,
 		NetworkIsolation: cfg.NetworkIsolation,
-		ModePID:          executor.IsolationMode(d.config.DefaultModePID, driverConfig.ModePID),
+		ModePID:          modePID,
 		ModeIPC:          executor.IsolationMode(d.config.DefaultModeIPC, driverConfig.ModeIPC),
 		Capabilities:     caps,
 	}

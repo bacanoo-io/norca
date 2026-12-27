@@ -680,6 +680,7 @@ func TestExecutor_Capabilities(t *testing.T) {
 
 	cases := []struct {
 		user         string
+		pidMode      string
 		capAdd       []string
 		capDrop      []string
 		capsExpected string
@@ -694,12 +695,23 @@ CapBnd: 00000000a80405fb
 CapAmb: 00000000a80405fb`,
 		},
 		{
-			user: "root",
+			user:    "root",
+			pidMode: IsolationModePrivate,
 			capsExpected: `
 CapInh: 0000000000000000
-CapPrm: 0000003fffdefffb
-CapEff: 0000003fffdefffb
-CapBnd: 0000003fffdefffb
+CapPrm: 0000003fff9cfffb
+CapEff: 0000003fff9cfffb
+CapBnd: 0000003fff9cfffb
+CapAmb: 0000000000000000`,
+		},
+		{
+			user:    "root",
+			pidMode: IsolationModeHost,
+			capsExpected: `
+CapInh: 0000000000000000
+CapPrm: 0000003fff94fffb
+CapEff: 0000003fff94fffb
+CapBnd: 0000003fff94fffb
 CapAmb: 0000000000000000`,
 		},
 		{
@@ -723,6 +735,7 @@ CapAmb: 0000000000000400`,
 			defer allocDir.Destroy()
 
 			execCmd.User = c.user
+			execCmd.ModePID = c.pidMode
 			execCmd.ResourceLimits = true
 			execCmd.Cmd = "/bin/bash"
 			execCmd.Args = []string{"-c", "cat /proc/$$/status"}

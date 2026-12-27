@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -245,6 +247,50 @@ func TestExecDriver_ChrootFileOfNode(t *testing.T) {
 			b, err := os.ReadFile(filepath.Join(host, "file"))
 			must.NoError(t, err)
 			must.Eq(t, tc.changed, string(b) == "changed", must.Sprint(out))
+		})
+	}
+}
+
+// Root has the capabilities that reach the node only when the job names them. The one to trace is
+// among them where the task sees the processes of the node.
+func TestExecDriver_RootCapabilities(t *testing.T) {
+	ctestutils.RequireCgroupsWritable(t)
+	const private, host = executor.IsolationModePrivate, executor.IsolationModeHost
+	bits := map[string]int{
+		"CAP_DAC_READ_SEARCH": unix.CAP_DAC_READ_SEARCH, "CAP_SYS_ADMIN": unix.CAP_SYS_ADMIN, "CAP_SYS_BOOT": unix.CAP_SYS_BOOT,
+		"CAP_SYS_MODULE": unix.CAP_SYS_MODULE, "CAP_SYS_PTRACE": unix.CAP_SYS_PTRACE, "CAP_SYS_RAWIO": unix.CAP_SYS_RAWIO,
+	}
+	node := []string{"CAP_DAC_READ_SEARCH", "CAP_SYS_ADMIN", "CAP_SYS_BOOT", "CAP_SYS_MODULE", "CAP_SYS_RAWIO"}
+	nodeHost := append(slices.Clone(node), "CAP_SYS_PTRACE")
+	for _, tc := range []struct {
+		name             string
+		pidMode, ofTask  string // the default of the plugin, and what the job says
+		allow, add, lack []string
+	}{
+		{"own processes", private, "", []string{"all"}, nil, node},
+		{"named", private, "", []string{"all"}, []string{"sys_rawio", "sys_boot"}, []string{"CAP_DAC_READ_SEARCH", "CAP_SYS_ADMIN", "CAP_SYS_MODULE"}},
+		{"all", private, "", []string{"all"}, []string{"all"}, nil},
+		{"processes of the node by the job", private, host, []string{"all"}, nil, nodeHost},
+		{"processes of the node by default", host, "", []string{"all"}, nil, nodeHost},
+		{"own processes by the job", host, private, []string{"all"}, nil, node},
+		{"processes of the node, named", private, host, []string{"sys_ptrace"}, []string{"sys_ptrace"}, node},
+		{"processes of the node, all", private, host, []string{"all"}, []string{"all"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task := newTask(t, &Config{AllowCaps: tc.allow, DefaultModePID: tc.pidMode, AllowHostModePID: true})
+			task.User = "root"
+			out := task.run(t, &TaskConfig{CapAdd: tc.add, ModePID: tc.ofTask},
+				`while read -r key value; do [ "$key" = CapBnd: ] && echo "$value"; done < /proc/self/status`)
+			must.Len(t, 1, out)
+			caps, err := strconv.ParseUint(out[0], 16, 64)
+			must.NoError(t, err)
+			_, logged, _ := strings.Cut(task.log.String(), "without some capabilities")
+			logged, _, _ = strings.Cut(logged, "\n")
+			for name, bit := range bits {
+				lacks := slices.Contains(tc.lack, name)
+				must.Eq(t, lacks, caps&(1<<bit) == 0, must.Sprint(name))
+				must.Eq(t, lacks, strings.Contains(logged, name), must.Sprint(name, " in the log"))
+			}
 		})
 	}
 }
