@@ -59,17 +59,17 @@ func (tr *TaskRunner) lostDynamicUser() (dynamic.UGID, bool) {
 	return id, ok && id >= allowed.Min && id <= allowed.Max
 }
 
-// StopLost stops what is left of a task whose state is lost. It returns an error when something
-// may still be left. EndLost has to follow, unless the runner shuts down: then the next client
-// looks again.
-func (tr *TaskRunner) StopLost() error {
+// StopLost stops what is left of a task whose state is lost, and returns whether a process was
+// there. It returns an error when something may still be left. EndLost has to follow, unless the
+// runner shuts down: then the next client looks again.
+func (tr *TaskRunner) StopLost() (bool, error) {
 	if tr.TaskState().State == structs.TaskStateDead {
-		return nil
+		return false, nil
 	}
 	task := tr.Task()
 	stopper, ok := tr.driver.(drivers.LeftoverStopper)
 	if !ok {
-		return fmt.Errorf("driver %q: %w", task.Driver, drivers.ErrLeftoverUnknown)
+		return false, fmt.Errorf("driver %q: %w", task.Driver, drivers.ErrLeftoverUnknown)
 	}
 	start := &drivers.TaskStart{AllocID: tr.allocID, Name: tr.taskName, TaskDir: tr.taskDir.Dir, StateLost: true}
 	if tr.cpusetCgroupPathGetter != nil {
@@ -85,7 +85,7 @@ func (tr *TaskRunner) StopLost() error {
 	}
 	found, err := tr.tryStopLeftover(stopper, start, killFailureLimit, lostStateText)
 	if err != nil {
-		return fmt.Errorf("driver %q: %w", task.Driver, err)
+		return found, fmt.Errorf("driver %q: %w", task.Driver, err)
 	}
 	tr.lostStopped = found
 
@@ -93,10 +93,21 @@ func (tr *TaskRunner) StopLost() error {
 	// take a part of the lines of the new run
 	if !tr.logmonHookConfig.disabled {
 		if err := logmon.StopLeftover(tr.shutdownCtx, tr.logger, tr.logmonHookConfig.logDir, tr.taskName); err != nil {
-			return fmt.Errorf("log collection: %w", err)
+			return found, fmt.Errorf("log collection: %w", err)
 		}
 	}
-	return nil
+	return found, nil
+}
+
+// EndedWithMachine tells the runner, after StopLost could not tell whether something is left,
+// that the tasks of this machine ended with it, and why that is known. It returns false when the
+// driver runs its tasks on other machines.
+func (tr *TaskRunner) EndedWithMachine(why string) bool {
+	if tr.driverCapabilities != nil && tr.driverCapabilities.RemoteTasks {
+		return false
+	}
+	tr.lostEnded = why
+	return true
 }
 
 const lostStateText = "The client lost its state of the task."
@@ -124,6 +135,10 @@ func (tr *TaskRunner) EndLost(blocked error, other string, startAgain bool) {
 		event.SetDisplayMessage(lostStateText + " The process that was left is stopped, and the task starts again")
 	case tr.lostStopped:
 		event.SetDisplayMessage(lostStateText + " The process that was left is stopped")
+	case tr.lostEnded != "" && startAgain:
+		event.SetDisplayMessage(fmt.Sprintf("%s No process can be left: %s. The task starts again", lostStateText, tr.lostEnded))
+	case tr.lostEnded != "":
+		event.SetDisplayMessage(fmt.Sprintf("%s No process can be left: %s. How the task ended is not known", lostStateText, tr.lostEnded))
 	case startAgain:
 		event.SetDisplayMessage(lostStateText + " No process was left, and the task starts again")
 	default:

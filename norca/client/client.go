@@ -234,6 +234,10 @@ type Client struct {
 	// task begun, so that nothing of them can be left (Norca). allocLock guards it.
 	neverStarted map[string]struct{}
 
+	// bootTime is when this machine was started, zero when that is not known (Norca). It is
+	// read once: a clock that is set later does not move it.
+	bootTime time.Time
+
 	// pendingUpdates stores allocations that need to be synced to the server.
 	pendingUpdates *pendingClientUpdates
 
@@ -513,6 +517,10 @@ func NewClient(cfg *config.Config, consulCatalog consul.CatalogAPI, consulProxie
 		getter:               getter.New(cfg.Artifact, logger),
 		EnterpriseClient:     newEnterpriseClient(logger),
 		allocrunnerFactory:   cfg.AllocRunnerFactory,
+		bootTime:             cfg.BootTime,
+	}
+	if c.bootTime.IsZero() {
+		c.bootTime = readBootTime(logger)
 	}
 
 	c.appScrapes = newClientAppScrapes(cfg, c.taskGroupUsage.agg, logger.Named("app_metrics"))
@@ -3372,7 +3380,13 @@ func (c *Client) startAlloc(alloc *structs.Allocation, migrateToken string, dire
 	}
 
 	lost, ran := c.stateLost(alloc)
+	endedWithMachine := ""
 	if lost {
+		var err error
+		if endedWithMachine, err = c.endedWithMachine(alloc); err != nil {
+			c.logger.Info("the start of the machine does not tell that nothing is left of an alloc whose state is lost",
+				"alloc_id", alloc.ID, "error", err)
+		}
 		if err := c.storeStateLost(alloc); err != nil {
 			return false, err
 		}
@@ -3434,6 +3448,7 @@ func (c *Client) startAlloc(alloc *structs.Allocation, migrateToken string, dire
 		RPCClient:           c,
 		Getter:              c.getter,
 		StateLost:           lost,
+		EndedWithMachine:    endedWithMachine,
 	}
 
 	ar, err := c.allocrunnerFactory(arConf)

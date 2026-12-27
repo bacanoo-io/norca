@@ -289,6 +289,10 @@ type Config struct {
 
 	AllocRunnerFactory AllocRunnerFactory
 
+	// BootTime is when this machine was started. The client reads it from the system when it
+	// is zero; tests set it (Norca).
+	BootTime time.Time
+
 	// CNIPath is the path used to search for CNI plugins. Multiple paths can
 	// be specified with colon delimited
 	CNIPath string
