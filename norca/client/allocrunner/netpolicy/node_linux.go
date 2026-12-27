@@ -39,6 +39,7 @@ func nodeMaps() []*nftables.Set {
 type nodeEntries struct {
 	elements [][]nftables.SetElement // of nodeMaps
 	chains   []*nftables.Chain
+	sets     []*nftables.Set
 	counters []nftables.Obj
 }
 
@@ -94,6 +95,15 @@ func readNodeEntries(conn *nftables.Conn, alloc Alloc) (*nodeEntries, error) {
 			entries.chains = append(entries.chains, c)
 		}
 	}
+	sets, err := conn.GetSets(nodeTable)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list the nftables sets of the node: %w", err)
+	}
+	for _, s := range sets {
+		if owned(s.Name) {
+			entries.sets = append(entries.sets, s)
+		}
+	}
 	objs, err := conn.GetObjects(nodeTable)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list the nftables counters of the node: %w", err)
@@ -118,7 +128,7 @@ func verdictPrefix(verdict []byte) string {
 }
 
 // remove removes the entries. The rules go first: they refer to the other
-// chains and to the counters.
+// chains, to the sets and to the counters.
 func (e *nodeEntries) remove(conn *nftables.Conn) error {
 	for i, m := range nodeMaps() {
 		if i < len(e.elements) && len(e.elements[i]) > 0 {
@@ -132,6 +142,9 @@ func (e *nodeEntries) remove(conn *nftables.Conn) error {
 	}
 	for _, c := range e.chains {
 		conn.DelChain(c)
+	}
+	for _, s := range e.sets {
+		conn.DelSet(s)
 	}
 	for _, c := range e.counters {
 		conn.DeleteObject(c)
@@ -184,7 +197,9 @@ func (f *Firewall) applyNode(alloc Alloc, ingress *Chain, counters []*Counter) e
 				addrExprs(ingress.Direction, netip.PrefixFrom(addr, addr.BitLen())),
 				&expr.Verdict{Kind: expr.VerdictAccept})})
 		}
-		addLayers(conn, chain, prefix, ingress)
+		if err := addLayers(conn, chain, prefix, ingress); err != nil {
+			return err
+		}
 		for i, m := range nodeMaps() {
 			var elements []nftables.SetElement
 			for _, addr := range alloc.Addrs {
@@ -225,6 +240,7 @@ func addNodeTable(conn *nftables.Conn) error {
 	})
 	conn.FlushChain(forward)
 	for i, m := range nodeMaps() {
+		m.ID = setIDs.Add(1)
 		if err := conn.AddSet(m, nil); err != nil {
 			return err
 		}

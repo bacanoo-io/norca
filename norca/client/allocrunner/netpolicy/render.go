@@ -6,43 +6,88 @@ package netpolicy
 import (
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
-// match is a single nftables rule worth of matching: an optional peer
-// prefix and an optional destination port range.
+// match is what one nftables rule matches: peer addresses of one family and
+// destination ports of one protocol, or any if there are none. Those that are
+// not in the rule itself are in the named set.
 type match struct {
-	prefix *netip.Prefix
-	port   *PortRange
+	addrs   []AddrRange
+	addrSet string
+	ports   []PortRange
+	portSet string
 }
 
-// expand returns the matches of the rule: the cross product of its prefixes
-// and port ranges, one nftables rule each.
-func (r *Rule) expand() []match {
-	prefixes := []*netip.Prefix{nil}
-	if r.Prefixes != nil {
-		prefixes = prefixes[:0]
-		for i := range r.Prefixes {
-			prefixes = append(prefixes, &r.Prefixes[i])
+// matches returns the matches of the rule, one nftables rule each. The names of
+// their sets start with name.
+func (r *Rule) matches(name string) []match {
+	addrs := []match{{}}
+	if r.Addrs != nil {
+		addrs = addrs[:0]
+		v6 := slices.IndexFunc(r.Addrs, func(a AddrRange) bool { return a.From.Is6() })
+		if v6 < 0 {
+			v6 = len(r.Addrs)
+		}
+		for _, m := range []match{{addrs: r.Addrs[:v6], addrSet: name + "_ipv4"}, {addrs: r.Addrs[v6:], addrSet: name + "_ipv6"}} {
+			if len(m.addrs) == 0 {
+				continue
+			}
+			if _, ok := m.addrs[0].prefix(); ok && len(m.addrs) == 1 {
+				m.addrSet = ""
+			}
+			addrs = append(addrs, m)
 		}
 	}
-	ports := []*PortRange{nil}
-	if r.Ports != nil {
-		ports = ports[:0]
-		for i := range r.Ports {
-			ports = append(ports, &r.Ports[i])
-		}
+	if r.Ports == nil {
+		return addrs
 	}
-	out := make([]match, 0, len(prefixes)*len(ports))
-	for _, prefix := range prefixes {
-		for _, port := range ports {
-			out = append(out, match{prefix: prefix, port: port})
+	var out []match
+	for _, m := range addrs {
+		for rest := r.Ports; len(rest) > 0; {
+			proto := rest[0].Proto
+			n := 1
+			for n < len(rest) && rest[n].Proto == proto {
+				n++
+			}
+			m.ports, m.portSet, rest = rest[:n], "", rest[n:]
+			if n > 1 {
+				m.portSet = name + "_" + protoName(proto)
+			}
+			out = append(out, m)
 		}
 	}
 	return out
 }
+
+// set is a named interval set, of addresses or of ports.
+type set struct {
+	name  string
+	addrs []AddrRange
+	ports []PortRange
+}
+
+// matchSets returns the sets of the matches of a rule. Matches of both address
+// families share the set of their ports.
+func matchSets(matches []match) []set {
+	var out []set
+	add := func(s set) {
+		if s.name != "" && !slices.ContainsFunc(out, func(o set) bool { return o.name == s.name }) {
+			out = append(out, s)
+		}
+	}
+	for _, m := range matches {
+		add(set{name: m.addrSet, addrs: m.addrs})
+		add(set{name: m.portSet, ports: m.ports})
+	}
+	return out
+}
+
+// ruleSetName returns the start of the names of the sets of a rule of a chain.
+func ruleSetName(chain string, rule int) string { return fmt.Sprintf("%s_%d", chain, rule) }
 
 // baseChainName, adminChainName and nsChainName name the chains of a
 // direction.
@@ -79,6 +124,11 @@ func (r *Ruleset) String() string {
 	r.renderCounters(&b, "", "")
 	for _, chain := range []*Chain{r.Ingress, r.Egress} {
 		if chain != nil {
+			chain.renderSets(&b, "")
+		}
+	}
+	for _, chain := range []*Chain{r.Ingress, r.Egress} {
+		if chain != nil {
 			chain.render(&b)
 		}
 	}
@@ -105,6 +155,7 @@ func (r *Ruleset) NodeString(alloc Alloc) string {
 			nodeMapName(addr.Is6()), typ, addr, chain)
 	}
 	r.renderCounters(&b, prefix, direction)
+	r.Ingress.renderSets(&b, prefix)
 	fmt.Fprintf(&b, "\tchain %s {\n", chain)
 	for _, addr := range alloc.Addrs {
 		fmt.Fprintf(&b, "\t\t%s accept\n", addrMatchText(direction, netip.PrefixFrom(addr, addr.BitLen())))
@@ -122,6 +173,35 @@ func (r *Ruleset) renderCounters(b *strings.Builder, prefix, direction string) {
 			fmt.Fprintf(b, "\tcounter %s {\n\t}\n", prefix+c.Name)
 		}
 	}
+}
+
+// renderSets renders the sets of the rules of a direction.
+func (c *Chain) renderSets(b *strings.Builder, prefix string) {
+	layer := func(chain string, rules []*Rule) {
+		for i, rule := range rules {
+			for _, s := range matchSets(rule.matches(ruleSetName(prefix+chain, i))) {
+				s.render(b)
+			}
+		}
+	}
+	layer(adminChainName(c.Direction), c.Admin)
+	layer(nsChainName(c.Direction), c.Allow)
+}
+
+func (s *set) render(b *strings.Builder) {
+	typ := "inet_service"
+	elements := make([]string, 0, len(s.addrs)+len(s.ports))
+	for _, a := range s.addrs {
+		typ = "ipv4_addr"
+		if a.From.Is6() {
+			typ = "ipv6_addr"
+		}
+		elements = append(elements, a.String())
+	}
+	for _, p := range s.ports {
+		elements = append(elements, p.String())
+	}
+	fmt.Fprintf(b, "\tset %s {\n\t\ttype %s\n\t\tflags interval\n\t\telements = { %s }\n\t}\n", s.name, typ, strings.Join(elements, ", "))
 }
 
 func (c *Chain) render(b *strings.Builder) {
@@ -155,29 +235,36 @@ func (c *Chain) renderLayers(b *strings.Builder, prefix string) {
 
 	if len(c.Admin) > 0 {
 		fmt.Fprintf(b, "\tchain %s {\n", prefix+adminChainName(c.Direction))
-		for _, rule := range c.Admin {
-			rule.render(b, prefix, c.Direction)
+		for i, rule := range c.Admin {
+			rule.render(b, prefix, ruleSetName(prefix+adminChainName(c.Direction), i), c.Direction)
 		}
 		b.WriteString("\t}\n")
 	}
 	if c.Isolated {
 		fmt.Fprintf(b, "\tchain %s {\n", prefix+nsChainName(c.Direction))
-		for _, rule := range c.Allow {
-			rule.render(b, prefix, c.Direction)
+		for i, rule := range c.Allow {
+			rule.render(b, prefix, ruleSetName(prefix+nsChainName(c.Direction), i), c.Direction)
 		}
 		fmt.Fprintf(b, "\t\tcounter name %q drop\n", prefix+c.DefaultCounter)
 		b.WriteString("\t}\n")
 	}
 }
 
-func (r *Rule) render(b *strings.Builder, prefix, direction string) {
-	for _, m := range r.expand() {
+func (r *Rule) render(b *strings.Builder, prefix, setName, direction string) {
+	for _, m := range r.matches(setName) {
 		var parts []string
-		if m.prefix != nil {
-			parts = append(parts, addrMatchText(direction, *m.prefix))
+		if m.addrSet != "" {
+			parts = append(parts, addrFieldText(direction, m.addrs[0].From.Is6())+" @"+m.addrSet)
+		} else if len(m.addrs) > 0 {
+			prefix, _ := m.addrs[0].prefix()
+			parts = append(parts, addrMatchText(direction, prefix))
 		}
-		if m.port != nil {
-			parts = append(parts, portMatchText(*m.port))
+		if len(m.ports) > 0 {
+			ports := m.ports[0].String()
+			if m.portSet != "" {
+				ports = "@" + m.portSet
+			}
+			parts = append(parts, protoName(m.ports[0].Proto)+" dport "+ports)
 		}
 		if r.Counter != "" {
 			parts = append(parts, fmt.Sprintf("counter name %q", prefix+r.Counter))
@@ -190,32 +277,33 @@ func (r *Rule) render(b *strings.Builder, prefix, direction string) {
 	}
 }
 
-// addrMatchText renders the peer address match of a direction: the source
-// for ingress, the destination for egress. A /0 prefix only matches the
-// address family.
-func addrMatchText(direction string, prefix netip.Prefix) string {
-	family := "ip"
-	if prefix.Addr().Is6() {
+// addrFieldText renders the peer address of a direction: the source for
+// ingress, the destination for egress.
+func addrFieldText(direction string, v6 bool) string {
+	family, field := "ip", "saddr"
+	if v6 {
 		family = "ip6"
 	}
-	field := "saddr"
 	if direction == structs.NetworkPolicyDirectionEgress {
 		field = "daddr"
 	}
-	if prefix.Bits() == 0 {
-		return fmt.Sprintf("meta nfproto %s", map[string]string{"ip": "ipv4", "ip6": "ipv6"}[family])
-	}
-	if prefix.Bits() == prefix.Addr().BitLen() {
-		return fmt.Sprintf("%s %s %s", family, field, prefix.Addr())
-	}
-	return fmt.Sprintf("%s %s %s", family, field, prefix)
+	return family + " " + field
 }
 
-func portMatchText(p PortRange) string {
-	if p.From == p.To {
-		return fmt.Sprintf("%s dport %d", protoName(p.Proto), p.From)
+// addrMatchText renders the match of the peer address with a prefix. A /0
+// prefix only matches the address family.
+func addrMatchText(direction string, prefix netip.Prefix) string {
+	v6 := prefix.Addr().Is6()
+	switch {
+	case prefix.Bits() == 0 && v6:
+		return "meta nfproto ipv6"
+	case prefix.Bits() == 0:
+		return "meta nfproto ipv4"
+	case prefix.IsSingleIP():
+		return addrFieldText(direction, v6) + " " + prefix.Addr().String()
+	default:
+		return addrFieldText(direction, v6) + " " + prefix.String()
 	}
-	return fmt.Sprintf("%s dport %d-%d", protoName(p.Proto), p.From, p.To)
 }
 
 func truncate(s string, n int) string {

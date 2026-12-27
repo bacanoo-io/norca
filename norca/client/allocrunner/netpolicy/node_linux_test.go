@@ -307,8 +307,8 @@ func TestNode_IngressPolicyHoldsForForwardedConnections(t *testing.T) {
 	must.True(t, dial(t, n.third, direct6))
 }
 
-// nodeObjects returns the names of the chains and counters that the table of
-// the node holds of allocations.
+// nodeObjects returns the names of the chains, sets and counters that the table
+// of the node holds of allocations.
 func (n *testNode) nodeObjects(t *testing.T) []string {
 	t.Helper()
 	conn, err := nftables.New(nftables.WithNetNSFd(int(n.ns.handle)))
@@ -319,6 +319,15 @@ func (n *testNode) nodeObjects(t *testing.T) []string {
 	for _, c := range chains {
 		if c.Table.Name == TableName && c.Name != nodeChainName {
 			names = append(names, c.Name)
+		}
+	}
+	if len(chains) > 0 {
+		sets, err := conn.GetSets(nodeTable)
+		must.NoError(t, err)
+		for _, s := range sets {
+			if !s.IsMap {
+				names = append(names, s.Name)
+			}
 		}
 	}
 	counters, err := readCounters(n.ns.path, "")
@@ -394,6 +403,23 @@ func TestNode_RulesOfAllocations(t *testing.T) {
 	must.NoError(t, fw.Apply(next, deny))
 	must.NoError(t, fw.Remove(first))
 	must.False(t, dial(t, n.third, hostPort4))
+
+	// The sets of the rules come and go with them.
+	some := n.compile(t, &structs.NetworkPolicyAllocRules{Policies: []*structs.NetworkPolicy{{Name: "some", Namespace: "default", Ingress: []*structs.NetworkPolicyRule{{
+		Peers: []*structs.NetworkPolicyPeer{{CIDR: []string{"10.97.0.2/32", "10.96.0.0/24", "fd97::/64"}}},
+		Ports: []string{"8080/tcp", "9000/tcp"},
+	}}}}})
+	for range 2 {
+		must.NoError(t, fw.Apply(next, some))
+		must.True(t, dial(t, n.third, hostPort4))
+		must.True(t, dial(t, n.third, direct6))
+		must.False(t, dial(t, n.other, hostPort4))
+		must.Eq(t, []string{"alloc_33333333-cccc_ingress", "alloc_33333333-cccc_ingress_default",
+			"alloc_33333333-cccc_ingress_ns", "alloc_33333333-cccc_ingress_ns_0_ipv4",
+			"alloc_33333333-cccc_ingress_ns_0_tcp"}, n.nodeObjects(t))
+	}
+	must.NoError(t, fw.Remove(next))
+	must.SliceEmpty(t, n.nodeObjects(t))
 }
 
 func TestNode_ConcurrentChanges(t *testing.T) {

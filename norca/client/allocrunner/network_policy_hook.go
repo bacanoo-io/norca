@@ -5,6 +5,7 @@ package allocrunner
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -102,9 +103,10 @@ type networkPolicyHook struct {
 	mu    sync.Mutex
 	alloc *structs.Allocation
 
-	// applied is the rendered rule set in the namespace, counters its drop
-	// counters and counts their last read packet counts.
-	applied  string
+	// applied is the hash of the rendered rule set in the namespace, which may
+	// be large, counters its drop counters and counts their last read packet
+	// counts. It is zero while there is no rule set.
+	applied  [sha256.Size]byte
 	counters []*netpolicy.Counter
 	counts   map[string]uint64
 	warned   string
@@ -348,8 +350,12 @@ func (h *networkPolicyHook) sync(target netpolicy.Alloc, rules *structs.NetworkP
 	}
 
 	rendered := rs.String() + rs.NodeString(target)
+	var hash [sha256.Size]byte
+	if rendered != "" {
+		hash = sha256.Sum256([]byte(rendered))
+	}
 	h.mu.Lock()
-	unchanged := rendered == h.applied
+	unchanged := hash == h.applied
 	h.mu.Unlock()
 	if unchanged {
 		if applied, err := h.backend.Applied(target, rs); err != nil || applied {
@@ -367,7 +373,7 @@ func (h *networkPolicyHook) sync(target netpolicy.Alloc, rules *structs.NetworkP
 	}
 
 	h.mu.Lock()
-	h.applied = rendered
+	h.applied = hash
 	h.counts = make(map[string]uint64)
 	if rs != nil {
 		h.counters = rs.Counters

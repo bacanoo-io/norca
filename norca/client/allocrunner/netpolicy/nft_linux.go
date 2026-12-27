@@ -8,23 +8,42 @@ package netpolicy
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net/netip"
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/google/nftables"
 	"github.com/google/nftables/binaryutil"
 	"github.com/google/nftables/expr"
 	"github.com/google/nftables/userdata"
+	mdnetlink "github.com/mdlayher/netlink"
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
 )
 
-// nftObjectCounter is NFT_OBJECT_COUNTER.
-const nftObjectCounter = 1
+const (
+	// nftObjectCounter is NFT_OBJECT_COUNTER.
+	nftObjectCounter = 1
+
+	// A transaction goes to the kernel as one message, and the answer to each
+	// of its parts comes at once. The buffers of a socket are too small by
+	// default for a large policy; these are limits, not memory that is taken.
+	sendBuffer    = 64 << 20
+	receiveBuffer = 16 << 20
+
+	// setElementsPerMessage bounds a message with elements of a set, of which
+	// the kernel takes up to 64 KiB. An address range of IPv6 has 64 bytes.
+	setElementsPerMessage = 1000
+)
+
+// setIDs numbers the sets. The library does it too, but not safely for several
+// connections at a time.
+var setIDs atomic.Uint32
 
 // Supported returns an error if nftables cannot be used on the host, e.g.
 // because the kernel has no nf_tables support or the process lacks
@@ -41,20 +60,25 @@ func Supported() error {
 // openNetNS opens a netlink connection to the network namespace at nsPath
 // (the current namespace if empty). The returned function releases it.
 func openNetNS(nsPath string) (*nftables.Conn, func(), error) {
-	if nsPath == "" {
-		conn, err := nftables.New()
-		return conn, func() {}, err
+	opts := []nftables.ConnOption{nftables.WithSockOptions(
+		func(c *mdnetlink.Conn) error { return c.SetWriteBuffer(sendBuffer) },
+		func(c *mdnetlink.Conn) error { return c.SetReadBuffer(receiveBuffer) },
+	)}
+	release := func() {}
+	if nsPath != "" {
+		f, err := os.Open(nsPath)
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed to open network namespace %q: %w", nsPath, err)
+		}
+		opts = append(opts, nftables.WithNetNSFd(int(f.Fd())))
+		release = func() { f.Close() }
 	}
-	f, err := os.Open(nsPath)
+	conn, err := nftables.New(opts...)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to open network namespace %q: %w", nsPath, err)
-	}
-	conn, err := nftables.New(nftables.WithNetNSFd(int(f.Fd())))
-	if err != nil {
-		f.Close()
+		release()
 		return nil, nil, err
 	}
-	return conn, func() { f.Close() }, nil
+	return conn, release, nil
 }
 
 // Apply replaces the rules of the allocation with rs, in its network
@@ -109,7 +133,9 @@ func applyNetNS(nsPath string, rs *Ruleset) error {
 		for _, chain := range []*Chain{rs.Ingress, rs.Egress} {
 			if chain != nil {
 				addCounters(conn, table, "", chain.Direction, rs.Counters)
-				addChain(conn, table, chain)
+				if err := addChain(conn, table, chain); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -174,7 +200,7 @@ func addCounters(conn *nftables.Conn, table *nftables.Table, prefix, direction s
 	}
 }
 
-func addChain(conn *nftables.Conn, table *nftables.Table, c *Chain) {
+func addChain(conn *nftables.Conn, table *nftables.Table, c *Chain) error {
 	hook, ifnameKey := nftables.ChainHookInput, expr.MetaKeyIIFNAME
 	if c.Direction == structs.NetworkPolicyDirectionEgress {
 		hook, ifnameKey = nftables.ChainHookOutput, expr.MetaKeyOIFNAME
@@ -213,13 +239,13 @@ func addChain(conn *nftables.Conn, table *nftables.Table, c *Chain) {
 		exprs := addrExprs(c.Direction, netip.PrefixFrom(addr, addr.BitLen()))
 		add(base, append(exprs, &expr.Verdict{Kind: expr.VerdictAccept})...)
 	}
-	addLayers(conn, base, "", c)
+	return addLayers(conn, base, "", c)
 }
 
 // addLayers adds the chains of the admin layer and of the namespace layer of a
 // direction, and the jumps to them at the end of from. The names of the chains
 // and counters start with prefix.
-func addLayers(conn *nftables.Conn, from *nftables.Chain, prefix string, c *Chain) {
+func addLayers(conn *nftables.Conn, from *nftables.Chain, prefix string, c *Chain) error {
 	table := from.Table
 	layer := func(name string) *nftables.Chain {
 		chain := conn.AddChain(&nftables.Chain{Name: prefix + name, Table: table})
@@ -229,33 +255,56 @@ func addLayers(conn *nftables.Conn, from *nftables.Chain, prefix string, c *Chai
 	}
 	if len(c.Admin) > 0 {
 		chain := layer(adminChainName(c.Direction))
-		for _, rule := range c.Admin {
-			addRule(conn, chain, prefix, c.Direction, rule)
+		for i, rule := range c.Admin {
+			if err := addRule(conn, chain, prefix, ruleSetName(chain.Name, i), c.Direction, rule); err != nil {
+				return err
+			}
 		}
 	}
 	if c.Isolated {
 		chain := layer(nsChainName(c.Direction))
-		for _, rule := range c.Allow {
-			addRule(conn, chain, prefix, c.Direction, rule)
+		for i, rule := range c.Allow {
+			if err := addRule(conn, chain, prefix, ruleSetName(chain.Name, i), c.Direction, rule); err != nil {
+				return err
+			}
 		}
 		conn.AddRule(&nftables.Rule{Table: table, Chain: chain, Exprs: []expr.Any{
 			&expr.Objref{Type: nftObjectCounter, Name: prefix + c.DefaultCounter},
 			&expr.Verdict{Kind: expr.VerdictDrop}}})
 	}
+	return nil
 }
 
-func addRule(conn *nftables.Conn, chain *nftables.Chain, prefix, direction string, rule *Rule) {
+func addRule(conn *nftables.Conn, chain *nftables.Chain, prefix, setName, direction string, rule *Rule) error {
 	var udata []byte
 	if rule.Origin != "" {
 		udata = userdata.AppendString(nil, userdata.TypeComment, truncate(rule.Origin, 127))
 	}
-	for _, m := range rule.expand() {
-		var exprs []expr.Any
-		if m.prefix != nil {
-			exprs = append(exprs, addrExprs(direction, *m.prefix)...)
+	matches := rule.matches(setName)
+	sets := make(map[string]*nftables.Set)
+	for _, s := range matchSets(matches) {
+		var err error
+		if sets[s.name], err = addSet(conn, chain.Table, s); err != nil {
+			return err
 		}
-		if m.port != nil {
-			exprs = append(exprs, portExprs(*m.port)...)
+	}
+	lookup := func(name string) expr.Any {
+		return &expr.Lookup{SourceRegister: 1, SetName: name, SetID: sets[name].ID}
+	}
+	for _, m := range matches {
+		var exprs []expr.Any
+		if m.addrSet != "" {
+			exprs = append(exprs, addrField(direction, m.addrs[0].From.Is6())...)
+			exprs = append(exprs, lookup(m.addrSet))
+		} else if len(m.addrs) > 0 {
+			prefix, _ := m.addrs[0].prefix()
+			exprs = append(exprs, addrExprs(direction, prefix)...)
+		}
+		if m.portSet != "" {
+			exprs = append(exprs, portField(m.ports[0].Proto)...)
+			exprs = append(exprs, lookup(m.portSet))
+		} else if len(m.ports) > 0 {
+			exprs = append(exprs, portExprs(m.ports[0])...)
 		}
 		if rule.Counter != "" {
 			exprs = append(exprs, &expr.Objref{Type: nftObjectCounter, Name: prefix + rule.Counter})
@@ -263,6 +312,39 @@ func addRule(conn *nftables.Conn, chain *nftables.Chain, prefix, direction strin
 		exprs = append(exprs, &expr.Verdict{Kind: verdictKind(rule.Verdict)})
 		conn.AddRule(&nftables.Rule{Table: chain.Table, Chain: chain, Exprs: exprs, UserData: udata})
 	}
+	return nil
+}
+
+// addSet adds an interval set with its elements. The end of a range is the first
+// key after it; a range up to the last key has none.
+func addSet(conn *nftables.Conn, table *nftables.Table, s set) (*nftables.Set, error) {
+	out := &nftables.Set{Table: table, Name: s.name, ID: setIDs.Add(1), Interval: true, KeyType: nftables.TypeInetService}
+	elements := make([]nftables.SetElement, 0, 2*(len(s.addrs)+len(s.ports)))
+	for _, a := range s.addrs {
+		out.KeyType = nftables.TypeIPAddr
+		if a.From.Is6() {
+			out.KeyType = nftables.TypeIP6Addr
+		}
+		elements = append(elements, nftables.SetElement{Key: a.From.AsSlice()})
+		if end := a.To.Next(); end.IsValid() {
+			elements = append(elements, nftables.SetElement{Key: end.AsSlice(), IntervalEnd: true})
+		}
+	}
+	for _, p := range s.ports {
+		elements = append(elements, nftables.SetElement{Key: binaryutil.BigEndian.PutUint16(p.From)})
+		if p.To < math.MaxUint16 {
+			elements = append(elements, nftables.SetElement{Key: binaryutil.BigEndian.PutUint16(p.To + 1), IntervalEnd: true})
+		}
+	}
+	if err := conn.AddSet(out, nil); err != nil {
+		return nil, err
+	}
+	for chunk := range slices.Chunk(elements, setElementsPerMessage) {
+		if err := conn.SetAddElements(out, chunk); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 func verdictKind(v Verdict) expr.VerdictKind {
@@ -296,36 +378,36 @@ func ctStateMatch(bits uint32) []expr.Any {
 	}
 }
 
-// addrExprs matches the address family and the peer address: the source
+// addrField matches the address family and loads the peer address: the source
 // for ingress, the destination for egress.
-func addrExprs(direction string, prefix netip.Prefix) []expr.Any {
-	addr := prefix.Addr()
+func addrField(direction string, v6 bool) []expr.Any {
 	family, offset, length := byte(unix.NFPROTO_IPV4), uint32(12), uint32(4)
-	if addr.Is6() {
+	if v6 {
 		family, offset, length = byte(unix.NFPROTO_IPV6), 8, 16
 	}
 	if direction == structs.NetworkPolicyDirectionEgress {
 		offset += length
 	}
-	exprs := []expr.Any{
+	return []expr.Any{
 		&expr.Meta{Key: expr.MetaKeyNFPROTO, Register: 1},
 		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{family}},
+		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: offset, Len: length},
 	}
+}
+
+// addrExprs matches the peer address with a prefix.
+func addrExprs(direction string, prefix netip.Prefix) []expr.Any {
+	addr := prefix.Addr()
+	exprs := addrField(direction, addr.Is6())
 	if prefix.Bits() == 0 {
-		return exprs
+		return exprs[:2] // the family alone
 	}
-	exprs = append(exprs, &expr.Payload{
-		DestRegister: 1,
-		Base:         expr.PayloadBaseNetworkHeader,
-		Offset:       offset,
-		Len:          length,
-	})
-	if prefix.Bits() < addr.BitLen() {
+	if length := addr.BitLen() / 8; prefix.Bits() < addr.BitLen() {
 		mask := netip.PrefixFrom(allOnes(addr.Is6()), prefix.Bits()).Masked().Addr().AsSlice()
 		exprs = append(exprs, &expr.Bitwise{
 			SourceRegister: 1,
 			DestRegister:   1,
-			Len:            length,
+			Len:            uint32(length),
 			Mask:           mask,
 			Xor:            make([]byte, length),
 		})
@@ -344,13 +426,18 @@ func allOnes(v6 bool) netip.Addr {
 	return netip.AddrFrom4([4]byte{0xff, 0xff, 0xff, 0xff})
 }
 
-// portExprs matches the transport protocol and the destination port.
-func portExprs(p PortRange) []expr.Any {
-	exprs := []expr.Any{
+// portField matches the transport protocol and loads the destination port.
+func portField(proto uint8) []expr.Any {
+	return []expr.Any{
 		&expr.Meta{Key: expr.MetaKeyL4PROTO, Register: 1},
-		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{p.Proto}},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{proto}},
 		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: 2, Len: 2},
 	}
+}
+
+// portExprs matches the destination port with a range.
+func portExprs(p PortRange) []expr.Any {
+	exprs := portField(p.Proto)
 	if p.From == p.To {
 		return append(exprs, &expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: binaryutil.BigEndian.PutUint16(p.From)})
 	}

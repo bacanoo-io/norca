@@ -70,6 +70,11 @@ const (
 	maxNetworkPolicyCIDRs             = 256
 	maxNetworkPolicyPorts             = 64
 	maxNetworkPolicySelectorKeys      = 32
+
+	// maxNetworkPolicyPrefixes bounds the prefixes of all peers of a policy. A
+	// client writes this many into the kernel in about a second, for each
+	// allocation that the policy selects.
+	maxNetworkPolicyPrefixes = 16384
 )
 
 var (
@@ -286,6 +291,7 @@ func (p *NetworkPolicy) Validate() error {
 	}
 	mErr = validateNetworkPolicyRules(mErr, NetworkPolicyDirectionIngress, p.Ingress, false)
 	mErr = validateNetworkPolicyRules(mErr, NetworkPolicyDirectionEgress, p.Egress, false)
+	mErr = validateNetworkPolicyPrefixes(mErr, p.Ingress, p.Egress)
 	return mErr.ErrorOrNil()
 }
 
@@ -361,6 +367,7 @@ func (p *AdminNetworkPolicy) Validate() error {
 	}
 	mErr = validateNetworkPolicyRules(mErr, NetworkPolicyDirectionIngress, p.Ingress, true)
 	mErr = validateNetworkPolicyRules(mErr, NetworkPolicyDirectionEgress, p.Egress, true)
+	mErr = validateNetworkPolicyPrefixes(mErr, p.Ingress, p.Egress)
 	return mErr.ErrorOrNil()
 }
 
@@ -618,6 +625,26 @@ func validateNetworkPolicyRules(mErr *multierror.Error, direction string, rules 
 				mErr = multierror.Append(mErr, fmt.Errorf("%s: port labels are only allowed in ingress rules", prefix))
 			}
 		}
+	}
+	return mErr
+}
+
+func validateNetworkPolicyPrefixes(mErr *multierror.Error, directions ...[]*NetworkPolicyRule) *multierror.Error {
+	n := 0
+	for _, rules := range directions {
+		for _, rule := range rules {
+			if rule == nil {
+				continue
+			}
+			for _, peer := range rule.Peers {
+				if peer != nil {
+					n += len(peer.CIDR) + len(peer.Except)
+				}
+			}
+		}
+	}
+	if n > maxNetworkPolicyPrefixes {
+		mErr = multierror.Append(mErr, fmt.Errorf("at most %d address prefixes (cidr and except) are allowed in a policy, not %d", maxNetworkPolicyPrefixes, n))
 	}
 	return mErr
 }

@@ -4,6 +4,7 @@
 package netpolicy
 
 import (
+	"fmt"
 	"net/netip"
 	"testing"
 
@@ -100,6 +101,46 @@ func TestCompile_SpecExample(t *testing.T) {
 	must.Eq(t, &Counter{Name: "ingress_default", Direction: "ingress", Kind: "default-deny", Policy: "db-only-from-api"}, rs.Counters[0])
 }
 
+// Several prefixes or ports are sets, so a rule is one nftables rule for each
+// address family and protocol.
+func TestCompile_Sets(t *testing.T) {
+	ci.Parallel(t)
+
+	p := &structs.NetworkPolicy{Name: "p", Namespace: "prod", Ingress: []*structs.NetworkPolicyRule{{
+		Peers: []*structs.NetworkPolicyPeer{{
+			CIDR:   []string{"0.0.0.0/0", "fd00::/8"},
+			Except: []string{"10.0.0.0/8", "169.254.169.254/32"},
+		}},
+		Ports: []string{"443/tcp", "80/tcp", "81/tcp", "53/udp"},
+	}}}
+	rs, err := Compile(&Input{Namespace: "prod", Rules: &structs.NetworkPolicyAllocRules{Policies: []*structs.NetworkPolicy{p}}})
+	must.NoError(t, err)
+	sets := `	set %[1]singress_ns_0_ipv4 {
+		type ipv4_addr
+		flags interval
+		elements = { 0.0.0.0-9.255.255.255, 11.0.0.0-169.254.169.253, 169.254.169.255-255.255.255.255 }
+	}
+	set %[1]singress_ns_0_tcp {
+		type inet_service
+		flags interval
+		elements = { 80-81, 443 }
+	}
+`
+	rules := `	chain %[1]singress_ns {
+		ip saddr @%[1]singress_ns_0_ipv4 tcp dport @%[1]singress_ns_0_tcp accept comment "prod/p/ingress/0"
+		ip saddr @%[1]singress_ns_0_ipv4 udp dport 53 accept comment "prod/p/ingress/0"
+		ip6 saddr fd00::/8 tcp dport @%[1]singress_ns_0_tcp accept comment "prod/p/ingress/0"
+		ip6 saddr fd00::/8 udp dport 53 accept comment "prod/p/ingress/0"
+		counter name "%[1]singress_default" drop
+	}
+`
+	alloc := Alloc{ID: "1234", Addrs: []netip.Addr{netip.MustParseAddr("172.26.64.5")}}
+	for prefix, text := range map[string]string{"": rs.String(), "alloc_1234_": rs.NodeString(alloc)} {
+		must.StrContains(t, text, fmt.Sprintf(sets, prefix))
+		must.StrContains(t, text, fmt.Sprintf(rules, prefix))
+	}
+}
+
 func TestCompile_EgressOnlyLeavesIngressOpen(t *testing.T) {
 	ci.Parallel(t)
 
@@ -147,7 +188,7 @@ func TestCompile_RulesAddUp(t *testing.T) {
 	must.Eq(t, "prod/db-only-from-api/egress/0", rs.Egress.Allow[0].Origin)
 	must.Eq(t, "prod/dns/egress/0", rs.Egress.Allow[1].Origin)
 	must.Eq(t, []PortRange{{ProtoTCP, 53, 53}, {ProtoUDP, 53, 53}}, rs.Egress.Allow[1].Ports)
-	must.Len(t, 4, rs.Egress.Allow[1].expand())
+	must.Len(t, 4, rs.Egress.Allow[1].matches("dns"))
 	must.Eq(t, "db-only-from-api,dns", rs.Counters[len(rs.Counters)-1].Policy)
 }
 
@@ -177,7 +218,7 @@ func TestCompile_EmptyRuleAllowsAll(t *testing.T) {
 	rs, err := Compile(&Input{Namespace: "prod", Rules: &structs.NetworkPolicyAllocRules{Policies: []*structs.NetworkPolicy{p}}})
 	must.NoError(t, err)
 	must.Len(t, 1, rs.Ingress.Allow)
-	must.Nil(t, rs.Ingress.Allow[0].Prefixes)
+	must.Nil(t, rs.Ingress.Allow[0].Addrs)
 	must.Nil(t, rs.Ingress.Allow[0].Ports)
 	must.StrContains(t, rs.String(), "\t\taccept comment \"prod/allow-all/ingress/0\"\n")
 }
@@ -195,10 +236,10 @@ func TestCompile_PeerNamespaces(t *testing.T) {
 		peer *structs.NetworkPolicyPeer
 		want []string
 	}{
-		{"same namespace", &structs.NetworkPolicyPeer{Selector: map[string]string{"app": "api"}}, []string{"10.1.0.1/32"}},
-		{"other namespace", &structs.NetworkPolicyPeer{Namespace: "dev"}, []string{"10.1.0.2/32", "fd00::3/128"}},
-		{"all namespaces", &structs.NetworkPolicyPeer{Namespace: "*", Selector: map[string]string{"app": "api"}}, []string{"10.1.0.1/32", "10.1.0.2/32"}},
-		{"everything in namespace", &structs.NetworkPolicyPeer{}, []string{"10.1.0.1/32"}},
+		{"same namespace", &structs.NetworkPolicyPeer{Selector: map[string]string{"app": "api"}}, []string{"10.1.0.1"}},
+		{"other namespace", &structs.NetworkPolicyPeer{Namespace: "dev"}, []string{"10.1.0.2", "fd00::3"}},
+		{"all namespaces", &structs.NetworkPolicyPeer{Namespace: "*", Selector: map[string]string{"app": "api"}}, []string{"10.1.0.1-10.1.0.2"}},
+		{"everything in namespace", &structs.NetworkPolicyPeer{}, []string{"10.1.0.1"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -212,7 +253,7 @@ func TestCompile_PeerNamespaces(t *testing.T) {
 			must.NoError(t, err)
 			must.Len(t, 1, rs.Ingress.Allow)
 			var got []string
-			for _, prefix := range rs.Ingress.Allow[0].Prefixes {
+			for _, prefix := range rs.Ingress.Allow[0].Addrs {
 				got = append(got, prefix.String())
 			}
 			must.Eq(t, tc.want, got)
@@ -343,7 +384,7 @@ func TestCompile_Deterministic(t *testing.T) {
 	must.NoError(t, err)
 	must.Eq(t, first.String(), second.String())
 	// Duplicate addresses are merged.
-	must.Len(t, 2, first.Ingress.Allow[0].Prefixes)
+	must.Len(t, 2, first.Ingress.Allow[0].Addrs)
 }
 
 func TestCompile_CIDRExcept(t *testing.T) {
@@ -361,20 +402,20 @@ func TestCompile_CIDRExcept(t *testing.T) {
 	}
 	prefixes := func(rs *Ruleset) []string {
 		var out []string
-		for _, p := range rs.Egress.Allow[0].Prefixes {
+		for _, p := range rs.Egress.Allow[0].Addrs {
 			out = append(out, p.String())
 		}
 		return out
 	}
 
-	// an except prefix inside the block: the rest of the block, as prefixes
+	// an except prefix inside the block: the rest of the block
 	rs := compile(&structs.NetworkPolicyPeer{CIDR: []string{"10.0.0.0/8"}, Except: []string{"10.1.0.0/16"}})
 	got := prefixes(rs)
-	must.Len(t, 8, got)
+	must.Eq(t, []string{"10.0.0.0/16", "10.2.0.0-10.255.255.255"}, got)
 	covered := func(addr string) bool {
 		a := netip.MustParseAddr(addr)
-		for _, p := range rs.Egress.Allow[0].Prefixes {
-			if p.Contains(a) {
+		for _, p := range rs.Egress.Allow[0].Addrs {
+			if p.From.Compare(a) <= 0 && a.Compare(p.To) <= 0 {
 				return true
 			}
 		}
@@ -395,8 +436,8 @@ func TestCompile_CIDRExcept(t *testing.T) {
 	})
 	covered = func(addr string) bool {
 		a := netip.MustParseAddr(addr)
-		for _, p := range rs.Egress.Allow[0].Prefixes {
-			if p.Contains(a) {
+		for _, p := range rs.Egress.Allow[0].Addrs {
+			if p.From.Compare(a) <= 0 && a.Compare(p.To) <= 0 {
 				return true
 			}
 		}
@@ -418,8 +459,8 @@ func TestCompile_CIDRExcept(t *testing.T) {
 	rs = compile(&structs.NetworkPolicyPeer{CIDR: []string{"fd00::/8"}, Except: []string{"fd00:1::/32"}})
 	covered = func(addr string) bool {
 		a := netip.MustParseAddr(addr)
-		for _, p := range rs.Egress.Allow[0].Prefixes {
-			if p.Contains(a) {
+		for _, p := range rs.Egress.Allow[0].Addrs {
+			if p.From.Compare(a) <= 0 && a.Compare(p.To) <= 0 {
 				return true
 			}
 		}
@@ -437,5 +478,5 @@ func TestCompile_CIDRExcept(t *testing.T) {
 
 	// the rendered rules never contain the excepted address space
 	rs = compile(&structs.NetworkPolicyPeer{CIDR: []string{"10.0.0.0/30"}, Except: []string{"10.0.0.1/32"}})
-	must.Eq(t, []string{"10.0.0.0/32", "10.0.0.2/31"}, prefixes(rs))
+	must.Eq(t, []string{"10.0.0.0", "10.0.0.2/31"}, prefixes(rs))
 }
