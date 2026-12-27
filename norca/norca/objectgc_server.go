@@ -101,8 +101,12 @@ func (s *Server) gcRemoveObject(obj *structs.CustomObject, propagation string) e
 }
 
 // gcStopJob stops a dependent job through Job.Deregister with the leader's
-// token, which also passes the protection of managed jobs.
+// token, which also passes the protection of managed jobs. The request does not
+// go on to another leader: that one collects by itself.
 func (s *Server) gcStopJob(namespace, id string) error {
+	if !s.IsLeader() {
+		return structs.ErrNoLeader
+	}
 	args := &structs.JobDeregisterRequest{
 		JobID: id,
 		Purge: false,

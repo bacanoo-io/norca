@@ -218,6 +218,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* operator framework: The collector of the dependents of a deleted object looks at the current state before every deletion. Before, it could delete the dependents of an owner that was created again during a pass, stop a job that had no such owner any more, and go on after the server had lost the leadership.
+
 * backup: A restore stops before it changes anything when the store lacks an object that the backup had, such as its keyring. Before, it went on as if the backup had been taken without a keyring, and the restored Variables, secrets and workload identities could not be read.
 
 * backup: A directory destination that does not answer, such as a network mount whose server is gone, does not stop the backups and deletions on the other destinations any more. Its calls end with the time limit of the backup, and it counts as failed until it answers again.
