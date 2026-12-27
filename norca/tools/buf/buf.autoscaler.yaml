@@ -1,0 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Norca contributors
+# SPDX-License-Identifier: MPL-2.0
+
+# The protos of the built-in autoscaler (norca/autoscaler); its directory is the
+# root, as in the repository that they come from.
+version: v1beta1

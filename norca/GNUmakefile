@@ -141,7 +141,6 @@ deps:  ## Install build and development dependencies
 	go install github.com/a8m/tree/cmd/tree@fce18e2a750ea4e7f53ee706b1c3d9cbb22de79c
 	go install gotest.tools/gotestsum@v1.10.0
 	go install github.com/hashicorp/hcl/v2/cmd/hclfmt@d0c4fa8b0bbc2e4eeccd1ed2a32c2089ed8c5cf1
-	go install github.com/golang/protobuf/protoc-gen-go@v1.3.4
 	go install github.com/hashicorp/go-msgpack/codec/codecgen@v1.1.5
 	go install github.com/bufbuild/buf/cmd/buf@v0.36.0
 	go install golang.org/x/tools/cmd/stringer@v0.1.12
@@ -231,7 +230,7 @@ generate-structs: ## Update generated code
 .PHONY: proto
 proto: ## Generate protobuf bindings
 	@echo "==> Generating proto bindings..."
-	@buf --config tools/buf/buf.yaml --template tools/buf/buf.gen.yaml generate
+	@bash tools/buf/generate.sh
 
 ## We skip the terraform directory as there are templated hcl configurations
 ## that do not successfully compile without rendering

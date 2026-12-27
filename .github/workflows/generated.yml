@@ -52,3 +52,23 @@ jobs:
             echo "helper/raftutil/msgtypes.go is stale: run 'go generate ./helper/raftutil/' in norca and commit the result" >&2
             exit 1
           fi
+
+  proto:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: norca/go.mod
+          cache-dependency-path: norca/go.sum
+      - name: Regenerate the protobuf code
+        run: make -C norca proto
+      - name: Check that the protobuf code is up to date
+        # git status also shows a new file, of a .proto without its code.
+        run: |
+          git diff
+          if [ -n "$(git status --porcelain)" ]; then
+            git status --short
+            echo "the protobuf code is stale: run 'make proto' in norca and commit the result" >&2
+            exit 1
+          fi
