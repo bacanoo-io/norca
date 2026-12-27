@@ -9,6 +9,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -16,9 +17,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/client/lib/cgutil"
 	"github.com/bacanoo-io/norca/norca/helper/users/dynamic"
+	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/shoenig/go-landlock"
 	"github.com/shoenig/test/must"
+	"golang.org/x/sys/unix"
 )
 
 // testTask is a task that runs as Start runs it, but in no cgroup, so also on a host without
@@ -169,6 +173,45 @@ func TestStart_NoLogs(t *testing.T) {
 	task.opts.UnveilPaths = slices.DeleteFunc(task.opts.UnveilPaths, func(p string) bool { return p == "rw:/dev/null" })
 	code, _ := task.run(t)
 	must.Eq(t, 0, code)
+}
+
+// An operator can allow root. It is held by the sandbox as any other user.
+func TestStart_Root(t *testing.T) {
+	task := newTestTask(t, "sh", "-c", `id -u
+while read -r key value; do case $key in Cap*) echo $value;; esac; done < /proc/self/status
+mknod local/disk b 7 0 2>/dev/null && echo "made a device"
+exit 0`)
+	task.env.User = "root"
+	must.NoError(t, os.Chown(filepath.Join(task.env.TaskDir, "local"), 0, 0))
+	code, out := task.run(t)
+	must.Eq(t, 0, code, must.Sprint(out))
+	const none = "0000000000000000\n"
+	must.Eq(t, "0\n"+strings.Repeat(none, 5), out)
+}
+
+// A process of a cgroup with limited devices opens /dev/null, and not other devices.
+func TestLimitDevices(t *testing.T) {
+	if os.Geteuid() != 0 || !cgutil.UseV2 {
+		t.Skip("needs root and cgroups v2")
+	}
+	cgroup := filepath.Join("/sys/fs/cgroup", "devices-"+uuid.Short())
+	must.NoError(t, os.Mkdir(cgroup, 0o755))
+	t.Cleanup(func() { _ = os.Remove(cgroup) })
+	device := filepath.Join(t.TempDir(), "kmsg")
+	must.NoError(t, syscall.Mknod(device, syscall.S_IFCHR|0o600, int(unix.Mkdev(1, 11))))
+
+	open := func(path string) error {
+		dir, err := os.Open(cgroup)
+		must.NoError(t, err)
+		defer func() { _ = dir.Close() }()
+		cmd := exec.Command("head", "-c", "0", path)
+		cmd.SysProcAttr = &syscall.SysProcAttr{UseCgroupFD: true, CgroupFD: int(dir.Fd())}
+		return cmd.Run()
+	}
+	must.NoError(t, open(device))
+	must.NoError(t, limitDevices(cgroup))
+	must.Error(t, open(device))
+	must.NoError(t, open("/dev/null"))
 }
 
 func TestEnviron(t *testing.T) {

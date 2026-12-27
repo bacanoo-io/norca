@@ -42,6 +42,8 @@ are written for Norca from the requirements of the driver, not copied.
   their full path with a fixed environment; the shim gets the environment of
   the task in an open file and uses it only for the command, after the sandbox
   is on.
+- A task that runs as root, which the client refuses by default, has no Linux
+  capabilities and can open only the devices that each container has.
 - The tests use the driver harness cgroup (`testing.slice`) instead of the
   upstream `cgroupslib`, and the Norca dynamic user names (`norca:<uid>`).
 

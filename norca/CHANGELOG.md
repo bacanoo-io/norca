@@ -2,6 +2,8 @@
 
 BREAKING CHANGES:
 
+* exec2: A task cannot run as `root`, unless the operator allows it: `exec2` is one of the default `user.checked_drivers`, as `exec`, `java` and `qemu` are.
+
 * exec, java: Script checks, and scripts of a `change_mode`, run with the user, the groups and the capabilities of the task. Before, they ran as root in its chroot.
 
 * exec, java: A task that does not run as `root` has only the Linux capabilities that its `cap_add` names, and none without it. A task that opens a port below 1024 needs `cap_add = ["net_bind_service"]`.
@@ -65,6 +67,8 @@ BREAKING CHANGES:
 * scheduler: An enabled rebalancer with unchanged settings starts to drain nodes in larger pools. `min_improvement` (default `0.1`) is now by how much a drain makes the largest free block of CPU or of memory on one node larger, as a share of the drained node, whatever the number of nodes in the pool. Before, it was the drop of the fragmentation of the pool, which kept all but small pools from being drained. Look at the plans with `dry_run = true` before you let it drain, and set `min_improvement` anew when you changed it: the same value means something else. `Improvement` of the plans in the API has the new meaning too, and the events carry it as `ExpectedImprovement`.
 
 SECURITY:
+
+* exec2: A task that the operator lets run as root has no Linux capabilities, and can open only the devices that each container has, as `/dev/null`.
 
 * exec, java: A task has no Linux capabilities that its job did not ask for. Before, each task had the whole default set of `allow_caps`, also with a user other than `root`.
 

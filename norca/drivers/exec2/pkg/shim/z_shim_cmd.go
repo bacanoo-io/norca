@@ -8,18 +8,21 @@ package shim
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
 
 	"github.com/bacanoo-io/norca/norca/drivers/exec2/pkg/util"
 	"github.com/bacanoo-io/norca/norca/helper/subproc"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -116,6 +119,12 @@ func init() {
 			return subproc.ExitFailure
 		}
 
+		// a command that runs as root is held by the sandbox as any other
+		if err := dropCapabilities(); err != nil {
+			debug("unable to drop the capabilities: %v", err)
+			return subproc.ExitFailure
+		}
+
 		// locate the absolute path for the task command, as this must be
 		// the first argument to the execve(2) call that follows
 		//
@@ -148,6 +157,28 @@ func init() {
 		_ = os.WriteFile(destination, []byte(strconv.Itoa(code)), 0o644)
 		return code
 	})
+}
+
+// dropCapabilities takes all capabilities from root, for good: the bounding set is empty too, so
+// no program gets them back. Another user has none. They belong to a thread, and a command has
+// those of the thread that starts it, which is therefore this one from here on.
+func dropCapabilities() error {
+	if os.Getuid() != 0 {
+		return nil
+	}
+	runtime.LockOSThread()
+	for c := uintptr(0); ; c++ {
+		if err := unix.Prctl(unix.PR_CAPBSET_DROP, c, 0, 0, 0); errors.Is(err, unix.EINVAL) && c > 0 {
+			break // the kernel has no more
+		} else if err != nil {
+			return err
+		}
+	}
+	if err := unix.Prctl(unix.PR_CAP_AMBIENT, unix.PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0); err != nil {
+		return err
+	}
+	var none [2]unix.CapUserData
+	return unix.Capset(&unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}, &none[0])
 }
 
 // readEnvironment reads and closes the file with the environment variables of the command.

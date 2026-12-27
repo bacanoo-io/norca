@@ -30,6 +30,10 @@ import (
 	"github.com/bacanoo-io/norca/norca/drivers/exec2/pkg/resources/process"
 	"github.com/bacanoo-io/norca/norca/helper/users/dynamic"
 	"github.com/hashicorp/go-set/v2"
+	"github.com/opencontainers/cgroups"
+	_ "github.com/opencontainers/cgroups/devices" // sets cgroups.DevicesSetV2
+	devconfig "github.com/opencontainers/cgroups/devices/config"
+	"github.com/opencontainers/runc/libcontainer/specconv"
 	"golang.org/x/sys/unix"
 )
 
@@ -143,6 +147,13 @@ func (e *exe) Start(ctx context.Context) error {
 		return fmt.Errorf("failed to write cgroup constraints: %w", err)
 	}
 
+	// root may open each device of the host by its file mode
+	if uid == 0 {
+		if err = limitDevices(e.env.Cgroup); err != nil {
+			return fmt.Errorf("failed to set the devices of the cgroup: %w", err)
+		}
+	}
+
 	// set permissions on fifos for logging output
 	if err = e.fixPipes(uid, gid); err != nil {
 		return fmt.Errorf("failed to set logging pipe ownership: %w", err)
@@ -175,6 +186,16 @@ func (e *exe) Start(ctx context.Context) error {
 	e.waiter = process.WaitProc(cmd.Process).Wait()
 
 	return nil
+}
+
+// limitDevices lets the processes of a cgroup open only the devices that each container has, as
+// /dev/null, and no disk.
+func limitDevices(cgroup string) error {
+	var rules []*devconfig.Rule
+	for _, device := range specconv.AllowedDevices {
+		rules = append(rules, &device.Rule)
+	}
+	return cgroups.DevicesSetV2(cgroup, &cgroups.Resources{Devices: rules})
 }
 
 func (e *exe) fixPipes(uid, gid int) error {

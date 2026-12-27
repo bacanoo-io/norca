@@ -53,6 +53,7 @@ var (
 	// make this stipulation so by default they are ignored.
 	DefaultUserCheckedDrivers = strings.Join([]string{
 		"exec",
+		"exec2",
 		"qemu",
 		"java",
 	}, ",")
