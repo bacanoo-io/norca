@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/panics"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/plugins"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/plugins/external/externaltest"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/sdk"
@@ -61,6 +62,21 @@ func waitFor(f func() bool) *wait.Constraint {
 func testRange() sdk.TimeRange {
 	now := time.Now()
 	return sdk.TimeRange{From: now.Add(-time.Minute), To: now}
+}
+
+// A panic in a call is an error, without the value of the panic, which can hold a secret.
+func TestInstance_PanicOfACall(t *testing.T) {
+	ci.Parallel(t)
+	dir := t.TempDir()
+	externaltest.InstallPlugin(t, dir, "test-apm")
+	l, _ := newTestLoader(t, dir)
+	apm, err := l.APM("my-apm", "test-apm", nil, nil)
+	must.NoError(t, err)
+
+	err = started(t, apm).call(func(plugins.Base) error { panic("secret") })
+	must.ErrorIs(t, err, panics.ErrPass)
+	must.StrContains(t, err.Error(), `external plugin "my-apm"`)
+	must.StrNotContains(t, err.Error(), "secret")
 }
 
 func TestLoader_APMAndStrategy(t *testing.T) {

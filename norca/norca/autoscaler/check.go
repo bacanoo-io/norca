@@ -15,12 +15,12 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"runtime/debug"
 	"slices"
 	"sort"
 	"sync"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/helper/panics"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/plugins"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/sdk"
 	hclog "github.com/hashicorp/go-hclog"
@@ -253,14 +253,11 @@ func callPlugin[T any](ctx context.Context, log hclog.Logger, call func() (T, er
 	done := make(chan result, 1)
 	go func() {
 		var res result
-		defer func() {
-			if p := recover(); p != nil {
-				log.Error("panic in a source or strategy", "panic", p, "stack_trace", string(debug.Stack()))
-				res.err = fmt.Errorf("panic: %v", p)
-			}
-			done <- res
-		}()
-		res.value, res.err = call()
+		res.err = panics.Pass(log, "autoscaler_plugin", func() (err error) {
+			res.value, err = call()
+			return err
+		})
+		done <- res
 	}()
 
 	select {

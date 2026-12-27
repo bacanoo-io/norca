@@ -4,10 +4,13 @@
 package autoscaler
 
 import (
+	"bytes"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/panics"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/sdk"
 	hclog "github.com/hashicorp/go-hclog"
 	"github.com/shoenig/test/must"
@@ -148,10 +151,12 @@ func (panickingPlugin) Run(*sdk.ScalingCheckEvaluation, int64) (*sdk.ScalingChec
 	panic("no such entry")
 }
 
-// A panic in a source or a strategy is an error of the check.
+// A panic in a source or a strategy is an error of the check. The value of the panic can hold
+// a secret, such as the token of a source, so it is neither in the error nor in the log.
 func TestCheckRunner_PluginPanics(t *testing.T) {
+	var log bytes.Buffer
 	ch := newCheckRunner(&CheckRunnerConfig{
-		Log:            hclog.NewNullLogger(),
+		Log:            hclog.New(&hclog.LoggerOptions{Output: &log}),
 		Policy:         &sdk.ScalingPolicy{},
 		MetricsGetter:  panickingPlugin{},
 		StrategyRunner: panickingPlugin{},
@@ -159,7 +164,11 @@ func TestCheckRunner_PluginPanics(t *testing.T) {
 	}, &sdk.ScalingPolicyCheck{Name: "c", Strategy: &sdk.ScalingPolicyStrategy{Name: "s"}})
 
 	_, err := ch.queryMetrics(t.Context(), newQueryMetricsCache())
-	must.ErrorContains(t, err, "failed to query source: panic: no such entry")
+	must.ErrorIs(t, err, panics.ErrPass)
+	must.ErrorContains(t, err, "failed to query source: ")
 	_, err = ch.runStrategy(t.Context(), 1, nil)
-	must.ErrorContains(t, err, "failed to execute strategy: panic: no such entry")
+	must.ErrorIs(t, err, panics.ErrPass)
+	must.ErrorContains(t, err, "failed to execute strategy: ")
+	must.Eq(t, 2, strings.Count(log.String(), "stack_trace"))
+	must.StrNotContains(t, log.String(), "no such entry")
 }

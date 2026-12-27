@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/helper/panics"
 	"github.com/bacanoo-io/norca/norca/helper/pluginutils"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/plugins"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/sdk"
@@ -482,18 +483,17 @@ func (i *instance) wait(expired <-chan struct{}) bool {
 // call runs fn against the running plugin. A panic while handling the
 // plugin's response is turned into an error, so a misbehaving plugin cannot
 // take down the server.
-func (i *instance) call(fn func(raw plugins.Base) error) (err error) {
+func (i *instance) call(fn func(raw plugins.Base) error) error {
 	raw, err := i.get()
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if r := recover(); r != nil {
-			err = fmt.Errorf("external plugin %q: %v", i.name, r)
-		}
-		i.noteCall(raw, err)
-	}()
-	return fn(raw)
+	err = panics.Pass(i.logger, "autoscaler_plugin", func() error { return fn(raw) })
+	if errors.Is(err, panics.ErrPass) {
+		err = fmt.Errorf("external plugin %q: %w", i.name, err)
+	}
+	i.noteCall(raw, err)
+	return err
 }
 
 // noteCall counts the calls to the process of raw that ran out of the call

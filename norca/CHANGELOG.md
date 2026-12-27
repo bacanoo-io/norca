@@ -452,7 +452,7 @@ BUG FIXES:
 
 * autoscaler: A scaling event that was written while the clock of the leader was ahead does not hold the group or the node group for longer than its cooldown or suspension. Before, nothing was scaled there until the time of the event had come, also under later leaders.
 
-* autoscaler: An answer of Prometheus with an empty entry is an error of the check, and so is every panic in a source or a strategy; the server logs its stack. Before, it ended the server.
+* autoscaler: An answer of Prometheus with an empty entry is an error of the check, and so is every panic in a source, a strategy or an external plugin; the server logs its stack, but not its value, which could hold a secret. Before, it ended the server.
 
 * autoscaler: An answer of Prometheus is read up to 2 MiB, and a query of a scaling policy that gives a larger one fails with an error that says so. Before, the server took answers of every size into memory. The query asks Prometheus for two series at most, one more than a check takes.
 
