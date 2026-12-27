@@ -12,6 +12,8 @@ import (
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/client/testutil"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/mitchellh/go-homedir"
+	"github.com/shoenig/go-landlock"
 	"github.com/shoenig/test/must"
 )
 
@@ -107,4 +109,39 @@ func TestSandbox_Get_otherFileSystem(t *testing.T) {
 	must.Eq(t, map[string]string{"secrets/token.txt": "secret"}, e.files(t))
 	must.Len(t, 1, inside)
 	must.SliceEmpty(t, beside)
+}
+
+// TestSandbox_Get_gitSettingsOfUser checks that git does not read the settings of the user
+// who runs the client: the isolation would let it stop with an error.
+func TestSandbox_Get_gitSettingsOfUser(t *testing.T) {
+	// not parallel, for the environment
+	homedir.DisableCache = true
+	t.Cleanup(func() { homedir.DisableCache = false })
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	// With these settings no download works.
+	settings := []byte("[url \"http://127.0.0.1:1/\"]\n\tinsteadOf = http://\n")
+	for _, name := range []string{".gitconfig", ".config/git/config"} {
+		file := filepath.Join(home, name)
+		must.NoError(t, os.MkdirAll(filepath.Dir(file), 0o755))
+		must.NoError(t, os.WriteFile(file, settings, 0o644))
+
+		for _, isolated := range []bool{true, false} {
+			if isolated && !landlock.Available() {
+				t.Log("not tested with isolation: no landlock in the kernel")
+				continue
+			}
+			e := newStagingEnv(t)
+			e.sbox.ac.DisableFilesystemIsolation = !isolated
+			newRepository(t, e).commit(map[string]string{"README.md": "one"})
+			err := e.get(&structs.TaskArtifact{
+				GetterSource: "git::" + e.url + "/repository.git",
+				RelativeDest: "local/repository",
+			})
+			must.NoError(t, err, must.Sprintf("%s, isolated: %t", name, isolated))
+			must.Eq(t, map[string]string{"local/repository/README.md": "one"}, e.files(t))
+		}
+		must.NoError(t, os.Remove(file))
+	}
 }

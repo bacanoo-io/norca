@@ -160,6 +160,7 @@ func TestUtil_environment(t *testing.T) {
 		t.Setenv("HOME", "/test")
 		result := environment("/a/b/c", "")
 		must.Eq(t, []string{
+			"GIT_CONFIG_GLOBAL=/dev/null",
 			"HOME=/test",
 			"PATH=/usr/local/bin:/usr/bin:/bin",
 			"TMPDIR=/a/b/c/tmp",
@@ -172,6 +173,7 @@ func TestUtil_environment(t *testing.T) {
 		t.Setenv("TWO", "2")
 		result := environment("/a/b/c", "ONE,TWO")
 		must.Eq(t, []string{
+			"GIT_CONFIG_GLOBAL=/dev/null",
 			"HOME=/test",
 			"ONE=1",
 			"PATH=/usr/local/bin:/usr/bin:/bin",
@@ -186,10 +188,18 @@ func TestUtil_environment(t *testing.T) {
 		t.Setenv("TMPDIR", "/scratch")
 		result := environment("/a/b/c", "PATH,TMPDIR")
 		must.Eq(t, []string{
+			"GIT_CONFIG_GLOBAL=/dev/null",
 			"HOME=/test",
 			"PATH=/opt/bin",
 			"TMPDIR=/scratch",
 		}, result)
+	})
+
+	t.Run("override git settings", func(t *testing.T) {
+		t.Setenv("HOME", "/test")
+		t.Setenv("GIT_CONFIG_GLOBAL", "/etc/norca/gitconfig")
+		result := environment("/a/b/c", "GIT_CONFIG_GLOBAL")
+		must.SliceContains(t, result, "GIT_CONFIG_GLOBAL=/etc/norca/gitconfig")
 	})
 
 	t.Run("missing", func(t *testing.T) {
@@ -197,6 +207,7 @@ func TestUtil_environment(t *testing.T) {
 		result := environment("/a/b/c", "DOES_NOT_EXIST")
 		must.Eq(t, []string{
 			"DOES_NOT_EXIST=",
+			"GIT_CONFIG_GLOBAL=/dev/null",
 			"HOME=/test",
 			"PATH=/usr/local/bin:/usr/bin:/bin",
 			"TMPDIR=/a/b/c/tmp",
@@ -215,6 +226,7 @@ func TestUtil_environment(t *testing.T) {
 
 		result := environment("/a/b/c", "")
 		must.Eq(t, []string{
+			"GIT_CONFIG_GLOBAL=/dev/null",
 			fmt.Sprintf("HOME=%s", userHome),
 			"PATH=/usr/local/bin:/usr/bin:/bin",
 			"TMPDIR=/a/b/c/tmp",
@@ -235,6 +247,7 @@ func TestUtil_environment(t *testing.T) {
 
 		result := environment("/a/b/c", "")
 		must.Eq(t, []string{
+			"GIT_CONFIG_GLOBAL=/dev/null",
 			fmt.Sprintf("HOME=%s", userHome),
 			"PATH=/usr/local/bin:/usr/bin:/bin",
 			"TMPDIR=/a/b/c/tmp",

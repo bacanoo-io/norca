@@ -326,6 +326,8 @@ BUG FIXES:
 
 * metrics: The usage report of a node counts in the average of a task group, and for its scaling policy, with no more than the node can have measured of the allocations that it ran. Before, the number of measurements was taken as the node said it, and negative values were taken too, so one node could decide the average of a group. A value of the node itself that is not a finite number is left out.
 * bus: An event that is larger than `bus.max_payload` is published without its payload, with the header `Norca-Omitted` and the size of the event in its place, and the events after it follow. Before, it held up the export of all events, the admin events too, and events were lost.
+* artifact: git does not read `~/.gitconfig` and `~/.config/git/config` of the user who runs the client (git 2.32 and later). Before, every git artifact failed when there was such a file and the kernel has landlock. Credentials, a proxy and other settings of git for artifacts belong in `/etc/gitconfig`.
+
 * artifact: A git repository without a `ref` can be downloaded into a directory that exists, such as the default destination `local/`. Before, the task failed with `empty string is not a valid pathspec`.
 
 * artifact: The files of an artifact are in its destination only once the download is complete. Before, a failed download left its files there, and the next try could fail because of them. What is in the destination stays, and a file of the same name is replaced, also when only a part of an archive or repository (`//<directory>`) or a directory of an S3 bucket is downloaded. Before, these removed all files in the destination.
