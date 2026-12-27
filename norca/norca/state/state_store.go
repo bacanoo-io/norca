@@ -19,7 +19,6 @@ import (
 	"github.com/bacanoo-io/norca/norca/lib/lang"
 	"github.com/bacanoo-io/norca/norca/norca/stream"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
-	"github.com/hashicorp/go-bexpr"
 	"github.com/hashicorp/go-hclog"
 	"github.com/hashicorp/go-memdb"
 	"github.com/hashicorp/go-multierror"
@@ -3619,66 +3618,6 @@ func (s *StateStore) updateEvalModifyIndex(txn *txn, index uint64, evalID string
 	return nil
 }
 
-// DeleteEvalsByFilter is used to delete all evals that are both safe to delete
-// and match a filter.
-func (s *StateStore) DeleteEvalsByFilter(index uint64, filterExpr string, pageToken string, perPage int32) error {
-	txn := s.db.WriteTxn(index)
-	defer txn.Abort()
-
-	// These are always user-initiated, so ensure the eval broker is paused.
-	_, schedConfig, err := s.schedulerConfigTxn(txn)
-	if err != nil {
-		return err
-	}
-	if schedConfig == nil || !schedConfig.PauseEvalBroker {
-		return errors.New("eval broker is enabled; eval broker must be paused to delete evals")
-	}
-
-	filter, err := bexpr.CreateEvaluator(filterExpr)
-	if err != nil {
-		return err
-	}
-
-	iter, err := s.Evals(nil, SortDefault)
-	if err != nil {
-		return fmt.Errorf("failed to lookup evals: %v", err)
-	}
-
-	// Note: Paginator imports this package for testing so we can't just use
-	// Paginator
-	pageCount := int32(0)
-
-	for {
-		if pageCount >= perPage {
-			break
-		}
-		raw := iter.Next()
-		if raw == nil {
-			break
-		}
-		eval := raw.(*structs.Evaluation)
-		if eval.ID < pageToken {
-			continue
-		}
-
-		deleteOk, err := s.EvalIsUserDeleteSafe(nil, eval)
-		if !deleteOk || err != nil {
-			continue
-		}
-		match, err := filter.Evaluate(eval)
-		if !match || err != nil {
-			continue
-		}
-		if err := txn.Delete("evals", eval); err != nil {
-			return fmt.Errorf("eval delete failed: %v", err)
-		}
-		pageCount++
-	}
-
-	err = txn.Commit()
-	return err
-}
-
 // EvalIsUserDeleteSafe ensures an evaluation is safe to delete based on its
 // related allocation and job information. This follows similar, but different
 // rules to the eval reap checking, to ensure evaluations for running allocs or
@@ -3794,6 +3733,14 @@ func (s *StateStore) DeleteEval(index uint64, evals, allocs []string, userInitia
 		}
 		if existing == nil {
 			continue
+		}
+		// What the operator chose can have changed since
+		if userInitiated {
+			if ok, err := s.EvalIsUserDeleteSafe(nil, existing.(*structs.Evaluation)); err != nil {
+				return err
+			} else if !ok {
+				continue
+			}
 		}
 		if err := txn.Delete("evals", existing); err != nil {
 			return fmt.Errorf("eval delete failed: %v", err)

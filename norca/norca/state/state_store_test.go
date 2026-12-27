@@ -5654,67 +5654,20 @@ func TestStateStore_DeleteEval_UserInitiated(t *testing.T) {
 	mockEval2Lookup, err := testState.EvalByID(ws, mockEval1.ID)
 	require.NoError(t, err)
 	require.Nil(t, mockEval2Lookup)
-}
 
-// TestStateStore_DeleteEvalsByFilter_Pagination tests the pagination logic for
-// deleting evals by filter; the business logic is tested more fully in the eval
-// endpoint tests.
-func TestStateStore_DeleteEvalsByFilter_Pagination(t *testing.T) {
-
-	evalCount := 100
-	index := uint64(100)
-
-	store := testStateStore(t)
-
-	// Create a set of pending evaluations
-
-	schedulerConfig := &structs.SchedulerConfiguration{
-		PauseEvalBroker: true,
-		CreateIndex:     index,
-		ModifyIndex:     index,
-	}
-	must.NoError(t, store.SchedulerSetConfig(index, schedulerConfig))
-
-	evals := []*structs.Evaluation{}
-	for i := 0; i < evalCount; i++ {
-		mockEval := mock.Eval()
-		evals = append(evals, mockEval)
-	}
-	index++
-	must.NoError(t, store.UpsertEvals(
-		structs.MsgTypeTestSetup, index, evals))
-
-	// Delete one page
-	index++
-	must.NoError(t, store.DeleteEvalsByFilter(index, "JobID != \"\"", "", 10))
-
-	countRemaining := func() (string, int) {
-		lastSeen := ""
-		remaining := 0
-
-		iter, err := store.Evals(nil, SortDefault)
-		must.NoError(t, err)
-		for {
-			raw := iter.Next()
-			if raw == nil {
-				break
-			}
-			eval := raw.(*structs.Evaluation)
-			lastSeen = eval.ID
-			remaining++
-		}
-		return lastSeen, remaining
-	}
-
-	lastSeen, remaining := countRemaining()
-	must.Eq(t, 90, remaining)
-
-	// Delete starting from lastSeen, which should only delete 1
-	index++
-	must.NoError(t, store.DeleteEvalsByFilter(index, "JobID != \"\"", lastSeen, 10))
-
-	_, remaining = countRemaining()
-	must.Eq(t, 89, remaining)
+	// An evaluation whose allocation runs stays, also when it was safe to
+	// delete at the time of the request.
+	alloc := mock.Alloc()
+	alloc.ClientStatus = structs.AllocClientStatusRunning
+	eval := mock.Eval()
+	eval.JobID, alloc.EvalID = alloc.JobID, eval.ID
+	require.NoError(t, testState.UpsertJob(structs.MsgTypeTestSetup, 50, nil, alloc.Job))
+	require.NoError(t, testState.UpsertEvals(structs.MsgTypeTestSetup, 51, []*structs.Evaluation{eval}))
+	require.NoError(t, testState.UpsertAllocs(structs.MsgTypeTestSetup, 52, []*structs.Allocation{alloc}))
+	require.NoError(t, testState.DeleteEval(53, []string{eval.ID}, nil, true))
+	kept, err := testState.EvalByID(ws, eval.ID)
+	require.NoError(t, err)
+	require.NotNil(t, kept)
 }
 
 func TestStateStore_EvalIsUserDeleteSafe(t *testing.T) {

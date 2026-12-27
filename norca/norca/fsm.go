@@ -1135,14 +1135,6 @@ func (n *nomadFSM) applyDeleteEval(buf []byte, index uint64) interface{} {
 		return err
 	}
 
-	if req.Filter != "" {
-		if err := n.state.DeleteEvalsByFilter(index, req.Filter, req.NextToken, req.PerPage); err != nil {
-			n.logger.Error("DeleteEvalsByFilter failed", "error", err)
-			return err
-		}
-		return nil
-	}
-
 	// An allocation that is deleted while it is not terminal gives its
 	// quota back (StateStore.DeleteEval). Find the quotas before the
 	// allocations are gone, and wake the evaluations that wait for them.
