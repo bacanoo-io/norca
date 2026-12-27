@@ -177,8 +177,8 @@ func (s *Server) withCDCJetStream(fn func(context.Context, jetstream.JetStream) 
 	if s.bus == nil {
 		return structs.NewErrRPCCoded(http.StatusServiceUnavailable, "the servers run no system bus")
 	}
-	if !s.bus.JetStreamReady() {
-		return structs.NewErrRPCCoded(http.StatusServiceUnavailable, "the system bus has no JetStream meta leader")
+	if err := s.bus.NotReady(); err != nil {
+		return structs.NewErrRPCCoded(http.StatusServiceUnavailable, err.Error())
 	}
 	ctx, cancel := context.WithTimeout(s.shutdownCtx, cdcConsumerTimeout)
 	defer cancel()

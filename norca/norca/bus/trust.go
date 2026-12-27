@@ -355,6 +355,9 @@ func (s *Server) routeWatchLoop() {
 func (s *Server) closeLateRoutes() bool {
 	s.routesLock.Lock()
 	defer s.routesLock.Unlock()
+	if s.ns == nil {
+		return false
+	}
 	late := func(r *natsserver.RouteInfo) bool { return r.Start.Before(s.redialledAt) }
 	if !s.redialPending && !slices.ContainsFunc(s.dialledRoutes(), late) {
 		return false

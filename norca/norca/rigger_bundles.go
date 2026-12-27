@@ -233,8 +233,12 @@ func (s *Server) ensureRiggerBundleStore(ctx context.Context, js jetstream.JetSt
 // withRiggerBundles runs fn with the object store of the bundles, made if
 // the leader has not yet.
 func (s *Server) withRiggerBundles(ctx context.Context, fn func(jetstream.ObjectStore) error) error {
-	if s.bus == nil || !s.bus.JetStreamReady() {
-		return structs.NewErrRPCCodedf(http.StatusServiceUnavailable, "bundles are kept on the system bus, which is not ready on this server")
+	if s.bus == nil {
+		return structs.NewErrRPCCodedf(http.StatusServiceUnavailable, "bundles are kept on the system bus, which this server does not run")
+	}
+
+	if err := s.bus.NotReady(); err != nil {
+		return structs.NewErrRPCCodedf(http.StatusServiceUnavailable, "bundles are kept on the system bus, which is not ready on this server: %s", err)
 	}
 
 	if s.config.Bus.RiggerBundlesBytes() <= 0 {
@@ -383,7 +387,7 @@ func (s *Server) listRiggerBundles(ctx context.Context) ([]*RiggerBundle, error)
 // modules of the bundles that are in the object store now: a bundle that
 // was deleted allows nothing, whatever of it is still in the cache.
 func (r *riggerRegistries) unpackBundles(ctx context.Context) ([]riggerBundledModule, error) {
-	if r.srv.bus == nil || !r.srv.bus.JetStreamReady() || r.srv.config.Bus.RiggerBundlesBytes() <= 0 {
+	if r.srv.bus == nil || r.srv.config.Bus.RiggerBundlesBytes() <= 0 {
 		return nil, nil
 	}
 

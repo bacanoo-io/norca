@@ -336,8 +336,8 @@ func (s *Server) consulKVHandle() (jetstream.KeyValue, error) {
 	if s.bus == nil {
 		return nil, consulKVUnavailable(errors.New("the servers run no system bus"))
 	}
-	if !s.bus.JetStreamReady() {
-		return nil, consulKVUnavailable(errors.New("the system bus has no JetStream meta leader"))
+	if err := s.bus.NotReady(); err != nil {
+		return nil, consulKVUnavailable(err)
 	}
 	c := &s.consulKV
 	c.l.Lock()

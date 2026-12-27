@@ -441,7 +441,7 @@ func (s *Server) Revalidate() {
 		}
 		s.logger.Info("closing a bus connection whose rights changed",
 			"identity", e.c.grant.Kind+":"+e.c.grant.Name, "remote", addrString(e.c.creds.Remote), "error", err)
-		if err := s.server().DisconnectClientByID(e.id); err != nil {
+		if err := s.disconnect(e.id); err != nil {
 			s.logger.Debug("failed to close a bus connection", "connection_id", e.id, "error", err)
 			if !present && recent {
 				// Not known to the server yet (or closed a moment ago):
@@ -465,6 +465,15 @@ func (s *Server) Revalidate() {
 	}
 }
 
+// disconnect closes a connection of the running server.
+func (s *Server) disconnect(id uint64) error {
+	ns, err := s.running()
+	if err != nil {
+		return err
+	}
+	return ns.DisconnectClientByID(id)
+}
+
 // connectGrace is how long after its authentication a connection may be
 // missing from the lists of the server without being taken for closed.
 const connectGrace = time.Minute
@@ -473,7 +482,10 @@ const connectGrace = time.Minute
 // and whether the list is complete.
 func (s *Server) openClients() (map[uint64]bool, bool) {
 	open := map[uint64]bool{}
-	ns := s.server()
+	ns, err := s.running()
+	if err != nil {
+		return open, false
+	}
 	// One call without a real limit: pages could skip a connection when
 	// another one closes between them. The server cuts the limit to the
 	// number of connections.

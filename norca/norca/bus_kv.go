@@ -28,8 +28,8 @@ func (s *Server) consulKVBucket(ctx context.Context) (jetstream.KeyValue, func()
 	if s.bus == nil {
 		return nil, func() {}, nil
 	}
-	if !s.bus.JetStreamReady() {
-		return nil, nil, errors.New("the system bus has no JetStream meta leader")
+	if err := s.bus.NotReady(); err != nil {
+		return nil, nil, err
 	}
 	nc, err := s.bus.Connect()
 	if err != nil {

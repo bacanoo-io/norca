@@ -74,11 +74,25 @@ type BusStatusResponse struct {
 	QueryMeta
 }
 
+// The states of the system bus of a server (BusStatus.State).
+const (
+	BusStateStarting = "starting"
+	BusStateRunning  = "running"
+	BusStateFailed   = "failed"
+)
+
 // BusStatus is the status of the embedded NATS server of one Norca server.
 type BusStatus struct {
 	// Enabled is false when the server runs without a bus; the other fields
 	// are empty then.
 	Enabled bool
+
+	// State is what the bus does: BusStateStarting while it opens its store,
+	// which may take minutes after a crash, BusStateRunning, or
+	// BusStateFailed while its start fails and is tried again. Error says why
+	// it does not run.
+	State string
+	Error string
 
 	// Server is the name of the server in the bus, Cluster the name of the
 	// NATS cluster (the region).

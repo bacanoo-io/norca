@@ -117,7 +117,12 @@ func formatBusStatus(st *api.BusStatus) string {
 		mode = "clustered"
 	}
 	var b strings.Builder
+	state := st.State
+	if st.Error != "" {
+		state = fmt.Sprintf("%s (%s)", st.State, st.Error)
+	}
 	b.WriteString(formatKV([]string{
+		fmt.Sprintf("State|%s", state),
 		fmt.Sprintf("Server|%s", st.Server),
 		fmt.Sprintf("Cluster|%s", st.Cluster),
 		fmt.Sprintf("Mode|%s", mode),

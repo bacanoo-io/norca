@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync/atomic"
 	"time"
@@ -322,8 +323,12 @@ var errRiggerLogNoBus = errors.New("the bus of this server is not ready")
 // readRiggerLog reads the records of a subject after the sequence after, at
 // most limit, waiting up to wait for the first one.
 func (s *Server) readRiggerLog(ctx context.Context, subject string, after uint64, limit int, wait time.Duration) ([]RiggerLogLine, error) {
-	if s.bus == nil || !s.bus.JetStreamReady() {
+	if s.bus == nil {
 		return nil, errRiggerLogNoBus
+	}
+
+	if err := s.bus.NotReady(); err != nil {
+		return nil, fmt.Errorf("%w: %w", errRiggerLogNoBus, err)
 	}
 
 	nc, err := s.bus.Connect()

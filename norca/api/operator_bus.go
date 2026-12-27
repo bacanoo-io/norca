@@ -14,6 +14,12 @@ type BusStatus struct {
 	// Enabled is false when the server runs without a bus.
 	Enabled bool
 
+	// State is "starting" while the bus opens its store, "running", or
+	// "failed" while its start fails and is tried again; Error says why it
+	// does not run.
+	State string
+	Error string
+
 	// Server is the name of the server in the bus, Cluster the name of the
 	// NATS cluster (the region).
 	Server  string

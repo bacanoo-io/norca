@@ -54,7 +54,10 @@ func (s *Server) leafWatchLoop() {
 // refuses them for leafBanTime. Closing the connection drops its
 // subscriptions, and with them nats-server drops the ways back.
 func (s *Server) checkReaderLoad() {
-	ns := s.server()
+	ns, err := s.running()
+	if err != nil {
+		return
+	}
 	bus, err := ns.LookupAccount(AccountName)
 	if err != nil {
 		return

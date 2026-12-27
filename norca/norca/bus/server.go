@@ -38,9 +38,6 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-// startTimeout bounds the wait for the listeners of the embedded server.
-const startTimeout = 10 * time.Second
-
 // Server is the embedded NATS server of a Norca server.
 type Server struct {
 	config *Config
@@ -64,13 +61,20 @@ type Server struct {
 	redialPending bool
 
 	// nsLock guards the embedded server, replaced when the bus becomes
-	// clustered. ns, opts, clustered and the TLS of config change only under
+	// clustered (launch.go). ns, opts, clustered and the TLS of config change only under
 	// routesLock as well, so a holder of routesLock reads them without
 	// nsLock; opts is used under routesLock only.
 	nsLock    sync.RWMutex
 	ns        *natsserver.Server
 	opts      *natsserver.Options
 	clustered bool
+
+	// While the embedded server starts, ns is nil, launching is closed once
+	// it runs (or the bus is stopped), and startErr is the failure of the
+	// last try, nil during the first one. clustered is the mode it starts in.
+	// Guarded as ns is.
+	launching chan struct{}
+	startErr  error
 
 	// reloadedClientTLS is the TLS configuration of the client listener after
 	// the last reload, nil before the first one (clientAuth.authorize).
@@ -137,8 +141,10 @@ type client struct {
 }
 
 // New starts the embedded NATS server and waits until it accepts
-// connections. It runs clustered when config.Clustered is set (the region
-// has or expects more than one server), standalone otherwise.
+// connections, at most startTimeout: a server that needs longer for its store
+// goes on in the background (Status, NotReady). It runs clustered when
+// config.Clustered is set (the region has or expects more than one server),
+// standalone otherwise.
 func New(config *Config, logger hclog.Logger, authz Authorizer) (*Server, error) {
 	if err := config.Validate(); err != nil {
 		return nil, err
@@ -166,32 +172,34 @@ func New(config *Config, logger hclog.Logger, authz Authorizer) (*Server, error)
 		compactInterval:     readerCompactInterval,
 		stopCh:              make(chan struct{}),
 	}
-	ns, opts, err := s.start(config.Clustered, nil)
-	if err != nil {
+	s.clustered = config.Clustered
+	if err := s.awaitStart(s.launchServer()); err != nil {
+		s.Shutdown()
 		return nil, err
 	}
-	s.ns, s.opts, s.clustered = ns, opts, config.Clustered
 	go s.leafWatchLoop()
 	go s.readerSweepLoop()
 	return s, nil
 }
 
-// start creates and starts an embedded server. A clustered one never gets the
-// store of a standalone bus: NATS would delete its streams.
-func (s *Server) start(clustered bool, routes []string) (*natsserver.Server, *natsserver.Options, error) {
-	config := s.config
+// newLaunch makes an embedded server in the mode of s.clustered, with the
+// routes and the TLS configuration of now. A clustered one never gets the
+// store of a standalone bus: NATS would delete its streams. The caller holds
+// routesLock.
+func (s *Server) newLaunch() (*launch, error) {
+	config, clustered := s.config, s.clustered
 	if clustered {
 		if err := s.putStoreAside(); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 	} else if config.StoreDir != "" {
 		if err := writeMarker(config.StoreDir, standaloneMarker); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 	}
 	accounts, err := newAccounts()
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	auth := &clientAuth{s: s}
 	opts := &natsserver.Options{
@@ -226,7 +234,7 @@ func (s *Server) start(clustered bool, routes []string) (*natsserver.Server, *na
 			opts.Cluster.TLSConfig = s.trust.wrap(config.ClusterTLS)
 			opts.Cluster.TLSTimeout = 5
 		}
-		opts.Routes = s.routeURLs(routes)
+		opts.Routes = s.routeURLs(s.routes)
 	}
 	if config.LeafNodes.Enabled {
 		// The leaf nodes authenticate as clients do, through the custom
@@ -244,21 +252,16 @@ func (s *Server) start(clustered bool, routes []string) (*natsserver.Server, *na
 
 	ns, err := natsserver.NewServer(opts)
 	if err != nil {
-		return nil, nil, fmt.Errorf("bus: %w", err)
+		return nil, fmt.Errorf("bus: %w", err)
 	}
 	// Set before the server accepts its first connection.
 	auth.ns = ns
-	ns.SetLoggerV2(&natsLogger{logger: s.logger}, false, false, false)
-	go ns.Start()
-	addr := net.JoinHostPort(config.BindAddr, strconv.Itoa(config.Port))
-	if !ns.ReadyForConnections(startTimeout) {
-		ns.Shutdown()
-		return nil, nil, fmt.Errorf("bus: the NATS server did not start listening on %s within %s", addr, startTimeout)
-	}
-	s.logger.Info("system bus started", "server", config.ServerName, "address", addr,
-		"clustered", clustered, "cluster_port", config.ClusterPort, "tls", config.ClientTLS != nil,
-		"leafnode_port", leafPort(config))
-	return ns, opts, nil
+	logger := &natsLogger{logger: s.logger}
+	ns.SetLoggerV2(logger, false, false, false)
+	return &launch{
+		ns: ns, opts: opts, logger: logger, clustered: clustered, routes: s.routes,
+		clientTLS: config.ClientTLS, clusterTLS: config.ClusterTLS,
+	}, nil
 }
 
 // leafPort is the port of the leaf node listener, 0 when it is off.
@@ -269,25 +272,32 @@ func leafPort(c *Config) int {
 	return c.LeafNodes.Port
 }
 
-func (s *Server) server() *natsserver.Server {
-	s.nsLock.RLock()
-	defer s.nsLock.RUnlock()
-	return s.ns
-}
-
-// Shutdown stops the embedded server and closes every connection.
+// Shutdown stops the embedded server and closes every connection. An embedded
+// server that still opens its store cannot be stopped: Shutdown waits for it
+// at most stopTimeout, and it stops by itself once it is done.
 func (s *Server) Shutdown() {
 	if s == nil {
 		return
 	}
 	s.stopOnce.Do(func() { close(s.stopCh) })
-	if ns := s.server(); ns != nil {
-		ns.Shutdown()
-		ns.WaitForShutdown()
+	// A change of the routes may be stopping a server right now.
+	s.routesLock.Lock()
+	ns, launching := s.ns, s.launching
+	s.routesLock.Unlock()
+	if ns != nil {
+		stop(ns)
+		return
+	}
+	timer := time.NewTimer(stopTimeout)
+	defer timer.Stop()
+	select {
+	case <-launching:
+	case <-timer.C:
+		s.logger.Warn("the system bus still opens its store; not waiting for it")
 	}
 }
 
-// Clustered reports whether the bus runs a clustered JetStream.
+// Clustered reports whether the bus runs, or starts, a clustered JetStream.
 func (s *Server) Clustered() bool {
 	s.nsLock.RLock()
 	defer s.nsLock.RUnlock()
@@ -298,45 +308,55 @@ func (s *Server) Clustered() bool {
 // ("host:port" of their cluster listeners). A clustered bus reloads them in
 // place. A standalone bus that gets its first route restarts clustered: its
 // store is put aside (StandaloneStoreDir). An unchanged list is
-// ignored.
+// ignored. The routes of a bus that still starts are applied once it runs.
 func (s *Server) SetRoutes(addrs []string) error {
 	addrs = slices.Clone(addrs)
 	slices.Sort(addrs)
 	addrs = slices.Compact(addrs)
 
+	starting, err := s.setRoutes(addrs)
+	if err != nil || starting == nil {
+		return err
+	}
+	return s.awaitStart(starting)
+}
+
+// setRoutes sets the routes. When the bus becomes clustered for them, it
+// returns the result of the start.
+func (s *Server) setRoutes(addrs []string) (starting <-chan error, err error) {
 	s.routesLock.Lock()
 	defer s.routesLock.Unlock()
 	// The routes that are gone are forgotten by the TLS checks.
 	s.nsLock.RLock()
-	if s.clustered {
+	if s.clustered && s.ns != nil {
 		s.trust.prune(s.liveRoutes())
 	}
 	s.nsLock.RUnlock()
 	if slices.Equal(addrs, s.routes) {
-		return nil
+		return nil, nil
 	}
 
-	if !s.Clustered() {
-		if len(addrs) == 0 {
-			s.routes = addrs
-			return nil
-		}
-		if err := s.becomeClustered(addrs); err != nil {
-			return err
-		}
+	if !s.clustered {
 		s.routes = addrs
-		return nil
+		if len(addrs) == 0 {
+			return nil, nil
+		}
+		return s.becomeClustered(), nil
+	}
+	if s.ns == nil {
+		s.routes = addrs // launchServer is at work with the old ones
+		return nil, nil
 	}
 
 	opts := s.opts.Clone()
 	opts.Routes = s.routeURLs(addrs)
 	if err := s.reload(s.ns, opts); err != nil {
-		return fmt.Errorf("bus: reloading the routes: %w", err)
+		return nil, fmt.Errorf("bus: reloading the routes: %w", err)
 	}
 	s.opts = opts
 	s.routes = addrs
 	s.logger.Debug("routes updated", "routes", addrs)
-	return nil
+	return nil, nil
 }
 
 // reload applies opts to the embedded server ns. The caller holds
@@ -396,7 +416,8 @@ var ErrTLSNeedsRestart = errors.New("bus: turning TLS on or off needs a restart"
 // connections made from now on use them. The open connections are checked
 // against them, and those a new handshake would refuse (a certificate of a
 // distrusted or removed CA) are closed; the others keep the TLS they were
-// made with. A bus that becomes clustered later starts with them.
+// made with. A bus that becomes clustered later starts with them, and one that
+// still starts takes them once it runs.
 func (s *Server) ReloadTLS(clientTLS, clusterTLS *tls.Config) error {
 	s.routesLock.Lock()
 	defer s.routesLock.Unlock()
@@ -407,7 +428,30 @@ func (s *Server) ReloadTLS(clientTLS, clusterTLS *tls.Config) error {
 	if clientTLS == nil {
 		return nil
 	}
-	opts := s.opts.Clone()
+	if s.ns != nil {
+		opts := s.opts.Clone()
+		s.setTLS(opts, clientTLS, clusterTLS)
+		if err := s.reload(s.ns, opts); err != nil {
+			return fmt.Errorf("bus: reloading the TLS configuration: %w", err)
+		}
+		s.opts = opts
+	}
+	s.nsLock.Lock()
+	s.config.ClientTLS, s.config.ClusterTLS = clientTLS, clusterTLS
+	s.nsLock.Unlock()
+	s.reloadedClientTLS.Store(clientTLS)
+	s.logger.Info("TLS configuration reloaded")
+	if s.ns == nil {
+		return nil
+	}
+	if err := s.recheckTrust(clientTLS, clusterTLS); err != nil {
+		return fmt.Errorf("bus: checking the open connections against the reloaded TLS configuration: %w", err)
+	}
+	return nil
+}
+
+// setTLS puts the TLS configurations of the listeners into opts.
+func (s *Server) setTLS(opts *natsserver.Options, clientTLS, clusterTLS *tls.Config) {
 	opts.TLSConfig = clientTLS
 	if s.clustered {
 		opts.Cluster.TLSConfig = s.trust.wrap(clusterTLS)
@@ -415,19 +459,6 @@ func (s *Server) ReloadTLS(clientTLS, clusterTLS *tls.Config) error {
 	if s.config.LeafNodes.Enabled {
 		opts.LeafNode.TLSConfig = clientTLS
 	}
-	if err := s.reload(s.ns, opts); err != nil {
-		return fmt.Errorf("bus: reloading the TLS configuration: %w", err)
-	}
-	s.opts = opts
-	s.nsLock.Lock()
-	s.config.ClientTLS, s.config.ClusterTLS = clientTLS, clusterTLS
-	s.nsLock.Unlock()
-	s.reloadedClientTLS.Store(clientTLS)
-	s.logger.Info("TLS configuration reloaded")
-	if err := s.recheckTrust(clientTLS, clusterTLS); err != nil {
-		return fmt.Errorf("bus: checking the open connections against the reloaded TLS configuration: %w", err)
-	}
-	return nil
 }
 
 // tlsEnabled reports whether the listeners use TLS.
@@ -437,27 +468,20 @@ func (s *Server) tlsEnabled() bool {
 	return s.config.ClientTLS != nil
 }
 
-// becomeClustered restarts the standalone server clustered with the given
-// routes. Connections are closed and reconnect.
-func (s *Server) becomeClustered(routes []string) error {
+// becomeClustered restarts the standalone server clustered. Connections are
+// closed and reconnect. A server that still starts is replaced when it is done
+// (handOver). The caller holds routesLock and has set the routes.
+func (s *Server) becomeClustered() <-chan error {
 	s.logger.Warn("another server joined the region: restarting the system bus clustered; the Consul KV of the standalone bus is carried over, its other streams are rebuilt")
-
-	old := s.server()
-	old.Shutdown()
-	old.WaitForShutdown()
-
-	s.l.Lock()
-	clear(s.clients)
-	s.l.Unlock()
-
-	ns, opts, err := s.start(true, routes)
-	if err != nil {
-		return err
-	}
+	starting := s.ns == nil
 	s.nsLock.Lock()
-	s.ns, s.opts, s.clustered = ns, opts, true
+	s.clustered = true
 	s.nsLock.Unlock()
-	return nil
+	if starting {
+		return nil
+	}
+	s.stopServer()
+	return s.launchServer()
 }
 
 // routeURLs returns the route URLs of the cluster addresses of the other
@@ -493,7 +517,11 @@ func (s *Server) selfIP() string {
 // connection to the current embedded server, also after it was restarted
 // clustered.
 func (s *Server) InProcessConn() (net.Conn, error) {
-	return s.server().InProcessConn()
+	ns, err := s.running()
+	if err != nil {
+		return nil, err
+	}
+	return ns.InProcessConn()
 }
 
 // Connect opens an in-process connection of the Norca server with full
@@ -513,8 +541,8 @@ func (s *Server) Connect(options ...nats.Option) (*nats.Conn, error) {
 // apiCheckTimeout bounds the JetStream API request of JetStreamReady.
 const apiCheckTimeout = 250 * time.Millisecond
 
-// JetStreamReady reports whether JetStream can be used: it runs and, when
-// clustered, has a meta leader that answers the JetStream API.
+// NotReady returns why JetStream cannot be used, nil when it can: it runs and,
+// when clustered, has a meta leader that answers the JetStream API.
 //
 // A meta leader shows in Jsz as soon as it is elected, but it answers API
 // requests only once it has processed its first entries; a request in
@@ -523,30 +551,41 @@ const apiCheckTimeout = 250 * time.Millisecond
 // gap). So, once per meta leader and embedded server, the readiness is
 // confirmed by an API request ($JS.API.INFO) that must be answered. A later
 // election of the same server is not checked again; the callers retry.
-func (s *Server) JetStreamReady() bool {
-	ns := s.server()
+func (s *Server) NotReady() error {
+	ns, err := s.running()
+	if err != nil {
+		return err
+	}
 	jsz, err := ns.Jsz(&natsserver.JSzOptions{})
-	if err != nil || jsz.Disabled {
-		return false
+	if err != nil {
+		return fmt.Errorf("the JetStream state of the system bus: %w", err)
+	}
+	if jsz.Disabled {
+		return errors.New("JetStream does not run in the system bus")
 	}
 	if jsz.Meta == nil {
-		return true
+		return nil
 	}
 	leader := jsz.Meta.Leader
 	if leader == "" {
-		return false
+		return errors.New("the system bus has no JetStream meta leader")
 	}
 
 	s.apiLock.Lock()
 	defer s.apiLock.Unlock()
 	if s.apiServer == ns && s.apiLeader == leader {
-		return true
+		return nil
 	}
 	if !s.jetStreamAPIAnswers() {
-		return false
+		return errors.New("the JetStream meta leader of the system bus does not answer yet")
 	}
 	s.apiServer, s.apiLeader = ns, leader
-	return true
+	return nil
+}
+
+// JetStreamReady reports whether JetStream can be used (NotReady).
+func (s *Server) JetStreamReady() bool {
+	return s.NotReady() == nil
 }
 
 // jetStreamAPIAnswers sends $JS.API.INFO over an in-process connection and
@@ -561,9 +600,14 @@ func (s *Server) jetStreamAPIAnswers() bool {
 	return err == nil
 }
 
-// ClientURL is the URL of the client listener, for tests and logs.
+// ClientURL is the URL of the client listener, for tests and logs; empty while
+// the embedded server does not run.
 func (s *Server) ClientURL() string {
-	return s.server().ClientURL()
+	ns, err := s.running()
+	if err != nil {
+		return ""
+	}
+	return ns.ClientURL()
 }
 
 func randomToken() (string, error) {
@@ -579,11 +623,19 @@ func randomToken() (string, error) {
 // at debug level; Norca logs the essentials itself.
 type natsLogger struct {
 	logger hclog.Logger
+
+	// fatal is the first fatal error: the server does not run after one, and
+	// says why only here.
+	fatal atomic.Pointer[string]
 }
 
 func (l *natsLogger) Noticef(format string, v ...any) { l.logger.Debug(fmt.Sprintf(format, v...)) }
 func (l *natsLogger) Warnf(format string, v ...any)   { l.logger.Warn(fmt.Sprintf(format, v...)) }
-func (l *natsLogger) Fatalf(format string, v ...any)  { l.logger.Error(fmt.Sprintf(format, v...)) }
+func (l *natsLogger) Fatalf(format string, v ...any) {
+	msg := fmt.Sprintf(format, v...)
+	l.fatal.CompareAndSwap(nil, &msg)
+	l.logger.Error(msg) //logcheck:ignore a message of the embedded server
+}
 
 // Errorf logs an error of the embedded server. A reader account exists only
 // on the server its leaf node attached to; the other servers of the region

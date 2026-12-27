@@ -326,6 +326,9 @@ func (s *Server) ReaderAccount(spec *ReaderSpec) (string, error) {
 
 	s.nsLock.RLock()
 	defer s.nsLock.RUnlock()
+	if err := s.notRunning(); err != nil {
+		return "", err
+	}
 	ns := s.ns
 	s.readerLock.Lock()
 	defer s.readerLock.Unlock()
@@ -499,7 +502,10 @@ func (s *Server) setReaderCompactThreshold(n int) {
 // a connection holds nothing a reader would miss (its consumers live in the
 // bus account), and a reader that comes back gets a new one.
 func (s *Server) sweepReaders(now time.Time) {
-	ns := s.server()
+	ns, err := s.running()
+	if err != nil {
+		return
+	}
 	var idle []string
 	s.readerLock.Lock()
 	if s.readersOf == ns && !s.reloading {
@@ -605,6 +611,9 @@ func (s *Server) compactReaders(now time.Time) {
 	defer s.routesLock.Unlock()
 	// ns and opts change only under routesLock.
 	ns, opts := s.ns, s.opts
+	if ns == nil {
+		return
+	}
 	s.readerLock.Lock()
 	// A reload since the sweep (a route change) may have dropped them.
 	due := s.readersOf == ns && !s.reloading && s.compactDue(now)

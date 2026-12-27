@@ -165,8 +165,12 @@ func (m *Metrics) report(args *structs.MetricsReportRequest, reply *structs.Metr
 	}
 	if !m.srv.reportBus.streamRead.Load() {
 		m.srv.reportLimits.targets.release(targetKey, now)
-		return m.refuse(reportRefusedBus, structs.NewErrRPCCoded(http.StatusServiceUnavailable,
-			"this server does not read the telemetry stream now, the reported values would be lost; retry in a moment"))
+		reason := "this server does not read the telemetry stream now"
+		if err := m.srv.bus.NotReady(); err != nil {
+			reason = err.Error()
+		}
+		return m.refuse(reportRefusedBus, structs.NewErrRPCCodedf(http.StatusServiceUnavailable,
+			"%s, the reported values would be lost; retry in a moment", reason))
 	}
 	handed, err := m.srv.publishReported(&structs.ReportedMetrics{
 		Namespace: published,

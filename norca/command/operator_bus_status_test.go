@@ -5,6 +5,7 @@ package command
 
 import (
 	"encoding/json"
+	"regexp"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/api"
@@ -38,6 +39,7 @@ func TestOperatorBusStatusCommand(t *testing.T) {
 	out := ui.OutputWriter.String()
 	must.StrContains(t, out, "standalone (single server)")
 	must.StrContains(t, out, "Meta Leader")
+	must.RegexMatch(t, regexp.MustCompile(`State\s+= running`), out)
 	must.StrContains(t, out, st.Server)
 	// The markup of the section titles is rendered, never printed.
 	must.StrNotContains(t, out, "[bold]")

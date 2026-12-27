@@ -4,6 +4,7 @@
 package bus
 
 import (
+	"errors"
 	"net"
 	"strconv"
 	"strings"
@@ -12,31 +13,37 @@ import (
 	natsserver "github.com/nats-io/nats-server/v2/server"
 )
 
-// Status returns the status of the embedded server: routes, JetStream and
-// connections.
+// Status returns the status of the embedded server: its state, routes,
+// JetStream and connections. While it does not run, the state and the error
+// say why, and there are no routes, JetStream and connections.
 func (s *Server) Status() (*structs.BusStatus, error) {
-	ns := s.server()
-	varz, err := ns.Varz(nil)
-	if err != nil {
-		return nil, err
-	}
 	st := &structs.BusStatus{
 		Enabled:      true,
+		State:        structs.BusStateRunning,
 		Server:       s.config.ServerName,
 		Cluster:      s.config.Region,
-		ClientURL:    ns.ClientURL(),
 		Clustered:    s.Clustered(),
 		ClusterPort:  s.config.ClusterPort,
 		LeafNodePort: leafPort(s.config),
 		TLS:          s.tlsEnabled(),
-		Started:      varz.Start,
-		Connections: &structs.BusConnections{
-			InMsgs:   varz.InMsgs,
-			OutMsgs:  varz.OutMsgs,
-			InBytes:  varz.InBytes,
-			OutBytes: varz.OutBytes,
-		},
+		Connections:  &structs.BusConnections{},
 	}
+	ns, err := s.running()
+	if err != nil {
+		st.State, st.Error = structs.BusStateStarting, err.Error()
+		if !errors.Is(err, ErrStarting) {
+			st.State = structs.BusStateFailed
+		}
+		return st, nil
+	}
+	varz, err := ns.Varz(nil)
+	if err != nil {
+		return nil, err
+	}
+	st.ClientURL = ns.ClientURL()
+	st.Started = varz.Start
+	st.Connections.InMsgs, st.Connections.OutMsgs = varz.InMsgs, varz.OutMsgs
+	st.Connections.InBytes, st.Connections.OutBytes = varz.InBytes, varz.OutBytes
 
 	routez, err := ns.Routez(nil)
 	if err != nil {
@@ -124,7 +131,10 @@ type Sample struct {
 // Sample reads the JetStream totals and the routes of the embedded server.
 // Unlike Status it lists neither the streams nor the connections.
 func (s *Server) Sample() (*Sample, error) {
-	ns := s.server()
+	ns, err := s.running()
+	if err != nil {
+		return nil, err
+	}
 	out := &Sample{}
 	jsz, err := ns.Jsz(&natsserver.JSzOptions{})
 	if err != nil {

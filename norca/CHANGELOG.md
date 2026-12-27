@@ -299,6 +299,8 @@ BUG FIXES:
 * api: `/v1/agent/monitor` answers a refused token with status 403. Before, a server answered 200 with an empty body. A refused `alloc exec` closes its websocket with code 1008 (policy violation) in every case. Before, it was 1011 when a server refused it.
 * bus: The keys of the Consul KV of a single server are kept until they are in the bucket of the region. Before, they could be deleted when a second server could not be reached, was removed, and was joined again, or when the first server stopped while the second one joined. A server that is started alone after a failed join gets its keys back by itself. The store of the bus from before the join stays in `<data_dir>/bus.standalone` (with a number behind it when there is more than one) until its keys are on two servers and the next join.
 
+* bus: A server starts also when its bus needs long to open its store, for example a big one after a crash. Before, the server ended with an error after 10 seconds, at every start again. Until the bus runs, what needs it answers with an error that says so, and `norca operator bus status` shows the new `State` (`starting`, `running` or `failed`) with the reason. A restart of the bus that fails when a second server joins is tried again.
+
 * csi: A volume stays claimed until the client of the allocation that used it has unmounted it, or its node is down or removed. Before, the claim was released as soon as the allocation had to stop, or when the unmount failed, so another allocation could write to the volume while the first one still did.
 
 * csi: The controller plugin detaches a volume from a node only when no other allocation has it mounted there. Before, an allocation that was stopping or whose unmount had failed was not counted.
