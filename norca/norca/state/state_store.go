@@ -3498,6 +3498,11 @@ func (s *StateStore) UpsertEvalsTxn(index uint64, evals []*structs.Evaluation, t
 
 // nestedUpsertEvaluation is used to nest an evaluation upsert within a transaction
 func (s *StateStore) nestedUpsertEval(txn *txn, index uint64, eval *structs.Evaluation) error {
+	// Who reads the evaluation next, such as the broker, knows no other status
+	if !structs.ValidEvalStatus(eval.Status) {
+		return fmt.Errorf("evaluation %q has the invalid status %q", eval.ID, eval.Status)
+	}
+
 	// Lookup the evaluation
 	existing, err := txn.First("evals", "id", eval.ID)
 	if err != nil {

@@ -5,7 +5,6 @@ package norca
 
 import (
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/state"
@@ -23,8 +22,8 @@ const SecretSnapshot SnapshotType = 109
 func (n *nomadFSM) applySecretApply(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_secret"}, time.Now())
 	var req structs.SecretApplyRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.ApplySecret(msgType, index, &req); err != nil {
@@ -39,8 +38,8 @@ func (n *nomadFSM) applySecretApply(msgType structs.MessageType, buf []byte, ind
 func (n *nomadFSM) applySecretPurge(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "purge_secret"}, time.Now())
 	var req structs.SecretPurgeRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.PurgeSecret(msgType, index, &req); err != nil {

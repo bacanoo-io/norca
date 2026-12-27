@@ -339,7 +339,7 @@ func (r *VariablesApplyResponse) IsRedacted() bool {
 // VarApplyStateRequest is used by the FSM to modify the variable store
 type VarApplyStateRequest struct {
 	Op  VarOp              // Which operation are we performing
-	Var *VariableEncrypted // Which directory entry
+	Var *VariableEncrypted `norca:"required"` // Which directory entry
 	WriteRequest
 }
 

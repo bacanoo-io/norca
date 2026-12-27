@@ -494,12 +494,28 @@ func (n *nomadFSM) apply(log *raft.Log) interface{} {
 	panic(fmt.Errorf("failed to apply request: %#v", buf))
 }
 
+// decodeRequest decodes the request of a log entry. An entry that can't be
+// decoded ends the process. One that the apply can't read, with an empty entry
+// in a list, gets an error as its answer: it is in the log, so a panic would come
+// again at each start of each server. raftApply refuses such a request before it
+// is written.
+func (n *nomadFSM) decodeRequest(buf []byte, req any) error {
+	if err := structs.Decode(buf, req); err != nil {
+		panic(fmt.Errorf("failed to decode request: %v", err))
+	}
+	if err := structs.CheckNilEntries(req); err != nil {
+		n.logger.Error("a request of the Raft log is not applied", "request", fmt.Sprintf("%T", req), "error", err)
+		return err
+	}
+	return nil
+}
+
 func (n *nomadFSM) applyClusterMetadata(buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "cluster_meta"}, time.Now())
 
 	var req structs.ClusterMetadata
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.ClusterSetMetadata(index, &req); err != nil {
@@ -515,8 +531,8 @@ func (n *nomadFSM) applyClusterMetadata(buf []byte, index uint64) interface{} {
 func (n *nomadFSM) applyUpsertNode(reqType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "register_node"}, time.Now())
 	var req structs.NodeRegisterRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	// Handle upgrade paths
@@ -547,8 +563,8 @@ func (n *nomadFSM) applyUpsertNode(reqType structs.MessageType, buf []byte, inde
 func (n *nomadFSM) applyDeregisterNode(reqType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "deregister_node"}, time.Now())
 	var req structs.NodeDeregisterRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.DeleteNode(reqType, index, []string{req.NodeID}); err != nil {
@@ -562,8 +578,8 @@ func (n *nomadFSM) applyDeregisterNode(reqType structs.MessageType, buf []byte, 
 func (n *nomadFSM) applyDeregisterNodeBatch(reqType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "batch_deregister_node"}, time.Now())
 	var req structs.NodeBatchDeregisterRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.DeleteNode(reqType, index, req.NodeIDs); err != nil {
@@ -577,8 +593,8 @@ func (n *nomadFSM) applyDeregisterNodeBatch(reqType structs.MessageType, buf []b
 func (n *nomadFSM) applyStatusUpdate(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "node_status_update"}, time.Now())
 	var req structs.NodeUpdateStatusRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	var opts []state.NodeUpsertOption
@@ -610,8 +626,8 @@ func (n *nomadFSM) applyStatusUpdate(msgType structs.MessageType, buf []byte, in
 func (n *nomadFSM) applyDrainUpdate(reqType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "node_drain_update"}, time.Now())
 	var req structs.NodeUpdateDrainRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	before := n.nodesByID(req.NodeID)
@@ -636,8 +652,8 @@ func (n *nomadFSM) applyDrainUpdate(reqType structs.MessageType, buf []byte, ind
 func (n *nomadFSM) applyBatchDrainUpdate(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "batch_node_drain_update"}, time.Now())
 	var req structs.BatchNodeUpdateDrainRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	before := n.nodesByID(slices.Sorted(maps.Keys(req.Updates))...)
@@ -682,8 +698,8 @@ func (n *nomadFSM) unblockEligibleAgain(before []*structs.Node, index uint64) {
 func (n *nomadFSM) applyNodeEligibilityUpdate(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "node_eligibility_update"}, time.Now())
 	var req structs.NodeUpdateEligibilityRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	// Lookup the existing node
@@ -719,8 +735,8 @@ func (n *nomadFSM) applyNodeEligibilityUpdate(msgType structs.MessageType, buf [
 func (n *nomadFSM) applyNodePoolUpsert(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_node_pool_upsert"}, time.Now())
 	var req structs.NodePoolUpsertRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	oversubscriptionEnds := n.memoryOversubscriptionEnds(req.NodePools)
@@ -738,8 +754,8 @@ func (n *nomadFSM) applyNodePoolUpsert(msgType structs.MessageType, buf []byte, 
 func (n *nomadFSM) applyNodePoolDelete(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_node_pool_delete"}, time.Now())
 	var req structs.NodePoolDeleteRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.DeleteNodePools(msgType, index, req.Names); err != nil {
@@ -812,8 +828,8 @@ func (n *nomadFSM) trackPeriodic(job *structs.Job) {
 func (n *nomadFSM) applyUpsertJob(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "register_job"}, time.Now())
 	var req structs.JobRegisterRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	/* Handle upgrade paths:
@@ -922,8 +938,8 @@ func (n *nomadFSM) applyUpsertJob(msgType structs.MessageType, buf []byte, index
 func (n *nomadFSM) applyDeregisterJob(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "deregister_job"}, time.Now())
 	var req structs.JobDeregisterRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	err := n.state.WithWriteTransaction(msgType, index, func(tx state.Txn) error {
@@ -958,8 +974,8 @@ func (n *nomadFSM) applyDeregisterJob(msgType structs.MessageType, buf []byte, i
 func (n *nomadFSM) applyBatchDeregisterJob(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "batch_deregister_job"}, time.Now())
 	var req structs.JobBatchDeregisterRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	// Perform all store updates atomically to ensure a consistent view for store readers.
@@ -1062,8 +1078,8 @@ func (n *nomadFSM) handleJobDeregister(index uint64, jobID, namespace string, pu
 func (n *nomadFSM) applyUpdateEval(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "update_eval"}, time.Now())
 	var req structs.EvalUpdateRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	return n.upsertEvals(msgType, index, req.Evals, &req)
@@ -1115,8 +1131,8 @@ func (n *nomadFSM) handleUpsertedEval(eval *structs.Evaluation, req any) {
 func (n *nomadFSM) applyDeleteEval(buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "delete_eval"}, time.Now())
 	var req structs.EvalReapRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if req.Filter != "" {
@@ -1152,8 +1168,8 @@ func (n *nomadFSM) applyAllocUpdate(_ structs.MessageType, _ []byte, _ uint64) i
 func (n *nomadFSM) applyAllocClientUpdate(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "alloc_client_update"}, time.Now())
 	var req structs.AllocUpdateRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 	if len(req.Alloc) == 0 {
 		return nil
@@ -1279,8 +1295,8 @@ func (n *nomadFSM) allocsNotEnded(ids []string, ended func(*structs.Allocation) 
 func (n *nomadFSM) applyAllocUpdateDesiredTransition(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "alloc_update_desired_transition"}, time.Now())
 	var req structs.AllocUpdateDesiredTransitionRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	update := n.state.UpdateAllocsDesiredTransitions
@@ -1299,8 +1315,8 @@ func (n *nomadFSM) applyAllocUpdateDesiredTransition(msgType structs.MessageType
 // applyReconcileSummaries reconciles summaries for all the jobs
 func (n *nomadFSM) applyReconcileSummaries(buf []byte, index uint64) interface{} {
 	var req structs.JobSummariesReconcileRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 	return n.state.ReconcileJobSummaries(index, req.Queued)
 }
@@ -1309,8 +1325,8 @@ func (n *nomadFSM) applyReconcileSummaries(buf []byte, index uint64) interface{}
 func (n *nomadFSM) applyUpsertNodeEvent(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "upsert_node_events"}, time.Now())
 	var req structs.EmitNodeEventsRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode EmitNodeEventsRequest: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.UpsertNodeEvents(msgType, index, req.NodeEvents); err != nil {
@@ -1326,8 +1342,8 @@ func (n *nomadFSM) applyUpsertNodeEvent(msgType structs.MessageType, buf []byte,
 func (n *nomadFSM) applyUpsertVaultAccessor(buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "upsert_vault_accessor"}, time.Now())
 	var req structs.VaultAccessorsRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.UpsertVaultAccessor(index, req.Accessors); err != nil {
@@ -1342,8 +1358,8 @@ func (n *nomadFSM) applyUpsertVaultAccessor(buf []byte, index uint64) interface{
 func (n *nomadFSM) applyDeregisterVaultAccessor(buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "deregister_vault_accessor"}, time.Now())
 	var req structs.VaultAccessorsRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.DeleteVaultAccessors(index, req.Accessors); err != nil {
@@ -1357,8 +1373,8 @@ func (n *nomadFSM) applyDeregisterVaultAccessor(buf []byte, index uint64) interf
 func (n *nomadFSM) applyUpsertSIAccessor(buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "upsert_si_accessor"}, time.Now())
 	var request structs.SITokenAccessorsRequest
-	if err := structs.Decode(buf, &request); err != nil {
-		panic(fmt.Errorf("failed to decode request: %w", err))
+	if err := n.decodeRequest(buf, &request); err != nil {
+		return err
 	}
 
 	if err := n.state.UpsertSITokenAccessors(index, request.Accessors); err != nil {
@@ -1372,8 +1388,8 @@ func (n *nomadFSM) applyUpsertSIAccessor(buf []byte, index uint64) interface{} {
 func (n *nomadFSM) applyDeregisterSIAccessor(buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "deregister_si_accessor"}, time.Now())
 	var request structs.SITokenAccessorsRequest
-	if err := structs.Decode(buf, &request); err != nil {
-		panic(fmt.Errorf("failed to decode request: %w", err))
+	if err := n.decodeRequest(buf, &request); err != nil {
+		return err
 	}
 
 	if err := n.state.DeleteSITokenAccessors(index, request.Accessors); err != nil {
@@ -1388,8 +1404,8 @@ func (n *nomadFSM) applyDeregisterSIAccessor(buf []byte, index uint64) interface
 func (n *nomadFSM) applyPlanResults(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_plan_results"}, time.Now())
 	var req structs.ApplyPlanResultsRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	// The quotas of the allocations that go on with less, from what they use
@@ -1454,8 +1470,8 @@ func (n *nomadFSM) unblockPreemption(index uint64) {
 func (n *nomadFSM) applyDeploymentStatusUpdate(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_deployment_status_update"}, time.Now())
 	var req structs.DeploymentStatusUpdateRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	jobApplied, err := n.state.UpdateDeploymentStatusApplied(msgType, index, &req)
@@ -1487,8 +1503,8 @@ type deploymentStatusUpdateResult struct {
 func (n *nomadFSM) applyDeploymentPromotion(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_deployment_promotion"}, time.Now())
 	var req structs.ApplyDeploymentPromoteRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.UpdateDeploymentPromotion(msgType, index, &req); err != nil {
@@ -1505,8 +1521,8 @@ func (n *nomadFSM) applyDeploymentPromotion(msgType structs.MessageType, buf []b
 func (n *nomadFSM) applyDeploymentAllocHealth(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_deployment_alloc_health"}, time.Now())
 	var req structs.ApplyDeploymentAllocHealthRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.UpdateDeploymentAllocHealth(msgType, index, &req); err != nil {
@@ -1522,8 +1538,8 @@ func (n *nomadFSM) applyDeploymentAllocHealth(msgType structs.MessageType, buf [
 func (n *nomadFSM) applyDeploymentDelete(buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_deployment_delete"}, time.Now())
 	var req structs.DeploymentDeleteRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.DeleteDeployment(index, req.Deployments); err != nil {
@@ -1538,8 +1554,8 @@ func (n *nomadFSM) applyDeploymentDelete(buf []byte, index uint64) interface{} {
 func (n *nomadFSM) applyJobStability(buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_job_stability"}, time.Now())
 	var req structs.JobStabilityRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.UpdateJobStability(index, req.Namespace, req.JobID, req.JobVersion, req.Stable); err != nil {
@@ -1554,8 +1570,8 @@ func (n *nomadFSM) applyJobStability(buf []byte, index uint64) interface{} {
 func (n *nomadFSM) applyACLPolicyUpsert(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_acl_policy_upsert"}, time.Now())
 	var req structs.ACLPolicyUpsertRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.UpsertACLPoliciesExpected(msgType, index, req.Policies, req.ExpectedModifyIndex); err != nil {
@@ -1575,8 +1591,8 @@ func (n *nomadFSM) applyACLPolicyUpsert(msgType structs.MessageType, buf []byte,
 func (n *nomadFSM) applyACLPolicyDelete(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_acl_policy_delete"}, time.Now())
 	var req structs.ACLPolicyDeleteRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.DeleteACLPolicies(msgType, index, req.Names); err != nil {
@@ -1590,8 +1606,8 @@ func (n *nomadFSM) applyACLPolicyDelete(msgType structs.MessageType, buf []byte,
 func (n *nomadFSM) applyACLTokenUpsert(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_acl_token_upsert"}, time.Now())
 	var req structs.ACLTokenUpsertRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.UpsertACLTokens(msgType, index, req.Tokens); err != nil {
@@ -1605,8 +1621,8 @@ func (n *nomadFSM) applyACLTokenUpsert(msgType structs.MessageType, buf []byte, 
 func (n *nomadFSM) applyACLTokenDelete(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_acl_token_delete"}, time.Now())
 	var req structs.ACLTokenDeleteRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.DeleteACLTokens(msgType, index, req.AccessorIDs); err != nil {
@@ -1620,8 +1636,8 @@ func (n *nomadFSM) applyACLTokenDelete(msgType structs.MessageType, buf []byte, 
 func (n *nomadFSM) applyACLTokenBootstrap(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_acl_token_bootstrap"}, time.Now())
 	var req structs.ACLTokenBootstrapRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.BootstrapACLTokens(msgType, index, req.ResetIndex, req.Token); err != nil {
@@ -1635,8 +1651,8 @@ func (n *nomadFSM) applyACLTokenBootstrap(msgType structs.MessageType, buf []byt
 func (n *nomadFSM) applyOneTimeTokenUpsert(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_one_time_token_upsert"}, time.Now())
 	var req structs.OneTimeToken
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.UpsertOneTimeToken(msgType, index, &req); err != nil {
@@ -1650,8 +1666,8 @@ func (n *nomadFSM) applyOneTimeTokenUpsert(msgType structs.MessageType, buf []by
 func (n *nomadFSM) applyOneTimeTokenDelete(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_one_time_token_delete"}, time.Now())
 	var req structs.OneTimeTokenDeleteRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.DeleteOneTimeTokens(msgType, index, req.AccessorIDs); err != nil {
@@ -1665,8 +1681,8 @@ func (n *nomadFSM) applyOneTimeTokenDelete(msgType structs.MessageType, buf []by
 func (n *nomadFSM) applyOneTimeTokenExpire(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_one_time_token_expire"}, time.Now())
 	var req structs.OneTimeTokenExpireRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.ExpireOneTimeTokens(msgType, index, req.Timestamp); err != nil {
@@ -1678,8 +1694,8 @@ func (n *nomadFSM) applyOneTimeTokenExpire(msgType structs.MessageType, buf []by
 
 func (n *nomadFSM) applyAutopilotUpdate(buf []byte, index uint64) interface{} {
 	var req structs.AutopilotSetConfigRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 	defer metrics.MeasureSince([]string{"server", "fsm", "autopilot"}, time.Now())
 
@@ -1695,8 +1711,8 @@ func (n *nomadFSM) applyAutopilotUpdate(buf []byte, index uint64) interface{} {
 
 func (n *nomadFSM) applySchedulerConfigUpdate(buf []byte, index uint64) interface{} {
 	var req structs.SchedulerSetConfigRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_scheduler_config"}, time.Now())
 
@@ -1727,8 +1743,8 @@ func (n *nomadFSM) applySchedulerConfigUpdate(buf []byte, index uint64) interfac
 
 func (n *nomadFSM) applyCSIVolumeRegister(buf []byte, index uint64) interface{} {
 	var req structs.CSIVolumeRegisterRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_csi_volume_register"}, time.Now())
 
@@ -1828,8 +1844,8 @@ func (n *nomadFSM) unblockForControllers(plugins map[string]struct{}, index uint
 
 func (n *nomadFSM) applyCSIVolumeDeregister(buf []byte, index uint64) interface{} {
 	var req structs.CSIVolumeDeregisterRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_csi_volume_deregister"}, time.Now())
 
@@ -1842,9 +1858,9 @@ func (n *nomadFSM) applyCSIVolumeDeregister(buf []byte, index uint64) interface{
 }
 
 func (n *nomadFSM) applyCSIVolumeBatchClaim(buf []byte, index uint64) interface{} {
-	var batch *structs.CSIVolumeClaimBatchRequest
-	if err := structs.Decode(buf, &batch); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	var batch structs.CSIVolumeClaimBatchRequest
+	if err := n.decodeRequest(buf, &batch); err != nil {
+		return err
 	}
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_csi_volume_batch_claim"}, time.Now())
 
@@ -1859,8 +1875,8 @@ func (n *nomadFSM) applyCSIVolumeBatchClaim(buf []byte, index uint64) interface{
 
 func (n *nomadFSM) applyCSIVolumeClaim(buf []byte, index uint64) interface{} {
 	var req structs.CSIVolumeClaimRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_csi_volume_claim"}, time.Now())
 
@@ -1873,8 +1889,8 @@ func (n *nomadFSM) applyCSIVolumeClaim(buf []byte, index uint64) interface{} {
 
 func (n *nomadFSM) applyCSIPluginDelete(buf []byte, index uint64) interface{} {
 	var req structs.CSIPluginDeleteRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_csi_plugin_delete"}, time.Now())
 
@@ -1893,8 +1909,8 @@ func (n *nomadFSM) applyCSIPluginDelete(buf []byte, index uint64) interface{} {
 func (n *nomadFSM) applyNamespaceUpsert(buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_namespace_upsert"}, time.Now())
 	var req structs.NamespaceUpsertRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	var trigger []string
@@ -1935,8 +1951,8 @@ func (n *nomadFSM) applyNamespaceUpsert(buf []byte, index uint64) interface{} {
 func (n *nomadFSM) applyNamespaceDelete(buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_namespace_delete"}, time.Now())
 	var req structs.NamespaceDeleteRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	// Norca: deleting a namespace releases what its allocations use of its
@@ -2572,8 +2588,8 @@ func (n *nomadFSM) failLeakedDeployments(store *state.StateStore) error {
 func (n *nomadFSM) applyUpsertScalingEvent(buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "upsert_scaling_event"}, time.Now())
 	var req structs.ScalingEventRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.UpsertScalingEvent(index, &req); err != nil {
@@ -2587,8 +2603,8 @@ func (n *nomadFSM) applyUpsertScalingEvent(buf []byte, index uint64) interface{}
 func (n *nomadFSM) applyUpsertServiceRegistrations(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_service_registration_upsert"}, time.Now())
 	var req structs.ServiceRegistrationUpsertRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	// Registrations of a client node replace neither an external service
@@ -2619,8 +2635,8 @@ func (n *nomadFSM) applyUpsertServiceRegistrations(msgType structs.MessageType, 
 func (n *nomadFSM) applyDeleteServiceRegistrationByID(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_service_registration_delete_id"}, time.Now())
 	var req structs.ServiceRegistrationDeleteByIDRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	// The servers checked the deletion as one of a registration that is not
@@ -2647,8 +2663,8 @@ func (n *nomadFSM) applyDeleteServiceRegistrationByID(msgType structs.MessageTyp
 func (n *nomadFSM) applyDeleteServiceRegistrationByNodeID(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_service_registration_delete_node_id"}, time.Now())
 	var req structs.ServiceRegistrationDeleteByNodeIDRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.DeleteServiceRegistrationByNodeID(msgType, index, req.NodeID); err != nil {
@@ -2662,8 +2678,8 @@ func (n *nomadFSM) applyDeleteServiceRegistrationByNodeID(msgType structs.Messag
 func (n *nomadFSM) applyACLRolesUpsert(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_acl_role_upsert"}, time.Now())
 	var req structs.ACLRolesUpsertRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.UpsertACLRolesExpected(msgType, index, req.ACLRoles, req.AllowMissingPolicies, req.ExpectedModifyIndex); err != nil {
@@ -2683,8 +2699,8 @@ func (n *nomadFSM) applyACLRolesUpsert(msgType structs.MessageType, buf []byte, 
 func (n *nomadFSM) applyACLRolesDeleteByID(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_acl_role_delete_by_id"}, time.Now())
 	var req structs.ACLRolesDeleteByIDRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.DeleteACLRolesByID(msgType, index, req.ACLRoleIDs); err != nil {
@@ -2698,8 +2714,8 @@ func (n *nomadFSM) applyACLRolesDeleteByID(msgType structs.MessageType, buf []by
 func (n *nomadFSM) applyACLAuthMethodsUpsert(buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_acl_auth_method_upsert"}, time.Now())
 	var req structs.ACLAuthMethodUpsertRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.UpsertACLAuthMethods(index, req.AuthMethods); err != nil {
@@ -2713,8 +2729,8 @@ func (n *nomadFSM) applyACLAuthMethodsUpsert(buf []byte, index uint64) interface
 func (n *nomadFSM) applyACLAuthMethodsDelete(buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_acl_auth_method_delete"}, time.Now())
 	var req structs.ACLAuthMethodDeleteRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.DeleteACLAuthMethods(index, req.Names); err != nil {
@@ -2728,8 +2744,8 @@ func (n *nomadFSM) applyACLAuthMethodsDelete(buf []byte, index uint64) interface
 func (n *nomadFSM) applyACLBindingRulesUpsert(buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_acl_binding_rule_upsert"}, time.Now())
 	var req structs.ACLBindingRulesUpsertRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.UpsertACLBindingRules(index, req.ACLBindingRules, false); err != nil {
@@ -2743,8 +2759,8 @@ func (n *nomadFSM) applyACLBindingRulesUpsert(buf []byte, index uint64) interfac
 func (n *nomadFSM) applyACLBindingRulesDelete(buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_acl_binding_rule_delete"}, time.Now())
 	var req structs.ACLBindingRulesDeleteRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.DeleteACLBindingRules(index, req.ACLBindingRuleIDs); err != nil {
@@ -2783,8 +2799,8 @@ func (f *FSMFilter) Include(item interface{}) bool {
 
 func (n *nomadFSM) applyVariableOperation(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	var req structs.VarApplyStateRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 	defer metrics.MeasureSinceWithLabels([]string{"server", "fsm", "apply_sv_operation"}, time.Now(),
 		[]metrics.Label{{Name: "op", Value: string(req.Op)}})
@@ -2808,8 +2824,8 @@ func (n *nomadFSM) applyRootKeyMetaUpsert(msgType structs.MessageType, buf []byt
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_root_key_meta_upsert"}, time.Now())
 
 	var req structs.KeyringUpdateRootKeyMetaRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.UpsertRootKeyMeta(index, req.RootKeyMeta, req.Rekey); err != nil {
@@ -2824,8 +2840,8 @@ func (n *nomadFSM) applyRootKeyMetaDelete(msgType structs.MessageType, buf []byt
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_root_key_meta_delete"}, time.Now())
 
 	var req structs.KeyringDeleteRootKeyRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.DeleteRootKeyMeta(index, req.KeyID); err != nil {

@@ -4,7 +4,6 @@
 package norca
 
 import (
-	"fmt"
 	"time"
 
 	"github.com/hashicorp/go-metrics"
@@ -18,8 +17,8 @@ func (n *nomadFSM) applyNodeResync(msgType structs.MessageType, buf []byte, inde
 	defer metrics.MeasureSince([]string{"server", "fsm", "node_resync"}, time.Now())
 
 	var req structs.NodeResyncRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	// The allocations that the server marks lost, as the client starts anew. A mark by

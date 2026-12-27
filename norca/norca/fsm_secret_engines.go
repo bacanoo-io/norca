@@ -33,8 +33,8 @@ func isSecretEngineApplyError(err error) bool {
 func (n *nomadFSM) applySecretEngineApply(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_secret_engine"}, time.Now())
 	var req structs.SecretEngineApplyRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 	if err := n.state.ApplySecretEngine(msgType, index, &req); err != nil {
 		if !isSecretEngineApplyError(err) {
@@ -48,8 +48,8 @@ func (n *nomadFSM) applySecretEngineApply(msgType structs.MessageType, buf []byt
 func (n *nomadFSM) applySecretEnginePurge(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "purge_secret_engine"}, time.Now())
 	var req structs.SecretEnginePurgeRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 	if err := n.state.PurgeSecretEngine(msgType, index, &req); err != nil {
 		if !isSecretEngineApplyError(err) {
@@ -63,8 +63,8 @@ func (n *nomadFSM) applySecretEnginePurge(msgType structs.MessageType, buf []byt
 func (n *nomadFSM) applySecretLeaseApply(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_secret_lease"}, time.Now())
 	var req structs.SecretLeaseApplyRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 	if err := n.state.ApplySecretLeases(msgType, index, &req); err != nil {
 		if !isSecretEngineApplyError(err) {
@@ -78,8 +78,8 @@ func (n *nomadFSM) applySecretLeaseApply(msgType structs.MessageType, buf []byte
 func (n *nomadFSM) applySecretLeasePurge(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "purge_secret_lease"}, time.Now())
 	var req structs.SecretLeasePurgeRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 	if err := n.state.PurgeSecretLeases(msgType, index, &req); err != nil {
 		n.logger.Error("PurgeSecretLeases failed", "error", err)

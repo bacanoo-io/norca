@@ -795,6 +795,12 @@ func (s *Server) raftApplyFuture(t structs.MessageType, msg interface{}) (raft.A
 // which the log entry carries to the leader's FSM span (nil: the traceparent
 // of msg).
 func (s *Server) raftApplyFutureSpan(t structs.MessageType, msg any, span *raftApplySpan) (raft.ApplyFuture, error) {
+	// What the apply can't read must not get into the log: each server reads it
+	// again at each start.
+	if err := structs.CheckNilEntries(msg); err != nil {
+		return nil, err
+	}
+
 	buf, err := structs.Encode(t, msg)
 	if err != nil {
 		return nil, fmt.Errorf("Failed to encode request: %v", err)

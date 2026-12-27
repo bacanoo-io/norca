@@ -60,6 +60,8 @@ BREAKING CHANGES:
 
 SECURITY:
 
+* server: A request with an empty entry in a list, or without a part that it needs, is refused before it is written to the Raft log, and the error names the entry. The same holds for an evaluation whose status does not exist. An entry of this kind that is in the log already is answered with an error when it is applied. Before, some requests that only a caller of the RPC port can make were not checked, and one of them could end the servers of the region.
+
 * api: The Go client and the CLI do not follow a redirect to another host, or from `https` to `http`, with a request that has a token or another secret in its headers. The error names the target, which is the address to use then.
 
 * acl: A policy with a key that its block does not have, with a value given twice in one block, or with a block without its label is refused when it is written, with the name of the key and the block. A block in JSON that has nothing but blocks inside is refused too, because it can't be read as it is written: add `"capabilities": []` to it, or write the policy in HCL. Before, a misspelled key was passed over, and the policy granted something other than what it says. Policies that are stored already keep working; a policy of this kind is refused when it is written again, also when it is restored from a backup.

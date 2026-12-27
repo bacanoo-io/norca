@@ -25,8 +25,8 @@ const (
 func (n *nomadFSM) applyNetworkPolicyUpsert(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_network_policy_upsert"}, time.Now())
 	var req structs.NetworkPolicyUpsertRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.UpsertNetworkPoliciesExpected(msgType, index, req.NetworkPolicies, req.ExpectedModifyIndex); err != nil {
@@ -46,8 +46,8 @@ func (n *nomadFSM) applyNetworkPolicyUpsert(msgType structs.MessageType, buf []b
 func (n *nomadFSM) applyNetworkPolicyDelete(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_network_policy_delete"}, time.Now())
 	var req structs.NetworkPolicyDeleteRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.DeleteNetworkPolicies(msgType, index, req.RequestNamespace(), req.Names); err != nil {
@@ -61,8 +61,8 @@ func (n *nomadFSM) applyNetworkPolicyDelete(msgType structs.MessageType, buf []b
 func (n *nomadFSM) applyAdminNetworkPolicyUpsert(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_admin_network_policy_upsert"}, time.Now())
 	var req structs.AdminNetworkPolicyUpsertRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.UpsertAdminNetworkPolicies(msgType, index, req.AdminNetworkPolicies); err != nil {
@@ -76,8 +76,8 @@ func (n *nomadFSM) applyAdminNetworkPolicyUpsert(msgType structs.MessageType, bu
 func (n *nomadFSM) applyAdminNetworkPolicyDelete(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_admin_network_policy_delete"}, time.Now())
 	var req structs.AdminNetworkPolicyDeleteRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.DeleteAdminNetworkPolicies(msgType, index, req.Names); err != nil {

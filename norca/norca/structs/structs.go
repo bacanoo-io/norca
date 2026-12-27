@@ -710,7 +710,7 @@ type WriteMeta struct {
 // NodeRegisterRequest is used for Node.Register endpoint
 // to register a node as being a schedulable entity.
 type NodeRegisterRequest struct {
-	Node      *Node
+	Node      *Node `norca:"required"`
 	NodeEvent *NodeEvent
 
 	// Origin (Norca) is the state origin the client reports.
@@ -873,7 +873,7 @@ type JobRegisterRequest struct {
 	Submission *JobSubmission
 
 	// Job is the parsed job, no matter what form the input was in.
-	Job *Job
+	Job *Job `norca:"required"`
 
 	// If EnforceIndex is set then the job will only be registered if the passed
 	// JobModifyIndex matches the current Jobs index. If the index is zero, the
@@ -1533,7 +1533,7 @@ type DeploymentStatusUpdateRequest struct {
 
 	// DeploymentUpdate is a status update to apply to the given
 	// deployment.
-	DeploymentUpdate *DeploymentStatusUpdate
+	DeploymentUpdate *DeploymentStatusUpdate `norca:"required"`
 
 	// Job is used to optionally upsert a job. This is used when setting the
 	// allocation health results in a deployment failure and the deployment
@@ -4158,7 +4158,7 @@ func (n *NodeReservedNetworkResources) ParseReservedHostPorts() ([]uint64, error
 type AllocatedResources struct {
 	// Tasks is a mapping of task name to the resources for the task.
 	Tasks          map[string]*AllocatedTaskResources
-	TaskLifecycles map[string]*TaskLifecycleConfig
+	TaskLifecycles map[string]*TaskLifecycleConfig `norca:"nil-entries"`
 
 	// Shared is the set of resource that are shared by all tasks in the group.
 	Shared AllocatedSharedResources
@@ -6603,7 +6603,7 @@ type ScalingEventRequest struct {
 	JobID     string
 	TaskGroup string
 
-	ScalingEvent *ScalingEvent
+	ScalingEvent *ScalingEvent `norca:"required"`
 }
 
 // ScalingPolicy specifies the scaling policy for a scaling target
@@ -13510,6 +13510,15 @@ func (e *Evaluation) TerminalStatus() bool {
 	default:
 		return false
 	}
+}
+
+// ValidEvalStatus returns whether an evaluation can have the status (Norca).
+func ValidEvalStatus(status string) bool {
+	switch status {
+	case EvalStatusBlocked, EvalStatusPending, EvalStatusComplete, EvalStatusFailed, EvalStatusCancelled:
+		return true
+	}
+	return false
 }
 
 func (e *Evaluation) GoString() string {

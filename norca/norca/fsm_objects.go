@@ -26,8 +26,8 @@ const (
 func (n *nomadFSM) applyObjectKindUpsert(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_object_kind_upsert"}, time.Now())
 	var req structs.ObjectKindUpsertRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	// A check-and-set conflict is an expected outcome, not an FSM failure.
@@ -43,8 +43,8 @@ func (n *nomadFSM) applyObjectKindUpsert(msgType structs.MessageType, buf []byte
 func (n *nomadFSM) applyObjectKindDelete(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_object_kind_delete"}, time.Now())
 	var req structs.ObjectKindDeleteRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.DeleteObjectKind(msgType, index, req.Group, req.Kind); err != nil {
@@ -57,8 +57,8 @@ func (n *nomadFSM) applyObjectKindDelete(msgType structs.MessageType, buf []byte
 func (n *nomadFSM) applyCustomObjectUpsert(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_custom_object_upsert"}, time.Now())
 	var req structs.CustomObjectUpsertStateRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	// A check-and-set conflict is an expected outcome, not an FSM failure.
@@ -74,8 +74,8 @@ func (n *nomadFSM) applyCustomObjectUpsert(msgType structs.MessageType, buf []by
 func (n *nomadFSM) applyCustomObjectDelete(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_custom_object_delete"}, time.Now())
 	var req structs.CustomObjectDeleteStateRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.DeleteCustomObjectRequest(msgType, index, &req); err != nil {
@@ -90,8 +90,8 @@ func (n *nomadFSM) applyCustomObjectDelete(msgType structs.MessageType, buf []by
 func (n *nomadFSM) applyCustomObjectEvents(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_custom_object_events"}, time.Now())
 	var req structs.CustomObjectEventsStateRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	// The object may have been deleted since the events were written; that
@@ -108,8 +108,8 @@ func (n *nomadFSM) applyCustomObjectEvents(msgType structs.MessageType, buf []by
 func (n *nomadFSM) applyObjectGC(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_object_gc"}, time.Now())
 	var req structs.ObjectGCRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	if err := n.state.ApplyObjectGC(msgType, index, &req); err != nil {

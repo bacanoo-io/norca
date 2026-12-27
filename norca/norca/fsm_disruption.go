@@ -5,7 +5,6 @@ package norca
 
 import (
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -20,8 +19,8 @@ import (
 func (n *nomadFSM) applyAllocEvict(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "alloc_evict"}, time.Now())
 	var req structs.AllocEvictRequest
-	if err := structs.Decode(buf, &req); err != nil {
-		panic(fmt.Errorf("failed to decode request: %v", err))
+	if err := n.decodeRequest(buf, &req); err != nil {
+		return err
 	}
 
 	evicted, err := n.state.EvictAlloc(msgType, index, &req)
