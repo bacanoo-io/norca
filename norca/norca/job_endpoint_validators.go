@@ -22,7 +22,7 @@ func (c jobNamespaceConstraintCheckHook) Validate(job *structs.Job) (warnings []
 	// This was validated before and matches the WriteRequest namespace
 	ns, err := c.srv.State().NamespaceByName(nil, job.Namespace)
 	if err != nil {
-		return nil, err
+		return nil, asServerError(err)
 	}
 	if ns == nil {
 		return nil, fmt.Errorf("job %q is in nonexistent namespace %q", job.ID, job.Namespace)

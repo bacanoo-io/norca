@@ -4,6 +4,7 @@
 package norca
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -41,7 +42,7 @@ func (h jobSecretsHook) Mutate(job *structs.Job) (*structs.Job, []error, error) 
 	var def string
 	ns, err := h.srv.State().NamespaceByName(nil, job.Namespace)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, asServerError(err)
 	}
 	if ns != nil {
 		def = strings.TrimSpace(ns.Meta[structs.NamespaceMetaSecretsDefaultProvider])
@@ -68,7 +69,7 @@ func (h jobSecretsHook) Validate(job *structs.Job) ([]error, error) {
 		return nil, nil
 	}
 	if !ServersMeetMinimumNorcaVersion(h.srv.Members(), h.srv.Region(), false) {
-		return nil, fmt.Errorf("all servers in the region must run a Norca version that supports secret delivery")
+		return nil, asServerError(errors.New("all servers in the region must run a Norca version that supports secret delivery"))
 	}
 	if p := job.Secrets; p != nil && p.NamespaceDefaultProvider != "" &&
 		!validSecretsProviderName(p.NamespaceDefaultProvider) {

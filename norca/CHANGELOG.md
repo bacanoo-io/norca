@@ -232,6 +232,10 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* api: A job that is refused gets the status 400 instead of 500 when it is registered, planned or reverted: by the validation, by the checks of its node pool, namespace, quota, Vault or Consul token, or by a step that completes it. So do requests for a dispatch, a scaling, a forced launch or an evaluation that can't be done for that job. A job or a version that does not exist gives 404, and a check-and-set (`-check-index`, `EnforcePriorVersion`) that fails 409. A mutating webhook that denies a job gives 403, as a validating one does. The status is the same whichever server receives the request. Errors of the servers, of a webhook or Vault that can't be reached among them, stay 500.
+
+* jobs: The forced launch of a periodic job that is stopped, or whose `periodic` block is not enabled, says so.
+
 * api: A filter that is not valid gives the status 400 instead of 500 when evaluations are counted or deleted. A `matches` in a filter or in the selector of an ACL binding rule whose regular expression does not compile is refused at once; before, a list without elements passed over it, and such a rule was stored.
 
 * admission: A job that was scaled up can be updated after a policy or a quota was tightened, without scaling it down first. The admission policies, the validating webhooks and a quota that is enforced at submission see the counts that a job keeps (`-preserve-counts`, or an enabled scaling policy) and that will be stored; before, they saw those of the job file. What a policy or the quota refuses only because of a kept count is a warning, if the running version does not meet it either and no group asks for more than in that version: no new group, no higher count, and no more for an allocation. Otherwise the job is refused, and the message says where the count comes from, what is asked for, whether the running version meets the limit, and the ways out; for `norca job revert`, it names those of a revert. No admission policy refuses to scale a group down; a rule that is not met gives a warning. Webhooks decide themselves in both cases. `norca job plan` has `-preserve-counts` and gives the same answers.

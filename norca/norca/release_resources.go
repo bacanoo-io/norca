@@ -760,7 +760,7 @@ func (op *releaseOp) applyResourceRPC(res *structs.ReleaseResource, index *uint6
 		if err == nil {
 			out.index = reply.JobModifyIndex
 		}
-		return out, err
+		return out, withoutStatus(err)
 	}
 	return out, fmt.Errorf("unknown resource type %q", res.Type)
 }

@@ -89,7 +89,7 @@ func (j *Job) admissionControllers(job *structs.Job, areq *admissionRequest) (ou
 	// Validate the mutated job: a mutator may return a new job object.
 	validateWarnings, err := j.admissionValidators(out)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, refused(err)
 	}
 	warnings = append(warnings, validateWarnings...)
 
@@ -107,7 +107,12 @@ func (j *Job) admissionMutators(job *structs.Job, areq *admissionRequest) (_ *st
 		}
 		j.logger.Trace("job mutate results", "mutator", mutator.Name(), "warnings", w, "error", err)
 		if err != nil {
-			return nil, nil, fmt.Errorf("error in job mutator %s: %v", mutator.Name(), err)
+			// The status of a webhook that denies the job stays the first in
+			// the text.
+			if code, msg, ok := structs.CodeFromRPCCodedErr(err); ok {
+				return nil, nil, structs.NewErrRPCCodedf(code, "error in job mutator %s: %s", mutator.Name(), msg)
+			}
+			return nil, nil, refused(fmt.Errorf("error in job mutator %s: %w", mutator.Name(), err))
 		}
 		warnings = append(warnings, w...)
 	}
@@ -338,12 +343,12 @@ func (*memoryOversubscriptionValidate) Name() string {
 func (v *memoryOversubscriptionValidate) Validate(job *structs.Job) (warnings []error, err error) {
 	_, c, err := v.srv.State().SchedulerConfig()
 	if err != nil {
-		return nil, err
+		return nil, asServerError(err)
 	}
 
 	pool, err := v.srv.State().NodePoolByName(nil, job.NodePool)
 	if err != nil {
-		return nil, err
+		return nil, asServerError(err)
 	}
 
 	if pool.MemoryOversubscriptionEnabled(c) {

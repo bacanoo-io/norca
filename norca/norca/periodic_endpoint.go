@@ -6,6 +6,7 @@ package norca
 
 import (
 	"fmt"
+	"net/http"
 	"time"
 
 	"github.com/hashicorp/go-hclog"
@@ -49,7 +50,7 @@ func (p *Periodic) Force(args *structs.PeriodicForceRequest, reply *structs.Peri
 
 	// Validate the arguments
 	if args.JobID == "" {
-		return fmt.Errorf("missing job ID for evaluation")
+		return structs.NewErrRPCCoded(http.StatusBadRequest, "missing job ID for evaluation")
 	}
 
 	// Lookup the job
@@ -64,11 +65,15 @@ func (p *Periodic) Force(args *structs.PeriodicForceRequest, reply *structs.Peri
 		return err
 	}
 	if job == nil {
-		return fmt.Errorf("job not found")
+		return structs.NewErrRPCCoded(http.StatusNotFound, "job not found")
 	}
 
 	if !job.IsPeriodic() {
-		return fmt.Errorf("can't force launch non-periodic job")
+		return structs.NewErrRPCCoded(http.StatusBadRequest, "can't force launch non-periodic job")
+	}
+	if !job.IsPeriodicActive() {
+		return structs.NewErrRPCCodedf(http.StatusBadRequest,
+			"can't force launch job %q: it is stopped, or its periodic block is not enabled", job.ID)
 	}
 
 	// Force run the job.

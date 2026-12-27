@@ -254,6 +254,7 @@ func TestQuotaEndpoint_JobAdmission(t *testing.T) {
 	job3 := mock.Job()
 	job3.Namespace = ns.Name
 	job3.TaskGroups[0].Tasks[0].Resources.CPU = 300
+	must.StrHasPrefix(t, "RPC Error:: 400,", register(job3).Error())
 	must.ErrorContains(t, register(job3), "job demand exceeds quota")
 
 	job3.TaskGroups[0].Count = 3
@@ -271,7 +272,7 @@ func TestQuotaEndpoint_JobAdmission(t *testing.T) {
 		var resp structs.JobRegisterResponse
 		return msgpackrpc.CallWithCodec(codec, "Job.Scale", req, &resp)
 	}
-	must.ErrorContains(t, scale(4), "job demand exceeds quota")
+	must.StrHasPrefix(t, "RPC Error:: 400,job demand exceeds quota", scale(4).Error())
 	must.NoError(t, scale(2))
 	out, err = s1.fsm.State().JobByID(nil, ns.Name, job3.ID)
 	must.NoError(t, err)

@@ -7,6 +7,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -1667,6 +1668,50 @@ func TestHTTP_JobSubmission(t *testing.T) {
 		must.NoError(t, err)
 		_, err = s.Server.jobSubmissionCRUD(respW, req, job.ID)
 		must.ErrorContains(t, err, "Invalid method")
+	})
+}
+
+// TestHTTP_JobRefusalStatus: a refused request about a job has a status of the
+// client and the text of the refusal alone.
+func TestHTTP_JobRefusalStatus(t *testing.T) {
+	ci.Parallel(t)
+
+	invalid := MockJob()
+	invalid.TaskGroups = nil
+	write := api.WriteRequest{Region: "global"}
+	cases := []struct {
+		name, path string
+		body       any
+		code       int
+		text       string
+	}{
+		{"register", "/v1/jobs", api.JobRegisterRequest{Job: invalid, WriteRequest: write}, 400, "Missing job task groups"},
+		{"plan", "/v1/job/" + *invalid.ID + "/plan", api.JobPlanRequest{Job: invalid, WriteRequest: write}, 400, "Missing job task groups"},
+		{"revert", "/v1/job/unknown/revert", structs.JobRevertRequest{JobID: "unknown"}, 404, `job "unknown" not found`},
+		{"dispatch", "/v1/job/unknown/dispatch", structs.JobDispatchRequest{}, 404, "parameterized job not found"},
+		{"force", "/v1/job/unknown/periodic/force", nil, 404, "job not found"},
+		{"evaluate", "/v1/job/unknown/evaluate", structs.JobEvaluateRequest{JobID: "unknown"}, 404, "job not found"},
+	}
+	httpTest(t, nil, func(s *TestAgent) {
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				var body io.Reader = http.NoBody
+				if tc.body != nil {
+					body = encodeReq(tc.body)
+				}
+				req, err := http.NewRequest(http.MethodPut, tc.path, body)
+				must.NoError(t, err)
+				handler := s.Server.JobSpecificRequest
+				if tc.path == "/v1/jobs" {
+					handler = s.Server.JobsRequest
+				}
+				resp := httptest.NewRecorder()
+				s.Server.wrap(handler)(resp, req)
+				must.Eq(t, tc.code, resp.Code, must.Sprint(resp.Body))
+				must.StrContains(t, resp.Body.String(), tc.text)
+				must.StrNotContains(t, resp.Body.String(), "RPC Error")
+			})
+		}
 	})
 }
 

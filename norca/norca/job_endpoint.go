@@ -256,12 +256,12 @@ func (j *Job) register(args *structs.JobRegisterRequest, reply *structs.JobRegis
 
 	// Validate the arguments
 	if args.Job == nil {
-		return fmt.Errorf("missing job for registration")
+		return structs.NewErrRPCCoded(http.StatusBadRequest, "missing job for registration")
 	}
 
 	// defensive check; http layer and RPC requester should ensure namespaces are set consistently
 	if args.RequestNamespace() != args.Job.Namespace {
-		return fmt.Errorf("mismatched request namespace in request: %q, %q", args.RequestNamespace(), args.Job.Namespace)
+		return structs.NewErrRPCCodedf(http.StatusBadRequest, "mismatched request namespace in request: %q, %q", args.RequestNamespace(), args.Job.Namespace)
 	}
 
 	// The rights that depend on the job are checked below, when it is
@@ -406,12 +406,12 @@ func (j *Job) register(args *structs.JobRegisterRequest, reply *structs.JobRegis
 	// If EnforceIndex set, check it before trying to apply; the FSM checks
 	// it again when the registration is applied (Norca).
 	if err := checkJobEnforceIndex(existingJob, args.EnforceIndex, args.JobModifyIndex); err != nil {
-		return err
+		return structs.NewErrRPCCoded(http.StatusConflict, err.Error())
 	}
 
 	// Validate job transitions if its an update
 	if err := validateJobUpdate(existingJob, args.Job); err != nil {
-		return err
+		return refused(err)
 	}
 
 	// Ensure that all scaling policies have an appropriate ID
@@ -450,7 +450,7 @@ func (j *Job) register(args *structs.JobRegisterRequest, reply *structs.JobRegis
 		ctx := context.Background()
 		for namespace, usage := range usages {
 			if err := j.srv.consulACLs.CheckPermissions(ctx, namespace, usage, args.Job.ConsulToken); err != nil {
-				return fmt.Errorf("job-submitter consul token denied: %w", err)
+				return refused(fmt.Errorf("job-submitter consul token denied: %w", err))
 			}
 		}
 
@@ -594,8 +594,11 @@ func (j *Job) register(args *structs.JobRegisterRequest, reply *structs.JobRegis
 		// Commit this update via Raft
 		_, index, err := j.srv.raftApply(structs.JobRegisterRequestType, args)
 		if err != nil {
-			if ownerMarkPinned && strings.Contains(err.Error(), RegisterEnforceIndexErrPrefix) {
-				return errJobOwnerMarkStale(args.Job)
+			if strings.Contains(err.Error(), RegisterEnforceIndexErrPrefix) {
+				if ownerMarkPinned {
+					return errJobOwnerMarkStale(args.Job)
+				}
+				return structs.NewErrRPCCoded(http.StatusConflict, err.Error())
 			}
 			j.logger.Error("registering job failed", "error", err)
 			return err
@@ -755,12 +758,12 @@ func (j *Job) Validate(args *structs.JobValidateRequest, reply *structs.JobValid
 	defer metrics.MeasureSince([]string{"server", "job", "validate"}, time.Now())
 
 	if args.Job == nil {
-		return fmt.Errorf("missing job for validation")
+		return structs.NewErrRPCCoded(http.StatusBadRequest, "missing job for validation")
 	}
 
 	// defensive check; http layer and RPC requester should ensure namespaces are set consistently
 	if args.RequestNamespace() != args.Job.Namespace {
-		return fmt.Errorf("mismatched request namespace in request: %q, %q", args.RequestNamespace(), args.Job.Namespace)
+		return structs.NewErrRPCCodedf(http.StatusBadRequest, "mismatched request namespace in request: %q, %q", args.RequestNamespace(), args.Job.Namespace)
 	}
 
 	// Check for read-job permissions, before any work on the job
@@ -832,7 +835,7 @@ func (j *Job) Revert(args *structs.JobRevertRequest, reply *structs.JobRegisterR
 
 	// Validate the arguments
 	if args.JobID == "" {
-		return fmt.Errorf("missing job ID for revert")
+		return structs.NewErrRPCCoded(http.StatusBadRequest, "missing job ID for revert")
 	}
 
 	// Lookup the job by version
@@ -847,10 +850,10 @@ func (j *Job) Revert(args *structs.JobRevertRequest, reply *structs.JobRegisterR
 		return err
 	}
 	if cur == nil {
-		return fmt.Errorf("job %q not found", args.JobID)
+		return structs.NewErrRPCCodedf(http.StatusNotFound, "job %q not found", args.JobID)
 	}
 	if args.JobVersion == cur.Version {
-		return fmt.Errorf("can't revert to current version")
+		return structs.NewErrRPCCoded(http.StatusBadRequest, "can't revert to current version")
 	}
 
 	jobV, err := snap.JobByIDAndVersion(ws, args.RequestNamespace(), args.JobID, args.JobVersion)
@@ -858,7 +861,7 @@ func (j *Job) Revert(args *structs.JobRevertRequest, reply *structs.JobRegisterR
 		return err
 	}
 	if jobV == nil {
-		return fmt.Errorf("job %q in namespace %q at version %d not found", args.JobID, args.RequestNamespace(), args.JobVersion)
+		return structs.NewErrRPCCodedf(http.StatusNotFound, "job %q in namespace %q at version %d not found", args.JobID, args.RequestNamespace(), args.JobVersion)
 	}
 
 	// The version comes back with its source
@@ -880,7 +883,7 @@ func (j *Job) Revert(args *structs.JobRevertRequest, reply *structs.JobRegisterR
 	// If the request is enforcing the existing version do a check.
 	if args.EnforcePriorVersion != nil {
 		if cur.Version != *args.EnforcePriorVersion {
-			return fmt.Errorf("Current job has version %d; enforcing version %d", cur.Version, *args.EnforcePriorVersion)
+			return structs.NewErrRPCCodedf(http.StatusConflict, "Current job has version %d; enforcing version %d", cur.Version, *args.EnforcePriorVersion)
 		}
 
 		reg.EnforceIndex = true
@@ -914,7 +917,7 @@ func (j *Job) Stable(args *structs.JobStabilityRequest, reply *structs.JobStabil
 
 	// Validate the arguments
 	if args.JobID == "" {
-		return fmt.Errorf("missing job ID for marking job as stable")
+		return structs.NewErrRPCCoded(http.StatusBadRequest, "missing job ID for marking job as stable")
 	}
 
 	// Lookup the job by version
@@ -937,7 +940,7 @@ func (j *Job) Stable(args *structs.JobStabilityRequest, reply *structs.JobStabil
 		return err
 	}
 	if jobV == nil {
-		return fmt.Errorf("job %q in namespace %q at version %d not found", args.JobID, args.RequestNamespace(), args.JobVersion)
+		return structs.NewErrRPCCodedf(http.StatusNotFound, "job %q in namespace %q at version %d not found", args.JobID, args.RequestNamespace(), args.JobVersion)
 	}
 
 	// (Norca) A version that waits for approval becomes stable only by its
@@ -981,7 +984,7 @@ func (j *Job) Evaluate(args *structs.JobEvaluateRequest, reply *structs.JobRegis
 
 	// Validate the arguments
 	if args.JobID == "" {
-		return fmt.Errorf("missing job ID for evaluation")
+		return structs.NewErrRPCCoded(http.StatusBadRequest, "missing job ID for evaluation")
 	}
 
 	// Lookup the job
@@ -995,13 +998,13 @@ func (j *Job) Evaluate(args *structs.JobEvaluateRequest, reply *structs.JobRegis
 		return err
 	}
 	if job == nil {
-		return fmt.Errorf("job not found")
+		return structs.NewErrRPCCoded(http.StatusNotFound, "job not found")
 	}
 
 	if job.IsPeriodic() {
-		return fmt.Errorf("can't evaluate periodic job")
+		return structs.NewErrRPCCoded(http.StatusBadRequest, "can't evaluate periodic job")
 	} else if job.IsParameterized() {
-		return fmt.Errorf("can't evaluate parameterized job")
+		return structs.NewErrRPCCoded(http.StatusBadRequest, "can't evaluate parameterized job")
 	}
 
 	forceRescheduleAllocs := make(map[string]*structs.DesiredTransition)
@@ -1114,7 +1117,7 @@ func (j *Job) Deregister(args *structs.JobDeregisterRequest, reply *structs.JobD
 
 	// Validate the arguments
 	if args.JobID == "" {
-		return fmt.Errorf("missing job ID for deregistering")
+		return structs.NewErrRPCCoded(http.StatusBadRequest, "missing job ID for deregistering")
 	}
 
 	// Lookup the job
@@ -2146,14 +2149,14 @@ func (j *Job) plan(args *structs.JobPlanRequest, reply *structs.JobPlanResponse)
 func (j *Job) planJob(args *structs.JobPlanRequest, reply *structs.JobPlanResponse, diffOnly bool) error {
 	// Validate the arguments
 	if args.Job == nil {
-		return fmt.Errorf("Job required for plan")
+		return structs.NewErrRPCCoded(http.StatusBadRequest, "Job required for plan")
 	}
 
 	// The checks below are made for the namespace of the request, the
 	// admission controllers and the plan work on that of the job: they must
 	// be the same, as for a registration.
 	if args.RequestNamespace() != args.Job.Namespace {
-		return fmt.Errorf("mismatched request namespace in request: %q, %q", args.RequestNamespace(), args.Job.Namespace)
+		return structs.NewErrRPCCodedf(http.StatusBadRequest, "mismatched request namespace in request: %q, %q", args.RequestNamespace(), args.Job.Namespace)
 	}
 
 	// The rights that depend on the job are checked below, when it is
@@ -2470,7 +2473,7 @@ func (j *Job) Dispatch(args *structs.JobDispatchRequest, reply *structs.JobDispa
 
 	// Lookup the parameterized job
 	if args.JobID == "" {
-		return fmt.Errorf("missing parameterized job ID")
+		return structs.NewErrRPCCoded(http.StatusBadRequest, "missing parameterized job ID")
 	}
 
 	snap, err := j.srv.fsm.State().Snapshot()
@@ -2483,15 +2486,15 @@ func (j *Job) Dispatch(args *structs.JobDispatchRequest, reply *structs.JobDispa
 		return err
 	}
 	if parameterizedJob == nil {
-		return fmt.Errorf("parameterized job not found")
+		return structs.NewErrRPCCoded(http.StatusNotFound, "parameterized job not found")
 	}
 
 	if !parameterizedJob.IsParameterized() {
-		return fmt.Errorf("Specified job %q is not a parameterized job", args.JobID)
+		return structs.NewErrRPCCodedf(http.StatusBadRequest, "Specified job %q is not a parameterized job", args.JobID)
 	}
 
 	if parameterizedJob.Stop {
-		return fmt.Errorf("Specified job %q is stopped", args.JobID)
+		return structs.NewErrRPCCodedf(http.StatusBadRequest, "Specified job %q is stopped", args.JobID)
 	}
 
 	// Validate the arguments
@@ -2499,7 +2502,7 @@ func (j *Job) Dispatch(args *structs.JobDispatchRequest, reply *structs.JobDispa
 		return err
 	}
 	if err := validateDispatchRequest(args, parameterizedJob); err != nil {
-		return err
+		return refused(err)
 	}
 
 	// Avoid creating new dispatched jobs for retry requests, by using the idempotency token

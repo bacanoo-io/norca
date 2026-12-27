@@ -1093,7 +1093,7 @@ func (r *JobScaleRequest) Validate() error {
 
 	jobID := r.Target[ScalingTargetJob]
 	if jobID != "" && jobID != r.JobID {
-		return fmt.Errorf("job ID in payload did not match URL")
+		return NewErrRPCCoded(400, "job ID in payload did not match URL")
 	}
 
 	groupName := r.Target[ScalingTargetGroup]

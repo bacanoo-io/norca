@@ -108,7 +108,7 @@ func TestJobEndpoint_Register_Connect_AllowUnauthenticatedFalse_oss(t *testing.T
 			request.Job.ConsulToken = missingToken
 			var response structs.JobRegisterResponse
 			err := msgpackrpc.CallWithCodec(codec, "Job.Register", request, &response)
-			require.EqualError(t, err, "job-submitter consul token denied: missing consul token")
+			require.EqualError(t, err, "RPC Error:: 400,job-submitter consul token denied: missing consul token")
 		})
 
 		t.Run("unknown token provided", func(t *testing.T) {
@@ -124,7 +124,7 @@ func TestJobEndpoint_Register_Connect_AllowUnauthenticatedFalse_oss(t *testing.T
 			request.Job.ConsulToken = ossTokenNoPolicyNoNS
 			var response structs.JobRegisterResponse
 			err := msgpackrpc.CallWithCodec(codec, "Job.Register", request, &response)
-			require.EqualError(t, err, `job-submitter consul token denied: insufficient Consul ACL permissions to write service "service1"`)
+			require.EqualError(t, err, `RPC Error:: 400,job-submitter consul token denied: insufficient Consul ACL permissions to write service "service1"`)
 		})
 
 		t.Run("authorized oss token provided", func(t *testing.T) {
@@ -143,7 +143,7 @@ func TestJobEndpoint_Register_Connect_AllowUnauthenticatedFalse_oss(t *testing.T
 			request.Job.ConsulToken = entTokenNoPolicyDefaultNS
 			var response structs.JobRegisterResponse
 			err := msgpackrpc.CallWithCodec(codec, "Job.Register", request, &response)
-			require.EqualError(t, err, `job-submitter consul token denied: insufficient Consul ACL permissions to write service "service1"`)
+			require.EqualError(t, err, `RPC Error:: 400,job-submitter consul token denied: insufficient Consul ACL permissions to write service "service1"`)
 		})
 
 		t.Run("authorized token in default namespace", func(t *testing.T) {
@@ -162,7 +162,7 @@ func TestJobEndpoint_Register_Connect_AllowUnauthenticatedFalse_oss(t *testing.T
 			request.Job.ConsulToken = entTokenNoPolicyBananaNS
 			var response structs.JobRegisterResponse
 			err := msgpackrpc.CallWithCodec(codec, "Job.Register", request, &response)
-			require.EqualError(t, err, `job-submitter consul token denied: consul ACL token requires using namespace "banana"`)
+			require.EqualError(t, err, `RPC Error:: 400,job-submitter consul token denied: consul ACL token requires using namespace "banana"`)
 		})
 
 		t.Run("authorized token in banana namespace", func(t *testing.T) {
@@ -171,7 +171,7 @@ func TestJobEndpoint_Register_Connect_AllowUnauthenticatedFalse_oss(t *testing.T
 			request.Job.ConsulToken = entTokenBananaNS
 			var response structs.JobRegisterResponse
 			err := msgpackrpc.CallWithCodec(codec, "Job.Register", request, &response)
-			require.EqualError(t, err, `job-submitter consul token denied: consul ACL token requires using namespace "banana"`)
+			require.EqualError(t, err, `RPC Error:: 400,job-submitter consul token denied: consul ACL token requires using namespace "banana"`)
 		})
 	})
 

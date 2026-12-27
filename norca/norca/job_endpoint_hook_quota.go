@@ -46,7 +46,8 @@ func jobQuotaSpec(srv *Server, job *structs.Job) (*structs.QuotaSpec, error) {
 	if srv == nil || srv.fsm == nil {
 		return nil, nil
 	}
-	return srv.State().QuotaForNamespace(nil, job.Namespace)
+	spec, err := srv.State().QuotaForNamespace(nil, job.Namespace)
+	return spec, asServerError(err)
 }
 
 // quotaTaskResourceUnset returns whether a task resource value should be
@@ -194,11 +195,11 @@ func jobMemoryOversubscription(srv *Server, job *structs.Job) (bool, error) {
 	store := srv.State()
 	_, config, err := store.SchedulerConfig()
 	if err != nil {
-		return false, err
+		return false, asServerError(err)
 	}
 	pool, err := store.NodePoolByName(nil, job.NodePool)
 	if err != nil {
-		return false, err
+		return false, asServerError(err)
 	}
 	return structs.MemoryOversubscriptionEnabled(config, pool), nil
 }

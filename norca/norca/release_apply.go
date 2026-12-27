@@ -1573,10 +1573,7 @@ func (op *releaseOp) plan(snap *state.StateSnapshot, resources []*structs.Releas
 					if !live.exists() {
 						change.Action = structs.ReleaseChangeCreate
 					}
-					change.Error = err.Error()
-					if _, msg, ok := structs.CodeFromRPCCodedErr(err); ok {
-						change.Error = msg
-					}
+					change.Error = withoutStatus(err).Error()
 					continue
 				}
 			}
@@ -1592,7 +1589,7 @@ func (op *releaseOp) plan(snap *state.StateSnapshot, resources []*structs.Releas
 				err = NewJobEndpoints(op.m.srv, nil).planJob(req, &reply, true)
 			}
 			if err != nil {
-				change.Error = err.Error()
+				change.Error = withoutStatus(err).Error()
 				change.Action = structs.ReleaseChangeUpdate
 				if !live.exists() {
 					change.Action = structs.ReleaseChangeCreate

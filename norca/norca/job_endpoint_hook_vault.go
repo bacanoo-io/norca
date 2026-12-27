@@ -6,7 +6,9 @@ package norca
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/bacanoo-io/norca/norca/helper"
@@ -53,7 +55,12 @@ func (h jobVaultHook) Validate(job *structs.Job) ([]error, error) {
 
 	tokenSecret, err := h.srv.vault.LookupToken(context.Background(), job.VaultToken)
 	if err != nil {
-		return nil, fmt.Errorf("failed to lookup Vault token: %v", err)
+		err = fmt.Errorf("failed to lookup Vault token: %w", err)
+		// Vault answers so for a token that it does not know.
+		if resp, ok := errors.AsType[*vapi.ResponseError](err); ok && resp.StatusCode == http.StatusForbidden {
+			return nil, err
+		}
+		return nil, asServerError(err)
 	}
 
 	// Check namespaces.
@@ -85,7 +92,7 @@ func (jobVaultHook) validatePolicies(
 
 	allowedPolicies, err := token.TokenPolicies()
 	if err != nil {
-		return fmt.Errorf("failed to lookup Vault token policies: %v", err)
+		return asServerError(fmt.Errorf("failed to lookup Vault token policies: %v", err))
 	}
 
 	// If we are given a root token it can access all policies

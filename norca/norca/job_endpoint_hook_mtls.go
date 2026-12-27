@@ -29,7 +29,7 @@ func (h jobMTLSHook) Validate(job *structs.Job) ([]error, error) {
 		return nil, nil
 	}
 	if !ServersMeetMinimumNorcaVersion(h.srv.serf.Members(), h.srv.Region(), false) {
-		return nil, fmt.Errorf("all servers must be running Norca %v or later to use mtls blocks", minNorcaFeaturesVersion)
+		return nil, asServerError(fmt.Errorf("all servers must be running Norca %v or later to use mtls blocks", minNorcaFeaturesVersion))
 	}
 	if !h.srv.mtlsConfig().IsEnabled() {
 		return nil, fmt.Errorf("mtls blocks require native mTLS, which is disabled in the server configuration")

@@ -25,7 +25,7 @@ func (j jobNodePoolValidatingHook) Validate(job *structs.Job) ([]error, error) {
 
 	pool, err := j.srv.State().NodePoolByName(nil, poolName)
 	if err != nil {
-		return nil, err
+		return nil, asServerError(err)
 	}
 	if pool == nil {
 		return nil, fmt.Errorf("job %q is in nonexistent node pool %q", job.ID, poolName)

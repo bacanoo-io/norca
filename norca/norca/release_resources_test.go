@@ -289,6 +289,7 @@ func TestRelease_ApplyResourceAtJob(t *testing.T) {
 	// It exists now: neither "absent" nor another index is written.
 	_, err = op.applyResourceAt(job("v2"), &absent)
 	must.ErrorContains(t, err, RegisterEnforceIndexErrPrefix)
+	must.StrNotContains(t, err.Error(), "RPC Error")
 	stale := first - 1
 	_, err = op.applyResourceAt(job("v2"), &stale)
 	must.ErrorContains(t, err, RegisterEnforceIndexErrPrefix)

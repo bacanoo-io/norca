@@ -401,7 +401,7 @@ func (r *backupRestorer) restore(item *structs.BackupRestoreItem) *structs.Backu
 		err = r.restoreCustomObject(item, result)
 	}
 	if err != nil {
-		result.Error = err.Error()
+		result.Error = withoutStatus(err).Error()
 	}
 	return result
 }
