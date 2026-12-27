@@ -241,6 +241,11 @@ BUG FIXES:
 * secrets: A read of a secret while it is written returns one of its versions. Before, it could fail with a version that is not found.
 
 * releases: The resources of a release have at most 8 MiB before they are compressed. An apply with more is refused with the size and the limit, before anything is written. Before, a release above 64 MiB was applied, but no server could read its revision, so it could not be changed or removed. `norca release uninstall` removes a release with a revision that can't be read by the list of its resources, without its hooks, and warns of what may be left.
+* controllers: A controller with `OwnsJobs` whose token may not subscribe to the event stream learns of the changes of its jobs by polling, as it does for its objects. Before, only the periodic resynchronization showed them.
+
+* controllers: A controller reconciles the owner of each job that it finds, also when the object was deleted while no controller ran. Before, nothing cleaned up the jobs of such an object of the Variables storage.
+
+* controllers: A change that is made while an `EventSource`, or another source without an index, subscribes to the events is no longer lost: every object is reconciled once the subscription stands.
 
 * csi: A volume stays claimed until the client of the allocation that used it has unmounted it, or its node is down or removed. Before, the claim was released as soon as the allocation had to stop, or when the unmount failed, so another allocation could write to the volume while the first one still did.
 

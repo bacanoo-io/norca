@@ -40,7 +40,9 @@ type watchConfig struct {
 	topics    map[api.Topic][]string
 
 	// list synchronizes the local state from a full listing and returns
-	// the index of the listing; the event stream is resumed after it.
+	// the index of the listing; the event stream is resumed after it. An
+	// index of 0 says that the listing has no place in the event stream; it
+	// is then called again when the subscription stands.
 	list func(ctx context.Context) (uint64, error)
 
 	// apply applies one event of the stream. An error makes the watch list
@@ -115,9 +117,12 @@ func sleepCtx(ctx context.Context, d time.Duration) {
 // the events after the listing with exact resumption, resumes after
 // disconnections, and lists again when the server cannot resume (410 Gone).
 //
-// A listing index of 0 means that the listing does not cover the topics; the
-// stream then starts at the newest events ("from now") and continues with
-// exact resumption from the first event received.
+// A listing index of 0 means that the listing has no place in the event
+// stream. The server then chooses where the stream starts, and a change between
+// the listing and the subscription can be in neither of the two. So it is listed
+// again as soon as the subscription stands: a change before that moment is in the
+// listing, and one after it in the stream. The stream continues with exact
+// resumption from the first event received.
 //
 // A 410 Gone names the index up to which events may be missing. The listing after
 // it holds the changes up to that index, but its own index can be lower: it is the
@@ -129,7 +134,7 @@ func (w *watcher) run(ctx context.Context, cfg watchConfig) {
 	polling := w.mode == WatchPoll && cfg.poll != nil
 
 	var (
-		next     uint64 // 0: from now
+		next     uint64 // 0: no place in the stream yet
 		relist   = true
 		reason   = "start"
 		missing  uint64 // from the last 410 Gone
@@ -193,7 +198,6 @@ func (w *watcher) run(ctx context.Context, cfg watchConfig) {
 		} else {
 			streamCtx, cancel = context.WithCancel(ctx)
 		}
-		started := next
 		ch, err := w.events.Stream(streamCtx, cfg.namespace, cfg.topics, next, next > 0)
 		if err != nil {
 			cancel()
@@ -220,6 +224,23 @@ func (w *watcher) run(ctx context.Context, cfg watchConfig) {
 			logger.Warn("subscribing to the event stream failed", "error", err)
 			sleepCtx(ctx, w.backoff(failures))
 			continue
+		}
+		if next == 0 {
+			index, err := cfg.list(streamCtx)
+			if err != nil {
+				cancel()
+				if ctx.Err() != nil {
+					return
+				}
+				failures++
+				logger.Warn("listing failed", "error", err)
+				sleepCtx(ctx, w.backoff(failures))
+				relist, reason = true, "reconnect"
+				continue
+			}
+			if index > 0 {
+				next = index + 1
+			}
 		}
 		failures, gones = 0, 0
 		logger.Debug("subscribed", "index", next)
@@ -248,16 +269,14 @@ func (w *watcher) run(ctx context.Context, cfg watchConfig) {
 			}
 		}
 		cancel()
-		if started == 0 && next == 0 && !relist {
-			// The stream started "from now" and ended before an event told
-			// its position: changes until the next subscription could be
-			// missed, so list again.
-			relist, reason = true, "reconnect"
-		}
 		if ctx.Err() == nil && !relist && (cfg.resyncPeriod <= 0 || time.Since(listedAt) < cfg.resyncPeriod) {
 			// Reconnect after a short pause; the exact index guarantees
 			// that nothing is lost in between.
 			sleepCtx(ctx, w.backoff(1))
+		}
+		if next == 0 && !relist {
+			// The stream ended before an event told its position.
+			relist, reason = true, "reconnect"
 		}
 	}
 }

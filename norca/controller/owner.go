@@ -112,29 +112,32 @@ type SourceContext struct {
 
 // Watch runs a list + watch loop for a source: list is called on start and
 // after resynchronizations (EnqueueAll is called after it) and returns the
-// index to resume from (0: the newest events); apply is called for every
-// event.
+// index of the listing, after which the events are resumed; apply is called for
+// every event. A list without an index returns 0: it is then called once more
+// when the subscription stands, so that no change is lost between the two.
 func (s *SourceContext) Watch(ctx context.Context, name string, topics map[api.Topic][]string,
 	list func(ctx context.Context) (uint64, error), apply func(ctx context.Context, ev *api.Event) error) {
-	s.watcher.run(ctx, watchConfig{
-		name:      name,
-		namespace: s.ns,
-		topics:    topics,
-		list: func(ctx context.Context) (uint64, error) {
-			index, err := list(ctx)
-			if err != nil {
-				return 0, err
-			}
-			s.EnqueueAll()
-			return index, nil
-		},
-		apply: apply,
-	})
+	s.watch(ctx, watchConfig{name: name, topics: topics, list: list, apply: apply})
 }
 
-// EventSource maps events of arbitrary topics to objects. It has no listing:
-// it starts with the newest events and requests reconciling every object
-// when it may have missed changes.
+// watch runs the list + watch loop cfg in the namespace of the controller.
+func (s *SourceContext) watch(ctx context.Context, cfg watchConfig) {
+	list := cfg.list
+	cfg.namespace = s.ns
+	cfg.list = func(ctx context.Context) (uint64, error) {
+		index, err := list(ctx)
+		if err != nil {
+			return 0, err
+		}
+		s.EnqueueAll()
+		return index, nil
+	}
+	s.watcher.run(ctx, cfg)
+}
+
+// EventSource maps events of arbitrary topics to objects. It has no listing: it
+// requests reconciling every object once its subscription stands, and when it
+// may have missed changes.
 type EventSource struct {
 	// SourceName identifies the source in logs and metrics.
 	SourceName string
@@ -173,8 +176,9 @@ func (s *EventSource) Run(ctx context.Context, sc *SourceContext) {
 // and so do purged jobs on older servers (Nomad 1.6.5), where a purge
 // produces no Job event.
 //
-// In WatchPoll mode it polls the job list with blocking queries instead and
-// maps jobs whose ModifyIndex changed or that disappeared.
+// In WatchPoll mode, or in WatchAuto mode when the stream is not permitted, it
+// polls the job list with blocking queries instead and maps jobs whose
+// ModifyIndex changed or that disappeared.
 type OwnedJobsSource struct {
 	mu    sync.Mutex
 	owned map[string]ownedJob // namespace/jobID -> owner
@@ -194,22 +198,33 @@ func (s *OwnedJobsSource) Run(ctx context.Context, sc *SourceContext) {
 	s.owned = map[string]ownedJob{}
 	s.mu.Unlock()
 
-	if sc.watcher.mode == WatchPoll {
-		s.poll(ctx, sc)
-		return
+	// The owners are requested one by one, beside the reconciling of every
+	// cached object: an owner that was deleted while no controller ran is in no
+	// cache, and nothing else would clean up its jobs.
+	list := func(ctx context.Context, waitIndex uint64) (uint64, error) {
+		changed, index, err := s.list(ctx, sc, waitIndex)
+		if err != nil {
+			return 0, err
+		}
+		for _, owner := range changed {
+			sc.Enqueue(owner)
+		}
+		return index, nil
 	}
-	topics := map[api.Topic][]string{
-		api.TopicJob:        {"*"},
-		api.TopicAllocation: {"*"},
-		api.TopicEvaluation: {"*"},
-		api.TopicDeployment: {"*"},
-	}
-	sc.Watch(ctx, s.Name(), topics, func(ctx context.Context) (uint64, error) {
-		_, index, err := s.list(ctx, sc, 0)
-		return index, err
-	}, func(_ context.Context, ev *api.Event) error {
-		s.apply(ev, sc)
-		return nil
+	sc.watch(ctx, watchConfig{
+		name: s.Name(),
+		topics: map[api.Topic][]string{
+			api.TopicJob:        {"*"},
+			api.TopicAllocation: {"*"},
+			api.TopicEvaluation: {"*"},
+			api.TopicDeployment: {"*"},
+		},
+		list: func(ctx context.Context) (uint64, error) { return list(ctx, 0) },
+		poll: list,
+		apply: func(_ context.Context, ev *api.Event) error {
+			s.apply(ev, sc)
+			return nil
+		},
 	})
 }
 
@@ -242,32 +257,6 @@ func (s *OwnedJobsSource) list(ctx context.Context, sc *SourceContext, waitIndex
 	s.owned = owned
 	s.mu.Unlock()
 	return changed, index, nil
-}
-
-func (s *OwnedJobsSource) poll(ctx context.Context, sc *SourceContext) {
-	var index uint64
-	failures := 0
-	for ctx.Err() == nil {
-		changed, next, err := s.list(ctx, sc, index)
-		if err != nil {
-			if ctx.Err() != nil {
-				return
-			}
-			failures++
-			sc.watcher.logger.Warn("polling owned jobs failed", "error", err)
-			sleepCtx(ctx, sc.watcher.backoff(failures))
-			continue
-		}
-		failures = 0
-		if index == 0 {
-			sc.EnqueueAll()
-		} else {
-			for _, key := range changed {
-				sc.Enqueue(key)
-			}
-		}
-		index = next
-	}
 }
 
 func (s *OwnedJobsSource) lookup(namespace, jobID string) (ObjectKey, bool) {
