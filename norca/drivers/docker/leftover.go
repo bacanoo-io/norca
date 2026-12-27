@@ -6,6 +6,7 @@ package docker
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -22,6 +23,8 @@ var _ drivers.LeftoverStopper = (*Driver)(nil)
 // process that collects its logs. The task does not go on in this container: it has the
 // environment, the templates and the secrets of the first start.
 func (d *Driver) StopLeftover(ctx context.Context, start *drivers.TaskStart, timeout time.Duration, signal string) (bool, error) {
+	releasePinned(d.logger, filepath.Dir(start.TaskDir), start.Name)
+
 	name := containerName(start.Name, start.AllocID)
 	logger := d.logger.With("alloc_id", start.AllocID, "task", start.Name)
 

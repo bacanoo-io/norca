@@ -391,6 +391,12 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 		return nil, nil, fmt.Errorf("Failed to create container configuration for image %q (%q): %v", driverConfig.Image, id, err)
 	}
 
+	release, err := d.pinMounts(cfg, containerCfg.HostConfig)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to prepare the mounts of the container: %w", err)
+	}
+	defer release()
+
 	startAttempts := 0
 CREATE:
 	container, err := d.createContainer(dockerClient, containerCfg, driverConfig.Image)

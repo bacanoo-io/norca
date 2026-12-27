@@ -126,6 +126,8 @@ SECURITY:
 
 * docker: The directories of an allocation that the driver mounts into each container (`alloc`, `local`, `secrets`) and the `/etc/hosts` that it makes for a group network are mounted only when they are what the client made: a link in the place of one fails the start of the task.
 
+* docker: What a job mounts from the directory of its allocation is what was checked, also when another task of the group changes the directory while the container starts. A client on Linux that runs as root gives Docker a mount of its own for each such source, in the directory of the allocation, and takes it back once the container runs. `docker inspect` shows this path (`.docker-mounts-<task>`) as the source, and `docker cp` does not work with a container that has one: use `norca alloc fs` or `docker exec`.
+
 FEATURES:
 
 * ui: the page of a batch job shows for each task group how much of its work is done, and the button "Run again" does all of its work again. The page of an allocation says why its work runs again, and a placement failure says when the room is held by allocations that may not be preempted. "Run again" keeps the counts that `job scale` has set. It is not there for a job that a periodic job launched or that was dispatched.
