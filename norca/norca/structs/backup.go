@@ -371,6 +371,10 @@ type BackupScheduleStatus struct {
 	// Overdue is set when the last successful backup is older than two
 	// intervals.
 	Overdue bool
+
+	// DatedAheadID is the newest scheduled backup whose time is still to come, as the
+	// clock of the server that took it was ahead. It does not count for the schedule.
+	DatedAheadID string
 }
 
 // BackupUpsertRequest is the Raft request of creating or updating backup

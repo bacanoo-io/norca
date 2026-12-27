@@ -63,12 +63,25 @@ func (c *Config) period(t time.Time, offset time.Duration) time.Duration {
 	return after.Sub(next)
 }
 
+// maxClockSkew is how far the clocks of two servers may differ.
+const maxClockSkew = time.Minute
+
+// isDatedAhead reports whether the time of a backup is still to come: the clock of the
+// leader that took it was ahead. The time says nothing then about when the next backup is
+// due, or which one is the newest.
+func isDatedAhead(b *structs.BackupRecord, now time.Time) bool {
+	return b.StartedAt.After(now.Add(maxClockSkew))
+}
+
 // scheduleState is the state of the schedule derived from the records of
 // the scheduled backups.
 type scheduleState struct {
 	lastSuccess *structs.BackupRecord
 	lastFailed  *structs.BackupRecord
 	due         time.Time
+
+	// datedAhead is the newest backup that does not count, see isDatedAhead.
+	datedAhead *structs.BackupRecord
 }
 
 // schedule computes when the next scheduled backup is due. Only scheduled
@@ -77,11 +90,18 @@ type scheduleState struct {
 // scheduled backup the first one is due immediately. A failed attempt is
 // retried after RetryInterval. A zero due time means that the schedule (a
 // cron expression) has no time after the last successful backup: no backup
-// is due any more.
+// is due any more. A backup whose time is still to come does not count: the
+// schedule would wait for that time.
 func (c *Config) schedule(records []*structs.BackupRecord, region string, now time.Time) scheduleState {
 	var st scheduleState
 	for _, b := range records {
 		if b.Trigger != structs.BackupTriggerSchedule || b.Status == structs.BackupStatusDeleting {
+			continue
+		}
+		if isDatedAhead(b, now) {
+			if st.datedAhead == nil || b.StartedAt.After(st.datedAhead.StartedAt) {
+				st.datedAhead = b
+			}
 			continue
 		}
 		if b.Usable() {
@@ -130,6 +150,9 @@ func (c *Config) ScheduleStatus(records []*structs.BackupRecord, region string, 
 	if st.lastFailed != nil && st.lastFailed.StartedAt.After(status.LastAttempt) {
 		status.LastAttempt = st.lastFailed.StartedAt
 		status.LastError = st.lastFailed.StatusDescription
+	}
+	if st.datedAhead != nil {
+		status.DatedAheadID = st.datedAhead.ID
 	}
 	if status.Enabled {
 		status.NextDue = st.due

@@ -153,6 +153,10 @@ type BackupScheduleStatus struct {
 	LastError     string
 	NextDue       time.Time
 	Overdue       bool
+
+	// DatedAheadID is the newest scheduled backup whose time is still to come, as the
+	// clock of the server that took it was ahead. It does not count for the schedule.
+	DatedAheadID string
 }
 
 // BackupList is the list of the backups of a region, newest first.

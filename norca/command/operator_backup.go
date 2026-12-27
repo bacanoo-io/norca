@@ -194,6 +194,10 @@ func formatBackupSchedule(s *api.BackupScheduleStatus) string {
 	if s.Overdue {
 		out = append(out, "Warning|the last successful backup is older than two intervals")
 	}
+	if s.DatedAheadID != "" {
+		out = append(out, fmt.Sprintf("Warning|the time of backup %s is still to come: "+
+			"the clock of a server is or was wrong, and the backup does not count for the schedule", s.DatedAheadID))
+	}
 	return formatKV(out)
 }
 

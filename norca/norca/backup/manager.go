@@ -286,6 +286,7 @@ func (m *Manager) leaderContext() (context.Context, error) {
 func (m *Manager) run(ctx context.Context) {
 	cleaned := false
 	notReadyLogged := false
+	datedAheadLogged := ""
 	var checked *Config
 	for {
 		wait := 10 * time.Second
@@ -321,6 +322,11 @@ func (m *Manager) run(ctx context.Context) {
 			now := time.Now()
 			m.emitAgeMetric(records, now)
 			st := cfg.schedule(records, m.deps.Region, now)
+			if st.datedAhead != nil && st.datedAhead.ID != datedAheadLogged {
+				datedAheadLogged = st.datedAhead.ID
+				m.logger.Warn("the time of a backup is still to come: the clock of this server or of the one that took it is wrong; "+
+					"the backup does not count for the schedule", "backup_id", st.datedAhead.ID, "taken_by", st.datedAhead.TakenBy)
+			}
 			if st.due.IsZero() {
 				// The schedule has no next time.
 				break
@@ -462,7 +468,7 @@ func (m *Manager) checkSharedStorage() {
 func (m *Manager) emitAgeMetric(records []*structs.BackupRecord, now time.Time) {
 	var last time.Time
 	for _, b := range records {
-		if b.Usable() && b.CompletedAt.After(last) {
+		if b.Usable() && !isDatedAhead(b, now) && b.CompletedAt.After(last) {
 			last = b.CompletedAt
 		}
 	}
@@ -1182,7 +1188,7 @@ func (m *Manager) startDeletion(cfg *Config, dests []Destination, id string, man
 	if !started {
 		// The retention looked at older records: the pin can be new.
 		if manual || record.Pinned {
-			if err := CanDelete(record, records, cfg.Retention); err != nil {
+			if err := CanDelete(record, records, cfg.Retention, time.Now()); err != nil {
 				return nil, nil, err
 			}
 		}
@@ -1245,7 +1251,7 @@ func (m *Manager) prune(ctx context.Context, cfg *Config, dests []Destination) e
 		return err
 	}
 	var errs []string
-	for _, record := range Expired(records, cfg.Retention) {
+	for _, record := range Expired(records, cfg.Retention, time.Now()) {
 		var inUse *InUseError
 		var protected *ProtectedError
 		_, err := m.deleteLocked(ctx, cfg, dests, record.ID, false)

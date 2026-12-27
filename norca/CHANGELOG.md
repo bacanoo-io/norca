@@ -218,6 +218,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* backup: One leader with a clock that is ahead does not stop the scheduled backups any more until that time comes. A backup that is dated in the future counts neither for the schedule nor for the age metric nor against the newer backups in the retention, and `norca operator backup status` names it.
+
 * backup: What a backup uploaded is removed also when the leader changes or the time of the backup runs out. A new leader removes the objects of a backup that has neither a manifest nor a record, on the destinations that allow pruning; before, they stayed in the store for ever.
 
 * backup: Expired and deleted backups are removed from an S3 destination whose prefix is the root of the bucket (`prefix = "/"`), and incomplete uploads are aborted there; before, both did nothing and reported success. Uploads of other users of the bucket are left alone.
