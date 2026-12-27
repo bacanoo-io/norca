@@ -67,6 +67,8 @@ SECURITY:
 
 * logs: The user and the password of the URLs of the configuration are removed from error texts also when the password has an `@` that is not escaped. When a configured URL can't be parsed, the whole text is replaced by a short one.
 
+* jobs: Admission policies see every secret that an embedded template of a job reads, however the call is written: with the path in backquotes or parentheses, or from a pipeline. A call whose path is not a constant text, or a template that does not parse, has the new field `computed` set in `request.secrets`, with an empty `path`, `provider` and `effective_provider`, so a rule that asks for a path or a provider refuses the job. Before, only a path in double quotes right behind the function was seen.
+
 * csi: The capability `csi-write-volume` is needed in the namespace of each volume that is registered or created. Before, it was checked for the namespace of the request only, and a volume could name another one.
 
 * csi: A client node claims a volume only for an allocation of its own whose job asks for that volume in those modes, and releases only its own claims. It cannot read a volume with its node secret ID otherwise. Before, the servers took such requests for every allocation and volume, and the answer to a claim has the secrets of the volume.

@@ -20,6 +20,10 @@ import "github.com/bacanoo-io/norca/norca/norca/structs"
 //   - effective_provider: provider, else default_provider; for Vault-style
 //     lookups then "vault" when the servers have a Vault integration ("" if
 //     the client routes or the fallback decide)
+//   - computed: the argument of a template call is no constant text, or the
+//     template does not parse. Only the client knows the path and the provider
+//     then: path, provider and effective_provider are "", so that a rule that
+//     requires a path or a provider fails
 //   - path, version, file_format ("" without a file), env (the variable
 //     names), optional
 //
@@ -45,6 +49,9 @@ func admissionSecretRefsValue(job *structs.Job, vaultEnabled bool) []any {
 		if effective == "" && vaultStyle && vaultEnabled {
 			effective = structs.SecretProviderVault
 		}
+		if r.Computed {
+			effective = ""
+		}
 		out = append(out, map[string]any{
 			"group":              r.Group,
 			"task":               r.Task,
@@ -53,6 +60,7 @@ func admissionSecretRefsValue(job *structs.Job, vaultEnabled bool) []any {
 			"provider":           r.Provider,
 			"default_provider":   r.DefaultProvider,
 			"effective_provider": effective,
+			"computed":           r.Computed,
 			"path":               r.Path,
 			"version":            int64(r.Version),
 			"engine":             r.Engine,

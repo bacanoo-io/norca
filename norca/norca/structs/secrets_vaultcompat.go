@@ -3,10 +3,7 @@
 
 package structs
 
-import (
-	"regexp"
-	"strings"
-)
+import "strings"
 
 // Sources of the Vault-style secret lookups of a job (Norca,
 // norca-doc content/docs/design/secrets-plan.md, "Vault compatibility").
@@ -17,10 +14,6 @@ const (
 	// SecretRefSourceVaultTemplate is a Vault "secret" template call.
 	SecretRefSourceVaultTemplate = "vault_template"
 )
-
-// vaultSecretCall matches the first argument of the Vault "secret" template
-// calls (not norcaSecret or nomadSecret, not secrets).
-var vaultSecretCall = regexp.MustCompile(`(?:^|[^A-Za-z0-9_])secret\s+"([^"]+)"`)
 
 // VaultSecretRefs returns the Vault-style lookups of the job: its task vault
 // blocks (Name "vault", no path) and the Vault "secret" calls of its
@@ -43,16 +36,14 @@ func (j *Job) VaultSecretRefs() []*SecretRef {
 				})
 			}
 			for _, tmpl := range t.Templates {
-				if tmpl == nil {
-					continue
-				}
-				for _, m := range vaultSecretCall.FindAllStringSubmatch(tmpl.EmbeddedTmpl, -1) {
-					provider, p := ParseSecretRef(m[1])
+				for _, call := range tmpl.secretCalls("secret") {
+					provider, p := ParseSecretRef(call.ref)
 					p, _, _ = strings.Cut(strings.TrimPrefix(p, "/"), "?")
 					out = append(out, &SecretRef{
 						Group:           tg.Name,
 						Task:            t.Name,
 						Source:          SecretRefSourceVaultTemplate,
+						Computed:        call.computed,
 						Provider:        provider,
 						DefaultProvider: def,
 						Path:            p,

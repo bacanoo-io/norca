@@ -762,6 +762,10 @@ type SecretRef struct {
 	Provider        string
 	DefaultProvider string
 
+	// Computed is set for a template call whose argument is no constant text:
+	// Path and Provider are empty, as only the client knows them.
+	Computed bool
+
 	// Path is the path with the placeholders replaced.
 	Path    string
 	Version uint64
@@ -778,11 +782,6 @@ type SecretRef struct {
 
 	Optional bool
 }
-
-// norcaSecretCall matches the first argument of norcaSecret template calls,
-// and of nomadSecret, the name the function had before 2026-11-14: admission
-// policies see the secrets of a template whichever name it uses.
-var norcaSecretCall = regexp.MustCompile(`(?:norca|nomad)Secret\s+"([^"]+)"`)
 
 // ParseSecretRef splits the argument of a norcaSecret template call into the
 // optional "provider:" prefix and the path.
@@ -843,15 +842,14 @@ func (j *Job) SecretRefs() []*SecretRef {
 				}
 			}
 			for _, tmpl := range t.Templates {
-				if tmpl == nil {
-					continue
-				}
-				for _, m := range norcaSecretCall.FindAllStringSubmatch(tmpl.EmbeddedTmpl, -1) {
-					provider, p := ParseSecretRef(m[1])
+				// nomadSecret is the name the function had before 2026-11-14.
+				for _, call := range tmpl.secretCalls("norcaSecret", "nomadSecret") {
+					provider, p := ParseSecretRef(call.ref)
 					out = append(out, &SecretRef{
 						Group:           tg.Name,
 						Task:            t.Name,
 						Source:          "template",
+						Computed:        call.computed,
 						Provider:        provider,
 						DefaultProvider: def,
 						Path:            InterpolateSecretPath(p, jobID, tg.Name, t.Name),

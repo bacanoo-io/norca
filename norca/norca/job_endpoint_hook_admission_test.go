@@ -639,3 +639,39 @@ func TestJobEndpoint_Admission_MutatingWebhook_BuiltinMutatorsRunAgain(t *testin
 	}
 	must.True(t, found, must.Sprintf("constraints: %v", stored.TaskGroups[0].Constraints))
 }
+
+// A rule on the path or the provider of the secrets of a job holds for the
+// calls in its templates too, and fails for a call whose argument is computed.
+func TestJobEndpoint_Admission_SecretsOfTemplates(t *testing.T) {
+	ci.Parallel(t)
+
+	s, cleanup := admissionServer(t)
+	defer cleanup()
+	upsertAdmissionPolicies(t, s,
+		testAdmissionPolicy("own-paths", nil, "deny", `request.secrets.all(s, s.path.startsWith("jobs/" + job.ID + "/"))`),
+		testAdmissionPolicy("one-provider", nil, "deny", `request.secrets.all(s, s.effective_provider == "norca")`),
+		testAdmissionPolicy("warn-computed", nil, "warn", `!request.secrets.exists(s, s.computed)`))
+
+	register := func(text string) (*structs.JobRegisterResponse, error) {
+		job := secretDeliveryJob("web")
+		job.Secrets = &structs.SecretsConfig{DefaultProvider: "norca"}
+		job.TaskGroups[0].Tasks[0].Templates = []*structs.Template{{EmbeddedTmpl: text, DestPath: "local/x", ChangeMode: "noop"}}
+		return admissionRegisterJob(t, s, job, "")
+	}
+	resp, err := register("{{ with norcaSecret `jobs/${job}/api` }}{{ .password }}{{ end }}")
+	must.NoError(t, err)
+	must.StrNotContains(t, resp.Warnings, "warn-computed")
+
+	for _, text := range []string{
+		`{{ with norcaSecret "jobs/billing/db" }}{{ .password }}{{ end }}`,
+		"{{ with norcaSecret `jobs/billing/db` }}{{ .password }}{{ end }}",
+		`{{ with "jobs/billing/db" | norcaSecret }}{{ .password }}{{ end }}`,
+		`{{ $p := "jobs/billing/db" }}{{ with norcaSecret $p }}{{ .password }}{{ end }}`,
+		`{{ with norcaSecret "jobs/billing/db" }}`,
+	} {
+		_, err := register(text)
+		must.ErrorContains(t, err, "own-paths violated", must.Sprint(text))
+	}
+	_, err = register(`{{ with norcaSecret (print "aws:jobs/web/db") }}{{ .password }}{{ end }}`)
+	must.ErrorContains(t, err, "one-provider violated")
+}
