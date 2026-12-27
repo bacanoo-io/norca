@@ -2292,7 +2292,8 @@ func (s *Server) RPC(method string, args interface{}, reply interface{}) error {
 		Args:   args,
 		Reply:  reply,
 	}
-	err := s.rpcServer.ServeRequest(s.config.Tracing.WrapServerCodec(codec))
+	request := &requestCodec{ServerCodec: s.config.Tracing.WrapServerCodec(codec)}
+	err := request.serve(s.rpcServer, s.logger)
 	if err == nil {
 		err = codec.Err
 	}
@@ -2300,9 +2301,14 @@ func (s *Server) RPC(method string, args interface{}, reply interface{}) error {
 	return err
 }
 
-// StreamingRpcHandler is used to make a streaming RPC call.
+// StreamingRpcHandler is used to make a streaming RPC call. A panic of the
+// handler ends the call, not the server.
 func (s *Server) StreamingRpcHandler(method string) (structs.StreamingRpcHandler, error) {
-	return s.streamingRpcs.GetHandler(method)
+	handler, err := s.streamingRpcs.GetHandler(method)
+	if err != nil {
+		return nil, err
+	}
+	return recoverStreaming(handler, method, s.logger), nil
 }
 
 // Stats is used to return statistics for debugging and insight

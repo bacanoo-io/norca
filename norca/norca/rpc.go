@@ -444,7 +444,7 @@ func (r *rpcHandler) handleMultiplex(ctx context.Context, conn net.Conn, rpcCtx 
 // handleNomadConn is used to service a single Nomad RPC connection
 func (r *rpcHandler) handleNomadConn(ctx context.Context, conn net.Conn, server *rpc.Server) {
 	defer conn.Close()
-	rpcCodec := &errorNotingCodec{ServerCodec: r.srv.config.Tracing.WrapServerCodec(pool.NewServerCodec(conn))}
+	rpcCodec := &requestCodec{ServerCodec: r.srv.config.Tracing.WrapServerCodec(pool.NewServerCodec(conn))}
 	for {
 		select {
 		case <-ctx.Done():
@@ -455,8 +455,7 @@ func (r *rpcHandler) handleNomadConn(ctx context.Context, conn net.Conn, server 
 		default:
 		}
 
-		rpcCodec.answeredError = false
-		if err := server.ServeRequest(rpcCodec); err != nil {
+		if err := rpcCodec.serve(server, r.logger); err != nil {
 			if err != io.EOF && !strings.Contains(err.Error(), "closed") {
 				r.logger.Error("RPC error", "error", err, "connection", conn)
 				metrics.IncrCounter([]string{"server", "rpc", "request_error"}, 1)
@@ -467,21 +466,6 @@ func (r *rpcHandler) handleNomadConn(ctx context.Context, conn net.Conn, server 
 		metrics.IncrCounter([]string{"server", "rpc", "request"}, 1)
 		r.srv.metricsCounters.countRPC(rpcCodec.answeredError)
 	}
-}
-
-// errorNotingCodec notes whether the server answered the request it serves
-// with an error, for the RPC errors of the metrics store. ServeRequest
-// answers a request before it returns, on the goroutine of the connection.
-type errorNotingCodec struct {
-	rpc.ServerCodec
-	answeredError bool
-}
-
-func (c *errorNotingCodec) WriteResponse(resp *rpc.Response, body any) error {
-	if resp.Error != "" {
-		c.answeredError = true
-	}
-	return c.ServerCodec.WriteResponse(resp, body)
 }
 
 // handleStreamingConn is used to handle a single Streaming Nomad RPC connection.
@@ -501,7 +485,7 @@ func (r *rpcHandler) handleStreamingConn(conn net.Conn) {
 	}
 
 	ack := structs.StreamingRpcAck{}
-	handler, err := r.srv.streamingRpcs.GetHandler(header.Method)
+	handler, err := r.srv.StreamingRpcHandler(header.Method)
 	if err != nil {
 		r.logger.Error("streaming RPC error", "error", err, "connection", conn)
 		metrics.IncrCounter([]string{"server", "streaming_rpc", "request_error"}, 1)

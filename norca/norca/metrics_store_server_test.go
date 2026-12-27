@@ -324,12 +324,12 @@ func TestMetricsStore_RPCCounters(t *testing.T) {
 	})
 }
 
-// TestMetricsStore_ErrorNotingCodec checks that the codec of the RPC
+// TestMetricsStore_RequestCodec checks that the codec of the RPC
 // connections notes an answer with an error, and only that.
-func TestMetricsStore_ErrorNotingCodec(t *testing.T) {
+func TestMetricsStore_RequestCodec(t *testing.T) {
 	ci.Parallel(t)
 
-	c := &errorNotingCodec{ServerCodec: discardServerCodec{}}
+	c := &requestCodec{ServerCodec: discardServerCodec{}}
 	must.NoError(t, c.WriteResponse(&rpc.Response{ServiceMethod: "Status.Ping"}, struct{}{}))
 	must.False(t, c.answeredError)
 	must.NoError(t, c.WriteResponse(&rpc.Response{ServiceMethod: "Job.Register", Error: "missing job"}, nil))
