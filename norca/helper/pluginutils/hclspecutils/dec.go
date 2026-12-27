@@ -37,16 +37,16 @@ var (
 
 // Convert converts a Spec to an hcl specification.
 func Convert(spec *hclspec.Spec) (hcldec.Spec, hcl.Diagnostics) {
-	if spec == nil {
-		return nil, hcl.Diagnostics([]*hcl.Diagnostic{nilSpecDiagnostic})
-	}
-
 	return decodeSpecBlock(spec, "")
 }
 
 // decodeSpecBlock is the recursive entry point that converts between the two
-// spec types.
+// spec types. The spec comes from a plugin, so any part of it can be missing.
 func decodeSpecBlock(spec *hclspec.Spec, impliedName string) (hcldec.Spec, hcl.Diagnostics) {
+	if spec == nil {
+		return nil, hcl.Diagnostics([]*hcl.Diagnostic{nilSpecDiagnostic})
+	}
+
 	switch spec.Block.(type) {
 
 	case *hclspec.Spec_Object:
@@ -161,6 +161,16 @@ func decodeBlockSpec(block *hclspec.Block, impliedName string) (hcldec.Spec, hcl
 
 	nested, diags := decodeBlockNestedSpec(block.GetNested())
 	spec.Nested = nested
+
+	if spec.TypeName == "" {
+		diags = append(diags, &hcl.Diagnostic{
+			Severity: hcl.DiagError,
+			Summary:  "Missing name in block spec",
+			Detail:   "The name attribute is required, to specify the block type name that is expected in an input HCL file.",
+		})
+		return nil, diags
+	}
+
 	return spec, diags
 }
 

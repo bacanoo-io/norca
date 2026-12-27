@@ -6,6 +6,7 @@ package loader
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"os"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/structs/config"
 	"github.com/bacanoo-io/norca/norca/plugins/base"
 	"github.com/bacanoo-io/norca/norca/plugins/device"
+	"github.com/bacanoo-io/norca/norca/plugins/shared/hclspec"
 	log "github.com/hashicorp/go-hclog"
 	version "github.com/hashicorp/go-version"
 	"github.com/stretchr/testify/require"
@@ -1334,4 +1336,32 @@ func TestPluginLoader_Warnings(t *testing.T) {
 	require.Contains(t, lines[0], filepath.Join(h.pluginDir(), files[1]))
 	require.Contains(t, lines[1], "for a plugin that does not exist")
 	require.Contains(t, lines[1], "plugin=mock-devise")
+}
+
+// brokenSchemaPlugin has a schema that lacks a part.
+type brokenSchemaPlugin struct{ *mockPlugin }
+
+func (brokenSchemaPlugin) ConfigSchema() (*hclspec.Spec, error) {
+	return hclspec.NewObject(map[string]*hclspec.Spec{"foo": hclspec.NewDefault(nil, nil)}), nil
+}
+
+// The error of a schema that cannot be used names the plugin.
+func TestPluginLoader_BrokenSchema(t *testing.T) {
+	ci.Parallel(t)
+
+	version := []string{device.ApiVersion010}
+	_, err := NewPluginLoader(&PluginLoaderConfig{
+		Logger:            testlog.HCLogger(t),
+		PluginDir:         newHarness(t, nil).pluginDir(),
+		SupportedVersions: supportedApiVersions,
+		InternalPlugins: map[PluginID]*InternalPluginConfig{
+			{Name: "broken", PluginType: base.PluginTypeDevice}: {
+				Factory: func(context.Context, log.Logger) interface{} {
+					return brokenSchemaPlugin{&mockPlugin{name: "broken", ptype: base.PluginTypeDevice, version: "v0.0.1", apiVersions: version}}
+				},
+			},
+		},
+	})
+	require.ErrorContains(t, err, `plugin "broken" (device)`)
+	require.ErrorContains(t, err, "nil spec given")
 }

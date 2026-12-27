@@ -772,6 +772,8 @@ BUG FIXES:
 
 * bus: `bus.events.max_age` can be shorter than 2 minutes. A server with such an age started, and JetStream refused the streams, so no event was exported. An age below `100ms`, which JetStream never takes, is refused at the start.
 
+* plugins: A plugin whose configuration schema or task schema lacks a part, such as a default without a value, gives an error. Before, it ended the agent. The error at the start of the agent names the plugin. A block without a name in a schema is an error too.
+
 * exec, java: A task on cgroups v2 uses no swap above its memory limit, as on cgroups v1 and with the docker driver. Before, a machine with swap let it go on in swap without a limit.
 
 * artifact: git does not read `~/.gitconfig` and `~/.config/git/config` of the user who runs the client (git 2.32 and later). Before, every git artifact failed when there was such a file and the kernel has landlock. Credentials, a proxy and other settings of git for artifacts belong in `/etc/gitconfig`.

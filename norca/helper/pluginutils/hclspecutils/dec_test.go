@@ -635,3 +635,33 @@ func TestDec_Convert_Literal(t *testing.T) {
 
 	testSpecConversions(t, tests)
 }
+
+// A plugin sends its schema, so a schema that lacks a part is an error of the plugin and
+// ends nothing.
+func TestDec_Convert_Incomplete(t *testing.T) {
+	ci.Parallel(t)
+
+	attr := hclspec.NewAttr("foo", "string", false)
+	block := func(name string) *hclspec.Spec { return hclspec.NewBlock(name, false, attr) }
+	for name, c := range map[string]struct {
+		spec     *hclspec.Spec
+		expected string
+	}{
+		"default of nothing":        {hclspec.NewDefault(nil, nil), "nil spec given"},
+		"default without its value": {hclspec.NewDefault(attr, nil), "nil spec given"},
+		"no default":                {&hclspec.Spec{Block: &hclspec.Spec_Default{}}, "nil spec given"},
+		"object":                    {hclspec.NewObject(map[string]*hclspec.Spec{"foo": nil}), "nil spec given"},
+		"array":                     {hclspec.NewArray([]*hclspec.Spec{nil}), "nil spec given"},
+		"empty":                     {&hclspec.Spec{}, "Invalid spec block"},
+		"block without a name":      {block(""), "Missing name in block spec"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, diags := Convert(c.spec)
+			require.ErrorContains(t, diags, c.expected)
+		})
+	}
+
+	// The key of an object is the name of a block that has none.
+	_, diags := Convert(hclspec.NewObject(map[string]*hclspec.Spec{"foo": block("")}))
+	require.False(t, diags.HasErrors(), diags)
+}
