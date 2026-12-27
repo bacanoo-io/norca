@@ -77,6 +77,8 @@ type nodeTimer struct {
 	// ends before it, and the grace: the node may count on it, when the answer to a later
 	// heartbeat, which gave it less, did not arrive.
 	told time.Time
+
+	clock nodeClock // what the heartbeats said about the clock of the node
 }
 
 // newNodeHeartbeater returns a new node heartbeater used to detect and act on

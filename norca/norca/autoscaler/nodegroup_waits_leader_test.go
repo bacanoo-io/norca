@@ -219,6 +219,8 @@ func TestReadySince(t *testing.T) {
 		"it was drained":          {[]*structs.NodeEvent{event(structs.NodeEventSubsystemCluster, 90), event(structs.NodeEventSubsystemDrain, 7)}, 7},
 		"its driver was broken":   {[]*structs.NodeEvent{event(structs.NodeEventSubsystemCluster, 90), event(structs.NodeEventSubsystemDriver, 5)}, 90},
 		"the older ones are gone": {[]*structs.NodeEvent{event(structs.NodeEventSubsystemDriver, 40), event(structs.NodeEventSubsystemDriver, 5)}, 40},
+		"its clock differed":      {[]*structs.NodeEvent{event(structs.NodeEventSubsystemClock, 80), event(structs.NodeEventSubsystemDriver, 40)}, 40},
+		"only its clock":          {[]*structs.NodeEvent{event(structs.NodeEventSubsystemClock, 80)}, 0},
 		"another clock":           {[]*structs.NodeEvent{event(structs.NodeEventSubsystemCluster, -4)}, 0},
 	} {
 		must.Eq(t, time.Duration(tc.want)*time.Minute, now.Sub(readySince(&structs.Node{Events: tc.events}, now)), must.Sprint(name))

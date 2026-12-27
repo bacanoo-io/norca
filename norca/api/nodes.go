@@ -834,6 +834,7 @@ const (
 	NodeEventSubsystemDriver    = "Driver"
 	NodeEventSubsystemHeartbeat = "Heartbeat"
 	NodeEventSubsystemCluster   = "Cluster"
+	NodeEventSubsystemClock     = "Clock"
 )
 
 // NodeDrainEventWaiting is the message of the node event of a drain that keeps

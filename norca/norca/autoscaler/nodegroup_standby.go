@@ -70,6 +70,10 @@ func readStandby(store *state.StateStore) (map[string][]*structs.Node, error) {
 func readySince(node *structs.Node, now time.Time) time.Time {
 	var first, last time.Time // all of them are later than first
 	for _, event := range node.Events {
+		// One about the clock stays when later ones are gone, so it does not show how far they go back.
+		if event.Subsystem == structs.NodeEventSubsystemClock {
+			continue
+		}
 		if first.IsZero() || event.Timestamp.Before(first) {
 			first = event.Timestamp
 		}
@@ -80,7 +84,7 @@ func readySince(node *structs.Node, now time.Time) time.Time {
 	if last.IsZero() {
 		last = first
 	}
-	if len(node.Events) == 0 || last.After(now) {
+	if last.IsZero() || last.After(now) {
 		return now
 	}
 	return last

@@ -410,6 +410,9 @@ type Client struct {
 	// client started (NodeRegisterRequest.ClientStarted). originLock guards it.
 	startReported bool
 
+	// clock compares the clock of this node with that of the leader. originLock guards it.
+	clock ownClock
+
 	// selfDrainLock serializes the drain on shutdown (DrainSelf) and the
 	// restore of the eligibility after the previous one, which share the
 	// record in the state DB. selfDraining is set once DrainSelf started:
@@ -500,6 +503,7 @@ func NewClient(cfg *config.Config, consulCatalog consul.CatalogAPI, consulProxie
 		pendingUpdates:       newPendingClientUpdates(),
 		allocUpdatesCh:       make(chan *allocUpdates, 8),
 		resyncReplies:        make(chan resyncReply, 1),
+		clock:                ownClock{logger: logger},
 		runStartedCh:         make(chan struct{}),
 		taskGroupUsage:       newTaskGroupUsageReporter(),
 		shutdownCh:           make(chan struct{}),
@@ -2532,6 +2536,7 @@ func (c *Client) updateNodeStatus() error {
 		Status:   structs.NodeStatusReady,
 		Origin:   origin,
 		Resynced: c.resyncer.completedLineage(),
+		Clock:    c.clock.takeSample(),
 		WriteRequest: structs.WriteRequest{
 			Region:    c.Region(),
 			AuthToken: c.secretNodeID(),
@@ -2543,6 +2548,7 @@ func (c *Client) updateNodeStatus() error {
 		return fmt.Errorf("failed to update status: %v", err)
 	}
 	end := time.Now()
+	c.clock.answered(start, end, resp.Clock)
 
 	if len(resp.EvalIDs) != 0 {
 		c.logger.Debug("evaluations triggered by node update", "num_evals", len(resp.EvalIDs))

@@ -256,6 +256,8 @@ SECURITY:
 
 FEATURES:
 
+* clocks: The leader warns when the clock of a client differs from its own by more than one second. It writes a node event when that begins and when it is over, which `norca node status`, the UI and the event stream show, and the client logs both too. When most clients differ in the same direction, the leader says once that its own clock seems to be off, and writes no event for each of them. The metrics are `norca.server.clock.nodes_differing` and `norca.server.clock.node_difference_max_seconds`, and `norca.cluster.clock_*` in the metrics store. Norca corrects no clock and refuses nothing: keep the clocks of all servers and clients synchronized.
+
 * ui: the page of a batch job shows for each task group how much of its work is done, and the button "Run again" does all of its work again. The page of an allocation says why its work runs again, and a placement failure says when the room is held by allocations that may not be preempted. "Run again" keeps the counts that `job scale` has set. It is not there for a job that a periodic job launched or that was dispatched.
 
 * job: finished work of a batch job stays done in a new version that updates the allocations of its group in place. `norca job run -rerun` makes a new version that does all work again, and `norca job plan` shows how many instances stay done and how many run again. The servers remember it as long as the job is there, also when it is stopped: `norca job stop` and then `norca job run` go on with the rest. It ends when the job is purged or garbage collected.

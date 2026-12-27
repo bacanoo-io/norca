@@ -122,6 +122,7 @@ type controlPlaneValues struct {
 	planQueueDepth int
 	blocked        *BlockedStats
 	heartbeats     int
+	clocks         clockGauges
 	leasesActive   int64
 	secretsExpire  int64
 	secretsExpired int64
@@ -161,6 +162,7 @@ func (s *Server) controlPlaneValues() controlPlaneValues {
 		}
 		if s.nodeHeartbeater != nil {
 			v.heartbeats = s.activeHeartbeats()
+			v.clocks = s.clockGauges()
 		}
 		v.leasesActive = s.secretsGauges.leasesActive.Load()
 		v.secretsExpire = s.secretsGauges.expiring.Load()
@@ -206,6 +208,8 @@ func controlPlaneGauges(v controlPlaneValues, counters *counterSampler) []metric
 			add(metricsstore.MetricSchedBlockedQuotaLimit, float64(b.TotalQuotaLimit))
 		}
 		add(metricsstore.MetricSchedHeartbeatsActive, float64(v.heartbeats))
+		add(metricsstore.MetricClockNodesDiffering, float64(v.clocks.nodesDiffering))
+		add(metricsstore.MetricClockNodeDifferenceMax, v.clocks.nodeMax.Seconds())
 		add(metricsstore.MetricSecretsLeasesActive, float64(v.leasesActive))
 		add(metricsstore.MetricSecretsExpiring, float64(v.secretsExpire))
 		add(metricsstore.MetricSecretsExpired, float64(v.secretsExpired))

@@ -2592,6 +2592,65 @@ func TestStateStore_NodeEvents_RetentionWindow(t *testing.T) {
 	require.Equal(uint64(20), out.Events[len(out.Events)-1].CreateIndex)
 }
 
+// Events about the clock have places of their own: they push no other event out, and are not pushed
+// out by others, as the leader reads from them what it has told already.
+func TestStateStore_NodeEvents_ClockRetention(t *testing.T) {
+	ci.Parallel(t)
+
+	state := testStateStore(t)
+	node := mock.Node()
+	must.NoError(t, state.UpsertNode(structs.MsgTypeTestSetup, 1000, node))
+
+	index := uint64(1000)
+	add := func(subsystem, message string) *structs.Node {
+		index++
+		must.NoError(t, state.UpsertNodeEvents(structs.MsgTypeTestSetup, index, map[string][]*structs.NodeEvent{
+			node.ID: {structs.NewNodeEvent().SetSubsystem(subsystem).SetMessage(message)},
+		}))
+		out, err := state.NodeByID(nil, node.ID)
+		must.NoError(t, err)
+		return out
+	}
+	messages := func(node *structs.Node) (clock, others []string) {
+		for _, event := range node.Events {
+			if event.Subsystem == structs.NodeEventSubsystemClock {
+				clock = append(clock, event.Message)
+			} else {
+				others = append(others, event.Message)
+			}
+		}
+		return clock, others
+	}
+
+	for i := 1; i < structs.MaxRetainedNodeEvents; i++ {
+		add(structs.NodeEventSubsystemDriver, fmt.Sprintf("driver %d", i))
+	}
+	before := add(structs.NodeEventSubsystemClock, "clock 1")
+	for i := 2; i <= 5; i++ {
+		add(structs.NodeEventSubsystemClock, fmt.Sprintf("clock %d", i))
+	}
+	after, err := state.NodeByID(nil, node.ID)
+	must.NoError(t, err)
+
+	clock, others := messages(after)
+	must.Eq(t, []string{"clock 4", "clock 5"}, clock)
+	must.Len(t, structs.MaxRetainedNodeEvents, others)
+	must.Eq(t, NodeRegisterEventRegistered, others[0])
+
+	// The older node, which readers of the state can hold, is as it was.
+	clock, _ = messages(before)
+	must.Eq(t, []string{"clock 1"}, clock)
+
+	for i := 1; i <= 2*structs.MaxRetainedNodeEvents; i++ {
+		after = add(structs.NodeEventSubsystemDriver, fmt.Sprintf("later %d", i))
+	}
+	clock, others = messages(after)
+	must.Eq(t, []string{"clock 4", "clock 5"}, clock)
+	must.Len(t, structs.MaxRetainedNodeEvents, others)
+	must.Eq(t, "later 11", others[0])
+	must.Eq(t, "later 20", others[len(others)-1])
+}
+
 func TestStateStore_UpdateNodeDrain_ResetEligiblity(t *testing.T) {
 	ci.Parallel(t)
 	require := require.New(t)

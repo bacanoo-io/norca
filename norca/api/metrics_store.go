@@ -103,6 +103,9 @@ const (
 	MetricsAutopilotStandbyPromotions = "norca.cluster.autopilot_standby_promotions"
 	MetricsAutopilotStandbyDemotions  = "norca.cluster.autopilot_standby_demotions"
 
+	MetricsClockNodesDiffering    = "norca.cluster.clock_nodes_differing"
+	MetricsClockNodeDifferenceMax = "norca.cluster.clock_node_difference_max_seconds"
+
 	MetricsQuotaCPUAllocated    = "norca.quota.cpu_mhz_allocated"
 	MetricsQuotaCPUUsed         = "norca.quota.cpu_mhz_used"
 	MetricsQuotaMemoryAllocated = "norca.quota.memory_mb_allocated"
