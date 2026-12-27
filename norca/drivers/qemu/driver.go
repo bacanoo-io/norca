@@ -223,7 +223,8 @@ func (d *Driver) Fingerprint(ctx context.Context) (<-chan *drivers.Fingerprint, 
 	return ch, nil
 }
 
-func (d *Driver) handleFingerprint(ctx context.Context, ch chan *drivers.Fingerprint) {
+func (d *Driver) handleFingerprint(ctx context.Context, ch chan<- *drivers.Fingerprint) {
+	defer close(ch)
 	ticker := time.NewTimer(0)
 	for {
 		select {
@@ -238,6 +239,10 @@ func (d *Driver) handleFingerprint(ctx context.Context, ch chan *drivers.Fingerp
 	}
 }
 
+// versionTimeout is how long QEMU may take to show its version: one that hangs must not stop the
+// fingerprint for good.
+var versionTimeout = 30 * time.Second
+
 func (d *Driver) buildFingerprint() *drivers.Fingerprint {
 	fingerprint := &drivers.Fingerprint{
 		Attributes:        map[string]*pstructs.Attribute{},
@@ -251,7 +256,11 @@ func (d *Driver) buildFingerprint() *drivers.Fingerprint {
 		// version flag.
 		bin = "qemu-img"
 	}
-	outBytes, err := exec.Command(bin, "--version").Output()
+	ctx, cancel := context.WithTimeout(d.ctx, versionTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "--version")
+	cmd.WaitDelay = time.Second // a child of it may keep the output open
+	outBytes, err := cmd.Output()
 	if err != nil {
 		// return no error, as it isn't an error to not find qemu, it just means we
 		// can't use it.

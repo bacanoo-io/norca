@@ -250,6 +250,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* qemu, java: A program that hangs when it is asked for its version no longer stops the fingerprint for good.
+
 * java: The end of a task that took more memory than its limit is reported as an OOM kill, as with `exec`.
 
 * exec, java, raw_exec: `alloc exec` without a terminal gets the exit code when the command ends. Before, it came only after the next input or the end of the input.
