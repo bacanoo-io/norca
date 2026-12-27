@@ -226,6 +226,19 @@ func dockerDriverHarness(t *testing.T, cfg map[string]interface{}) *dtestutil.Dr
 	return driver
 }
 
+// busyboxLoadedID is the ID of the image in busybox.tar: an image that the driver has
+// loaded has no name.
+const busyboxLoadedID = "sha256:59788edf1f3e78cd0ebe6ce1446e9d10788225db3dedcfd1a59f764bad2b2690"
+
+// loadBusybox loads the image of busybox.tar with its name, as an operator does.
+func loadBusybox(t *testing.T, client *docker.Client) {
+	t.Helper()
+	f, err := os.Open("./test-resources/docker/busybox.tar")
+	require.NoError(t, err)
+	defer f.Close()
+	require.NoError(t, client.LoadImage(docker.LoadImageOptions{InputStream: f}))
+}
+
 func newTestDockerClient(t *testing.T) *docker.Client {
 	t.Helper()
 	testutil.DockerCompatible(t)
@@ -357,7 +370,7 @@ func TestDockerDriver_Start_StoppedContainer(t *testing.T) {
 	opts := docker.CreateContainerOptions{
 		Name: strings.Replace(task.ID, "/", "_", -1),
 		Config: &docker.Config{
-			Image: taskCfg.Image,
+			Image: imageID,
 			Cmd:   []string{"sleep", "9000"},
 			Env:   []string{fmt.Sprintf("test=%s", t.Name())},
 		},
@@ -1894,7 +1907,7 @@ func TestDockerDriver_EnableImageGC(t *testing.T) {
 	cleanup := driver.MkAllocDir(task, true)
 	defer cleanup()
 
-	cleanSlate(client, cfg.Image)
+	cleanSlate(client, busyboxLoadedID)
 
 	copyImage(t, task.TaskDir(), "busybox.tar")
 	_, _, err := driver.StartTask(task)
@@ -1918,20 +1931,20 @@ func TestDockerDriver_EnableImageGC(t *testing.T) {
 	}
 
 	// we haven't called DestroyTask, image should be present
-	_, err = client.InspectImage(cfg.Image)
+	_, err = client.InspectImage(busyboxLoadedID)
 	require.NoError(t, err)
 
 	err = dockerDriver.DestroyTask(task.ID, false)
 	require.NoError(t, err)
 
 	// image_delay is 3s, so image should still be around for a bit
-	_, err = client.InspectImage(cfg.Image)
+	_, err = client.InspectImage(busyboxLoadedID)
 	require.NoError(t, err)
 
 	// Ensure image was removed
 	tu.WaitForResult(func() (bool, error) {
-		if _, err := client.InspectImage(cfg.Image); err == nil {
-			return false, fmt.Errorf("image exists but should have been removed. Does another %v container exist?", cfg.Image)
+		if _, err := client.InspectImage(busyboxLoadedID); err == nil {
+			return false, fmt.Errorf("image exists but should have been removed. Does another %v container exist?", busyboxLoadedID)
 		}
 
 		return true, nil
@@ -1960,7 +1973,7 @@ func TestDockerDriver_DisableImageGC(t *testing.T) {
 	cleanup := driver.MkAllocDir(task, true)
 	defer cleanup()
 
-	cleanSlate(client, cfg.Image)
+	cleanSlate(client, busyboxLoadedID)
 
 	copyImage(t, task.TaskDir(), "busybox.tar")
 	_, _, err := driver.StartTask(task)
@@ -1994,7 +2007,7 @@ func TestDockerDriver_DisableImageGC(t *testing.T) {
 	time.Sleep(3 * time.Second)
 
 	// image should not have been removed or scheduled to be removed
-	_, err = client.InspectImage(cfg.Image)
+	_, err = client.InspectImage(busyboxLoadedID)
 	require.NoError(t, err)
 	dockerDriver.coordinator.imageLock.Lock()
 	_, ok = dockerDriver.coordinator.deleteFuture[handle.containerImage]
@@ -2023,7 +2036,7 @@ func TestDockerDriver_MissingContainer_Cleanup(t *testing.T) {
 	cleanup := driver.MkAllocDir(task, true)
 	defer cleanup()
 
-	cleanSlate(client, cfg.Image)
+	cleanSlate(client, busyboxLoadedID)
 
 	copyImage(t, task.TaskDir(), "busybox.tar")
 	_, _, err := driver.StartTask(task)
@@ -2055,8 +2068,8 @@ func TestDockerDriver_MissingContainer_Cleanup(t *testing.T) {
 
 	// Ensure image was removed
 	tu.WaitForResult(func() (bool, error) {
-		if _, err := client.InspectImage(cfg.Image); err == nil {
-			return false, fmt.Errorf("image exists but should have been removed. Does another %v container exist?", cfg.Image)
+		if _, err := client.InspectImage(busyboxLoadedID); err == nil {
+			return false, fmt.Errorf("image exists but should have been removed. Does another %v container exist?", busyboxLoadedID)
 		}
 
 		return true, nil
@@ -2775,10 +2788,10 @@ func TestDockerDriver_CreationIdempotent(t *testing.T) {
 	d, ok := driver.Impl().(*Driver)
 	require.True(t, ok)
 
-	_, err := d.createImage(task, cfg, client)
+	id, err := d.createImage(task, cfg, client)
 	require.NoError(t, err)
 
-	containerCfg, err := d.createContainerConfig(task, cfg, cfg.Image)
+	containerCfg, err := d.createContainerConfig(task, cfg, id)
 	require.NoError(t, err)
 
 	c, err := d.createContainer(client, containerCfg, cfg.Image)

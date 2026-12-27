@@ -378,13 +378,14 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 	}()
 
 	if runtime.GOOS == "windows" {
-		err = d.convertAllocPathsForWindowsLCOW(cfg, driverConfig.Image)
+		err = d.convertAllocPathsForWindowsLCOW(cfg, id)
 		if err != nil {
 			return nil, nil, err
 		}
 	}
 
-	containerCfg, err := d.createContainerConfig(cfg, &driverConfig, driverConfig.Image)
+	// By its ID: the name could belong to another image by now (Norca)
+	containerCfg, err := d.createContainerConfig(cfg, &driverConfig, id)
 	if err != nil {
 		d.logger.Error("failed to create container configuration", "image_name", driverConfig.Image,
 			"image_id", id, "error", err)
@@ -645,6 +646,14 @@ START:
 // loading it from the file system
 func (d *Driver) createImage(task *drivers.TaskConfig, driverConfig *TaskConfig, client *docker.Client) (string, error) {
 	image := driverConfig.Image
+
+	// The archive of the job is its image, whatever has the name on this node. With an
+	// ID or a digest the job names the content, so what is there is right (Norca).
+	pinned := strings.Contains(image, "@") || hexID.MatchString(image)
+	if driverConfig.LoadImage != "" && !pinned {
+		return d.loadImage(task, driverConfig, client)
+	}
+
 	repo, tag := parseDockerImage(image)
 
 	// We're going to check whether the image is already downloaded. If the tag
@@ -727,45 +736,6 @@ func (d *Driver) resolveRegistryAuthentication(driverConfig *TaskConfig, repo st
 		authFromDockerConfig(d.config.Auth.Config),
 		authFromHelper(d.config.Auth.Helper),
 	})
-}
-
-// loadImage creates an image by loading it from the file system
-func (d *Driver) loadImage(task *drivers.TaskConfig, driverConfig *TaskConfig, client *docker.Client) (id string, err error) {
-
-	d.logger.Debug("loading image from disk", "archive", filepath.Join(task.TaskDir().LocalDir, driverConfig.LoadImage))
-
-	f, err := openArchive(task, driverConfig.LoadImage)
-	if err != nil {
-		return "", fmt.Errorf("unable to open image archive: %v", err)
-	}
-	// clean room bugfix: close the archive on every path, a failed LoadImage leaked the file descriptor.
-	defer f.Close()
-
-	if err := client.LoadImage(docker.LoadImageOptions{InputStream: f}); err != nil {
-		return "", err
-	}
-
-	dockerImage, err := client.InspectImage(driverConfig.Image)
-	if err != nil {
-		return "", recoverableErrTimeouts(err)
-	}
-
-	d.coordinator.IncrementImageReference(dockerImage.ID, driverConfig.Image, task.ID)
-	return dockerImage.ID, nil
-}
-
-// openArchive opens the image archive name, relative to the local directory of the
-// task. A link in the directory of the task, or in the shared one, is followed only
-// inside of it (Norca).
-func openArchive(task *drivers.TaskConfig, name string) (*os.File, error) {
-	taskDir := task.TaskDir()
-	archive := filepath.Join(taskDir.LocalDir, name)
-	for _, dir := range []string{taskDir.Dir, taskDir.SharedAllocDir} {
-		if isParentPath(dir, archive) {
-			return taskfs.OpenInside(dir, archive)
-		}
-	}
-	return os.Open(archive)
 }
 
 func (d *Driver) convertAllocPathsForWindowsLCOW(task *drivers.TaskConfig, image string) error {

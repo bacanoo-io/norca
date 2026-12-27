@@ -60,6 +60,10 @@ BREAKING CHANGES:
 
 * docker: A job mounts neither the directory of the allocation nor the whole directory of a task, its own or another one, with `volumes` or `mount`: such a task is refused. `volumes = ["..:/x"]`, `volumes = [".:/x"]` and a new name next to the directories of the tasks, such as `../shared:/x`, are examples. Name a directory in it instead, such as `local`, `../alloc/shared` or `../<task>/local`. A relative path that leads above the allocation is refused as well; with `volumes.enabled = true` a job still mounts host paths, by their whole name.
 
+* docker: The archive of a task with `load` holds only the image that `image` names, or images without a name. One with another name, or with a second one such as `:latest`, is refused before Docker gets it; write it with `docker save <image>`. The archive is always the image of the task, also when the node has an image of that name; a name with a digest, or an image ID, takes the content that is there already. An archive that Docker before 1.10 has written, without `manifest.json`, is refused.
+
+* docker: Containers are created by the ID of their image. `docker ps` shows the ID instead of the name; the name is in the job.
+
 SECURITY:
 
 * api: The Go client and the CLI do not follow a redirect to another host, or from `https` to `http`, with a request that has a token or another secret in its headers. The error names the target, which is the address to use then.
@@ -127,6 +131,8 @@ SECURITY:
 * docker: The directories of an allocation that the driver mounts into each container (`alloc`, `local`, `secrets`) and the `/etc/hosts` that it makes for a group network are mounted only when they are what the client made: a link in the place of one fails the start of the task.
 
 * docker: What a job mounts from the directory of its allocation is what was checked, also when another task of the group changes the directory while the container starts. A client on Linux that runs as root gives Docker a mount of its own for each such source, in the directory of the allocation, and takes it back once the container runs. `docker inspect` shows this path (`.docker-mounts-<task>`) as the source, and `docker cp` does not work with a container that has one: use `norca alloc fs` or `docker exec`.
+
+* docker: An image that a task loads from an archive (`load`) is the image of that task only. Docker gets the archive without its names, so it gives no name to an image and takes none from another, and a task without `load` pulls its image. The archive is a regular file in the directory of the task or the shared one.
 
 FEATURES:
 

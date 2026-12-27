@@ -858,6 +858,7 @@ func Test_dnsConfig(t *testing.T) {
 			require.NoError(t, task.EncodeConcreteDriverConfig(&taskCfg))
 
 			cleanup := harness.MkAllocDir(task, false)
+			copyImage(t, task.TaskDir(), "busybox.tar")
 
 			_, _, err := harness.StartTask(task)
 			require.NoError(t, err)

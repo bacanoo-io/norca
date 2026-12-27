@@ -116,6 +116,10 @@ func TestDriver_OpenArchive_Links(t *testing.T) {
 		must.NoError(t, err)
 		must.NoError(t, f.Close())
 	}
-	_, err := openArchive(task, "host.tar")
-	must.Error(t, err)
+	must.NoError(t, os.MkdirAll(filepath.Join(alloc, "db", "local"), 0o755))
+	must.NoError(t, os.WriteFile(filepath.Join(alloc, "db", "local", "image.tar"), nil, 0o600))
+	for _, name := range []string{"host.tar", "../../../file", "../../db/local/image.tar", ".", "none.tar"} {
+		_, err := openArchive(task, name)
+		must.Error(t, err, must.Sprint(name))
+	}
 }

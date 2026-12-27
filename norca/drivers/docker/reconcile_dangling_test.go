@@ -77,6 +77,7 @@ func TestDanglingContainerRemoval_normal(t *testing.T) {
 	// wait for task to start
 	must.NoError(t, d.WaitUntilStarted(task.ID, 5*time.Second))
 
+	loadBusybox(t, dockerClient)
 	nonNomadContainer, err := dockerClient.CreateContainer(docker.CreateContainerOptions{
 		Name: "mytest-image-" + uuid.Generate(),
 		Config: &docker.Config{
@@ -215,6 +216,7 @@ func TestDanglingContainerRemoval_Stopped(t *testing.T) {
 	_, cfg, _ := dockerTask(t)
 
 	dockerClient := newTestDockerClient(t)
+	loadBusybox(t, dockerClient)
 	container, err := dockerClient.CreateContainer(docker.CreateContainerOptions{
 		Name: "mytest-image-" + uuid.Generate(),
 		Config: &docker.Config{
