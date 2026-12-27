@@ -240,9 +240,9 @@ type Skip struct {
 	Kind                                   SkipKind
 	Reason                                 string
 
-	// Simulated is set for a candidate the scheduler checks refused, not
-	// the checks before them. The controller gives such a node the last
-	// turn at the next pass when this one reached its limit.
+	// Simulated is set for a candidate whose drain was simulated, with the
+	// scheduler checks or by CPU and memory only. The controller gives such a
+	// node the last turn at the next pass when this one reached its limit.
 	Simulated bool
 }
 
@@ -338,9 +338,9 @@ type unitPlan struct {
 //
 // A candidate whose drain improves too little is refused before any
 // simulation. The others are first checked by CPU and memory only, which is
-// cheap, and then with the scheduler checks. Those that pass the first check
-// when Budget is used up are skipped with KindSimulationLimit, and so are those
-// HoldLast holds back. An error is that of ctx or of a read of the state.
+// cheap, and then with the scheduler checks. Those that are left when Budget is
+// used up are skipped with KindSimulationLimit, and so are those HoldLast holds
+// back. An error is that of ctx or of a read of the state.
 func (p *Planner) Plan(ctx context.Context, u *Unit) (*Plan, []Skip, error) {
 	found, err := p.search(ctx, u)
 	if err != nil {
@@ -421,10 +421,11 @@ func (p *Planner) search(ctx context.Context, u *Unit) (*unitPlan, error) {
 		)
 	})
 
-	largest := LargestFree(u.Nodes)
+	working := newWorkingUnit(u)
 	checked := false // a candidate that is not of Last
 	for _, c := range candidates {
-		// This needs no simulation, so it is told whatever is left of the budget.
+		// These two look at no other node, so they are told whatever is left of
+		// the budget.
 		mayServe, refusal := notOutranked(c.node, works)
 		if refusal.Refused() {
 			found.works.refused(reasonWorkOutranked, works...)
@@ -434,31 +435,13 @@ func (p *Planner) search(ctx context.Context, u *Unit) (*unitPlan, error) {
 
 		// evaluate would refuse it too, after the simulation. In a unit with
 		// nothing to gain that is one simulation over all nodes per candidate.
-		if refusal := p.lowImprovement(p.improvement(largest, c.node)); refusal.Refused() {
+		if refusal := p.lowImprovement(p.improvement(working.largest, c.node)); refusal.Refused() {
 			skip(c.node, refusal, false)
 			continue
-		}
-
-		// The cheap check picks the targets by CPU and memory only, so it can
-		// refuse a candidate the scheduler checks would accept: the scheduler
-		// may spread the allocations over other targets, where the last one
-		// still fits or the largest free block stays. That errs on the safe
-		// side: a node is left alone, none is drained without the full check.
-		plan, refusal, err := p.evaluate(ctx, u, c.node, nil, nil, nil)
-		if err != nil {
-			return nil, err
-		}
-		if refusal.Refused() {
-			skip(c.node, refusal, false)
-			continue
-		}
-		if p.NewSimulation == nil {
-			found.plan = plan
-			return found, nil
 		}
 
 		if limit.Refused() {
-			skip(c.node, limit, false)
+			skip(c.node, Refusal{limit.Kind, limit.Reason + laterPass}, false)
 			continue
 		}
 		if p.HoldLast && checked && c.last == 1 {
@@ -466,8 +449,29 @@ func (p *Planner) search(ctx context.Context, u *Unit) (*unitPlan, error) {
 			continue
 		}
 		checked = checked || c.last == 0
+
+		// The cheap check picks the targets by CPU and memory only, so it can
+		// refuse a candidate the scheduler checks would accept: the scheduler
+		// may spread the allocations over other targets, where the last one
+		// still fits or the largest free block stays. That errs on the safe
+		// side: a node is left alone, none is drained without the full check.
+		plan, refusal, err := p.evaluate(ctx, working, c.node, nil, nil, nil)
+		if err != nil {
+			return nil, err
+		}
+		budget.spendCompared(working)
+		if refusal.Refused() {
+			limit = budget.refusal()
+			skip(c.node, refusal, true)
+			continue
+		}
+		if p.NewSimulation == nil {
+			found.plan = plan
+			return found, nil
+		}
+
 		found.works.refused(reasonWorkOutranked, works[len(mayServe):]...)
-		plan, refusal, err = p.evaluate(ctx, u, c.node, newSimulation, mayServe, found.works)
+		plan, refusal, err = p.evaluate(ctx, working, c.node, newSimulation, mayServe, found.works)
 		if err != nil {
 			return nil, err
 		}
@@ -548,7 +552,7 @@ func notCandidateRefusal(n *Node) (SkipKind, string) {
 // simulated moves; otherwise the refusal is KindBlockedWorkNoFit. It comes without a
 // plan when none would fit even without a look at where the allocations of the node
 // go. Why candidate is no drain for a work is recorded in checks.
-func (p *Planner) evaluate(ctx context.Context, u *Unit, candidate *Node, newSimulation func() Simulation, works []*BlockedWork, checks workChecks) (*Plan, Refusal, error) {
+func (p *Planner) evaluate(ctx context.Context, u *workingUnit, candidate *Node, newSimulation func() Simulation, works []*BlockedWork, checks workChecks) (*Plan, Refusal, error) {
 	var sim Simulation
 	forWork := false
 	if newSimulation != nil {
@@ -642,7 +646,7 @@ func (p *Planner) lowImprovement(improvement float64) Refusal {
 // could be placed on within max_target_utilization. An error is that of ctx,
 // checked before each allocation, or of a read of the state.
 func (p *Planner) Simulate(ctx context.Context, u *Unit, candidate *Node) (*Plan, Refusal, error) {
-	d, refusal, err := p.simulate(ctx, u, candidate, p.newSimulation())
+	d, refusal, err := p.simulate(ctx, newWorkingUnit(u), candidate, p.newSimulation())
 	return d.plan, refusal, err
 }
 
@@ -660,8 +664,9 @@ type simulatedDrain struct {
 
 // simulate is Simulate with sim, nil to check CPU and memory only. With a
 // refusal or an error the drain is the zero value.
-func (p *Planner) simulate(ctx context.Context, u *Unit, candidate *Node, sim Simulation) (simulatedDrain, Refusal, error) {
-	if !slices.ContainsFunc(u.Nodes, func(n *Node) bool { return n.ID == candidate.ID }) {
+func (p *Planner) simulate(ctx context.Context, u *workingUnit, candidate *Node, sim Simulation) (simulatedDrain, Refusal, error) {
+	drained := u.target(candidate.ID)
+	if drained == nil {
 		return simulatedDrain{}, Refusal{KindNotInUnit, fmt.Sprintf("node %s is not a node of the unit %s/%s", candidate.ID, u.Pool, u.Datacenter)}, nil
 	}
 	moving := candidate.moving()
@@ -676,26 +681,15 @@ func (p *Planner) simulate(ctx context.Context, u *Unit, candidate *Node, sim Si
 		)
 	})
 
-	// The working copies of the other nodes, by node ID.
-	targets := make([]*Node, 0, len(u.Nodes))
-	for _, n := range u.Nodes {
-		if n.ID != candidate.ID {
-			c := *n
-			targets = append(targets, &c)
-		}
-	}
-	slices.SortFunc(targets, func(a, b *Node) int { return strings.Compare(a.ID, b.ID) })
-
+	defer u.reset()
 	// The nodes that stay in the unit: an eligible candidate too, emptied of
 	// what moves.
-	largest := LargestFree(u.Nodes)
-	before, expected := largest, targets
+	before, expected := u.largest, u.targets
 	if p.drainedNodeLeaves() {
-		before = LargestFree(targets) // no move is placed yet
+		expected = slices.DeleteFunc(slices.Clone(u.targets), func(n *Node) bool { return n == drained })
+		before = LargestFree(expected) // no move is placed yet
 	} else {
-		emptied := *candidate
-		emptied.Used = candidate.staying()
-		expected = append(slices.Clone(targets), &emptied)
+		u.use(drained, candidate.staying())
 	}
 
 	plan := &Plan{
@@ -704,7 +698,7 @@ func (p *Planner) simulate(ctx context.Context, u *Unit, candidate *Node, sim Si
 		NodePool:    u.Pool,
 		Datacenter:  u.Datacenter,
 		Scope:       u.Scope,
-		Improvement: p.improvement(largest, candidate),
+		Improvement: p.improvement(u.largest, candidate),
 		Utilization: utilization(candidate),
 		Hints:       map[string]string{},
 	}
@@ -719,7 +713,7 @@ func (p *Planner) simulate(ctx context.Context, u *Unit, candidate *Node, sim Si
 				return simulatedDrain{}, refusal, err
 			}
 		}
-		target, placement, reasons := p.pickTarget(u.Scope, candidate, a, targets, sim)
+		target, placement, reasons := p.pickTarget(u, drained, a, sim)
 		if target == nil {
 			reason := fmt.Sprintf("allocation %s fits no other node", a.ID)
 			if sim != nil {
@@ -745,8 +739,7 @@ func (p *Planner) simulate(ctx context.Context, u *Unit, candidate *Node, sim Si
 				}
 			}
 		}
-		target.Used.CPU += a.Resources.CPU
-		target.Used.MemoryMB += a.Resources.MemoryMB
+		u.use(target, Resources{CPU: target.Used.CPU + a.Resources.CPU, MemoryMB: target.Used.MemoryMB + a.Resources.MemoryMB})
 
 		plan.Moves = append(plan.Moves, move)
 		if structs.RebalanceHintApplies(u.Scope, a.Narrow) {
@@ -754,7 +747,7 @@ func (p *Planner) simulate(ctx context.Context, u *Unit, candidate *Node, sim Si
 		}
 	}
 
-	plan.Before = Fragmentation(u.Nodes)
+	plan.Before = u.before
 	plan.After = Fragmentation(expected)
 	return simulatedDrain{plan: plan, before: before, after: LargestFree(expected), worst: worst}, Refusal{}, nil
 }
@@ -841,18 +834,22 @@ func noFitDetail(reasons map[string]int) string {
 // allows, that stay within max_target_utilization and that sim finds feasible,
 // the one with the highest score wins. Between equal scores, and without sim,
 // it is the one with the least memory left after the move, then the least CPU
-// left, then the lowest node ID. targets are sorted by node ID.
-func (p *Planner) pickTarget(scope string, candidate *Node, a *Alloc, targets []*Node, sim Simulation) (*Node, scheduler.Placement, map[string]int) {
-	reasons := map[string]int{}
+// left, then the lowest node ID. drained, one of the targets of u, is the node it
+// leaves.
+func (p *Planner) pickTarget(u *workingUnit, drained *Node, a *Alloc, sim Simulation) (*Node, scheduler.Placement, map[string]int) {
+	if sim == nil {
+		u.compared += len(u.targets)
+	}
+	reasons, tooFull := map[string]int{}, 0
 	var best *Node
 	var bestPlacement scheduler.Placement
 	var bestMem, bestCPU int64
-	for _, t := range targets {
-		if !allowedTarget(scope, candidate, a, t) {
+	for _, t := range u.targets {
+		if t == drained || !allowedTarget(u.Scope, drained, a, t) {
 			continue
 		}
 		if !p.withinTargetUtilization(a, t) {
-			reasons[reasonTargetUtilization]++
+			tooFull++
 			continue
 		}
 		var placement scheduler.Placement
@@ -873,6 +870,9 @@ func (p *Planner) pickTarget(scope string, candidate *Node, a *Alloc, targets []
 			}
 		}
 		best, bestPlacement, bestMem, bestCPU = t, placement, mem, cpu
+	}
+	if tooFull > 0 {
+		reasons[reasonTargetUtilization] = tooFull
 	}
 	return best, bestPlacement, reasons
 }

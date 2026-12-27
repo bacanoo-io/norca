@@ -241,6 +241,11 @@ func taintedNodes(state State, allocs []*structs.Allocation) (map[string]*struct
 // random) to aid in postmortem debugging of specific evaluations and
 // state snapshots.
 func shuffleNodes(plan *structs.Plan, index uint64, nodes []*structs.Node) {
+	// Norca: PlacementSim asks about one node at a time, and the random source
+	// was a quarter of the memory of its checks.
+	if len(nodes) < 2 {
+		return
+	}
 
 	// use the last 4 bytes because those are the random bits
 	// if we have sortable IDs

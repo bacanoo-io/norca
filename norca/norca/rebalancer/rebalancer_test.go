@@ -3439,7 +3439,7 @@ func TestPlan_SimulationLimitReachesEveryCandidate(t *testing.T) {
 	st := c.pass()
 	must.Eq(t, "c-1", simulated(t, st))
 	must.Eq(t, KindSimulationLimit, skipNode(st, "c-2").Kind)
-	must.Eq(t, reasonUnitLimit, skipNode(st, "c-3").Reason)
+	must.Eq(t, reasonUnitLimit+laterPass, skipNode(st, "c-3").Reason)
 	must.SliceEmpty(t, c.applier.Calls())
 
 	must.Eq(t, "c-2", simulated(t, c.pass()))
@@ -3449,6 +3449,51 @@ func TestPlan_SimulationLimitReachesEveryCandidate(t *testing.T) {
 	started := c.applier.CallsOf("StartDrain")
 	must.Len(t, 1, started)
 	must.Eq(t, uid("c-3"), started[0].NodeID)
+}
+
+// TestPlan_CrowdedUnitReachesEveryCandidate checks that the comparisons of CPU and
+// memory are limited too, in a unit in which they refuse almost every candidate, and
+// that all have their turn in the end.
+func TestPlan_CrowdedUnitReachesEveryCandidate(t *testing.T) {
+	ci.Parallel(t)
+
+	const nodes = 100
+	c := newCtlHarness(t)
+	c.cfg.MinImprovement, c.cfg.MaxTargetUtilization = 0, 0.6
+	job := c.addJob("app")
+	for i := 1; i <= nodes; i++ {
+		// The small allocations go first, and the last one of a node fits nowhere.
+		// Only what the most used node runs fits elsewhere.
+		name, small, last := fmt.Sprintf("n-%d", i), int64(10), int64(1400)
+		if i == nodes {
+			small, last = 155, 155
+		}
+		c.addNode(name, "default", "dc1")
+		for j := range 9 {
+			c.addAlloc(fmt.Sprintf("a-%d-%d", i, j), name, job, allocRes(small, 100))
+		}
+		c.addAlloc(fmt.Sprintf("a-%d-9", i), name, job, allocRes(last, 50))
+	}
+	c.start()
+	c.r.unitChecks = 40 * nodes * 10 / comparesPerCheck // 40 candidates
+
+	for pass := range 3 {
+		st := c.pass()
+
+		refused := 0
+		for _, s := range st.Skips {
+			if s.Kind == KindNoFit {
+				refused++
+			}
+		}
+		must.LessEq(t, 41, refused, must.Sprintf("pass %d", pass))
+		// The scheduler refuses the last one, for its score.
+		want := KindSimulationLimit
+		if pass == 2 {
+			want = KindScoreLoss
+		}
+		must.Eq(t, want, skipNode(st, fmt.Sprintf("n-%d", nodes)).Kind, must.Sprintf("pass %d", pass))
+	}
 }
 
 // TestReconcile_SimulationLimitTurns checks what the controller remembers of
@@ -3649,8 +3694,7 @@ func (c *ctlHarness) placeable(name string) {
 	c.updateJob(c.storedJob("job-"+name), func(j *structs.Job) { j.Constraints = nil })
 }
 
-// checkedNodes returns the names of the nodes the scheduler checks of a pass
-// refused, in the order of the skips.
+// checkedNodes returns the names of the nodes whose simulation a pass refused, in the order of the skips.
 func checkedNodes(st *Status) []string {
 	var names []string
 	for _, s := range st.Skips {
@@ -3679,7 +3723,7 @@ func TestReconcile_PassBudget(t *testing.T) {
 		for _, name := range []string{"dc2-c2", "dc2-c3", "dc3-c1", "dc4-c2", "dc5-c3"} {
 			skip := skipNode(st, name)
 			must.Eq(t, KindSimulationLimit, skip.Kind)
-			must.Eq(t, "not simulated: the scheduler checks of the pass are used up", skip.Reason)
+			must.Eq(t, reasonPassLimit+laterPass, skip.Reason)
 		}
 		must.Eq(t, KindUtilization, skipNode(st, "dc5-t1").Kind, must.Sprint("a refusal that needs no check"))
 	})
@@ -3692,9 +3736,9 @@ func TestReconcile_PassBudget(t *testing.T) {
 		st := c.pass()
 
 		must.Eq(t, []string{"dc1-c1", "dc2-c1"}, checkedNodes(st))
-		must.Eq(t, "not simulated: the unit reached its limit of scheduler checks", skipNode(st, "dc1-c2").Reason)
-		must.Eq(t, reasonUnitLimit, skipNode(st, "dc2-c2").Reason)
-		must.Eq(t, reasonPassLimit, skipNode(st, "dc3-c1").Reason)
+		must.Eq(t, reasonUnitLimit+laterPass, skipNode(st, "dc1-c2").Reason)
+		must.Eq(t, reasonUnitLimit+laterPass, skipNode(st, "dc2-c2").Reason)
+		must.Eq(t, reasonPassLimit+laterPass, skipNode(st, "dc3-c1").Reason)
 	})
 
 	t.Run("a plan uses it too", func(t *testing.T) {

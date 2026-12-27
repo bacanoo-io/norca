@@ -771,7 +771,7 @@ func TestPlan_BlockedBudget(t *testing.T) {
 		must.Eq(t, "n4", last[0].NodeID)
 		must.Eq(t, KindBlockedWorkNoFit, last[0].Kind)
 		must.Eq(t, "n5", last[1].NodeID)
-		must.Eq(t, Refusal{KindSimulationLimit, reasonUnitLimit}, Refusal{last[1].Kind, last[1].Reason})
+		must.Eq(t, Refusal{KindSimulationLimit, reasonUnitLimit + laterPass}, Refusal{last[1].Kind, last[1].Reason})
 	})
 
 	t.Run("nothing is left of the pass", func(t *testing.T) {
@@ -782,7 +782,7 @@ func TestPlan_BlockedBudget(t *testing.T) {
 		must.Nil(t, plan)
 		must.Eq(t, 1, p.Budget.pass)
 		for _, s := range skips[len(skips)-2:] {
-			must.Eq(t, Refusal{KindSimulationLimit, reasonPassLimit}, Refusal{s.Kind, s.Reason})
+			must.Eq(t, Refusal{KindSimulationLimit, reasonPassLimit + laterPass}, Refusal{s.Kind, s.Reason})
 		}
 	})
 
