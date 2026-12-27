@@ -317,7 +317,7 @@ func (n *testNode) nodeObjects(t *testing.T) []string {
 	must.NoError(t, err)
 	var names []string
 	for _, c := range chains {
-		if c.Table.Name == TableName && c.Name != nodeChainName {
+		if c.Table.Name == NodeTableName && c.Name != nodeChainName {
 			names = append(names, c.Name)
 		}
 	}
@@ -330,7 +330,7 @@ func (n *testNode) nodeObjects(t *testing.T) []string {
 			}
 		}
 	}
-	counters, err := readCounters(n.ns.path, "")
+	counters, err := readCounters(n.ns.path, NodeTableName, "")
 	must.NoError(t, err)
 	for name := range counters {
 		names = append(names, name)
@@ -346,7 +346,7 @@ func TestNode_CountersAreAddedUp(t *testing.T) {
 	must.NoError(t, fw.Apply(alloc, n.compile(t, denyIngress)))
 
 	must.False(t, dial(t, n.other, direct4)) // stays on the bridge
-	inNamespace, err := readCounters(n.web.path, "")
+	inNamespace, err := readCounters(n.web.path, TableName, "")
 	must.NoError(t, err)
 	must.Positive(t, inNamespace["ingress_default"])
 
@@ -420,6 +420,45 @@ func TestNode_RulesOfAllocations(t *testing.T) {
 	}
 	must.NoError(t, fw.Remove(next))
 	must.SliceEmpty(t, n.nodeObjects(t))
+}
+
+// The administrator, or norca-deployer, has rules of its own on the node, in the
+// table "inet norca" with a chain "forward". The rules of the allocations leave
+// them alone, and stay when that table is loaded again.
+func TestNode_TableOfTheHost(t *testing.T) {
+	requireRootNftTests(t)
+	n := newTestNode(t)
+	fw, alloc := n.firewall(), n.webAlloc("11111111-aaaa")
+	n.waitFor(t, n.third, hostPort4)
+
+	conn, err := nftables.New(nftables.WithNetNSFd(int(n.ns.handle)))
+	must.NoError(t, err)
+	host := &nftables.Table{Name: "norca", Family: nftables.TableFamilyINet}
+	policy := nftables.ChainPolicyAccept
+	load := func() {
+		conn.AddTable(host)
+		conn.DelTable(host)
+		conn.AddTable(host)
+		forward := conn.AddChain(&nftables.Chain{Name: "forward", Table: host, Type: nftables.ChainTypeFilter,
+			Hooknum: nftables.ChainHookForward, Priority: nftables.ChainPriorityFilter, Policy: &policy})
+		conn.AddRule(&nftables.Rule{Table: host, Chain: forward, Exprs: append(
+			addrExprs(structs.NetworkPolicyDirectionIngress, netip.MustParsePrefix("10.200.0.0/16")),
+			&expr.Verdict{Kind: expr.VerdictDrop})})
+		must.NoError(t, conn.Flush())
+	}
+	load()
+
+	must.NoError(t, fw.Apply(alloc, n.compile(t, denyIngress)))
+	must.False(t, dial(t, n.third, hostPort4))
+	rules, err := conn.GetRules(host, &nftables.Chain{Name: "forward", Table: host})
+	must.NoError(t, err)
+	must.Len(t, 1, rules)
+
+	load()
+	must.False(t, dial(t, n.third, hostPort4))
+	applied, err := fw.Applied(alloc, n.compile(t, denyIngress))
+	must.NoError(t, err)
+	must.True(t, applied)
 }
 
 func TestNode_ConcurrentChanges(t *testing.T) {

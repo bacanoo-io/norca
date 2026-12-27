@@ -165,7 +165,7 @@ func TestNft_EgressRules(t *testing.T) {
 	// The allowed destination works, the other one is dropped and counted.
 	must.True(t, dial(t, a, "10.99.0.2:8001"))
 	must.False(t, dial(t, a, "10.99.0.2:8002"))
-	counts, err := readCounters(a.path, "")
+	counts, err := readCounters(a.path, TableName, "")
 	must.NoError(t, err)
 	must.Positive(t, counts["egress_default"])
 
@@ -175,7 +175,7 @@ func TestNft_EgressRules(t *testing.T) {
 	// Removing the rule set restores the unrestricted behavior.
 	must.NoError(t, applyNetNS(a.path, nil))
 	must.True(t, dial(t, a, "10.99.0.2:8002"))
-	counts, err = readCounters(a.path, "")
+	counts, err = readCounters(a.path, TableName, "")
 	must.NoError(t, err)
 	must.MapEmpty(t, counts)
 }
@@ -211,7 +211,7 @@ func TestNft_IngressAdminDeny(t *testing.T) {
 
 	must.True(t, dial(t, a, "10.99.0.2:9001"))
 	must.False(t, dial(t, a, "10.99.0.2:9002"))
-	counts, err := readCounters(b.path, "")
+	counts, err := readCounters(b.path, TableName, "")
 	must.NoError(t, err)
 	must.Positive(t, counts["ingress_admin_0"])
 }

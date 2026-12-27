@@ -163,11 +163,11 @@ func applyNetNS(nsPath string, rs *Ruleset) error {
 // allocation: the sum of those in its network namespace and in the one of the
 // node. It returns an empty map if there is no rule set.
 func (f *Firewall) ReadCounters(alloc Alloc) (map[string]uint64, error) {
-	counts, err := readCounters(alloc.NSPath, "")
+	counts, err := readCounters(alloc.NSPath, TableName, "")
 	if err != nil {
 		return nil, err
 	}
-	node, err := readCounters(f.NodeNS, nodePrefix(alloc.ID))
+	node, err := readCounters(f.NodeNS, NodeTableName, nodePrefix(alloc.ID))
 	if err != nil {
 		return nil, err
 	}
@@ -179,14 +179,14 @@ func (f *Firewall) ReadCounters(alloc Alloc) (map[string]uint64, error) {
 
 // readCounters returns the counters of the table in the network namespace at
 // nsPath whose name has the prefix, by the rest of the name.
-func readCounters(nsPath, prefix string) (map[string]uint64, error) {
+func readCounters(nsPath, tableName, prefix string) (map[string]uint64, error) {
 	conn, release, err := openNetNS(nsPath)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
 
-	table := &nftables.Table{Name: TableName, Family: nftables.TableFamilyINet}
+	table := &nftables.Table{Name: tableName, Family: nftables.TableFamilyINet}
 	objs, err := conn.GetObjects(table)
 	if err != nil {
 		if errors.Is(err, unix.ENOENT) {

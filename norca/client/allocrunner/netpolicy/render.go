@@ -145,7 +145,7 @@ func (r *Ruleset) NodeString(alloc Alloc) string {
 	direction, prefix := r.Ingress.Direction, nodePrefix(alloc.ID)
 	chain := prefix + baseChainName(direction)
 	var b strings.Builder
-	fmt.Fprintf(&b, "table inet %s {\n", TableName)
+	fmt.Fprintf(&b, "table inet %s {\n", NodeTableName)
 	for _, addr := range alloc.Addrs {
 		typ := "ipv4_addr"
 		if addr.Is6() {

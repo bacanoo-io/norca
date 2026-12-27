@@ -24,7 +24,7 @@ var nodeLock sync.Mutex
 
 // nodeTable is the table in the network namespace of the node, with the
 // ingress rules of its allocations.
-var nodeTable = &nftables.Table{Name: TableName, Family: nftables.TableFamilyINet}
+var nodeTable = &nftables.Table{Name: NodeTableName, Family: nftables.TableFamilyINet}
 
 // nodeMaps returns the maps from the address of an allocation to the jump to
 // its rules.

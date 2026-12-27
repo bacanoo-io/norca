@@ -34,9 +34,9 @@
 // (<chain>_<number of the rule>_ipv4, _ipv6, _tcp, _udp or _sctp), a single one
 // is in the rule itself.
 //
-// The two layers of the ingress are also in the table "inet norca" of the
-// network namespace of the node, for the connections that the node forwards to
-// the allocation. The node may masquerade them after its forward hook, and then
+// The two layers of the ingress are also in the table "inet norca_client" of
+// the network namespace of the node, for the connections that the node forwards
+// to the allocation. The node may masquerade them after its forward hook, and then
 // they arrive with the address of the node, which the base chain accepts:
 //
 //	map ingress_v4 { type ipv4_addr : verdict; elements = { <address> : jump alloc_<id>_ingress } }
@@ -64,6 +64,11 @@ import (
 const (
 	// TableName is the name of the inet table holding the rule set.
 	TableName = "norca"
+
+	// NodeTableName is the name of the inet table in the network namespace of
+	// the node. It is not TableName: norca-deployer loads the firewall of the
+	// node into a table "norca", which it replaces as a whole.
+	NodeTableName = "norca_client"
 
 	// Protocol numbers.
 	ProtoTCP    uint8 = 6
