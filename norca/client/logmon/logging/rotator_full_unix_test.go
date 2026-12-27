@@ -7,6 +7,7 @@ package logging
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -179,4 +180,34 @@ func TestFileRotator_CloseWhileWriting(t *testing.T) {
 		}
 		must.ErrorIs(t, fr.currentFile.Close(), os.ErrClosed)
 	}
+}
+
+// Files that the task put beside its logs are neither counted, nor removed, nor named in
+// the log of the agent.
+func TestFileRotator_ForeignNames(t *testing.T) {
+	ci.Parallel(t)
+	_, logs := linkDirs(t)
+	foreign := []string{"web.stdout.x", "web.stdoutx", "web.stdout", "web.stdout.+7", "web.stdout.07", "web.stdout.-1"}
+	for _, name := range foreign {
+		must.NoError(t, os.WriteFile(filepath.Join(logs, name), nil, 0o644))
+	}
+	var out syncBuffer
+	fr, err := NewFileRotator(logs, "web.stdout", 2, 10, hclog.New(&hclog.LoggerOptions{Output: &out}))
+	must.NoError(t, err)
+	defer fr.Close()
+	for range 5 {
+		_, err := fr.Write([]byte("123456789\n"))
+		must.NoError(t, err)
+	}
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
+		_, err := os.Stat(filepath.Join(logs, "web.stdout.2"))
+		return errors.Is(err, os.ErrNotExist)
+	}), wait.Timeout(5*time.Second), wait.Gap(10*time.Millisecond)))
+	must.NoError(t, fr.Close())
+	for _, name := range append(foreign, "web.stdout.3", "web.stdout.4") {
+		_, err := os.Stat(filepath.Join(logs, name))
+		must.NoError(t, err)
+	}
+	must.SliceEmpty(t, out.lines("web.stdout"))
+	must.SliceEmpty(t, out.lines("index"))
 }

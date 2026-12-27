@@ -204,6 +204,17 @@ func (f *FileRotator) fileName(idx int) string {
 	return fmt.Sprintf("%s.%d", f.baseFileName, idx)
 }
 
+// fileIndex returns the index of a file that fileName named. The task can put files with
+// other names beside them (Norca).
+func (f *FileRotator) fileIndex(name string) (int, bool) {
+	suffix, ok := strings.CutPrefix(name, f.baseFileName+".")
+	if !ok {
+		return 0, false
+	}
+	idx, err := strconv.Atoi(suffix)
+	return idx, err == nil && idx >= 0 && strconv.Itoa(idx) == suffix
+}
+
 // nextFile opens the next file that is below the size and purges older files if the number of rotated
 // files is larger than the maximum files configured by the user. After an error the
 // current file stays.
@@ -248,17 +259,12 @@ func (f *FileRotator) lastFile() error {
 	}
 
 	lastIdx := 0
-	prefix := fmt.Sprintf("%s.", f.baseFileName)
 	for _, fi := range finfos {
 		if fi.IsDir() {
 			continue
 		}
-		if strings.HasPrefix(fi.Name(), prefix) {
-			n, err := strconv.Atoi(strings.TrimPrefix(fi.Name(), prefix))
-			if err != nil {
-				continue
-			}
-			lastIdx = max(lastIdx, n)
+		if idx, ok := f.fileIndex(fi.Name()); ok {
+			lastIdx = max(lastIdx, idx)
 		}
 	}
 	return f.useFile(dir, lastIdx)
@@ -365,14 +371,8 @@ func (f *FileRotator) purgeOldFiles() {
 			}
 			// Inserting all the rotated files in a slice
 			for _, fi := range files {
-				if strings.HasPrefix(fi.Name(), f.baseFileName) {
-					fileIdx := strings.TrimPrefix(fi.Name(), fmt.Sprintf("%s.", f.baseFileName))
-					n, err := strconv.Atoi(fileIdx)
-					if err != nil {
-						f.logger.Error("error extracting file index", "error", err)
-						continue
-					}
-					fIndexes = append(fIndexes, n)
+				if idx, ok := f.fileIndex(fi.Name()); ok {
+					fIndexes = append(fIndexes, idx)
 				}
 			}
 

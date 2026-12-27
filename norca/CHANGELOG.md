@@ -1416,6 +1416,8 @@ REMOVED:
 
 * docker: The last lines of a container are in its logs. Before, the collection was cut off as soon as the container had ended. Now the end of the task waits for them, for a few seconds at most. After a break of the stream of the logs, or a start of the agent that finds the logger process gone, the collection goes on from the last lines that it has, so some lines may be there twice. Before, the lines during a break were missing, and such a start collected the whole output again. An error of the Docker daemon no longer ends the collection for good.
 
+* logs: A file in the log directory whose name only begins like a log file, such as `web.stdout.x` or `web.stdout.07`, is not counted as one of the log files, and no longer puts an error into the log of the agent at each rotation.
+
 ## 1.6.5 (December 13, 2023)
 
 BUG FIXES:
