@@ -290,7 +290,13 @@ func (r *runner) finish(res evalResult) {
 		res.lane.running--
 	}
 	if res.err != nil {
-		r.logger.Error("policy evaluation failed", "policy_id", res.id, "error", res.err)
+		// What is wrong with a check itself was logged when the policy was
+		// loaded, and is in its status.
+		level := hclog.Error
+		if _, isFault := errors.AsType[*checkFaultError](res.err); isFault {
+			level = hclog.Debug
+		}
+		r.logger.Log(level, "policy evaluation failed", "policy_id", res.id, "error", res.err)
 	}
 	h, ok := r.handles[res.id]
 	if !ok {
@@ -805,10 +811,12 @@ func (c checkResult) preempt(other checkResult) checkResult {
 }
 
 // loadCheckRunners creates the check runners of a policy, which scales the
-// custom object (nil: its task group). written are the queries of the checks,
+// custom object (nil: its task group). key is the group of the policy, whose
+// namespace decides which sources it may use: the target in the document of
+// the policy can name another one. written are the queries of the checks,
 // by check, as the policy wrote them before they were canonicalized (a check
 // without one: its query).
-func (r *runner) loadCheckRunners(policy *sdk.ScalingPolicy, object *objectTarget, written map[*sdk.ScalingPolicyCheck]string) ([]checker, error) {
+func (r *runner) loadCheckRunners(policy *sdk.ScalingPolicy, key targetKey, object *objectTarget, written map[*sdk.ScalingPolicyCheck]string) ([]checker, error) {
 	runners := []checker{}
 
 	for i, check := range policy.Checks {
@@ -881,6 +889,9 @@ func (r *runner) loadCheckRunners(policy *sdk.ScalingPolicy, object *objectTarge
 			query = check.Query
 		}
 		fault := checkMetricScope(check.MetricScope, check.Source, query, r.proc.nomadAPMs)
+		if fault == nil && driver != plugins.InternalStrategyFixedValue && key.kind != targetKindNodeGroup {
+			fault = r.cfg.sourceDenied(check.Source, key.namespace)
+		}
 		if fault == nil {
 			fault = checkStrategyKeys(strategyName, check.Strategy.Config)
 		}

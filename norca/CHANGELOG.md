@@ -176,6 +176,8 @@ FEATURES:
 
 IMPROVEMENTS:
 
+* autoscaler: `namespaces = ["ops", "team-*"]` in an `apm` block of the server configuration says which namespaces may use the source in their scaling policies, as names or patterns. A job of another namespace that names it is refused at registration and plan, and a policy that is stored already does not ask it: the check has failed, and its status says why. Without the setting every namespace may use the source, and an empty list is refused. A block `apm "norca"` with only `namespaces` in it does the same for the values of the whole cluster. The usage of task groups (`nomad-apm`) stays open to all. A reload of the configuration takes the setting over.
+
 * agent: An agent does not start when fewer than 256 MiB are free on the disk of its server or client state, and names the directory. While it runs it warns below 1 GiB, once and then every hour. The new gauge `norca.agent.state_disk.free_bytes` has the free bytes, with the label `part` (`server` or `client`). A dev agent does not check.
 
 * servers: The Raft store frees the space of deleted entries that are larger than 4 KB soon after a snapshot. Before, almost all of it stayed on the disk. With entries of 20 KB the disk use at its peak is half of what it was. Appends wait for a moment meanwhile, at most 41 ms in our measurement; the new summary `norca.badger.raft.reclaim_blocked` has these times.

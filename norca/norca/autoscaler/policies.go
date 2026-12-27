@@ -265,7 +265,7 @@ func (r *runner) compile(p *structs.ScalingPolicy) (*compiledPolicy, error) {
 		return nil, err
 	}
 
-	runners, err := r.loadCheckRunners(&sp, object, written)
+	runners, err := r.loadCheckRunners(&sp, key, object, written)
 	if err != nil {
 		return nil, err
 	}

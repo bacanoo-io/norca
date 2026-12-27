@@ -72,6 +72,9 @@ func TestConfigEqual(t *testing.T) {
 		{"settle_timeout", func(c *Config) { c.SettleTimeout++ }, false},
 		{"hold_warn", func(c *Config) { c.HoldWarn++ }, false},
 		{"eval_workers", func(c *Config) { c.EvalWorkers++ }, false},
+		{"who may use a source", func(c *Config) {
+			c.APMs = []*PluginConfig{{Name: "norca", Driver: "norca", Namespaces: []string{"ops"}}}
+		}, false},
 		{"reported_ttl_max is read live", func(c *Config) { c.ReportedTTLMax++ }, true},
 		{"metrics_window is handed to the collector", func(c *Config) { c.MetricsWindow++ }, true},
 		{"client_metrics_interval is read live", func(c *Config) { c.ClientMetricsInterval++ }, true},
@@ -83,4 +86,15 @@ func TestConfigEqual(t *testing.T) {
 			must.Eq(t, tt.equal, configEqual(DefaultConfig(), changed))
 		})
 	}
+}
+
+// The namespaces of an apm block alone make two configurations differ.
+func TestPluginConfig_EqualNamespaces(t *testing.T) {
+	ci.Parallel(t)
+	a := &PluginConfig{Name: "prom", Namespaces: []string{"ops"}}
+	b := a.Copy()
+	must.True(t, a.equal(b))
+	b.Namespaces[0] = "dev"
+	must.Eq(t, "ops", a.Namespaces[0])
+	must.False(t, a.equal(b))
 }

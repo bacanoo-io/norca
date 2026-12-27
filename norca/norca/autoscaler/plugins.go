@@ -115,6 +115,9 @@ func newPluginHost(logger hclog.Logger, cfg *Config, deps *Deps, external Extern
 	h.nomadAPMs = []string{plugins.InternalAPMNomad}
 
 	for _, pc := range cfg.APMs {
+		if pc.Name == plugins.InternalAPMNorca {
+			continue // it only says who may use the built-in source
+		}
 		var p plugins.APM
 		switch pc.Driver {
 		case plugins.InternalAPMNomad:

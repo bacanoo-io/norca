@@ -4,6 +4,7 @@
 package autoscaler
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -94,6 +95,12 @@ type PluginConfig struct {
 
 	// Config is passed to the plugin's SetConfig.
 	Config map[string]string
+
+	// Namespaces are the namespaces, or patterns of them, whose policies may
+	// use an APM; nil for all. The usage of task groups is open to every
+	// namespace, so an APM of the nomad-apm driver has none. For the source
+	// norca, the values of the whole cluster, a block sets nothing else.
+	Namespaces []string
 }
 
 // Copy returns a deep copy of the plugin configuration.
@@ -104,13 +111,15 @@ func (p *PluginConfig) Copy() *PluginConfig {
 	np := *p
 	np.Args = slices.Clone(p.Args)
 	np.Config = maps.Clone(p.Config)
+	np.Namespaces = slices.Clone(p.Namespaces)
 	return &np
 }
 
 // equal reports whether two plugin configurations are the same.
 func (p *PluginConfig) equal(o *PluginConfig) bool {
 	return p.Name == o.Name && p.Driver == o.Driver &&
-		slices.Equal(p.Args, o.Args) && maps.Equal(p.Config, o.Config)
+		slices.Equal(p.Args, o.Args) && maps.Equal(p.Config, o.Config) &&
+		slices.Equal(p.Namespaces, o.Namespaces)
 }
 
 // Config is the configuration of the built-in autoscaler. It is set from the
@@ -321,12 +330,19 @@ func (c *Config) Validate() error {
 			mErr = multierror.Append(mErr, fmt.Errorf("duplicate apm %q", a.Name))
 		}
 		names[a.Name] = true
+		if err := validateSourceNamespaces(a); err != nil {
+			mErr = multierror.Append(mErr, fmt.Errorf("apm %q: %w", a.Name, err))
+		}
 		// The norca source is the servers' own, the cluster gauges: a check
 		// naming it never reads a block of that name, and with the
 		// nomad-apm driver the block would take its place for every check.
+		// Such a block can only say who may use the source.
 		if a.Name == plugins.InternalAPMNorca {
-			mErr = multierror.Append(mErr, fmt.Errorf(
-				"apm %q: norca is a built-in apm name; give the block another name", a.Name))
+			if a.Namespaces == nil || a.Driver != plugins.InternalAPMNorca || len(a.Args) > 0 || len(a.Config) > 0 {
+				mErr = multierror.Append(mErr, fmt.Errorf(
+					"apm %q: norca is a built-in apm name; give the block another name, or set only namespaces in it", a.Name))
+			}
+			continue
 		}
 		if !isBuiltinAPMDriver(a.Driver) && c.PluginDir == "" {
 			mErr = multierror.Append(mErr, fmt.Errorf(
@@ -344,6 +360,9 @@ func (c *Config) Validate() error {
 			mErr = multierror.Append(mErr, fmt.Errorf("duplicate strategy %q", s.Name))
 		}
 		names[s.Name] = true
+		if s.Namespaces != nil {
+			mErr = multierror.Append(mErr, fmt.Errorf("strategy %q: namespaces is a setting of the apm blocks", s.Name))
+		}
 		// The backlog strategy is the one the reported values of an operator
 		// are read with: a block of that name would take its place for every
 		// policy, whichever driver it names.
@@ -390,6 +409,33 @@ func isBuiltinAPMDriver(driver string) bool {
 
 func isBuiltinStrategyDriver(driver string) bool {
 	return slices.Contains(builtinStrategies, driver)
+}
+
+// validateSourceNamespaces validates the namespaces of an apm block.
+func validateSourceNamespaces(a *PluginConfig) error {
+	switch {
+	case a.Namespaces == nil:
+		return nil
+	case len(a.Namespaces) == 0:
+		return errors.New("namespaces must not be empty; leave it out to open the source to every namespace")
+	case slices.Contains(a.Namespaces, ""):
+		return errors.New("namespaces has an empty name")
+	case a.Driver == plugins.InternalAPMNomad:
+		return errors.New("namespaces can't be set for the driver nomad-apm, the usage of task groups is open to every namespace")
+	}
+	return nil
+}
+
+// sourceDenied returns a checkFaultError when the policies of a namespace may
+// not use the source, by the namespaces of its apm block.
+func (c *Config) sourceDenied(source, namespace string) error {
+	for _, a := range c.APMs {
+		if a.Name == source && !structs.AdmissionNamespaceMatches(a.Namespaces, namespace, true) {
+			return &checkFaultError{fmt.Sprintf("the source %q is not open to the namespace %q "+
+				"(namespaces of its apm block in the server configuration)", source, namespace)}
+		}
+	}
+	return nil
 }
 
 // KnownSources returns the names of the APMs a check may use as source: the

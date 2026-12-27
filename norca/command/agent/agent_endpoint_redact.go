@@ -5,6 +5,7 @@ package agent
 
 import (
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs/config"
@@ -86,7 +87,7 @@ func redactNorcaConfig(c *Config) {
 // redactAutoscalerPlugins returns new plugin blocks without the values of
 // their args and config: plugins take API keys, tokens and passwords there
 // under names that can't be told apart from harmless settings, so only the
-// name, the driver, the number of args and the config keys are kept.
+// name, the driver, the namespaces, the number of args and the config keys are kept.
 func redactAutoscalerPlugins(plugins []*AutoscalerPluginConfig) []*AutoscalerPluginConfig {
 	if plugins == nil {
 		return nil
@@ -97,7 +98,7 @@ func redactAutoscalerPlugins(plugins []*AutoscalerPluginConfig) []*AutoscalerPlu
 			out = append(out, nil)
 			continue
 		}
-		np := &AutoscalerPluginConfig{Name: p.Name, Driver: p.Driver}
+		np := &AutoscalerPluginConfig{Name: p.Name, Driver: p.Driver, Namespaces: slices.Clone(p.Namespaces)}
 		if p.Args != nil {
 			np.Args = make([]string, len(p.Args))
 			for i := range p.Args {
