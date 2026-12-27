@@ -128,12 +128,10 @@ func (c *MonitorCommand) Run(args []string) int {
 
 	eventDoneCh := make(chan struct{})
 	frames, errCh := client.Agent().Monitor(eventDoneCh, query)
-	select {
-	case err := <-errCh:
+	if err := streamStartError(frames, errCh); err != nil {
 		c.Ui.Error(fmt.Sprintf("Error starting monitor: %s", err))
 		c.Ui.Error(commandErrorText(c))
 		return 1
-	default:
 	}
 
 	// Create a reader

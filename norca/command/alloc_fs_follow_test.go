@@ -39,3 +39,16 @@ func TestAllocFSCommand_followFile_Short(t *testing.T) {
 		must.NoError(t, r.Close())
 	}
 }
+
+// The end of a short stream can be there before the command looks for an error
+// of the start.
+func TestStreamStartError(t *testing.T) {
+	ci.Parallel(t)
+
+	errCh := make(chan error, 1)
+	errCh <- io.EOF
+	must.NoError(t, streamStartError(make(chan *api.StreamFrame), errCh))
+	must.Eq(t, 1, len(errCh), must.Sprint("the reader of the stream needs the error"))
+
+	must.ErrorIs(t, streamStartError(nil, errCh), io.EOF)
+}

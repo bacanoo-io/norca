@@ -319,10 +319,8 @@ func (l *AllocLogsCommand) followFile(client *api.Client, alloc *api.Allocation,
 
 	// Setting up the logs stream can fail, therefore we need to check the
 	// error channel before continuing further.
-	select {
-	case err := <-errCh:
+	if err := streamStartError(frames, errCh); err != nil {
 		return nil, err
-	default:
 	}
 
 	// Create a reader but don't initially cast it to an io.ReadCloser so that
@@ -363,10 +361,8 @@ func (l *AllocLogsCommand) tailMultipleFiles(client *api.Client, alloc *api.Allo
 
 	// Setting up the logs stream can fail, therefore we need to check the
 	// error channel before continuing further.
-	select {
-	case err := <-stdoutErrCh:
+	if err := streamStartError(stdoutFrames, stdoutErrCh); err != nil {
 		return fmt.Errorf("failed to setup stdout log tailing: %v", err)
-	default:
 	}
 
 	stderrFrames, stderrErrCh := client.AllocFS().Logs(
@@ -374,10 +370,8 @@ func (l *AllocLogsCommand) tailMultipleFiles(client *api.Client, alloc *api.Allo
 
 	// Setting up the logs stream can fail, therefore we need to check the
 	// error channel before continuing further.
-	select {
-	case err := <-stderrErrCh:
+	if err := streamStartError(stderrFrames, stderrErrCh); err != nil {
 		return fmt.Errorf("failed to setup stderr log tailing: %v", err)
-	default:
 	}
 
 	// Trap user signals, so we know when to exit and cancel the log streams

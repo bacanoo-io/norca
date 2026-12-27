@@ -357,10 +357,8 @@ func (f *AllocFSCommand) followFile(client *api.Client, alloc *api.Allocation,
 
 	cancel := make(chan struct{})
 	frames, errCh := client.AllocFS().Stream(alloc, path, origin, offset, cancel, nil)
-	select {
-	case err := <-errCh:
+	if err := streamStartError(frames, errCh); err != nil {
 		return nil, err
-	default:
 	}
 	signalCh := make(chan os.Signal, 1)
 	signal.Notify(signalCh, os.Interrupt, syscall.SIGTERM)
@@ -427,4 +425,14 @@ func getRandomJobAllocID(client *api.Client, jobID, namespace string) (string, e
 	}
 
 	return alloc.ID, nil
+}
+
+// streamStartError returns why a stream of frames (api.AllocFS.Stream, Logs,
+// api.Agent.Monitor) could not be started, nil when it was. An error of a stream
+// that was started belongs to its reader, after the frames that came before it.
+func streamStartError(frames <-chan *api.StreamFrame, errCh <-chan error) error {
+	if frames != nil {
+		return nil
+	}
+	return <-errCh
 }
