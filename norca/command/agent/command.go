@@ -774,7 +774,7 @@ func (c *Command) Run(args []string) int {
 	} else {
 		c.Ui.Output("No configuration files loaded")
 	}
-	if runtime.GOOS != "windows" { // where the mode of a file does not tell who can read it
+	if runtime.GOOS == "linux" { // elsewhere no task has a chroot
 		for _, msg := range exposedSecrets(config.Files, chroot.Shared) {
 			c.Ui.Warn("WARNING: " + msg)
 		}

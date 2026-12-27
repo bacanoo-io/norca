@@ -6,7 +6,6 @@ package agent
 import (
 	"fmt"
 	"net/url"
-	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -35,8 +34,9 @@ var secretKeys = []string{
 }
 
 // exposedSecrets returns a warning for each file of the configuration that has a secret in
-// it, that everyone on the node can read, and that is not hidden from tasks, because its
-// directory is one that others share. It names the settings, but not their values.
+// it and is not hidden from tasks, because its directory is one that others share. The mode of
+// the file does not matter, as root in a task can read each. It names the settings, but not
+// their values.
 func exposedSecrets(files []string, shared func(dir string) bool) []string {
 	var out []string
 	for _, file := range files {
@@ -44,9 +44,9 @@ func exposedSecrets(files []string, shared func(dir string) bool) []string {
 		if err != nil {
 			continue
 		}
-		// The mode and the place that count are those of the file, and not of a link to it.
+		// The place that counts is that of the file, and not of a link to it.
 		file, err = filepath.EvalSymlinks(file)
-		if err != nil || !shared(filepath.Dir(file)) || !readableByAll(file) {
+		if err != nil || !shared(filepath.Dir(file)) {
 			continue
 		}
 		c, err := ParseConfigFile(file)
@@ -54,30 +54,12 @@ func exposedSecrets(files []string, shared func(dir string) bool) []string {
 			continue // changed since it was loaded
 		}
 		if keys := configSecrets(c); len(keys) > 0 {
-			out = append(out, fmt.Sprintf("Everyone on this node can read %s, and so can tasks, and it has secrets: %s. "+
-				"Other programs use its directory %s too, so it is not hidden from tasks. Take the right to read it from others (chmod o-r), "+
-				"or move it to a directory of its own, as /etc/norca.d.", file, strings.Join(keys, ", "), filepath.Dir(file)))
+			out = append(out, fmt.Sprintf("%s has secrets: %s. Other programs use its directory %s too, so it is not hidden from tasks of "+
+				"exec and java, and one that runs as root can read it whatever its mode is. Move it to a directory of its own, as /etc/norca.d.",
+				file, strings.Join(keys, ", "), filepath.Dir(file)))
 		}
 	}
 	return out
-}
-
-// readableByAll returns whether each user of the node can read a file, by its mode and
-// those of the directories above it.
-func readableByAll(file string) bool {
-	info, err := os.Stat(file)
-	if err != nil || info.Mode()&0o004 == 0 {
-		return false
-	}
-	for dir := filepath.Dir(file); ; dir = filepath.Dir(dir) {
-		info, err := os.Stat(dir)
-		if err != nil || info.Mode()&0o001 == 0 {
-			return false
-		}
-		if dir == filepath.Dir(dir) {
-			return true
-		}
-	}
 }
 
 // configSecrets returns the settings of a configuration that have a secret, sorted: those
