@@ -88,6 +88,8 @@ SECURITY:
 
 * backup: Before a backup is browsed or restored, the region, the Norca version, the Raft index and the time in its manifest are compared with those in its state, and a difference is refused. So is a manifest that does not name a region or a version: the checks of both were left out then.
 
+* autoscaler: The headers and the basic authentication of a Prometheus source go only to the scheme, host and port of its `address`. Before, a redirect of that server sent them to every host that it named. Where Prometheus is reached through a redirect to another host, port or scheme, set the `address` to where it leads.
+
 * api: The Go client and the CLI do not follow a redirect to another host, or from `https` to `http`, with a request that has a token or another secret in its headers. The error names the target, which is the address to use then.
 
 * acl: A policy with a key that its block does not have, with a value given twice in one block, or with a block without its label is refused when it is written, with the name of the key and the block. A block in JSON that has nothing but blocks inside is refused too, because it can't be read as it is written: add `"capabilities": []` to it, or write the policy in HCL. Before, a misspelled key was passed over, and the policy granted something other than what it says. Policies that are stored already keep working; a policy of this kind is refused when it is written again, also when it is restored from a backup.
@@ -211,6 +213,10 @@ FEATURES:
 * scheduler: A `device` request can take its instances from several device models with `mixed_models = true`, when no single model has enough free instances. The models with the best affinity score are used first, then the ones with more free instances. Without the option, a request that only several models together could meet is not placed, and the placement failure says that `mixed_models` would allow it. The option needs a device name of a type or of a vendor and type.
 
 IMPROVEMENTS:
+
+* autoscaler: A scaling policy of a task group can have 20 checks. A job with more in one policy is refused at registration and plan. A policy that is stored already goes on.
+
+* autoscaler: `namespaces = ["ops", "team-*"]` in an `apm` block of the server configuration says which namespaces may use the source in their scaling policies, as names or patterns. A job of another namespace that names it is refused at registration and plan, and a policy that is stored already does not ask it: the check has failed, and its status says why. Without the setting every namespace may use the source, and an empty list is refused. A block `apm "norca"` with only `namespaces` in it does the same for the values of the whole cluster. The usage of task groups (`nomad-apm`) stays open to all. A reload of the configuration takes the setting over.
 
 * agent: An agent does not start when fewer than 256 MiB are free on the disk of its server or client state, and names the directory. While it runs it warns below 1 GiB, once and then every hour. The new gauge `norca.agent.state_disk.free_bytes` has the free bytes, with the label `part` (`server` or `client`). A dev agent does not check.
 
@@ -339,6 +345,36 @@ BUG FIXES:
 * deployments: The leader no longer crashes when an allocation of a task group is replaced that the version of the job which waits for its approval does not have. The allocations of the version that runs get the workload identities of the tasks of that version; before, they got those of the version that waits.
 
 * deployments: The leader no longer crashes when a job is registered without a task group, or with the group renamed, while a deployment of the version before is watched by a server that has just become the leader. The deployment is judged by the version of the job that it is for, also by the reschedule policy of that version.
+
+* autoscaler: A point that is not a finite number, such as a ratio in a moment without requests, does not fail the query of a check any more when the source has a newer value. Before, the check had no result until the point had left the query window.
+
+* autoscaler: The checks of a node group with `enforce = false` record what they would do once in a cooldown. Before, they wrote an event of the object at each evaluation.
+
+* autoscaler: A policy whose load asks for more than the quota of its namespace has publishes a `ScalingQuotaCapped` event when the ceiling changes and once an hour. Before, it published an event and wrote a log line at each evaluation.
+
+* autoscaler: The maximum of application values and reported values that are all negative is the largest of them. Before, it was 0.
+
+* autoscaler: Application values and reported values are taken again as soon as a clock of the leader that was ahead is set back. Before, they were left out until the wrong time had come, and scale downs were held for as long.
+
+* autoscaler: An evaluation does not scale any more after its run has ended, with the leadership or by a new configuration.
+
+* autoscaler: A scaling policy that is changed while its sources are asked does not scale by the version from before, for example above a new maximum. It is evaluated again with the new version.
+
+* autoscaler: The CPU and memory usage of a task group in the report of a client counts with at most what the node of the client has. Before, one node with a wrong value could raise every group that it ran an allocation of to the maximum of its policy.
+
+* autoscaler: The start and end times that a client tells of its tasks are used only within the time from the creation of the allocation to its last change, by the clock of the servers. Before, a client with a wrong clock changed how many instances were taken to have run, and a group could be lowered at full load or raised without one.
+
+* autoscaler: A scaling event that was written while the clock of the leader was ahead does not hold the group or the node group for longer than its cooldown or suspension. Before, nothing was scaled there until the time of the event had come, also under later leaders.
+
+* autoscaler: An answer of Prometheus with an empty entry is an error of the check, and so is every panic in a source or a strategy; the server logs its stack. Before, it ended the server.
+
+* autoscaler: An answer of Prometheus is read up to 2 MiB, and a query of a scaling policy that gives a larger one fails with an error that says so. Before, the server took answers of every size into memory. The query asks Prometheus for two series at most, one more than a check takes.
+
+* autoscaler: A source or an external strategy that answers slowly delays only the policies that use it. Before, enough of them held all evaluations of the server, and no policy was scaled in time, whatever its source. The policies wait and run by the sources and external strategies of their checks now, each such set with up to `eval_workers` evaluations at once. An evaluation asks them for a minute, or for its `evaluation_interval` when that is longer; the checks that are left have failed then, as with a source that gives an error. A policy that waits for longer than its interval is held for `waiting` in its status, the log names the sources, and the metric `norca.autoscaler.evaluate.wait` tells for how long the policies wait.
+
+* autoscaler: An external plugin (`plugin_dir`) whose process stands still is killed after three calls without an answer and started again. Before, the scaling of all policies stopped until the leader changed. The plugins start beside the autoscaler, so one that starts slowly delays only its own policies, and a start has one minute in all. The server waits for the end of its plugin processes when it shuts down, for 20 seconds at most, and after a change of the leader or of the configuration a new set of them starts when the old one has ended.
+
+* client: A driver or device plugin, a log collector (`logmon`) or a Docker logger whose process stands still is killed five seconds after it was asked to end. Before, the client waited for its answer without a limit: the stop of the task, or the shutdown of the client, did not end.
 
 * api: Reading a network policy whose name ends in `/status` through the HTTP API answers that there is none; before, it answered with the status of the policy named by the rest.
 

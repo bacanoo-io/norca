@@ -118,7 +118,8 @@ func (a *APMPlugin) PluginInfo() (*plugins.PluginInfo, error) {
 }
 
 func (a *APMPlugin) Query(q string, r sdk.TimeRange) (sdk.TimestampedMetrics, error) {
-	m, err := a.QueryMultiple(q, r)
+	// (Norca) A second series is enough to refuse the answer.
+	m, err := a.query(q, r, v1.WithLimit(2))
 	if err != nil {
 		return nil, err
 	}
@@ -129,11 +130,15 @@ func (a *APMPlugin) Query(q string, r sdk.TimeRange) (sdk.TimestampedMetrics, er
 	case 1:
 		return m[0], nil
 	default:
-		return nil, fmt.Errorf("query returned %d metric streams, only 1 is expected", len(m))
+		return nil, errors.New("query returned more than one metric stream, only 1 is expected")
 	}
 }
 
 func (a *APMPlugin) QueryMultiple(q string, r sdk.TimeRange) ([]sdk.TimestampedMetrics, error) {
+	return a.query(q, r)
+}
+
+func (a *APMPlugin) query(q string, r sdk.TimeRange, opts ...v1.Option) ([]sdk.TimestampedMetrics, error) {
 	a.logger.Debug("querying Prometheus", "query", q, "range", r)
 
 	v1api := v1.NewAPI(a.client)
@@ -147,10 +152,10 @@ func (a *APMPlugin) QueryMultiple(q string, r sdk.TimeRange) ([]sdk.TimestampedM
 	)
 
 	if r.From.Equal(r.To) {
-		result, warnings, err = v1api.Query(ctx, q, r.To)
+		result, warnings, err = v1api.Query(ctx, q, r.To, opts...)
 	} else {
 		promRange := v1.Range{Start: r.From, End: r.To, Step: queryStep(r)}
-		result, warnings, err = v1api.QueryRange(ctx, q, promRange)
+		result, warnings, err = v1api.QueryRange(ctx, q, promRange, opts...)
 	}
 	if err != nil {
 		// The error names the URL of the query, which is the address of the
@@ -219,6 +224,10 @@ func generateTLSConfig(config map[string]string) (*tls.Config, error) {
 	return &tlsConfig, nil
 }
 
+// errEmptyEntry is the error of an answer with null in place of a series, which
+// the client passes on (Norca).
+var errEmptyEntry = errors.New("the answer has an empty entry in place of a series")
+
 func parseScalar(s *model.Scalar) ([]sdk.TimestampedMetrics, error) {
 	if s == nil {
 		return nil, nil
@@ -239,6 +248,9 @@ func parseScalar(s *model.Scalar) ([]sdk.TimestampedMetrics, error) {
 func parseVector(v model.Vector) ([]sdk.TimestampedMetrics, error) {
 	result := make([]sdk.TimestampedMetrics, 0, len(v))
 	for _, s := range v {
+		if s == nil {
+			return nil, errEmptyEntry
+		}
 		tm, err := parseSample(*s)
 		if err != nil {
 			return nil, err
@@ -269,6 +281,9 @@ func parseMatrix(m model.Matrix) ([]sdk.TimestampedMetrics, error) {
 	ssList := []*model.SampleStream(m)
 	result := make([]sdk.TimestampedMetrics, len(ssList))
 	for i, ss := range ssList {
+		if ss == nil {
+			return nil, errEmptyEntry
+		}
 		var metrics sdk.TimestampedMetrics
 		for _, sp := range ss.Values {
 			tm, err := parseSample(sp)
@@ -304,16 +319,10 @@ func parseSample(s interface{}) (sdk.TimestampedMetric, error) {
 		return result, fmt.Errorf("invalid sample type %T", s)
 	}
 
-	valFloat := float64(val)
-	// Check whether the sample value is an IEEE 754 not-a-number value.
-	if math.IsNaN(valFloat) {
-		return result, errors.New("query result value is not-a-number")
-	}
-
-	tsTime := time.Unix(int64(ts)/1e3, 0)
-
+	// (Norca) A value that is not a number is passed on, as an infinite one is:
+	// the caller decides whether a newer value makes up for it.
 	return sdk.TimestampedMetric{
-		Timestamp: tsTime,
-		Value:     valFloat,
+		Timestamp: time.Unix(int64(ts)/1e3, 0),
+		Value:     float64(val),
 	}, nil
 }

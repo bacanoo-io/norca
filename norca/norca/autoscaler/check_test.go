@@ -132,3 +132,34 @@ func TestCheckRunner_Restate(t *testing.T) {
 		})
 	}
 }
+
+// panickingPlugin is a source and a strategy that panics.
+type panickingPlugin struct{}
+
+func (panickingPlugin) Query(string, sdk.TimeRange) (sdk.TimestampedMetrics, error) {
+	panic("no such entry")
+}
+
+func (panickingPlugin) QueryMultiple(string, sdk.TimeRange) ([]sdk.TimestampedMetrics, error) {
+	panic("no such entry")
+}
+
+func (panickingPlugin) Run(*sdk.ScalingCheckEvaluation, int64) (*sdk.ScalingCheckEvaluation, error) {
+	panic("no such entry")
+}
+
+// A panic in a source or a strategy is an error of the check.
+func TestCheckRunner_PluginPanics(t *testing.T) {
+	ch := newCheckRunner(&CheckRunnerConfig{
+		Log:            hclog.NewNullLogger(),
+		Policy:         &sdk.ScalingPolicy{},
+		MetricsGetter:  panickingPlugin{},
+		StrategyRunner: panickingPlugin{},
+		Now:            time.Now,
+	}, &sdk.ScalingPolicyCheck{Name: "c", Strategy: &sdk.ScalingPolicyStrategy{Name: "s"}})
+
+	_, err := ch.queryMetrics(t.Context(), newQueryMetricsCache())
+	must.ErrorContains(t, err, "failed to query source: panic: no such entry")
+	_, err = ch.runStrategy(t.Context(), 1, nil)
+	must.ErrorContains(t, err, "failed to execute strategy: panic: no such entry")
+}

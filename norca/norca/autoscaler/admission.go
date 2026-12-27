@@ -28,6 +28,11 @@ import (
 	multierror "github.com/hashicorp/go-multierror"
 )
 
+// MaxChecks is the largest number of checks of the policy of a task group. The
+// checks run one after the other, each with a query of its own. A stored policy
+// with more of them goes on.
+const MaxChecks = 20
+
 // BuiltinMetrics returns the names of the metrics a check can use by name
 // (see metrics.go).
 func BuiltinMetrics() []string {
@@ -113,11 +118,12 @@ func ValidatePolicy(p *structs.ScalingPolicy, cfg *Config) error {
 }
 
 // validatePolicy validates a policy. The lower bounds of the evaluation
-// interval and the cooldowns, the existence of the referenced plugins and the
-// settings of a check that do not fit its source (a threshold trigger that can
-// never be met, metric_scope) are only checked at admission; when a policy is
-// loaded for evaluation the interval is raised to the minimum, the plugin host
-// reports missing plugins and such a check fails when it runs.
+// interval and the cooldowns, the number of checks, the existence of the
+// referenced plugins, who may use a source and the settings of a check that do
+// not fit its source (a threshold trigger that can never be met, metric_scope)
+// are only checked at admission; when a policy is loaded for evaluation the
+// interval is raised to the minimum, the plugin host reports missing plugins
+// and a check with such a source or setting fails when it runs.
 func validatePolicy(p *structs.ScalingPolicy, cfg *Config, admission bool) error {
 	var mErr *multierror.Error
 	if p == nil || BoundsOnly(p) {
@@ -203,6 +209,9 @@ func validatePolicy(p *structs.ScalingPolicy, cfg *Config, admission bool) error
 	if len(tp.Checks) == 0 {
 		mErr = multierror.Append(mErr, errors.New("policy must have at least one check"))
 	}
+	if n := len(tp.Checks); admission && n > MaxChecks {
+		mErr = multierror.Append(mErr, fmt.Errorf("policy has %d checks, at most %d are allowed", n, MaxChecks))
+	}
 	seen := map[string]bool{}
 	for _, c := range tp.Checks {
 		if c == nil {
@@ -214,6 +223,11 @@ func validatePolicy(p *structs.ScalingPolicy, cfg *Config, admission bool) error
 		seen[c.Name] = true
 		if err := validateTypedCheck(c, cfg, admission); err != nil {
 			mErr = multierror.Append(mErr, err)
+		}
+		if admission && cfg.StrategyDriver(c.Strategy) != plugins.InternalStrategyFixedValue {
+			if err := cfg.sourceDenied(c.Source, p.Target[structs.ScalingTargetNamespace]); err != nil {
+				mErr = multierror.Append(mErr, fmt.Errorf("check[%s]: %w", c.Name, err))
+			}
 		}
 		// A shorter one is raised when the check is evaluated (maxPointAge).
 		interval := cmp.Or(tp.EvaluationInterval, cfg.DefaultEvaluationInterval)

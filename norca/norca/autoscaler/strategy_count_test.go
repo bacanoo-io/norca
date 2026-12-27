@@ -6,9 +6,11 @@ package autoscaler
 import (
 	"math"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/plugins"
+	"github.com/bacanoo-io/norca/norca/norca/autoscaler/sdk"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/shoenig/test/must"
 )
@@ -54,6 +56,45 @@ func TestStrategyCount_InfiniteMetricDoesNotScale(t *testing.T) {
 		h.apm.value = v
 		_ = h.evaluate()
 		must.SliceEmpty(t, requestedCounts(h), must.Sprintf("value %v", v))
+	}
+}
+
+// pointsAPM returns its values as points of one second each, the last one now.
+type pointsAPM struct {
+	*fakeAPM
+	values []float64
+}
+
+func (p *pointsAPM) Query(string, sdk.TimeRange) (sdk.TimestampedMetrics, error) {
+	ms := make(sdk.TimestampedMetrics, len(p.values))
+	for i, v := range p.values {
+		ms[i] = sdk.TimestampedMetric{Timestamp: p.clock.Now().Add(time.Duration(i+1-len(p.values)) * time.Second), Value: v}
+	}
+	return ms, nil
+}
+
+// A point that is not a finite number, such as a ratio in a moment without
+// requests, does not fail a query that has a newer value.
+func TestStrategyCount_PointsWithoutAValue(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tt := range []struct {
+		name   string
+		values []float64
+		want   []int64
+	}{
+		{"older points", []float64{math.NaN(), 50, math.Inf(1), 100}, []int64{4}},
+		{"the newest point", []float64{100, math.NaN()}, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t, structs.ScalingPolicyEngineBuiltin, targetValuePolicy(nil), nil)
+			points := &pointsAPM{fakeAPM: h.apm, values: tt.values}
+			for _, c := range h.runner.handles[h.policyID()].compiled.checkRunners {
+				c.(*checkRunner).metricsGetter = points
+			}
+			_ = h.evaluate()
+			must.Eq(t, tt.want, requestedCounts(h))
+		})
 	}
 }
 

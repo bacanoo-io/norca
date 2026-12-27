@@ -1,9 +1,13 @@
 // Copyright (c) HashiCorp, Inc.
+// Modifications Copyright (c) 2026 Norca contributors
 // SPDX-License-Identifier: MPL-2.0
 
 package loader
 
-import plugin "github.com/hashicorp/go-plugin"
+import (
+	"github.com/bacanoo-io/norca/norca/helper/pluginutils"
+	plugin "github.com/hashicorp/go-plugin"
+)
 
 // PluginInstance wraps an instance of a plugin. If the plugin is external, it
 // provides methods to retrieve the ReattachConfig and to kill the plugin.
@@ -62,5 +66,5 @@ func (p *externalPluginInstance) ReattachConfig() (*plugin.ReattachConfig, bool)
 }
 
 func (p *externalPluginInstance) Kill() {
-	p.client.Kill()
+	pluginutils.Kill(p.client)
 }

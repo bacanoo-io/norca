@@ -256,3 +256,40 @@ func TestConfig_Autoscaler_NoAdvice(t *testing.T) {
 		must.ErrorContains(t, err, "advice")
 	}
 }
+
+// The namespaces of an apm block reach the servers, also through a merge, and
+// an empty list, which could mean nobody or everybody, is refused.
+func TestConfig_Autoscaler_APMNamespaces(t *testing.T) {
+	ci.Parallel(t)
+
+	parse := func(t *testing.T, block string) (*autoscaler.Config, error) {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "server.hcl")
+		must.NoError(t, os.WriteFile(path, []byte("server {\n  enabled = true\n  autoscaler {\n"+block+"\n  }\n}\n"), 0o600))
+		c, err := ParseConfigFile(path)
+		must.NoError(t, err)
+		return DefaultConfig().Merge(c).Server.Autoscaler.toServerConfig()
+	}
+
+	cfg, err := parse(t, `apm "prom" {
+      driver     = "prometheus"
+      namespaces = ["ops", "team-*"]
+      config { address = "http://prometheus:9090" }
+    }
+    apm "norca" {
+      namespaces = ["ops"]
+    }`)
+	must.NoError(t, err)
+	must.Eq(t, []string{"ops", "team-*"}, cfg.APMs[0].Namespaces)
+	must.Eq(t, []string{"ops"}, cfg.APMs[1].Namespaces)
+
+	cfg, err = parse(t, `apm "prom" { driver = "prometheus" }`)
+	must.NoError(t, err)
+	must.Nil(t, cfg.APMs[0].Namespaces)
+
+	_, err = parse(t, `apm "prom" {
+      driver     = "prometheus"
+      namespaces = []
+    }`)
+	must.ErrorContains(t, err, `apm "prom": namespaces must not be empty`)
+}

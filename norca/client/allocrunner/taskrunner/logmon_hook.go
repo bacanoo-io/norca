@@ -17,6 +17,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/client/allocrunner/interfaces"
 	"github.com/bacanoo-io/norca/norca/client/logmon"
+	"github.com/bacanoo-io/norca/norca/helper/pluginutils"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	bstructs "github.com/bacanoo-io/norca/norca/plugins/base/structs"
@@ -151,7 +152,7 @@ func (h *logmonHook) Prestart(ctx context.Context,
 			attempts++
 			h.logger.Warn("logmon shutdown while making request; retrying", "attempts", attempts, "error", err)
 			h.lock.Lock()
-			h.logmonPluginClient.Kill()
+			pluginutils.Kill(h.logmonPluginClient)
 			h.lock.Unlock()
 			time.Sleep(1 * time.Second)
 			continue
@@ -289,7 +290,7 @@ func (h *logmonHook) Stop(_ context.Context, req *interfaces.TaskStopRequest, _ 
 		h.logmon.Stop()
 	}
 	if h.logmonPluginClient != nil {
-		h.logmonPluginClient.Kill()
+		pluginutils.Kill(h.logmonPluginClient)
 	}
 
 	return nil

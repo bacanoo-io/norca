@@ -4,6 +4,7 @@
 package autoscaler
 
 import (
+	"strconv"
 	"testing"
 	"time"
 
@@ -281,12 +282,22 @@ func TestTargetState_CooldownUntil(t *testing.T) {
 			},
 			expected: base.Add(cooldown),
 		},
+		{
+			name:     "a clock that is a little ahead",
+			events:   []*structs.ScalingEvent{scaled(time.Minute, 6, 4)},
+			expected: base.Add(time.Minute + cooldown),
+		},
+		{
+			name:     "a clock that was further ahead than the cooldown",
+			events:   []*structs.ScalingEvent{scaled(24*time.Hour, 6, 4)},
+			expected: time.Time{},
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ts := &targetState{events: tt.events}
-			must.Eq(t, tt.expected, ts.cooldownUntil(policy))
+			must.Eq(t, tt.expected, ts.cooldownUntil(policy, base))
 		})
 	}
 }
@@ -345,6 +356,85 @@ func TestTargetState_Existing_FinishedAway(t *testing.T) {
 
 			target := &targetState{desired: 3, job: job, instances: []*structs.Allocation{away, next}}
 			must.Eq(t, tc.expected, target.existing())
+		})
+	}
+}
+
+// A scaling event that was written while the clock of the leader was a day
+// ahead holds nothing until that day comes: no cooldown, no suspension, no
+// scale down, and it is no change of direction either.
+func TestRunner_Evaluate_EventAhead(t *testing.T) {
+	ci.Parallel(t)
+	const ahead = 24 * time.Hour
+	for _, tc := range []struct {
+		name  string
+		value float64
+		event func(h *harness)
+	}{
+		{"cooldown", 100, func(h *harness) {
+			h.addEvent(h.clock.Now().Add(ahead), 1, pointer.Of(int64(2)), builtinMeta(), false)
+		}},
+		{"cooldown of a scale down", 10, func(h *harness) {
+			h.addEvent(h.clock.Now().Add(ahead), 1, pointer.Of(int64(2)), builtinMeta(), false)
+		}},
+		{"suspension", 100, func(h *harness) {
+			at := h.clock.Now().Add(ahead)
+			h.addEvent(at, 2, nil, map[string]any{
+				metaKeySuspendedUntil: strconv.FormatInt(at.Add(DefaultOscillationSuspend).UnixNano(), 10),
+			}, true)
+		}},
+		{"changes of direction", 10, func(h *harness) {
+			for i, count := range []int64{3, 2, 3} {
+				h.addEvent(h.clock.Now().Add(ahead+time.Duration(i)*time.Minute), 5-count, pointer.Of(count), builtinMeta(), false)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, structs.ScalingPolicyEngineBuiltin, targetValuePolicy(nil), nil)
+			h.apm.value = tc.value
+			tc.event(h)
+			h.newRunner()
+			h.clock.Advance(2 * time.Hour)
+			must.NoError(t, h.evaluate())
+			reqs := h.scaler.requests()
+			must.Len(t, 1, reqs)
+			must.NotNil(t, reqs[0].Count)
+		})
+	}
+}
+
+// The times of the tasks are by the clock of the client. They do not put an
+// allocation outside of the time in which the servers have it.
+func TestRunningInterval_ClientClock(t *testing.T) {
+	ci.Parallel(t)
+	const (
+		running  = structs.AllocClientStatusRunning
+		complete = structs.AllocClientStatusComplete
+	)
+	base := time.Unix(1_700_000_000, 0)
+	created, changed := time.Minute, 5*time.Minute
+	from, to := base, base.Add(time.Hour)
+	for _, tc := range []struct {
+		name              string
+		status            string
+		started, finished time.Duration
+		start, end        time.Duration
+	}{
+		{"running, right clock", running, 2 * time.Minute, 0, 2 * time.Minute, time.Hour},
+		{"running, a little ahead", running, changed + time.Second, 0, changed, time.Hour},
+		{"running, a day ahead", running, 24 * time.Hour, 0, created, time.Hour},
+		{"running, a day behind", running, -24 * time.Hour, 0, created, time.Hour},
+		{"ended, right clock", complete, 2 * time.Minute, 4 * time.Minute, 2 * time.Minute, 4 * time.Minute},
+		{"ended, a day ahead", complete, 24 * time.Hour, 25 * time.Hour, created, changed},
+		{"ended, a day behind", complete, -24 * time.Hour, -23 * time.Hour, created, changed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			alloc := instanceAlloc(base, tc.status, tc.started, tc.finished)
+			alloc.CreateTime, alloc.ModifyTime = base.Add(created).UnixNano(), base.Add(changed).UnixNano()
+			start, end, ok := runningInterval(alloc, from, to)
+			must.True(t, ok)
+			must.Eq(t, tc.start, start.Sub(base))
+			must.Eq(t, tc.end, end.Sub(base))
 		})
 	}
 }

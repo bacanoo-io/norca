@@ -969,7 +969,7 @@ func (s *Server) Shutdown() error {
 		s.backup.SetLeader(false)
 	}
 	if s.autoscaler != nil {
-		s.autoscaler.SetLeader(false)
+		s.autoscaler.Stop() // its plugin processes do not end with this one
 	}
 	if s.rebalancer != nil {
 		s.rebalancer.SetLeader(false)

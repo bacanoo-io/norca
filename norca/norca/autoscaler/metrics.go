@@ -140,13 +140,11 @@ func (r *valueRing) add(slot, start int64, v structs.AppUsageValue) bool {
 		return false
 	}
 	if b.start != start {
-		*b = valueBucket{start: start}
+		*b = valueBucket{start: start, max: v.Max} // may be negative
 	}
 	b.weight += w
 	b.sum = sum
-	if v.Max > b.max {
-		b.max = v.Max
-	}
+	b.max = max(b.max, v.Max)
 	return true
 }
 
@@ -201,7 +199,9 @@ type usageCollector struct {
 	// liveSince is when the collector began to take reports; seeds move
 	// started back, not this.
 	liveSince time.Time
-	groups    map[targetKey]*groupUsage
+	// newest is the wall clock of the latest report (Unix nanoseconds).
+	newest int64
+	groups map[targetKey]*groupUsage
 }
 
 func newUsageCollector() *usageCollector {
@@ -231,6 +231,7 @@ func (c *usageCollector) setActive(active bool, window time.Duration, now time.T
 	c.started = now
 	c.liveSince = now
 	c.lastSweep = now
+	c.newest = 0
 	c.groups = map[targetKey]*groupUsage{}
 	metrics.SetGauge([]string{"autoscaler", "usage", "groups"}, 0)
 }
@@ -248,6 +249,7 @@ func (c *usageCollector) record(now time.Time, report *structs.TaskGroupUsageRep
 		return
 	}
 
+	c.clockLocked(now)
 	nowNano := now.UnixNano()
 	width := int64(c.bucketWidth)
 	start := nowNano - nowNano%width
@@ -294,6 +296,70 @@ func (c *usageCollector) record(now time.Time, report *structs.TaskGroupUsageRep
 
 	if now.Sub(c.lastSweep) >= c.window {
 		c.sweepLocked(now)
+	}
+}
+
+// clockLocked notes the time of a report. When the clock of the server was set
+// back by more than a bucket (reports come a little out of order), all that was
+// taken at times that are ahead now is dropped: it would shut out what comes
+// from now on, and count again when its time comes.
+func (c *usageCollector) clockLocked(now time.Time) {
+	nowNano := now.UnixNano()
+	if nowNano >= c.newest-int64(max(c.bucketWidth, time.Second)) {
+		c.newest = max(c.newest, nowNano)
+		return
+	}
+	c.newest = nowNano
+	earlier := func(t time.Time) time.Time {
+		if t.After(now) {
+			return now
+		}
+		return t
+	}
+	c.started, c.liveSince, c.lastSweep = earlier(c.started), earlier(c.liveSince), earlier(c.lastSweep)
+	for _, gu := range c.groups {
+		gu.last, gu.lastUsage = earlier(gu.last), earlier(gu.lastUsage)
+		gu.dropAfter(nowNano, nowNano-nowNano%int64(c.bucketWidth))
+	}
+}
+
+// dropAfter drops what was taken after now, whose bucket starts at start (Unix
+// nanoseconds).
+func (gu *groupUsage) dropAfter(now, start int64) {
+	for i := range gu.buckets {
+		if gu.buckets[i].start > now {
+			gu.buckets[i] = usageBucket{}
+		}
+	}
+	for _, ring := range gu.app {
+		ring.dropAfter(now)
+	}
+	for _, ring := range gu.reported {
+		ring.dropAfter(now)
+		if ring.lastAt.UnixNano() > now {
+			ring.lastAt, ring.lastTTL, ring.lastLag = time.Time{}, 0, 0
+		}
+	}
+	if gu.lastAppOnly > now {
+		gu.lastAppOnly = 0
+	}
+	for node, spans := range gu.nodes {
+		spans = slices.DeleteFunc(spans, func(s allocSpan) bool { return s.first > start })
+		if len(spans) == 0 {
+			delete(gu.nodes, node)
+			continue
+		}
+		spans[len(spans)-1].last = min(spans[len(spans)-1].last, start)
+		gu.nodes[node] = spans
+	}
+}
+
+// dropAfter drops the buckets that start after now (Unix nanoseconds).
+func (r *valueRing) dropAfter(now int64) {
+	for i := range r.buckets {
+		if r.buckets[i].start > now {
+			r.buckets[i] = valueBucket{}
+		}
 	}
 }
 
@@ -729,7 +795,8 @@ func (c *usageCollector) queryApp(now time.Time, key targetKey, name string, fro
 // buckets that overlap [fromNano, toNano] (Unix nanoseconds), each width
 // nanoseconds long; ok is false when none holds a value.
 func (r *valueRing) aggregate(fromNano, toNano, width int64) (agg usageAggregate, ok bool) {
-	var weight, sum, maxValue float64
+	var weight, sum float64
+	maxValue := math.Inf(-1) // the values may all be negative
 	for i := range r.buckets {
 		b := &r.buckets[i]
 		if b.start == 0 || b.weight == 0 || b.start+width <= fromNano || b.start > toNano {
@@ -737,9 +804,7 @@ func (r *valueRing) aggregate(fromNano, toNano, width int64) (agg usageAggregate
 		}
 		weight += b.weight
 		sum += b.sum
-		if b.max > maxValue {
-			maxValue = b.max
-		}
+		maxValue = max(maxValue, b.max)
 	}
 	if weight == 0 {
 		return usageAggregate{}, false

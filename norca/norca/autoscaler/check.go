@@ -15,6 +15,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"runtime/debug"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -79,6 +81,12 @@ type CheckRunnerConfig struct {
 	// check's query.
 	WrittenQuery string
 
+	// RemoteSource and RemoteStrategy say that the source or the strategy of
+	// the check answers from another process: an evaluation asks it for a
+	// limited time (queryMetricsCache.askUntil).
+	RemoteSource   bool
+	RemoteStrategy bool
+
 	// Now returns the current time.
 	Now func() time.Time
 }
@@ -126,6 +134,8 @@ type checkRunner struct {
 	strategyDriver string
 	fault          error
 	writtenQuery   string
+	remoteSource   bool
+	remoteStrategy bool
 	schedule       *compiledSchedule
 	scheduleErr    error
 	scheduleOnce   sync.Once
@@ -145,8 +155,19 @@ type queryMetricsCacheEntry struct {
 	err     error
 }
 
+// queryMetricsCache is what the checks of one evaluation share.
 type queryMetricsCache struct {
 	entries map[queryMetricsCacheKey]queryMetricsCacheEntry
+
+	// askUntil is until when the evaluation asks remote plugins; the zero time
+	// for no limit. It is looked at before a call: one that runs ends by its
+	// own limit, by which a plugin that hangs is known (external.CallTimeout).
+	askUntil time.Time
+}
+
+// isOver reports whether the evaluation asks no remote plugin any more.
+func (c *queryMetricsCache) isOver(now time.Time) bool {
+	return c != nil && !c.askUntil.IsZero() && !now.Before(c.askUntil)
 }
 
 func newQueryMetricsCache() *queryMetricsCache {
@@ -175,6 +196,8 @@ func newCheckRunner(config *CheckRunnerConfig, c *sdk.ScalingPolicyCheck) *check
 		strategyDriver: config.StrategyDriver,
 		fault:          config.Fault,
 		writtenQuery:   config.WrittenQuery,
+		remoteSource:   config.RemoteSource,
+		remoteStrategy: config.RemoteStrategy,
 		now:            config.Now,
 	}
 }
@@ -191,10 +214,14 @@ func (ch *checkRunner) ensureCompiledSchedule() error {
 // strategy that failed ends the evaluation or leaves the check out, as a
 // failed query does.
 func (ch *checkRunner) getNewCountFromStrategy(ctx context.Context, count int64,
-	metrics sdk.TimestampedMetrics) (sdk.ScalingAction, error) {
+	metrics sdk.TimestampedMetrics, cache *queryMetricsCache) (sdk.ScalingAction, error) {
 	ch.log.Debug("calculating new count", "desired_count", count)
 
-	a, err := ch.runStrategy(ctx, count, metrics)
+	var a sdk.ScalingAction
+	err := errEvaluationLimit
+	if !ch.remoteStrategy || !cache.isOver(ch.now()) {
+		a, err = ch.runStrategy(ctx, count, metrics)
+	}
 	if err != nil {
 		ch.log.Warn("failed to run check", "check", ch.check.Name,
 			"on_error", ch.check.OnError, "on_check_error",
@@ -212,6 +239,37 @@ func (ch *checkRunner) getNewCountFromStrategy(ctx context.Context, count int64,
 	}
 
 	return a, nil
+}
+
+// callPlugin calls a source or a strategy and returns what it gives, or the
+// error of ctx when that ends first: the call then goes on by itself. A panic,
+// for example of an answer in a form that nobody thought of, is an error of the
+// check and does not end the server.
+func callPlugin[T any](ctx context.Context, log hclog.Logger, call func() (T, error)) (T, error) {
+	type result struct {
+		value T
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		var res result
+		defer func() {
+			if p := recover(); p != nil {
+				log.Error("panic in a source or strategy", "panic", p, "stack_trace", string(debug.Stack()))
+				res.err = fmt.Errorf("panic: %v", p)
+			}
+			done <- res
+		}()
+		res.value, res.err = call()
+	}()
+
+	select {
+	case <-ctx.Done():
+		var none T
+		return none, ctx.Err()
+	case res := <-done:
+		return res.value, res.err
+	}
 }
 
 func (ch *checkRunner) runStrategy(ctx context.Context, count int64, ms sdk.TimestampedMetrics) (sdk.ScalingAction, error) {
@@ -232,29 +290,19 @@ func (ch *checkRunner) runStrategy(ctx context.Context, count int64, ms sdk.Time
 
 	defer metrics.MeasureSinceWithLabels([]string{"autoscaler", "strategy", "run"}, time.Now(), labels)
 
-	var runResp *sdk.ScalingCheckEvaluation
-	var err error
-
 	ch.log.Debug("running strategy", "strategy", ch.check.Strategy.Name, "check", ch.check.Name)
 
-	// Wrap call in a goroutine so we can listen for ctx as well.
-	strategyRunDoneCh := make(chan interface{})
-	go func() {
-		defer close(strategyRunDoneCh)
-		runResp, err = ch.strategyRunner.Run(checkEval, count)
-	}()
-
-	select {
-	case <-ctx.Done():
+	runResp, err := callPlugin(ctx, ch.log, func() (*sdk.ScalingCheckEvaluation, error) {
+		return ch.strategyRunner.Run(checkEval, count)
+	})
+	if ctx.Err() != nil {
 		return sdk.ScalingAction{}, ctx.Err()
-	case <-strategyRunDoneCh:
 	}
-
 	if err != nil {
 		return sdk.ScalingAction{}, fmt.Errorf("failed to execute strategy: %w", err)
 	}
 
-	if runResp == nil {
+	if runResp == nil || runResp.Action == nil {
 		return sdk.ScalingAction{}, nil
 	}
 
@@ -283,6 +331,10 @@ func (ch *checkRunner) queryMetrics(ctx context.Context, cache *queryMetricsCach
 		}
 	}
 
+	if ch.remoteSource && cache.isOver(ch.now()) {
+		return nil, errEvaluationLimit
+	}
+
 	// Trigger a metric measure to track latency of the call.
 	labels := []metrics.Label{{Name: "plugin_name", Value: ch.check.Source}}
 	defer metrics.MeasureSinceWithLabels([]string{"autoscaler", "apm", "query"},
@@ -290,23 +342,13 @@ func (ch *checkRunner) queryMetrics(ctx context.Context, cache *queryMetricsCach
 
 	r := ch.queryRange()
 
-	var err error
-	ms := sdk.TimestampedMetrics{}
-
 	// Query check's APM.
-	// Wrap call in a goroutine so we can listen for ctx as well.
-	apmQueryDoneCh := make(chan interface{})
-	go func() {
-		defer close(apmQueryDoneCh)
-		ms, err = ch.metricsGetter.Query(ch.check.Query, r)
-	}()
-
-	select {
-	case <-ctx.Done():
+	ms, err := callPlugin(ctx, ch.log, func() (sdk.TimestampedMetrics, error) {
+		return ch.metricsGetter.Query(ch.check.Query, r)
+	})
+	if ctx.Err() != nil {
 		return nil, ctx.Err()
-	case <-apmQueryDoneCh:
 	}
-
 	if err != nil {
 		queryErr := fmt.Errorf("failed to query source: %w", err)
 		if cache != nil {
@@ -322,18 +364,20 @@ func (ch *checkRunner) queryMetrics(ctx context.Context, cache *queryMetricsCach
 		return sdk.TimestampedMetrics{}, errNoMetrics
 	}
 
+	// Make sure metrics are sorted consistently.
+	sort.Sort(ms)
+
 	// A value that is not a finite number (a ratio over zero, an overflow of
-	// the source) says nothing a strategy can count with: the query failed,
-	// and the check's on_error decides what follows (review finding ASP-1).
-	if err := finiteMetrics(ms); err != nil {
+	// the source) says nothing a strategy can count with. The newest one says
+	// what is now: the query failed, and the check's on_error decides what
+	// follows (review finding ASP-1). An older one is a moment without a value.
+	if err := finiteMetrics(ms[len(ms)-1:]); err != nil {
 		if cache != nil {
 			cache.entries[cacheKey] = queryMetricsCacheEntry{err: err}
 		}
 		return sdk.TimestampedMetrics{}, err
 	}
-
-	// Make sure metrics are sorted consistently.
-	sort.Sort(ms)
+	ms = slices.DeleteFunc(ms, func(m sdk.TimestampedMetric) bool { return !isFinite(m.Value) })
 
 	if cache != nil {
 		cache.entries[cacheKey] = queryMetricsCacheEntry{metrics: cloneMetrics(ms)}
@@ -477,7 +521,7 @@ func (ch *checkRunner) runCheckAndCapCount(ctx context.Context, pop population, 
 		return sdk.ScalingAction{}, reading, fmt.Errorf("failed to lay the value on the count: %w", err)
 	}
 
-	action, err := ch.getNewCountFromStrategy(ctx, pop.desired, metrics)
+	action, err := ch.getNewCountFromStrategy(ctx, pop.desired, metrics, cache)
 	if err != nil {
 		return sdk.ScalingAction{}, reading, fmt.Errorf("failed get count from metrics: %w", err)
 	}
@@ -558,9 +602,13 @@ func (ch *checkRunner) checkPointAge(ms sdk.TimestampedMetrics) error {
 // finiteMetrics returns an error when a value is not a finite number.
 func finiteMetrics(ms sdk.TimestampedMetrics) error {
 	for _, m := range ms {
-		if math.IsInf(m.Value, 0) || math.IsNaN(m.Value) {
+		if !isFinite(m.Value) {
 			return fmt.Errorf("the value %v is not a finite number", m.Value)
 		}
 	}
 	return nil
+}
+
+func isFinite(v float64) bool {
+	return !math.IsInf(v, 0) && !math.IsNaN(v)
 }

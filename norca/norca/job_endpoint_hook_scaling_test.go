@@ -4,6 +4,7 @@
 package norca
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -679,5 +680,59 @@ func TestJobEndpoint_Revert_ScalingPolicyRefused(t *testing.T) {
 			}
 			must.ErrorContains(t, err, tt.err)
 		})
+	}
+}
+
+// A job whose policy names a source that is not open to its namespace, or has
+// too many checks, is refused at plan and registration. The error names the
+// group, the check and the source, or the number and the limit. The source is
+// open again with the next configuration.
+func TestJobEndpoint_ScalingSourcesAndChecks(t *testing.T) {
+	ci.Parallel(t)
+	source := func(namespace string) *autoscaler.Config {
+		cfg := autoscaler.DefaultConfig()
+		cfg.APMs = []*autoscaler.PluginConfig{{
+			Name: "prom", Driver: "prometheus", Namespaces: []string{namespace},
+			Config: map[string]string{"address": "http://127.0.0.1:1"},
+		}}
+		return cfg
+	}
+	s, cleanup := TestServer(t, func(c *Config) {
+		c.NumSchedulers = 0
+		c.Autoscaler = source("ops-*")
+	})
+	defer cleanup()
+	codec := rpcClient(t, s)
+	testutil.WaitForLeader(t, s.RPC)
+
+	submit := func(job *structs.Job) (plan, register error) {
+		write := structs.WriteRequest{Region: "global", Namespace: job.Namespace}
+		plan = msgpackrpc.CallWithCodec(codec, "Job.Plan",
+			&structs.JobPlanRequest{Job: job, WriteRequest: write}, &structs.JobPlanResponse{})
+		register = msgpackrpc.CallWithCodec(codec, "Job.Register",
+			&structs.JobRegisterRequest{Job: job, WriteRequest: write}, &structs.JobRegisterResponse{})
+		return plan, register
+	}
+	check := map[string]any{"source": "prom", "query": "up", "strategy": "target-value", "target": 70}
+	job := scalingJob(structs.ScalingPolicyEngineBuiltin, typedPolicyDocument(check))
+	plan, register := submit(job.Copy())
+	for _, err := range []error{plan, register} {
+		must.ErrorContains(t, err, `task group "web": scaling policy invalid: check[cpu]: the source "prom" is not open to the namespace "default"`)
+	}
+
+	s.autoscaler.SetConfig(source("def*"))
+	plan, register = submit(job.Copy())
+	must.NoError(t, plan)
+	must.NoError(t, register)
+
+	doc := typedPolicyDocument(check)
+	checks := map[string]any{}
+	for i := range autoscaler.MaxChecks + 1 {
+		checks[fmt.Sprintf("c%d", i)] = []any{map[string]any{"metric": "norca.cpu", "strategy": "target-value", "target": 70}}
+	}
+	doc["check"] = []any{checks}
+	plan, register = submit(scalingJob(structs.ScalingPolicyEngineBuiltin, doc))
+	for _, err := range []error{plan, register} {
+		must.ErrorContains(t, err, `task group "web": scaling policy invalid: policy has 21 checks, at most 20 are allowed`)
 	}
 }

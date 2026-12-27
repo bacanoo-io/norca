@@ -4,6 +4,9 @@
 package external
 
 import (
+	"os"
+	"path/filepath"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,7 +27,7 @@ func TestLoader_StartWithoutTheLock(t *testing.T) {
 	l, clock := newTestLoader(t, dir)
 	apm, err := l.APM("my-apm", "test-apm", nil, nil)
 	must.NoError(t, err)
-	inst := apm.(*apmInstance).instance
+	inst := started(t, apm)
 
 	// The process exits: the next calls start it again, after the backoff.
 	inst.l.Lock()
@@ -98,7 +101,62 @@ func TestLoader_StartWithoutTheLock(t *testing.T) {
 	}
 	close(release)
 	must.ErrorIs(t, <-errs, ErrShutdown)
+	must.True(t, inst.wait(t.Context().Done()))
 	inst.l.Lock()
 	defer inst.l.Unlock()
 	must.Nil(t, inst.client)
+}
+
+// The load of a plugin does not wait for its start, and the shutdown does not
+// wait for the start of a plugin that says nothing: it ends its process.
+func TestLoader_SilentPlugin(t *testing.T) {
+	ci.Parallel(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script")
+	}
+	dir := t.TempDir()
+	must.NoError(t, os.WriteFile(filepath.Join(dir, "silent"), []byte("#!/bin/sh\nexec sleep 300\n"), 0o755))
+	l, _ := newTestLoader(t, dir)
+
+	begin := time.Now()
+	apm, err := l.APM("silent", "silent", nil, nil)
+	must.NoError(t, err)
+	must.Less(t, 5*time.Second, time.Since(begin))
+
+	errs := make(chan error, 1)
+	go func() {
+		_, err := apm.Query("1", testRange())
+		errs <- err
+	}()
+	time.Sleep(time.Second)
+
+	begin = time.Now()
+	l.Shutdown()
+	must.Less(t, 5*time.Second, time.Since(begin))
+	must.ErrorIs(t, <-errs, ErrShutdown)
+	inst := apm.(*apmInstance).instance
+	must.Nil(t, inst.starting)
+	must.Nil(t, inst.client)
+}
+
+// A start that takes too long ends its process and fails with the reason.
+//
+// Not parallel: it lowers startTimeout.
+func TestLoader_StartTimeout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script")
+	}
+	old := startTimeout
+	startTimeout = 500 * time.Millisecond
+	defer func() { startTimeout = old }()
+
+	dir := t.TempDir()
+	must.NoError(t, os.WriteFile(filepath.Join(dir, "silent"), []byte("#!/bin/sh\nexec sleep 300\n"), 0o755))
+	l, _ := newTestLoader(t, dir)
+	begin := time.Now()
+	apm, err := l.APM("silent", "silent", nil, nil)
+	must.NoError(t, err)
+	_, err = apm.Query("1", testRange())
+	must.ErrorIs(t, err, errStartTimeout)
+	must.Less(t, 10*time.Second, time.Since(begin))
 }

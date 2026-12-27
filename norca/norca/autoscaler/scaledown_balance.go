@@ -47,10 +47,10 @@ func (d *demandRun) mayGo(g *demandGroup) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	if now.Before(r.exec.lowersFrom(c.key, c.policy, t)) {
+	if now.Before(r.exec.lowersFrom(c.key, c.policy, t, now)) {
 		return "in its cooldown", false
 	}
-	if last := t.lastScaleUp(); !last.IsZero() && now.Sub(last) < g.down.delayAfterAdd {
+	if now.Before(holdEnd(t.lastScaleUp(), g.down.delayAfterAdd, now)) {
 		return "raised less than delay_after_add ago", false
 	}
 	return "", true

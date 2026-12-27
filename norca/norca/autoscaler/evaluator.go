@@ -4,8 +4,8 @@
 
 // Rewritten from Nomad Autoscaler v0.6.0 policy/handler.go. The external
 // autoscaler runs one goroutine per policy with its own ticker; the built-in
-// autoscaler schedules all policies from a single loop and evaluates them on a
-// bounded worker pool. calculateNewCount, scalingNeeded,
+// autoscaler schedules all policies from a single loop, which bounds how many
+// are evaluated at once (lanes.go). calculateNewCount, scalingNeeded,
 // pickWinnerActionFromGroups, checkResult and loadCheckRunners are ported
 // from handler.go with small changes.
 
@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"math/rand"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -57,6 +58,19 @@ type compiledPolicy struct {
 
 	// scaleDuringDeployment is the policy's scale_during_deployment.
 	scaleDuringDeployment string
+
+	// lane is the name of the lane it is evaluated in (lanes.go).
+	lane string
+}
+
+// target returns what the policy scales.
+func (c *compiledPolicy) target() scalingTarget {
+	target := scalingTarget{key: c.key}
+	if c.object != nil {
+		target.objectKind = structs.ObjectKindRef(c.object.group, c.object.kind)
+		target.objectName = c.object.name
+	}
+	return target
 }
 
 // isNodeGroup reports whether the policy was derived from a node group.
@@ -71,16 +85,18 @@ type policyHandle struct {
 	compiled    *compiledPolicy
 	modifyIndex uint64
 
+	// nextEval is when the policy is due, also while it waits in the queue.
 	nextEval time.Time
-	queued   bool
+	// queuedIn is the lane in whose queue it waits, nil when it does not.
+	queuedIn *lane
 	inFlight bool
 }
 
-// evalResult is sent by the workers to the runner loop when an evaluation
-// finishes.
+// evalResult is sent to the runner loop when an evaluation finishes.
 type evalResult struct {
-	id  string
-	err error
+	id   string
+	lane *lane
+	err  error
 }
 
 // runner is one run of the built-in autoscaler on the leader. It is created
@@ -108,17 +124,20 @@ type runner struct {
 	// plugin host's APMs only.
 	usage *usageCollector
 
-	// handles is owned by the loop goroutine.
+	// handles and lanes, by name, are owned by the loop goroutine.
 	handles map[string]*policyHandle
-	queue   []string
+	lanes   map[string]*lane
+
+	// started are the goroutines of the run.
+	started sync.WaitGroup
 
 	// reportedTTLMax reads reported_ttl_max of the configuration in effect.
 	// A change of it does not restart the run, so the copy in cfg may be old;
 	// nil (a runner without an Autoscaler, in tests) reads cfg.
 	reportedTTLMax func() time.Duration
 
-	// queueLen and policyCount are the lengths of queue and handles, for
-	// Autoscaler.Stats.
+	// queueLen and policyCount are the policies that wait in all lanes, and
+	// those in handles, for Autoscaler.Stats.
 	queueLen    atomic.Int64
 	policyCount atomic.Int64
 
@@ -163,7 +182,6 @@ type runner struct {
 	// (scaledown_nodes.go).
 	downChecks map[string]*downCheck
 
-	workCh   chan *compiledPolicy
 	resultCh chan evalResult
 }
 
@@ -189,6 +207,7 @@ func newRunner(logger hclog.Logger, cfg *Config, deps *Deps, now func() time.Tim
 		capacity: newCapacityBook(),
 		coming:   newComingBook(now(), cfg.NodeScaling.interval()),
 		handles:  map[string]*policyHandle{},
+		lanes:    map[string]*lane{},
 
 		lastDemand: map[string]int64{},
 		raisedFor:  map[blockedWork]map[string]*raisedRecord{},
@@ -205,37 +224,29 @@ func newRunner(logger hclog.Logger, cfg *Config, deps *Deps, now func() time.Tim
 		lastDown: map[string]int64{},
 		toldOver: map[string]overMark{},
 
-		workCh:   make(chan *compiledPolicy),
 		resultCh: make(chan evalResult),
 	}
 }
 
-// run schedules the policy evaluations until ctx is canceled.
+// run schedules the policy evaluations until ctx is canceled, and returns when
+// what it started has ended (waitForEnd).
 func (r *runner) run(ctx context.Context) {
-	for i := 0; i < r.cfg.EvalWorkers; i++ {
-		go r.worker(ctx)
-	}
+	defer r.waitForEnd()
 
 	updatesCh := make(chan *policyList, 1)
-	go r.watchPolicies(ctx, updatesCh)
+	r.started.Go(func() { r.watchPolicies(ctx, updatesCh) })
 	if r.deps.BlockedDemand != nil || r.deps.GaugeHistory != nil {
-		go r.demandLoop(ctx)
+		r.started.Go(func() { r.demandLoop(ctx) })
 	}
 
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	<-timer.C
+	late := time.NewTicker(lateCheckInterval)
+	defer late.Stop()
 
 	for {
-		// Dispatch the head of the queue only when a worker is free, by
-		// enabling the send case.
-		var sendCh chan *compiledPolicy
-		var next *compiledPolicy
-		if len(r.queue) > 0 {
-			sendCh = r.workCh
-			next = r.handles[r.queue[0]].compiled
-		}
-
+		r.dispatch(ctx)
 		r.resetTimer(timer)
 
 		select {
@@ -249,12 +260,8 @@ func (r *runner) run(ctx context.Context) {
 		case <-timer.C:
 			r.enqueueDue(r.now())
 
-		case sendCh <- next:
-			h := r.handles[r.queue[0]]
-			h.queued = false
-			h.inFlight = true
-			r.queue = r.queue[1:]
-			r.queueLen.Store(int64(len(r.queue)))
+		case <-late.C:
+			r.tellLate(r.now())
 
 		case res := <-r.resultCh:
 			r.finish(res)
@@ -262,10 +269,34 @@ func (r *runner) run(ctx context.Context) {
 	}
 }
 
+// waitForEnd waits until the goroutines of the run have ended, for at most
+// evaluationsEndTimeout: the next run does not begin beside them.
+func (r *runner) waitForEnd() {
+	ended := make(chan struct{})
+	go func() {
+		r.started.Wait()
+		close(ended)
+	}()
+	select {
+	case <-ended:
+	case <-time.After(evaluationsEndTimeout):
+		r.logger.Warn("an evaluation or the scaling of nodes has not ended with the run of the autoscaler")
+	}
+}
+
 // finish takes the result of an evaluation and sets when the policy is next.
 func (r *runner) finish(res evalResult) {
+	if res.lane != nil {
+		res.lane.running--
+	}
 	if res.err != nil {
-		r.logger.Error("policy evaluation failed", "policy_id", res.id, "error", res.err)
+		// What is wrong with a check itself was logged when the policy was
+		// loaded, and is in its status.
+		level := hclog.Error
+		if _, isFault := errors.AsType[*checkFaultError](res.err); isFault {
+			level = hclog.Debug
+		}
+		r.logger.Log(level, "policy evaluation failed", "policy_id", res.id, "error", res.err)
 	}
 	h, ok := r.handles[res.id]
 	if !ok {
@@ -290,7 +321,7 @@ func (r *runner) resetTimer(timer *time.Timer) {
 
 	var earliest time.Time
 	for _, h := range r.handles {
-		if h.compiled == nil || h.queued || h.inFlight {
+		if h.compiled == nil || h.queuedIn != nil || h.inFlight {
 			continue
 		}
 		if earliest.IsZero() || h.nextEval.Before(earliest) {
@@ -312,31 +343,12 @@ func (r *runner) resetTimer(timer *time.Timer) {
 // enqueueDue queues the policies whose evaluation is due.
 func (r *runner) enqueueDue(now time.Time) {
 	for id, h := range r.handles {
-		if h.compiled == nil || h.queued || h.inFlight || h.nextEval.After(now) {
+		if h.compiled == nil || h.queuedIn != nil || h.inFlight || h.nextEval.After(now) {
 			continue
 		}
-		h.queued = true
-		r.queue = append(r.queue, id)
+		r.enqueue(id, h)
 	}
-	r.queueLen.Store(int64(len(r.queue)))
-	metrics.SetGauge([]string{"autoscaler", "queue"}, float32(len(r.queue)))
-}
-
-// worker evaluates the policies sent by the runner loop.
-func (r *runner) worker(ctx context.Context) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case c := <-r.workCh:
-			err := r.evaluate(ctx, c)
-			select {
-			case <-ctx.Done():
-				return
-			case r.resultCh <- evalResult{id: c.policy.ID, err: err}:
-			}
-		}
-	}
+	metrics.SetGauge([]string{"autoscaler", "queue"}, float32(r.queueLen.Load()))
 }
 
 // evaluate runs one evaluation of a policy: check → strategy → proposed
@@ -355,12 +367,7 @@ func (r *runner) evaluate(ctx context.Context, c *compiledPolicy) error {
 	}
 	// A policy whose target is gone has no status: it goes away with it.
 	if eval.Outcome != outcomeTargetGone {
-		target := scalingTarget{key: c.key}
-		if c.object != nil {
-			target.objectKind = structs.ObjectKindRef(c.object.group, c.object.kind)
-			target.objectName = c.object.name
-		}
-		r.status.recordTarget(c.policy.ID, target, eval)
+		r.status.recordTarget(c.policy.ID, c.target(), eval)
 	}
 	return err
 }
@@ -500,7 +507,7 @@ func (r *runner) evaluatePolicy(ctx context.Context, c *compiledPolicy, eval *Ev
 
 	// Policies are not evaluated during cooldown, as defined by the
 	// autoscaler's policy documentation.
-	if until, reason := r.exec.blockedUntil(c.key, c.policy, t); now.Before(until) {
+	if until, reason := r.exec.blockedUntil(c.key, c.policy, t, now); now.Before(until) {
 		metrics.IncrCounter([]string{"autoscaler", "evaluate", "skipped"}, 1)
 		logger.Debug("skipping evaluation", "reason", reason, "remaining", until.Sub(now))
 		hold := HoldCooldown
@@ -560,7 +567,7 @@ func (r *runner) evaluatePolicy(ctx context.Context, c *compiledPolicy, eval *Ev
 
 	// After a scale up the next one waits for the cooldown of a scale up only, but a
 	// scale down for the whole cooldown.
-	if until := r.exec.lowersFrom(c.key, c.policy, t); action.Direction == sdk.ScaleDirectionDown && now.Before(until) {
+	if until := r.exec.lowersFrom(c.key, c.policy, t, now); action.Direction == sdk.ScaleDirectionDown && now.Before(until) {
 		metrics.IncrCounter([]string{"autoscaler", "evaluate", "skipped"}, 1)
 		logger.Debug("skipping scale down in the cooldown after a scale up", "remaining", until.Sub(now))
 		eval.held(HoldCooldown, "no scale down until "+until.UTC().Format(time.RFC3339))
@@ -651,6 +658,12 @@ func (r *runner) evaluatePolicy(ctx context.Context, c *compiledPolicy, eval *Ev
 		return nil
 	}
 
+	// The run may have ended meanwhile, with the leadership or by a new
+	// configuration: the next run decides then.
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
 	hold, err = r.exec.execute(c, t, action, check, r.now())
 	switch {
 	case err != nil:
@@ -679,6 +692,7 @@ func (r *runner) calculateNewCount(ctx context.Context, c *compiledPolicy, pop p
 	// Store check results by group so we can compare their results together.
 	checkGroups := make(map[string][]checkResult)
 	queryCache := newQueryMetricsCache()
+	queryCache.askUntil = r.now().Add(max(evaluationLimit, c.policy.EvaluationInterval))
 
 	for _, ch := range c.checkRunners {
 		action, reading, err := ch.runCheckAndCapCount(ctx, pop, queryCache)
@@ -803,10 +817,12 @@ func (c checkResult) preempt(other checkResult) checkResult {
 }
 
 // loadCheckRunners creates the check runners of a policy, which scales the
-// custom object (nil: its task group). written are the queries of the checks,
+// custom object (nil: its task group). key is the group of the policy, whose
+// namespace decides which sources it may use: the target in the document of
+// the policy can name another one. written are the queries of the checks,
 // by check, as the policy wrote them before they were canonicalized (a check
 // without one: its query).
-func (r *runner) loadCheckRunners(policy *sdk.ScalingPolicy, object *objectTarget, written map[*sdk.ScalingPolicyCheck]string) ([]checker, error) {
+func (r *runner) loadCheckRunners(policy *sdk.ScalingPolicy, key targetKey, object *objectTarget, written map[*sdk.ScalingPolicyCheck]string) ([]checker, error) {
 	runners := []checker{}
 
 	for i, check := range policy.Checks {
@@ -868,6 +884,7 @@ func (r *runner) loadCheckRunners(policy *sdk.ScalingPolicy, object *objectTarge
 			scope = valueScopeUnknown
 		}
 
+		remoteSource, remoteStrategy := r.remotePlugins(check)
 		writtenQuery := written[check]
 
 		// A policy stored before submission refused it, or a node group,
@@ -878,6 +895,9 @@ func (r *runner) loadCheckRunners(policy *sdk.ScalingPolicy, object *objectTarge
 			query = check.Query
 		}
 		fault := checkMetricScope(check.MetricScope, check.Source, query, r.proc.nomadAPMs)
+		if fault == nil && driver != plugins.InternalStrategyFixedValue && key.kind != targetKindNodeGroup {
+			fault = r.cfg.sourceDenied(check.Source, key.namespace)
+		}
 		if fault == nil {
 			fault = checkStrategyKeys(strategyName, check.Strategy.Config)
 		}
@@ -898,6 +918,8 @@ func (r *runner) loadCheckRunners(policy *sdk.ScalingPolicy, object *objectTarge
 			StrategyDriver: driver,
 			Fault:          fault,
 			WrittenQuery:   writtenQuery,
+			RemoteSource:   remoteSource != "",
+			RemoteStrategy: remoteStrategy != "",
 			Now:            r.now,
 		}, check))
 	}

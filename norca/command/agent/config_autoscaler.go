@@ -130,6 +130,10 @@ type AutoscalerPluginConfig struct {
 	Args   []string               `hcl:"args"`
 	Config map[string]interface{} `hcl:"config"`
 
+	// Namespaces are the namespaces, or patterns of them, whose scaling
+	// policies may use the source of an apm block; not set for all.
+	Namespaces []string `hcl:"namespaces"`
+
 	// ExtraKeysHCL is used by hcl to surface unexpected keys
 	ExtraKeysHCL []string `hcl:",unusedKeys" json:"-"`
 }
@@ -148,6 +152,7 @@ func (p *AutoscalerPluginConfig) Copy() *AutoscalerPluginConfig {
 		np.Config = c.(map[string]interface{})
 	}
 	np.Args = slices.Clone(p.Args)
+	np.Namespaces = slices.Clone(p.Namespaces)
 	np.ExtraKeysHCL = slices.Clone(p.ExtraKeysHCL)
 	return &np
 }
@@ -368,6 +373,8 @@ func (p *AutoscalerPluginConfig) toServerConfig() *autoscaler.PluginConfig {
 		Driver: p.Driver,
 		Args:   slices.Clone(p.Args),
 		Config: make(map[string]string, len(p.Config)),
+
+		Namespaces: slices.Clone(p.Namespaces),
 	}
 	if pc.Driver == "" {
 		pc.Driver = p.Name

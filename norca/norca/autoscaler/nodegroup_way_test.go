@@ -229,7 +229,7 @@ func TestWay_RealChangesStillOscillate(t *testing.T) {
 		event(m, n, map[string]any{}),
 		event(n, m, map[string]any{}),
 	}}
-	dirs := target.recentDirections(now.Add(-time.Minute))
+	dirs := target.recentDirections(now, time.Minute)
 	must.Eq(t, []sdk.ScaleDirection{sdk.ScaleDirectionUp, sdk.ScaleDirectionDown, sdk.ScaleDirectionUp, sdk.ScaleDirectionUp}, dirs)
 	must.Eq(t, metaKeyTakenBack, ReservedMetaKey(map[string]string{metaKeyTakenBack: "true"}))
 }

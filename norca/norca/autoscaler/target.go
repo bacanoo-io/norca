@@ -352,6 +352,10 @@ func averageRunning(allocs []*structs.Allocation, from, to time.Time) (float64, 
 //   - One that ran and stopped ran from the first start of its tasks to their
 //     last finish; a lost allocation, whose tasks never reported a finish,
 //     until the server last changed it.
+//
+// The times of the tasks are by the clock of the client. They are kept to when
+// the allocation was made and last changed, by the clock of the servers
+// (believedStart, believedEnd).
 func runningInterval(alloc *structs.Allocation, from, to time.Time) (start, end time.Time, ok bool) {
 	if alloc.ClientStatus == structs.AllocClientStatusRunning {
 		for _, ts := range alloc.TaskStates {
@@ -366,9 +370,9 @@ func runningInterval(alloc *structs.Allocation, from, to time.Time) (start, end 
 			}
 		}
 		if start.IsZero() {
-			start = from
+			return from, to, true
 		}
-		return start, to, true
+		return believedStart(alloc, start), to, true
 	}
 
 	for _, ts := range alloc.TaskStates {
@@ -385,10 +389,51 @@ func runningInterval(alloc *structs.Allocation, from, to time.Time) (start, end 
 	if start.IsZero() {
 		return time.Time{}, time.Time{}, false
 	}
-	if end.IsZero() {
-		end = time.Unix(0, alloc.ModifyTime)
+	return believedStart(alloc, start), believedEnd(alloc, end), true
+}
+
+// maxClockSkew is how far the clock of a client may be ahead for its times to
+// be of use.
+const maxClockSkew = 10 * time.Second
+
+// believedStart returns a start of tasks that is not before the allocation was
+// made, nor after its last change, with which the client told the start. A
+// clock that is further ahead than maxClockSkew says nothing: the start is then
+// when the allocation was made, the longer interval.
+func believedStart(alloc *structs.Allocation, start time.Time) time.Time {
+	created, changed := time.Unix(0, alloc.CreateTime), time.Unix(0, alloc.ModifyTime)
+	switch {
+	case alloc.CreateTime != 0 && start.Before(created):
+		return created
+	case alloc.ModifyTime == 0 || !start.After(changed):
+		return start
+	case alloc.CreateTime != 0 && start.Sub(changed) > maxClockSkew:
+		return created
 	}
-	return start, end, true
+	return changed
+}
+
+// believedEnd returns an end of tasks that lies between the creation and the
+// last change of the allocation: the last change when it does not, or when there
+// is none.
+func believedEnd(alloc *structs.Allocation, end time.Time) time.Time {
+	changed := time.Unix(0, alloc.ModifyTime)
+	if end.IsZero() || (alloc.ModifyTime != 0 && end.After(changed)) ||
+		(alloc.CreateTime != 0 && end.Before(time.Unix(0, alloc.CreateTime))) {
+		return changed
+	}
+	return end
+}
+
+// holdEnd returns the end of a hold that began at a time of a scaling event and
+// lasts for a while. It is the zero time when that time is further ahead of now
+// than the hold lasts: the clock of the server that wrote the event was wrong,
+// and the event stays in the state, so the hold would last until that time.
+func holdEnd(at time.Time, lasts time.Duration, now time.Time) time.Time {
+	if at.IsZero() || at.Sub(now) > lasts {
+		return time.Time{}
+	}
+	return at.Add(lasts)
 }
 
 // cooldownUntil returns the end of the cooldown caused by the last scaling
@@ -400,7 +445,7 @@ func runningInterval(alloc *structs.Allocation, from, to time.Time) (start, end 
 // An event that did not change the count (a scale request for the count the
 // group already has) starts no cooldown: its direction is none, and it would
 // hide the cooldown of the real change before it.
-func (t *targetState) cooldownUntil(p *sdk.ScalingPolicy) time.Time {
+func (t *targetState) cooldownUntil(p *sdk.ScalingPolicy, now time.Time) time.Time {
 	for _, e := range t.events {
 		if e.Count == nil || e.Error || *e.Count == e.PreviousCount {
 			continue
@@ -409,14 +454,14 @@ func (t *targetState) cooldownUntil(p *sdk.ScalingPolicy) time.Time {
 		if *e.Count > e.PreviousCount {
 			cd = p.CooldownOnScaleUp
 		}
-		return time.Unix(0, e.Time).Add(cd)
+		return holdEnd(time.Unix(0, e.Time), cd, now)
 	}
 	return time.Time{}
 }
 
 // suspendedUntil returns the end of the latest oscillation suspension
 // recorded in the scaling events.
-func (t *targetState) suspendedUntil() time.Time {
+func (t *targetState) suspendedUntil(now time.Time) time.Time {
 	for _, e := range t.events {
 		if !e.Error || e.Meta == nil {
 			continue
@@ -433,19 +478,22 @@ func (t *targetState) suspendedUntil() time.Time {
 		if err != nil {
 			continue
 		}
-		return time.Unix(0, ns)
+		return holdEnd(time.Unix(0, e.Time), time.Duration(ns-e.Time), now)
 	}
 	return time.Time{}
 }
 
 // recentDirections returns the directions of the count changes made by the
-// built-in autoscaler since the given time, oldest first, without those that took back
-// what nobody made.
-func (t *targetState) recentDirections(since time.Time) []sdk.ScaleDirection {
+// built-in autoscaler within the window before now, oldest first, without those
+// that took back what nobody made.
+func (t *targetState) recentDirections(now time.Time, window time.Duration) []sdk.ScaleDirection {
 	var dirs []sdk.ScaleDirection
 	for _, e := range t.events {
-		if time.Unix(0, e.Time).Before(since) {
+		if time.Unix(0, e.Time).Before(now.Add(-window)) {
 			break
+		}
+		if holdEnd(time.Unix(0, e.Time), window, now).IsZero() {
+			continue
 		}
 		if e.Count == nil || e.Error || e.Meta == nil || e.Meta[metaKeyEngine] != structs.ScalingPolicyEngineBuiltin {
 			continue

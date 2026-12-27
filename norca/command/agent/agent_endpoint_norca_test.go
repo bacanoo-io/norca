@@ -97,6 +97,8 @@ func TestHTTP_AgentSelf_RedactsNorcaSecrets(t *testing.T) {
 				Driver: "prometheus",
 				Args:   []string{"-token=" + secret, secret},
 				Config: map[string]interface{}{"address": "https://prom.example.com", "api_key": secret},
+
+				Namespaces: []string{"ops"},
 			}},
 			Strategies: []*AutoscalerPluginConfig{{
 				Name:   "custom",
@@ -127,6 +129,7 @@ func TestHTTP_AgentSelf_RedactsNorcaSecrets(t *testing.T) {
 		apm := self.Config.Server.Autoscaler.APMs[0]
 		must.Eq(t, "prom", apm.Name)
 		must.Eq(t, "prometheus", apm.Driver)
+		must.Eq(t, []string{"ops"}, apm.Namespaces)
 		must.Eq(t, []string{"<redacted>", "<redacted>"}, apm.Args)
 		must.Eq(t, map[string]interface{}{"address": "<redacted>", "api_key": "<redacted>"}, apm.Config)
 		must.Eq(t, map[string]interface{}{"password": "<redacted>", "auth": "<redacted>"},
