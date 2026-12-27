@@ -58,9 +58,10 @@ func TestReviewPrometheus_Conversion(t *testing.T) {
 		{"two series", matrix(series(`[1700000000,"1"]`) + "," + series(`[1700000000,"2"]`)), false, nil, "only 1 is expected"},
 		{"two vectors", `{"resultType":"vector","result":[{"metric":{},"value":[1700000000,"1"]},{"metric":{},"value":[1700000000,"2"]}]}`, true, nil, "only 1 is expected"},
 		{"a scalar", `{"resultType":"scalar","result":[1700000000,"3"]}`, true, []float64{3}, ""},
-		// One second without traffic (0 / 0) fails the whole window.
-		{"one point is NaN", matrix(series(`[1700000000,"NaN"],[1700000001,"2"]`)), false, nil, "not-a-number"},
-		// The infinite value is refused later, with the values of every source.
+		// One second without traffic (0 / 0) does not fail the whole window. What
+		// is not a finite number is left out or refused later, with the values of
+		// every source.
+		{"one point is NaN", matrix(series(`[1700000000,"NaN"],[1700000001,"2"]`)), false, []float64{math.NaN(), 2}, ""},
 		{"infinite", matrix(series(`[1700000000,"+Inf"]`)), false, []float64{math.Inf(1)}, ""},
 		{"a string", `{"resultType":"string","result":[1700000000,"x"]}`, true, nil, "unexpected value type"},
 	} {
@@ -91,7 +92,7 @@ func TestReviewPrometheus_Conversion(t *testing.T) {
 			must.NoError(t, err)
 			must.Len(t, len(tt.want), ms)
 			for i, want := range tt.want {
-				must.Eq(t, want, ms[i].Value)
+				must.True(t, want == ms[i].Value || math.IsNaN(want) && math.IsNaN(ms[i].Value), must.Sprint(ms[i].Value))
 				must.Eq(t, int64(ts+i), ms[i].Timestamp.Unix())
 			}
 		})

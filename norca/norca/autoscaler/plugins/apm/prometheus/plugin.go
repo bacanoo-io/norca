@@ -319,16 +319,10 @@ func parseSample(s interface{}) (sdk.TimestampedMetric, error) {
 		return result, fmt.Errorf("invalid sample type %T", s)
 	}
 
-	valFloat := float64(val)
-	// Check whether the sample value is an IEEE 754 not-a-number value.
-	if math.IsNaN(valFloat) {
-		return result, errors.New("query result value is not-a-number")
-	}
-
-	tsTime := time.Unix(int64(ts)/1e3, 0)
-
+	// (Norca) A value that is not a number is passed on, as an infinite one is:
+	// the caller decides whether a newer value makes up for it.
 	return sdk.TimestampedMetric{
-		Timestamp: tsTime,
-		Value:     valFloat,
+		Timestamp: time.Unix(int64(ts)/1e3, 0),
+		Value:     float64(val),
 	}, nil
 }

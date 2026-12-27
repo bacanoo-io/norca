@@ -224,6 +224,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* autoscaler: A point that is not a finite number, such as a ratio in a moment without requests, does not fail the query of a check any more when the source has a newer value. Before, the check had no result until the point had left the query window.
+
 * autoscaler: The checks of a node group with `enforce = false` record what they would do once in a cooldown. Before, they wrote an event of the object at each evaluation.
 
 * autoscaler: A policy whose load asks for more than the quota of its namespace has publishes a `ScalingQuotaCapped` event when the ceiling changes and once an hour. Before, it published an event and wrote a log line at each evaluation.

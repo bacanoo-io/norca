@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"math"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -363,18 +364,20 @@ func (ch *checkRunner) queryMetrics(ctx context.Context, cache *queryMetricsCach
 		return sdk.TimestampedMetrics{}, errNoMetrics
 	}
 
+	// Make sure metrics are sorted consistently.
+	sort.Sort(ms)
+
 	// A value that is not a finite number (a ratio over zero, an overflow of
-	// the source) says nothing a strategy can count with: the query failed,
-	// and the check's on_error decides what follows (review finding ASP-1).
-	if err := finiteMetrics(ms); err != nil {
+	// the source) says nothing a strategy can count with. The newest one says
+	// what is now: the query failed, and the check's on_error decides what
+	// follows (review finding ASP-1). An older one is a moment without a value.
+	if err := finiteMetrics(ms[len(ms)-1:]); err != nil {
 		if cache != nil {
 			cache.entries[cacheKey] = queryMetricsCacheEntry{err: err}
 		}
 		return sdk.TimestampedMetrics{}, err
 	}
-
-	// Make sure metrics are sorted consistently.
-	sort.Sort(ms)
+	ms = slices.DeleteFunc(ms, func(m sdk.TimestampedMetric) bool { return !isFinite(m.Value) })
 
 	if cache != nil {
 		cache.entries[cacheKey] = queryMetricsCacheEntry{metrics: cloneMetrics(ms)}
@@ -599,9 +602,13 @@ func (ch *checkRunner) checkPointAge(ms sdk.TimestampedMetrics) error {
 // finiteMetrics returns an error when a value is not a finite number.
 func finiteMetrics(ms sdk.TimestampedMetrics) error {
 	for _, m := range ms {
-		if math.IsInf(m.Value, 0) || math.IsNaN(m.Value) {
+		if !isFinite(m.Value) {
 			return fmt.Errorf("the value %v is not a finite number", m.Value)
 		}
 	}
 	return nil
+}
+
+func isFinite(v float64) bool {
+	return !math.IsInf(v, 0) && !math.IsNaN(v)
 }
