@@ -17,6 +17,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/acl"
 	"github.com/hashicorp/go-set"
+	"github.com/mitchellh/copystructure"
 	"golang.org/x/crypto/blake2b"
 )
 
@@ -426,6 +427,19 @@ func CopySliceSpreadTarget(s []*SpreadTarget) []*SpreadTarget {
 		c[i] = v.Copy()
 	}
 	return c
+}
+
+// copyOpaque returns a deep copy of a configuration that is passed on as it is. Its values come
+// from JSON or HCL, and all of those can be copied.
+func copyOpaque(config map[string]any) map[string]any {
+	if config == nil {
+		return nil
+	}
+	copied, err := copystructure.Copy(config)
+	if err != nil {
+		panic(err.Error())
+	}
+	return copied.(map[string]any)
 }
 
 func CopySliceNodeScoreMeta(s []*NodeScoreMeta) []*NodeScoreMeta {

@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"hash"
 	"hash/crc32"
+	"maps"
 	"math"
 	"net"
 	"net/url"
@@ -52,10 +53,8 @@ import (
 	"github.com/hashicorp/go-set"
 	"github.com/hashicorp/go-version"
 	"github.com/miekg/dns"
-	"github.com/mitchellh/copystructure"
 	"github.com/ryanuber/go-glob"
 	"golang.org/x/crypto/blake2b"
-	"golang.org/x/exp/maps"
 )
 
 var (
@@ -2187,6 +2186,9 @@ func (ne *NodeEvent) String() string {
 }
 
 func (ne *NodeEvent) Copy() *NodeEvent {
+	if ne == nil {
+		return nil
+	}
 	c := new(NodeEvent)
 	*c = *ne
 	c.Details = maps.Clone(ne.Details)
@@ -3183,6 +3185,9 @@ type AllocatedPortMapping struct {
 }
 
 func (m *AllocatedPortMapping) Copy() *AllocatedPortMapping {
+	if m == nil {
+		return nil
+	}
 	return &AllocatedPortMapping{
 		Label:  m.Label,
 		Value:  m.Value,
@@ -4136,6 +4141,7 @@ func (n *NodeReservedResources) Copy() *NodeReservedResources {
 	}
 	newN := new(NodeReservedResources)
 	*newN = *n
+	newN.Cpu.ReservedCpuCores = slices.Clone(n.Cpu.ReservedCpuCores)
 	return newN
 }
 
@@ -4342,6 +4348,7 @@ func (a *AllocatedTaskResources) Copy() *AllocatedTaskResources {
 	}
 	newA := new(AllocatedTaskResources)
 	*newA = *a
+	newA.Cpu.ReservedCores = slices.Clone(a.Cpu.ReservedCores)
 
 	// Copy the networks
 	newA.Networks = a.Networks.Copy()
@@ -4462,7 +4469,7 @@ func (a AllocatedSharedResources) Copy() AllocatedSharedResources {
 	return AllocatedSharedResources{
 		Networks: a.Networks.Copy(),
 		DiskMB:   a.DiskMB,
-		Ports:    a.Ports,
+		Ports:    slices.Clone(a.Ports),
 	}
 }
 
@@ -5070,6 +5077,8 @@ func (j *Job) Copy() *Job {
 	nj.Datacenters = slices.Clone(nj.Datacenters)
 	nj.Constraints = CopySliceConstraints(nj.Constraints)
 	nj.Affinities = CopySliceAffinities(nj.Affinities)
+	nj.Spreads = CopySliceSpreads(nj.Spreads)
+	nj.Payload = slices.Clone(nj.Payload)
 
 	if j.TaskGroups != nil {
 		tgs := make([]*TaskGroup, len(nj.TaskGroups))
@@ -5726,6 +5735,9 @@ type JobSummary struct {
 
 // Copy returns a new copy of JobSummary
 func (js *JobSummary) Copy() *JobSummary {
+	if js == nil {
+		return nil
+	}
 	newJobSummary := new(JobSummary)
 	*newJobSummary = *js
 	newTGSummary := make(map[string]TaskGroupSummary, len(js.Summary))
@@ -6096,6 +6108,9 @@ func (n *Namespace) SetHash() []byte {
 }
 
 func (n *Namespace) Copy() *Namespace {
+	if n == nil {
+		return nil
+	}
 	nc := new(Namespace)
 	*nc = *n
 	nc.Hash = make([]byte, len(n.Hash))
@@ -6111,6 +6126,7 @@ func (n *Namespace) Copy() *Namespace {
 		*np = *n.NodePoolConfiguration
 		np.Allowed = slices.Clone(n.NodePoolConfiguration.Allowed)
 		np.Denied = slices.Clone(n.NodePoolConfiguration.Denied)
+		nc.NodePoolConfiguration = np
 	}
 	if n.Meta != nil {
 		nc.Meta = make(map[string]string, len(n.Meta))
@@ -6218,6 +6234,7 @@ func (p *PeriodicConfig) Copy() *PeriodicConfig {
 	}
 	np := new(PeriodicConfig)
 	*np = *p
+	np.Specs = slices.Clone(p.Specs)
 	return np
 }
 
@@ -6749,14 +6766,9 @@ func (p *ScalingPolicy) Copy() *ScalingPolicy {
 		return nil
 	}
 
-	opaquePolicyConfig, err := copystructure.Copy(p.Policy)
-	if err != nil {
-		panic(err.Error())
-	}
-
 	c := ScalingPolicy{
 		ID:          p.ID,
-		Policy:      opaquePolicyConfig.(map[string]interface{}),
+		Policy:      copyOpaque(p.Policy),
 		Enabled:     p.Enabled,
 		Type:        p.Type,
 		Min:         p.Min,
@@ -7383,9 +7395,7 @@ func (tg *TaskGroup) Copy() *TaskGroup {
 
 	ntg.Meta = maps.Clone(ntg.Meta)
 
-	if tg.EphemeralDisk != nil {
-		ntg.EphemeralDisk = tg.EphemeralDisk.Copy()
-	}
+	ntg.EphemeralDisk = tg.EphemeralDisk.Copy()
 
 	if tg.Services != nil {
 		ntg.Services = make([]*Service, len(tg.Services))
@@ -7394,17 +7404,9 @@ func (tg *TaskGroup) Copy() *TaskGroup {
 		}
 	}
 
-	if tg.ShutdownDelay != nil {
-		ntg.ShutdownDelay = tg.ShutdownDelay
-	}
-
-	if tg.StopAfterClientDisconnect != nil {
-		ntg.StopAfterClientDisconnect = tg.StopAfterClientDisconnect
-	}
-
-	if tg.MaxClientDisconnect != nil {
-		ntg.MaxClientDisconnect = tg.MaxClientDisconnect
-	}
+	ntg.ShutdownDelay = pointer.Copy(tg.ShutdownDelay)
+	ntg.StopAfterClientDisconnect = pointer.Copy(tg.StopAfterClientDisconnect)
+	ntg.MaxClientDisconnect = pointer.Copy(tg.MaxClientDisconnect)
 	ntg.Preemptible = pointer.Copy(tg.Preemptible)
 
 	ntg.Secrets = tg.Secrets.Copy()
@@ -8444,6 +8446,8 @@ func (t *Task) Copy() *Task {
 	nt.Secrets = copyTaskSecrets(nt.Secrets)
 	nt.SecretAccess = copySecretAccess(nt.SecretAccess)
 	nt.ServiceLookups = copyServiceLookups(nt.ServiceLookups)
+	nt.RestartPolicy = nt.RestartPolicy.Copy()
+	nt.ScalingPolicies = helper.CopySlice(nt.ScalingPolicies)
 
 	if t.Artifacts != nil {
 		artifacts := make([]*TaskArtifact, 0, len(t.Artifacts))
@@ -8453,11 +8457,7 @@ func (t *Task) Copy() *Task {
 		nt.Artifacts = artifacts
 	}
 
-	if i, err := copystructure.Copy(nt.Config); err != nil {
-		panic(err.Error())
-	} else {
-		nt.Config = i.(map[string]interface{})
-	}
+	nt.Config = copyOpaque(nt.Config)
 
 	if t.Templates != nil {
 		templates := make([]*Template, len(t.Templates))
@@ -9203,6 +9203,8 @@ func (t *Template) Copy() *Template {
 	*nt = *t
 
 	nt.ChangeScript = t.ChangeScript.Copy()
+	nt.Uid = pointer.Copy(t.Uid)
+	nt.Gid = pointer.Copy(t.Gid)
 	nt.Wait = t.Wait.Copy()
 
 	return nt
@@ -9362,17 +9364,7 @@ func (wc *WaitConfig) Copy() *WaitConfig {
 		return nil
 	}
 
-	nwc := new(WaitConfig)
-
-	if wc.Min != nil {
-		nwc.Min = wc.Min
-	}
-
-	if wc.Max != nil {
-		nwc.Max = wc.Max
-	}
-
-	return nwc
+	return &WaitConfig{Min: pointer.Copy(wc.Min), Max: pointer.Copy(wc.Max)}
 }
 
 func (wc *WaitConfig) Equal(o *WaitConfig) bool {
@@ -10096,9 +10088,10 @@ func (e *TaskEvent) Copy() *TaskEvent {
 	if e == nil {
 		return nil
 	}
-	copy := new(TaskEvent)
-	*copy = *e
-	return copy
+	copied := new(TaskEvent)
+	*copied = *e
+	copied.Details = maps.Clone(e.Details)
+	return copied
 }
 
 func NewTaskEvent(event string) *TaskEvent {
@@ -10974,6 +10967,9 @@ func (d *EphemeralDisk) Validate() error {
 
 // Copy copies the EphemeralDisk struct and returns a new one
 func (d *EphemeralDisk) Copy() *EphemeralDisk {
+	if d == nil {
+		return nil
+	}
 	ld := new(EphemeralDisk)
 	*ld = *d
 	return ld
@@ -11050,6 +11046,7 @@ func (v *Vault) Copy() *Vault {
 
 	nv := new(Vault)
 	*nv = *v
+	nv.Policies = slices.Clone(v.Policies)
 	return nv
 }
 
@@ -11379,6 +11376,9 @@ func (d *DeploymentState) GoString() string {
 }
 
 func (d *DeploymentState) Copy() *DeploymentState {
+	if d == nil {
+		return nil
+	}
 	c := &DeploymentState{}
 	*c = *d
 	c.PlacedCanaries = slices.Clone(d.PlacedCanaries)
@@ -11537,6 +11537,18 @@ type DesiredTransition struct {
 	// when none meets the hint: a move asked by an operator sets it. The hint
 	// of the drainer stays hard. Alloc.UpdateDesiredTransition refuses it.
 	MigrateHintSoft *bool
+}
+
+func (d DesiredTransition) copy() DesiredTransition {
+	return DesiredTransition{
+		Migrate:           pointer.Copy(d.Migrate),
+		Reschedule:        pointer.Copy(d.Reschedule),
+		ForceReschedule:   pointer.Copy(d.ForceReschedule),
+		NoShutdownDelay:   pointer.Copy(d.NoShutdownDelay),
+		MigrateDatacenter: pointer.Copy(d.MigrateDatacenter),
+		MigrateNode:       pointer.Copy(d.MigrateNode),
+		MigrateHintSoft:   pointer.Copy(d.MigrateHintSoft),
+	}
 }
 
 // Merge merges the two desired transitions, preferring the values from the
@@ -11822,7 +11834,8 @@ func AllocIndexFromName(allocName, jobID, taskGroup string) uint {
 	return uint(num)
 }
 
-// Copy provides a copy of the allocation and deep copies the job
+// Copy provides a copy of the allocation and deep copies the job. The copy shares AllocStates and
+// ClientStop with the allocation: they are never written to, another list or value takes their place.
 func (a *Allocation) Copy() *Allocation {
 	return a.copyImpl(true)
 }
@@ -11887,6 +11900,9 @@ func (a *Allocation) copyImpl(job bool) *Allocation {
 
 	na.Metrics = na.Metrics.Copy()
 	na.DeploymentStatus = na.DeploymentStatus.Copy()
+	na.DesiredTransition = na.DesiredTransition.copy()
+	na.NetworkStatus = na.NetworkStatus.Copy()
+	na.SignedIdentities = maps.Clone(na.SignedIdentities)
 
 	if a.TaskStates != nil {
 		ts := make(map[string]*TaskState, len(na.TaskStates))
@@ -13090,6 +13106,7 @@ func (a *AllocMetric) Copy() *AllocMetric {
 	na.QuotaExhausted = slices.Clone(na.QuotaExhausted)
 	na.Scores = maps.Clone(na.Scores)
 	na.ScoreMetaData = CopySliceNodeScoreMeta(na.ScoreMetaData)
+	na.ResourcesExhausted = helper.DeepCopyMap(na.ResourcesExhausted)
 	return na
 }
 
@@ -13233,6 +13250,7 @@ func (s *NodeScoreMeta) Copy() *NodeScoreMeta {
 	}
 	ns := new(NodeScoreMeta)
 	*ns = *s
+	ns.Scores = maps.Clone(s.Scores)
 	return ns
 }
 
@@ -13759,6 +13777,10 @@ func (e *Evaluation) Copy() *Evaluation {
 	}
 	ne.DeviceShortClasses = slices.Clone(e.DeviceShortClasses)
 	ne.WaitsForVolumes = slices.Clone(e.WaitsForVolumes)
+	ne.RelatedEvals = slices.Clone(e.RelatedEvals)
+	for i, related := range ne.RelatedEvals {
+		ne.RelatedEvals[i] = pointer.Copy(related)
+	}
 
 	// Copy FailedTGAllocs
 	if e.FailedTGAllocs != nil {
@@ -14735,6 +14757,9 @@ func (a *ACLToken) GetCreateIndex() uint64 {
 }
 
 func (a *ACLToken) Copy() *ACLToken {
+	if a == nil {
+		return nil
+	}
 	c := new(ACLToken)
 	*c = *a
 
@@ -14745,7 +14770,10 @@ func (a *ACLToken) Copy() *ACLToken {
 	copy(c.Hash, a.Hash)
 
 	c.Roles = make([]*ACLTokenRoleLink, len(a.Roles))
-	copy(c.Roles, a.Roles)
+	for i, role := range a.Roles {
+		c.Roles[i] = pointer.Copy(role)
+	}
+	c.ExpirationTime = pointer.Copy(a.ExpirationTime)
 
 	return c
 }

@@ -1600,17 +1600,12 @@ func (p *ConsulProxy) Copy() *ConsulProxy {
 		return nil
 	}
 
-	upstreams := slices.Clone(p.Upstreams)
-	for i := range upstreams {
-		upstreams[i].Config = maps.Clone(upstreams[i].Config)
-	}
-
 	return &ConsulProxy{
 		LocalServiceAddress: p.LocalServiceAddress,
 		LocalServicePort:    p.LocalServicePort,
 		Expose:              p.Expose.Copy(),
-		Upstreams:           upstreams,
-		Config:              maps.Clone(p.Config),
+		Upstreams:           copyUpstreams(p.Upstreams),
+		Config:              copyOpaque(p.Config),
 	}
 }
 
@@ -1765,6 +1760,14 @@ func (u *ConsulUpstream) Equal(o *ConsulUpstream) bool {
 // this struct now contains an opaque map we cannot do much better than this.
 func (u ConsulUpstream) Hash() string {
 	return fmt.Sprintf("%#v", u)
+}
+
+func copyUpstreams(upstreams []ConsulUpstream) []ConsulUpstream {
+	copied := slices.Clone(upstreams)
+	for i := range copied {
+		copied[i].Config = copyOpaque(copied[i].Config)
+	}
+	return copied
 }
 
 func upstreamsEquals(a, b []ConsulUpstream) bool {
@@ -1985,7 +1988,7 @@ func (p *ConsulGatewayProxy) Copy() *ConsulGatewayProxy {
 		EnvoyGatewayBindAddresses:       p.copyBindAddresses(),
 		EnvoyGatewayNoDefaultBind:       p.EnvoyGatewayNoDefaultBind,
 		EnvoyDNSDiscoveryType:           p.EnvoyDNSDiscoveryType,
-		Config:                          maps.Clone(p.Config),
+		Config:                          copyOpaque(p.Config),
 	}
 }
 
