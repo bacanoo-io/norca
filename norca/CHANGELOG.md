@@ -430,6 +430,8 @@ BUG FIXES:
 
 * acl: An auth method without what each login needs is refused when it is written: every method needs a config, one of the type `OIDC` needs `OIDCDiscoveryURL` and `OIDCClientID`, and one of the type `JWT` needs `JWTValidationPubKeys`, `JWKSURL` or `OIDCDiscoveryURL`. Before, it was stored, and the logins with it failed. An auth method without a `MaxTokenTTL` that was read from the API can be sent back to it.
 
+* autopilot: A server that has not heard from the leader since its start is unhealthy. It was shown with a last contact of `0s`, as if it had heard from it right now, and could count as healthy.
+
 * jobs: The validation refuses values that never worked: an `affinity` or a `spread` with a target such as `${attr.kernel.name`, which never matches a node, a port of a task that is mapped (`to`) to a number above 65535, a port label that one task has twice, a numeric port of a service with `address_mode = "driver"` that is not between 1 and 65535, and a negative `timeout` of a `change_script` or time of a `wait` block. Two services of a task are no longer refused as duplicates because the name and the port of each, written one after the other, give the same text.
 
 * jobs: A job that is registered again without a change no longer gets a new version. A periodic job with a `time_zone` got one after the clocks there had changed, and a job that was sent to the HTTP API got one when it had an empty list, such as `"Constraints": []`, or a scaling policy without a target.

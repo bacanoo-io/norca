@@ -5,6 +5,7 @@
 package structs
 
 import (
+	"math"
 	"time"
 
 	autopilot "github.com/hashicorp/raft-autopilot"
@@ -87,10 +88,16 @@ type RaftStats struct {
 	Time int64
 }
 
+// ToAutopilotServerStats returns the values as autopilot reads them. A server that never heard from
+// a leader says "never" in place of a time, which counts as the longest one: with zero autopilot
+// would take the server for one that is in contact.
 func (s *RaftStats) ToAutopilotServerStats() *autopilot.ServerStats {
-	duration, _ := time.ParseDuration(s.LastContact)
+	lastContact, err := time.ParseDuration(s.LastContact)
+	if err != nil {
+		lastContact = math.MaxInt64
+	}
 	return &autopilot.ServerStats{
-		LastContact: duration,
+		LastContact: lastContact,
 		LastTerm:    s.LastTerm,
 		LastIndex:   s.LastIndex,
 	}
