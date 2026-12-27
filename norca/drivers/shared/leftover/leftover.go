@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Norca contributors
 // SPDX-License-Identifier: MPL-2.0
 
-// Package leftover finds and stops the processes that a start of a task left behind when the
-// client ended before it saved the handle of the task.
+// Package leftover finds and stops the processes of a task that nothing supervises any more:
+// the client ended before it saved the handle of the task, or the executor of the task is gone.
 package leftover
 
 import (
@@ -28,7 +28,7 @@ const (
 	killTimeout = 15 * time.Second
 )
 
-// Search says which processes belong to a task. One of the two finds them.
+// Search says which processes belong to a task. Each of the first three finds them.
 type Search struct {
 	// Owner tells by its arguments whether a process is the one of this program that runs
 	// the task. Its descendants belong to the task. Nil when there is none.
@@ -37,6 +37,10 @@ type Search struct {
 	// Cgroup is the directory of the cgroup that holds the task and nothing else, empty when
 	// there is none
 	Cgroup string
+
+	// Main is the main process of the task, empty when it is not known. Its descendants belong
+	// to the task.
+	Main Process
 
 	// SignalAll sends the kill signal to all processes of the task, and not only to its
 	// main process
@@ -71,7 +75,7 @@ func (s Search) Stop(ctx context.Context, logger hclog.Logger, timeout time.Dura
 	if len(owners)+len(task) == 0 {
 		return false, nil
 	}
-	logger.Info("stopping the processes of an interrupted start", "owners", pids(owners), "processes", pids(task))
+	logger.Info("stopping the processes that are left of a task", "owners", pids(owners), "processes", pids(task))
 
 	// Windows has no signal to send to the processes of another console
 	if timeout > 0 && len(task) > 0 && runtime.GOOS != "windows" {
@@ -96,7 +100,7 @@ func (s Search) stopGracefully(ctx context.Context, logger hclog.Logger, owners 
 	sig := parseSignal(logger, signal)
 	for p, handle := range task {
 		if err := handle.Signal(sig); err != nil && !errors.Is(err, os.ErrProcessDone) {
-			logger.Warn("failed to signal a process of an interrupted start", "pid", p.pid, "error", err)
+			logger.Warn("failed to signal a process that is left of a task", "pid", p.pid, "error", err)
 		}
 		_ = handle.Release()
 	}
@@ -140,7 +144,7 @@ func (s Search) kill(ctx context.Context, logger hclog.Logger, owners []process)
 		}
 		for p, handle := range fresh {
 			if err := suspend(handle); err != nil && !errors.Is(err, os.ErrProcessDone) {
-				logger.Debug("failed to suspend a process of an interrupted start", "pid", p.pid, "error", err)
+				logger.Debug("failed to suspend a process that is left of a task", "pid", p.pid, "error", err)
 			}
 			held[p] = handle
 		}
@@ -151,7 +155,7 @@ func (s Search) kill(ctx context.Context, logger hclog.Logger, owners []process)
 
 	if s.Cgroup != "" {
 		if err := killCgroup(s.Cgroup); err != nil {
-			logger.Debug("failed to kill the cgroup of an interrupted start", "cgroup", s.Cgroup, "error", err)
+			logger.Debug("failed to kill the cgroup of a task", "cgroup", s.Cgroup, "error", err)
 		}
 	}
 	// The owners are the last: when the client ends here, they lead to the rest.
@@ -192,7 +196,7 @@ func (s Search) kill(ctx context.Context, logger hclog.Logger, owners []process)
 		return err
 	}
 	if !gone {
-		errs = append([]error{fmt.Errorf("processes %v of an interrupted start are still there", pids(left))}, errs...)
+		errs = append([]error{fmt.Errorf("processes %v of the task are still there", pids(left))}, errs...)
 		return errors.Join(errs...)
 	}
 	return nil
@@ -240,6 +244,10 @@ func (s Search) taskOf(running []status, owners []process) ([]process, error) {
 	owner := make(map[int]bool, len(family))
 	for pid := range family {
 		owner[pid] = true
+	}
+
+	if s.Main.Running() {
+		family[s.Main.PID] = true
 	}
 
 	cgroups := []string{}

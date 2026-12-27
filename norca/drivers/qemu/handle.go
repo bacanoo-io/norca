@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/drivers/shared/executor"
+	"github.com/bacanoo-io/norca/norca/drivers/shared/leftover"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
 	hclog "github.com/hashicorp/go-hclog"
 	plugin "github.com/hashicorp/go-plugin"
@@ -19,6 +20,7 @@ import (
 type taskHandle struct {
 	exec         executor.Executor
 	pid          int
+	trace        leftover.Trace
 	pluginClient *plugin.Client
 	logger       hclog.Logger
 

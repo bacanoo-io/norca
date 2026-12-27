@@ -248,6 +248,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* exec, java, raw_exec, qemu: When the executor of a task is gone, because it crashed or was killed, the processes of the task are stopped before the task starts again. Before, they went on beside the next run, and nothing stopped them any more.
+
 * raw_exec, exec, java: A script check or a `change_script` that runs into its timeout ends together with what it started, and is reported as timed out. Before, a check of `raw_exec` went on as long as a process that the script had started, and that process stayed.
 
 * exec, java: A script check or a `change_script` that runs into its timeout no longer ends the supervision of its task. Before, the task counted as failed and was started again, while its first process went on.

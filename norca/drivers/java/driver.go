@@ -6,6 +6,7 @@ package java
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/drivers/shared/eventer"
 	"github.com/bacanoo-io/norca/norca/drivers/shared/executor"
+	"github.com/bacanoo-io/norca/norca/drivers/shared/leftover"
 	"github.com/bacanoo-io/norca/norca/drivers/shared/resolvconf"
 	"github.com/bacanoo-io/norca/norca/helper/pluginutils/loader"
 	"github.com/bacanoo-io/norca/norca/plugins/base"
@@ -415,14 +417,16 @@ func (d *Driver) RecoverTask(handle *drivers.TaskHandle) error {
 	plugRC, err := pstructs.ReattachConfigToGoPlugin(taskState.ReattachConfig)
 	if err != nil {
 		d.logger.Error("failed to build ReattachConfig from taskConfig state", "error", err, "task_id", handle.Config.ID)
-		return fmt.Errorf("failed to build ReattachConfig from taskConfig state: %v", err)
+		err = fmt.Errorf("failed to build ReattachConfig from taskConfig state: %w", err)
+		return errors.Join(err, executor.StopOrphans(d.logger, handle.Config, leftover.Trace{}))
 	}
 
 	execImpl, pluginClient, err := executor.ReattachToExecutor(plugRC,
 		d.logger.With("task", handle.Config.Name, "alloc_id", handle.Config.AllocID))
 	if err != nil {
 		d.logger.Error("failed to reattach to executor", "error", err, "task_id", handle.Config.ID)
-		return fmt.Errorf("failed to reattach to executor: %v", err)
+		err = fmt.Errorf("failed to reattach to executor: %w", err)
+		return errors.Join(err, executor.StopOrphans(d.logger, handle.Config, leftover.Trace{}))
 	}
 
 	h := &taskHandle{
@@ -668,16 +672,22 @@ func (d *Driver) DestroyTask(taskID string, force bool) error {
 		return fmt.Errorf("cannot destroy running task")
 	}
 
-	if !handle.pluginClient.Exited() {
+	supervised := !handle.pluginClient.Exited()
+	if supervised {
 		if err := handle.exec.Shutdown("", 0); err != nil {
 			handle.logger.Error("destroying executor failed", "error", err)
+			supervised = false
 		}
 
 		handle.pluginClient.Kill()
 	}
+	var err error
+	if !supervised {
+		err = executor.StopOrphans(d.logger, handle.taskConfig, leftover.Trace{})
+	}
 
 	d.tasks.Delete(taskID)
-	return nil
+	return err
 }
 
 func (d *Driver) InspectTask(taskID string) (*drivers.TaskStatus, error) {

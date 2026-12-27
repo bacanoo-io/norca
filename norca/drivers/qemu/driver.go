@@ -22,6 +22,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/client/taskenv"
 	"github.com/bacanoo-io/norca/norca/drivers/shared/eventer"
 	"github.com/bacanoo-io/norca/norca/drivers/shared/executor"
+	"github.com/bacanoo-io/norca/norca/drivers/shared/leftover"
 	"github.com/bacanoo-io/norca/norca/helper/pluginutils/hclutils"
 	"github.com/bacanoo-io/norca/norca/helper/pluginutils/loader"
 	"github.com/bacanoo-io/norca/norca/helper/taskfs"
@@ -136,6 +137,9 @@ type TaskState struct {
 	TaskConfig     *drivers.TaskConfig
 	Pid            int
 	StartedAt      time.Time
+
+	// Trace leads to the processes of the task when the executor is gone
+	Trace leftover.Trace
 }
 
 // Config is the driver configuration set by SetConfig RPC call
@@ -292,14 +296,16 @@ func (d *Driver) RecoverTask(handle *drivers.TaskHandle) error {
 	plugRC, err := pstructs.ReattachConfigToGoPlugin(taskState.ReattachConfig)
 	if err != nil {
 		d.logger.Error("failed to build ReattachConfig from taskConfig state", "error", err, "task_id", handle.Config.ID)
-		return fmt.Errorf("failed to build ReattachConfig from taskConfig state: %v", err)
+		err = fmt.Errorf("failed to build ReattachConfig from taskConfig state: %w", err)
+		return errors.Join(err, executor.StopOrphans(d.logger, handle.Config, taskState.Trace))
 	}
 
 	execImpl, pluginClient, err := executor.ReattachToExecutor(plugRC,
 		d.logger.With("task", handle.Config.Name, "alloc_id", handle.Config.AllocID))
 	if err != nil {
 		d.logger.Error("failed to reattach to executor", "error", err, "task_id", handle.Config.ID)
-		return fmt.Errorf("failed to reattach to executor: %v", err)
+		err = fmt.Errorf("failed to reattach to executor: %w", err)
+		return errors.Join(err, executor.StopOrphans(d.logger, handle.Config, taskState.Trace))
 	}
 
 	// Try to restore monitor socket path.
@@ -322,6 +328,7 @@ func (d *Driver) RecoverTask(handle *drivers.TaskHandle) error {
 	h := &taskHandle{
 		exec:         execImpl,
 		pid:          taskState.Pid,
+		trace:        taskState.Trace,
 		oomKills:     cgutil.WatchOOMKills(taskState.Pid),
 		monitorPath:  monitorPath,
 		pluginClient: pluginClient,
@@ -665,9 +672,12 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 	}
 	d.logger.Debug("started new QEMU VM", "vm_id", vmID)
 
+	trace := leftover.TraceOf(ps.Pid, pluginClient.ReattachConfig().Pid)
+
 	h := &taskHandle{
 		exec:         execImpl,
 		pid:          ps.Pid,
+		trace:        trace,
 		oomKills:     cgutil.WatchOOMKills(ps.Pid),
 		monitorPath:  monitorPath,
 		pluginClient: pluginClient,
@@ -682,6 +692,7 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 		Pid:            ps.Pid,
 		TaskConfig:     cfg,
 		StartedAt:      h.startedAt,
+		Trace:          trace,
 	}
 
 	if err := handle.SetDriverState(&qemuDriverState); err != nil {
@@ -767,16 +778,22 @@ func (d *Driver) DestroyTask(taskID string, force bool) error {
 		return fmt.Errorf("cannot destroy running task")
 	}
 
-	if !handle.pluginClient.Exited() {
+	supervised := !handle.pluginClient.Exited()
+	if supervised {
 		if err := handle.exec.Shutdown("", 0); err != nil {
 			handle.logger.Error("destroying executor failed", "error", err)
+			supervised = false
 		}
 
 		handle.pluginClient.Kill()
 	}
+	var err error
+	if !supervised {
+		err = executor.StopOrphans(d.logger, handle.taskConfig, handle.trace)
+	}
 
 	d.tasks.Delete(taskID)
-	return nil
+	return err
 }
 
 func (d *Driver) InspectTask(taskID string) (*drivers.TaskStatus, error) {

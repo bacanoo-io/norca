@@ -567,12 +567,8 @@ func (e *UniversalExecutor) Shutdown(signal string, grace time.Duration) error {
 		return fmt.Errorf("executor failed to shutdown error: no process found")
 	}
 
-	proc, err := os.FindProcess(e.childCmd.Process.Pid)
-	if err != nil {
-		err = fmt.Errorf("executor failed to find process: %v", err)
-		e.logger.Warn("failed to shutdown due to inability to find process", "pid", e.childCmd.Process.Pid, "error", err)
-		return err
-	}
+	// Not one that is looked up by the PID: when the task has ended, that can be another process
+	proc := e.childCmd.Process
 
 	// If grace is 0 then skip shutdown logic
 	if grace > 0 {
@@ -583,7 +579,7 @@ func (e *UniversalExecutor) Shutdown(signal string, grace time.Duration) error {
 
 		sig, ok := signals.SignalLookup[signal]
 		if !ok {
-			err = fmt.Errorf("error unknown signal given for shutdown: %s", signal)
+			err := fmt.Errorf("error unknown signal given for shutdown: %s", signal)
 			e.logger.Warn("failed to shutdown", "error", err)
 			return err
 		}
@@ -639,7 +635,7 @@ func (e *UniversalExecutor) Shutdown(signal string, grace time.Duration) error {
 		e.logger.Warn("the rest of the task may end with the executor", "error", err)
 	}
 
-	if err = merr.ErrorOrNil(); err != nil {
+	if err := merr.ErrorOrNil(); err != nil {
 		e.logger.Warn("failed to shutdown due to some error", "error", err.Error())
 		return err
 	}
