@@ -118,7 +118,8 @@ func (a *APMPlugin) PluginInfo() (*plugins.PluginInfo, error) {
 }
 
 func (a *APMPlugin) Query(q string, r sdk.TimeRange) (sdk.TimestampedMetrics, error) {
-	m, err := a.QueryMultiple(q, r)
+	// (Norca) A second series is enough to refuse the answer.
+	m, err := a.query(q, r, v1.WithLimit(2))
 	if err != nil {
 		return nil, err
 	}
@@ -129,11 +130,15 @@ func (a *APMPlugin) Query(q string, r sdk.TimeRange) (sdk.TimestampedMetrics, er
 	case 1:
 		return m[0], nil
 	default:
-		return nil, fmt.Errorf("query returned %d metric streams, only 1 is expected", len(m))
+		return nil, errors.New("query returned more than one metric stream, only 1 is expected")
 	}
 }
 
 func (a *APMPlugin) QueryMultiple(q string, r sdk.TimeRange) ([]sdk.TimestampedMetrics, error) {
+	return a.query(q, r)
+}
+
+func (a *APMPlugin) query(q string, r sdk.TimeRange, opts ...v1.Option) ([]sdk.TimestampedMetrics, error) {
 	a.logger.Debug("querying Prometheus", "query", q, "range", r)
 
 	v1api := v1.NewAPI(a.client)
@@ -147,10 +152,10 @@ func (a *APMPlugin) QueryMultiple(q string, r sdk.TimeRange) ([]sdk.TimestampedM
 	)
 
 	if r.From.Equal(r.To) {
-		result, warnings, err = v1api.Query(ctx, q, r.To)
+		result, warnings, err = v1api.Query(ctx, q, r.To, opts...)
 	} else {
 		promRange := v1.Range{Start: r.From, End: r.To, Step: queryStep(r)}
-		result, warnings, err = v1api.QueryRange(ctx, q, promRange)
+		result, warnings, err = v1api.QueryRange(ctx, q, promRange, opts...)
 	}
 	if err != nil {
 		// The error names the URL of the query, which is the address of the

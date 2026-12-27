@@ -10,11 +10,34 @@ package prometheus
 
 import (
 	"crypto/tls"
+	"fmt"
+	"io"
 	"net/http"
 	"strings"
 
 	"github.com/prometheus/client_golang/api"
 )
+
+// maxAnswerSize is the largest answer that is read (Norca). The client takes the
+// whole answer into memory, and the query of a policy decides its size. A series
+// of maxQueryPoints points has half a megabyte.
+const maxAnswerSize = 2 << 20
+
+// limitedBody is the body of an answer that fails when it is longer than
+// maxAnswerSize.
+type limitedBody struct {
+	io.ReadCloser
+	left int64
+}
+
+func (b *limitedBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p[:min(int64(len(p)), b.left+1)])
+	if int64(n) > b.left {
+		return 0, fmt.Errorf("the answer is larger than %d MiB, use a query that gives one series", maxAnswerSize>>20)
+	}
+	b.left -= int64(n)
+	return n, err
+}
 
 // pluginRoundTripper is used to configure the Prometheus HTTP client.
 type pluginRoundTripper struct {
@@ -60,5 +83,10 @@ func (rt *pluginRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 		req.SetBasicAuth(rt.basicAuthUser, rt.basicAuthPassword)
 	}
 
-	return rt.rt.RoundTrip(req)
+	resp, err := rt.rt.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	resp.Body = &limitedBody{ReadCloser: resp.Body, left: maxAnswerSize}
+	return resp, nil
 }
