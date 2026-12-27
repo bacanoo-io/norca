@@ -1520,6 +1520,10 @@ BUG FIXES:
 
 * csi: A plugin that needs more than a second to say its name is no longer killed. It has the `health_timeout` of its task for that, as for its health check, and is asked again after an error.
 
+* docker: A task goes on when the connection to the Docker daemon ends while its container runs, such as during an upgrade of Docker with `live-restore`. The driver asks again until the daemon says that the container has ended, and stops the container then when a stop did not reach the daemon. Before, the task was taken for ended, its container ran on without anybody watching it, and a second one could be started beside it.
+
+* docker: A container that the driver could not remove because the Docker daemon did not answer is removed later with the dangling containers. Before, the driver went on to count it as in use, and it ran until the client was restarted.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

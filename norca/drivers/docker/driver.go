@@ -254,6 +254,7 @@ func (d *Driver) RecoverTask(handle *drivers.TaskHandle) error {
 		containerImage:        container.Image,
 		doneCh:                make(chan bool),
 		waitCh:                make(chan struct{}),
+		destroyed:             make(chan struct{}),
 		removeContainerOnExit: d.config.GC.Container,
 		net:                   handleState.DriverNetwork,
 	}
@@ -507,6 +508,7 @@ CREATE:
 		containerImage:        container.Image,
 		doneCh:                make(chan bool),
 		waitCh:                make(chan struct{}),
+		destroyed:             make(chan struct{}),
 		removeContainerOnExit: d.config.GC.Container,
 		net:                   net,
 	}
@@ -1687,6 +1689,8 @@ func (d *Driver) DestroyTask(taskID string, force bool) error {
 		return err
 	}
 
+	// left is why the container could not be removed
+	var left error
 	c, err := dockerClient.InspectContainerWithOptions(docker.InspectContainerOptions{
 		ID: h.containerID,
 	})
@@ -1696,7 +1700,13 @@ func (d *Driver) DestroyTask(taskID string, force bool) error {
 			h.logger.Info("container was removed out of band, will proceed with DestroyTask",
 				"error", err)
 		default:
-			return fmt.Errorf("failed to inspect container state: %v", err)
+			left = fmt.Errorf("failed to inspect container state: %w", err)
+			if !force {
+				return left
+			}
+			// Nobody asks again. As long as the driver knows the task, the removal of
+			// dangling containers passes over its container (Norca).
+			h.destroyedOnce.Do(func() { close(h.destroyed) })
 		}
 	} else {
 		if c.State.Running {
@@ -1723,7 +1733,7 @@ func (d *Driver) DestroyTask(taskID string, force bool) error {
 	}
 
 	d.tasks.Delete(taskID)
-	return nil
+	return left
 }
 
 // cleanupImage removes a Docker image. No error is returned if the image

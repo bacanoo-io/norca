@@ -6,12 +6,14 @@ package docker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"os"
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -22,6 +24,7 @@ import (
 	"github.com/hashicorp/go-plugin"
 
 	"github.com/bacanoo-io/norca/norca/drivers/docker/docklog"
+	"github.com/bacanoo-io/norca/norca/helper"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
 	pstructs "github.com/bacanoo-io/norca/norca/plugins/shared/structs"
 )
@@ -48,6 +51,13 @@ type taskHandle struct {
 	waitCh                chan struct{}
 	removeContainerOnExit bool
 	net                   *drivers.DriverNetwork
+
+	// destroyed is closed when the driver gives up a container that it could not remove.
+	destroyed     chan struct{}
+	destroyedOnce sync.Once
+
+	// stopWithin is the kill timeout of a stop that was asked for.
+	stopWithin atomic.Pointer[time.Duration]
 
 	exitResult     *drivers.ExitResult
 	exitResultLock sync.Mutex
@@ -175,6 +185,8 @@ func stopTimeoutSeconds(killTimeout time.Duration) uint {
 
 // Kill is used to terminate the task.
 func (h *taskHandle) Kill(killTimeout time.Duration, signal string) error {
+	h.stopWithin.Store(&killTimeout)
+
 	var err error
 	// Calling StopContainer lets docker handle the stop signal (specified
 	// in the Dockerfile or defaulting to SIGTERM). If kill_signal is specified,
@@ -255,14 +267,67 @@ func (h *taskHandle) shutdownLogger() {
 	h.dloggerPluginClient.Kill()
 }
 
+// waitRetryLimit is the longest time between two tries to reach the daemon while a
+// container runs.
+const waitRetryLimit = 10 * time.Second
+
+var errContainerLeft = errors.New("the Docker daemon did not answer, and the container was left to the removal of dangling containers")
+
+// waitForEnd waits for the end of the container and returns its exit code. The daemon
+// can be away for a while, for an upgrade for example, and with live-restore its
+// containers go on: an error says nothing of the container until the daemon does.
+func (h *taskHandle) waitForEnd() (int, error) {
+	for attempt := uint64(0); ; attempt++ {
+		exitCode, err := h.infinityClient.WaitContainer(h.containerID)
+		if err == nil {
+			return exitCode, nil
+		}
+		if _, gone := errors.AsType[*docker.NoSuchContainer](err); gone {
+			return exitCode, err
+		}
+		h.logger.Warn("lost the connection to the Docker daemon while waiting for the container", "error", err)
+
+		container, err := h.dockerClient.InspectContainerWithOptions(docker.InspectContainerOptions{ID: h.containerID})
+		if _, gone := errors.AsType[*docker.NoSuchContainer](err); gone {
+			return 0, err
+		}
+		if err == nil {
+			if !container.State.Running {
+				return container.State.ExitCode, nil
+			}
+			// The one who asked for the stop has given up when the daemon was away for long
+			if within := h.stopWithin.Load(); within != nil {
+				ctx, cancel := context.WithTimeout(context.Background(), *within+dockerTimeout)
+				if err := h.infinityClient.StopContainerWithContext(h.containerID, stopTimeoutSeconds(*within), ctx); err != nil {
+					h.logger.Warn("failed to stop container", "error", err)
+				}
+				cancel()
+			}
+		}
+
+		select {
+		case <-h.destroyed:
+			return 0, errContainerLeft
+		case <-time.After(helper.Backoff(200*time.Millisecond, waitRetryLimit, attempt)):
+		}
+	}
+}
+
 func (h *taskHandle) run() {
-	exitCode, werr := h.infinityClient.WaitContainer(h.containerID)
+	exitCode, werr := h.waitForEnd()
 	if werr != nil {
-		h.logger.Error("failed to wait for container; already terminated")
+		h.logger.Error("failed to wait for container", "error", werr)
 	}
 
 	if exitCode != 0 {
 		werr = fmt.Errorf("Docker container exited with non-zero exit code: %d", exitCode)
+	}
+
+	if errors.Is(werr, errContainerLeft) {
+		close(h.doneCh)
+		h.shutdownLogger()
+		h.end(&drivers.ExitResult{Err: werr})
+		return
 	}
 
 	container, ierr := h.dockerClient.InspectContainerWithOptions(docker.InspectContainerOptions{
@@ -303,14 +368,17 @@ func (h *taskHandle) run() {
 	// after it closes the log files and removes the container (Norca).
 	h.shutdownLogger()
 
-	// Set the result
-	h.exitResultLock.Lock()
-	h.exitResult = &drivers.ExitResult{
+	h.end(&drivers.ExitResult{
 		ExitCode:  exitCode,
 		Signal:    0,
 		OOMKilled: oom,
 		Err:       werr,
-	}
+	})
+}
+
+func (h *taskHandle) end(result *drivers.ExitResult) {
+	h.exitResultLock.Lock()
+	h.exitResult = result
 	h.exitResultLock.Unlock()
 	close(h.waitCh)
 }
