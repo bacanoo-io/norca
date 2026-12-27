@@ -20,7 +20,7 @@ const reasonWorkChanged = "not started: since the pass read it, the blocked work
 // node after the other. The last drain of a node, without the shutdown drains of
 // the node itself (structs.Node.LastDrainBlockedWork), holds a work when
 //
-//   - it is the rebalancer's and its meta names the key of the work;
+//   - it is the rebalancer's and its meta has the ID of the work;
 //   - it runs, or it started less than the longer of node_cooldown and
 //     drain_timeout ago;
 //   - the node is neither down nor disconnected: its room is gone. It holds the
@@ -43,14 +43,14 @@ func (b *viewBuilder) holdWork(nodes []*structs.Node, works []*BlockedWork) erro
 	if len(works) == 0 {
 		return nil
 	}
-	byKey := make(map[string]*BlockedWork, len(works))
+	byID := make(map[string]*BlockedWork, len(works))
 	for _, w := range works {
-		byKey[w.Key()] = w
+		byID[w.ID()] = w
 	}
 	hold := max(b.cfg.NodeCooldown, b.cfg.DrainTimeout)
 	for _, n := range nodes {
-		key, started := n.LastDrainBlockedWork()
-		w := byKey[key]
+		id, started := n.LastDrainBlockedWork()
+		w := byID[id]
 		if w == nil || unreachable(n) {
 			continue
 		}

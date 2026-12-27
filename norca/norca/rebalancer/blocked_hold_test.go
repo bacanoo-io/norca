@@ -5,6 +5,7 @@ package rebalancer
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,87 @@ import (
 )
 
 const bigKey = "default/big/big@0"
+
+// workMeta returns the meta of the blocked work of the job named id, whose group has
+// its name.
+func (c *ctlHarness) workMeta(id string) string {
+	c.t.Helper()
+	job := c.storedJob(id)
+	return fmt.Sprintf("default/%s/%s@%d.%d", id, id, job.Version, job.CreateIndex)
+}
+
+// TestBlockedWork_ID checks that no two works have the same ID, whatever the names
+// of their jobs and groups are.
+func TestBlockedWork_ID(t *testing.T) {
+	ci.Parallel(t)
+
+	works := []*BlockedWork{
+		{Namespace: "default", JobID: "etl", Group: "web", JobVersion: 1, JobCreateIndex: 7},
+		{Namespace: "default", JobID: "etl", Group: "web", JobVersion: 1, JobCreateIndex: 8},
+		{Namespace: "default", JobID: "etl", Group: "web", JobVersion: 2, JobCreateIndex: 7},
+		{Namespace: "other", JobID: "etl", Group: "web", JobVersion: 1, JobCreateIndex: 7},
+		{Namespace: "default", JobID: "etl", Group: "web@1.7", JobVersion: 1, JobCreateIndex: 7},
+		{Namespace: "default", JobID: "etl/daily", Group: "web", JobVersion: 1, JobCreateIndex: 7},
+		{Namespace: "default", JobID: "etl", Group: "daily/web", JobVersion: 1, JobCreateIndex: 7},
+		{Namespace: "default", JobID: "etl%2Fdaily", Group: "web", JobVersion: 1, JobCreateIndex: 7},
+	}
+	seen := map[string]*BlockedWork{}
+	for _, w := range works {
+		must.Nil(t, seen[w.ID()], must.Sprint(w.ID()))
+		seen[w.ID()] = w
+	}
+	must.Eq(t, "default/etl/web@1.7", works[0].ID())
+}
+
+// TestReconcile_HoldOfTheSameText checks that the drain for one work holds only that
+// work, also when another one has the same text.
+func TestReconcile_HoldOfTheSameText(t *testing.T) {
+	ci.Parallel(t)
+
+	c := newCtlHarness(t)
+	c.cfg.Trigger, c.cfg.MaxConcurrentDrains = TriggerBlocked, 3
+	c.cfg.NodeCooldown = 6 * time.Hour
+	c.fragmentedUnit("default", "dc1", "n", 1000)
+	c.addNode("n-4", "default", "dc1")
+	c.addAlloc("n-a4", "n-4", c.addJob("small"), allocRes(1100, 600))
+	c.waits("etl/daily", 3500, 500, func(j *structs.Job) { j.TaskGroups[0].Name = "web" })
+	c.setEvals("etl/daily", failedGroups("web"))
+	// Its turn is later, and it fits on no node.
+	c.waits("etl", 100000, 500, priority(1), func(j *structs.Job) { j.TaskGroups[0].Name = "daily/web" })
+	c.setEvals("etl", failedGroups("daily/web"))
+	c.start()
+	c.pass()
+	must.Len(t, 1, c.applier.CallsOf("StartDrain"))
+	first := c.nodeName(c.applier.CallsOf("StartDrain")[0].NodeID)
+	c.advance(time.Minute)
+	c.completeDrain(first)
+	c.addAlloc("taken", first, c.addJob("other"), allocRes(1200, 600))
+
+	c.advance(time.Minute)
+
+	states := workStates(c.pass())
+
+	must.Eq(t, "held, "+first+", the node was drained for it", states["etl/daily"])
+	must.StrNotHasPrefix(t, "held", states["etl"])
+	must.Len(t, 1, c.applier.CallsOf("StartDrain"))
+}
+
+// TestReconcile_HoldOfARemovedJob checks that the drain for a job that was removed
+// does not hold the work of a job registered later with the same ID.
+func TestReconcile_HoldOfARemovedJob(t *testing.T) {
+	ci.Parallel(t)
+
+	c := heldHarness(t)
+	c.pass()
+	must.Len(t, 1, c.applier.CallsOf("StartDrain"))
+	must.NoError(t, c.store.DeleteJob(c.next(), structs.DefaultNamespace, "big"))
+	c.advance(time.Minute)
+	c.waits("big", 3400, 500)
+
+	c.pass()
+
+	must.Len(t, 2, c.applier.CallsOf("StartDrain"))
+}
 
 // TestReconcile_BlockedWork checks that a drain says what work it is for: in its
 // meta, in its reason and in its events.
@@ -40,7 +122,7 @@ func TestReconcile_BlockedWork(t *testing.T) {
 		structs.DrainMetaRebalanceReason:        reason,
 		structs.DrainMetaRebalanceFragmentation: "0.603->0.519",
 		structs.DrainMetaRebalanceScope:         "datacenter",
-		structs.DrainMetaRebalanceBlockedWork:   bigKey,
+		structs.DrainMetaRebalanceBlockedWork:   c.workMeta("big"),
 	}, starts[0].Meta)
 	for _, typ := range []string{structs.TypeRebalancePlanned, structs.TypeRebalanceStarted} {
 		events := c.pub.Of(typ)
@@ -219,7 +301,7 @@ func TestReconcile_BlockedWorkHeld(t *testing.T) {
 		c.blockedEval(job, c.clock.Now(), failedGroups("big"))
 		c.pass()
 		c.wantStarts("n-1", "n-4")
-		must.Eq(t, "default/big/big@1", c.applier.CallsOf("StartDrain")[1].Meta[structs.DrainMetaRebalanceBlockedWork])
+		must.Eq(t, c.workMeta("big"), c.applier.CallsOf("StartDrain")[1].Meta[structs.DrainMetaRebalanceBlockedWork])
 	})
 
 	t.Run("not once the group got an allocation on the node", func(t *testing.T) {
@@ -311,7 +393,7 @@ func TestBuildView_BlockedWorkHeld(t *testing.T) {
 		{name: "the node is drained for other work", change: func(c *ctlHarness) {
 			c.setEligibility("n-1", structs.NodeSchedulingEligible)
 			c.operatorDrain("n-1", structs.RebalancerAccessorID, map[string]string{
-				structs.DrainMetaRebalance: "true", structs.DrainMetaRebalanceBlockedWork: "default/other/other@0",
+				structs.DrainMetaRebalance: "true", structs.DrainMetaRebalanceBlockedWork: "default/other/other@0.1",
 			})
 		}},
 	} {
@@ -458,7 +540,7 @@ func TestBuildView_BlockedWorkHeldLongest(t *testing.T) {
 		c.waits("big", 3500, 500)
 		for _, n := range order {
 			c.operatorDrain(n, structs.RebalancerAccessorID, map[string]string{
-				structs.DrainMetaRebalance: "true", structs.DrainMetaRebalanceBlockedWork: bigKey,
+				structs.DrainMetaRebalance: "true", structs.DrainMetaRebalanceBlockedWork: c.workMeta("big"),
 			})
 			c.advance(time.Minute)
 		}
@@ -554,7 +636,7 @@ func TestRecheck_BlockedWorkGone(t *testing.T) {
 			name: "another drain for it runs",
 			change: func(c *ctlHarness) {
 				c.operatorDrain("o-1", structs.RebalancerAccessorID, map[string]string{
-					structs.DrainMetaRebalance: "true", structs.DrainMetaRebalanceBlockedWork: bigKey,
+					structs.DrainMetaRebalance: "true", structs.DrainMetaRebalanceBlockedWork: c.workMeta("big"),
 				})
 			},
 			kind: KindStartChanged, reason: reasonWorkChanged,

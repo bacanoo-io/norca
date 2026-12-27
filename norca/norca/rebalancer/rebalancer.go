@@ -1598,7 +1598,7 @@ func startMeta(plan *Plan) map[string]string {
 		structs.DrainMetaRebalanceScope:         plan.Scope,
 	}
 	if plan.Work != nil {
-		meta[structs.DrainMetaRebalanceBlockedWork] = plan.Work.Key()
+		meta[structs.DrainMetaRebalanceBlockedWork] = plan.Work.ID()
 	}
 	return meta
 }

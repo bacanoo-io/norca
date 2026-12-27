@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -67,10 +68,19 @@ type BlockedWork struct {
 	Allocs int
 }
 
-// Key identifies the work: "<namespace>/<job>/<group>@<version>". A new version
-// of the job is other work.
+// Key is the work in a text for people: "<namespace>/<job>/<group>@<version>". Two
+// works can have the same: the names of jobs and groups may have a "/", and a job
+// that was removed and registered again starts with version 0 again. See ID.
 func (w *BlockedWork) Key() string {
 	return fmt.Sprintf("%s/%s/%s@%d", w.Namespace, w.JobID, w.Group, w.JobVersion)
+}
+
+// ID identifies the work: as Key, with the names escaped as in the path of a URL,
+// and with the create index of the job behind the version. A new version of the job
+// is other work.
+func (w *BlockedWork) ID() string {
+	return fmt.Sprintf("%s/%s/%s@%d.%d", url.PathEscape(w.Namespace), url.PathEscape(w.JobID),
+		url.PathEscape(w.Group), w.JobVersion, w.JobCreateIndex)
 }
 
 // name is the work in the text of a refusal.
@@ -84,7 +94,7 @@ func (w *BlockedWork) compare(other *BlockedWork) int {
 	return cmp.Or(
 		cmp.Compare(other.Priority, w.Priority),
 		w.Since.Compare(other.Since),
-		strings.Compare(w.Key(), other.Key()),
+		strings.Compare(w.ID(), other.ID()),
 	)
 }
 

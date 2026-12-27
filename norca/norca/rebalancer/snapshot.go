@@ -88,7 +88,7 @@ type View struct {
 	Schedulable []*Node
 
 	// Blocked is the work that waits for room, first the one with the highest
-	// priority, then the one that waits longest, then by Key. It is read only
+	// priority, then the one that waits longest, then by ID. It is read only
 	// with TriggerBlocked, empty otherwise.
 	Blocked []*BlockedWork
 }

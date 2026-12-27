@@ -42,7 +42,7 @@ func (n *Node) LastDrainIsSelf() bool {
 	return n.LastDrain != nil && n.LastDrain.AccessorID == SelfDrainAccessor(n.ID)
 }
 
-// LastDrainBlockedWork returns the blocked work (rebalancer.BlockedWork.Key) that
+// LastDrainBlockedWork returns the blocked work (rebalancer.BlockedWork.ID) that
 // the rebalancer drained n for last, "" for none, and when that drain started. It
 // is that of the last drain, or, when that is the node's own, of the counted drain
 // before it.
@@ -205,8 +205,9 @@ const (
 	DrainMetaRebalanceRequestedBy = "norca.rebalance.requested_by"
 
 	// DrainMetaRebalanceBlockedWork is the blocked work the drain was started
-	// for: "<namespace>/<job>/<group>@<version>" (RebalancerPlan.BlockedWork).
-	// The rebalancer reads it to start no second drain for the same work.
+	// for: "<namespace>/<job>/<group>@<version>.<create index of the job>", with the
+	// names escaped as in the path of a URL (rebalancer.BlockedWork.ID). The
+	// rebalancer reads it to start no second drain for the same work.
 	DrainMetaRebalanceBlockedWork = "norca.rebalance.blocked_work"
 )
 

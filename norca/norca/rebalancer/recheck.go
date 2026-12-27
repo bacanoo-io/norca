@@ -111,7 +111,7 @@ func (c *recheck) unchanged(b *viewBuilder, nodes []*structs.Node, planned *Node
 	if !slices.EqualFunc(planned.Allocs, n.Allocs, sameAlloc) {
 		return false, nil
 	}
-	if key, _ := raw.LastDrainBlockedWork(); key != "" && c.cfg.Trigger == TriggerBlocked && !c.manual {
+	if id, _ := raw.LastDrainBlockedWork(); id != "" && c.cfg.Trigger == TriggerBlocked && !c.manual {
 		if _, err := b.readBlocked(nodes); err != nil {
 			return false, err
 		}
