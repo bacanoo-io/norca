@@ -5,6 +5,8 @@ SPDX-License-Identifier: MPL-2.0
 
 # Embedded 30-Day Metrics Storage Architecture (`tstorage` & NATS Integration)
 
+> **Updated 2026-12-27:** the storage layer below the store was written anew. Partitions are fixed windows of time, each with a segment of the write-ahead log of its own; the files have checksums and are read without `mmap`; a full disk or a damaged file does not stop the store. Where this document describes the files, the log and the memory, the [README of the package](../norca/internal/tstorage/README.md) holds instead. A server also starts when the store cannot be opened.
+
 ## 1. Executive Summary & Architectural Scope
 
 While Norca's built-in horizontal autoscaler maintains a 5-minute in-memory ring buffer (`norca/norca/autoscaler/metrics.go`) for real-time scaling evaluations, operators and platform teams frequently require up to **30 days of historical resource telemetry** for Web UI trend charts (`/ui/jobs`, `/ui/scaling`, `/ui/quotas`), multi-hour autoscaling windows, post-incident forensics, and task group right-sizing—without standing up an external Prometheus, Thanos, or OpenObserve stack.

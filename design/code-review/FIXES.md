@@ -466,6 +466,23 @@ The branches: `fix/rest-scheduler`, `fix/left-server-name`, `fix/rest-scaling`, 
 | - | low | The test `TestEncrypter_SignClaims_WaitsForKey` can end while its own goroutine still writes the key file ("TempDir RemoveAll: directory not empty"). A flake of the test only | fixed (ac9f74f38, merged 2026-12-26) |
 | RA-006, RA-007 | low | The count was stored after the last allocation, and a slow disk held it up | fixed: 0323683af |
 
+### The first blocks of the code review (2026-12-26 to 2026-12-27)
+
+The fixes of the findings of B01 to B07 are in the files of the blocks ([index](INDEX.md)). They were merged with norca #71 and #72. The rows here were found beside them.
+
+| Finding | Severity | Title | State |
+| --- | --- | --- | --- |
+| RA-015 | low | Of two quick updates in place the watcher of the heartbeats on the client could leave out the second | fixed: 420c640705 |
+| RA-016 | high | Release builds wrote internal fields of an allocation into the JSON of the API | fixed: e9138b4c95 |
+| RA-017 | low | A heartbeat that came while the leader wrote the node down gave the client a new time | fixed: 033c5c26a3 |
+| - | high | Task names that are no directory of the task's own were accepted | fixed: d8e6c47495 |
+| - | high | The files of a template were read and written by path | fixed: 0d77a34a6f |
+| - | medium | A copied command file did not work when `alloc_dir` is reached through a link | fixed: 986659f6b9 |
+| - | medium | A rotation of the audit file that failed refused every access to a secret | fixed: 7b6f3561b8; half a record after a failed write: fa38789c87; counter of the failures: d7744bccc7 |
+| - | low | `norca var put` crashed on a repeated key and on a JSON number | fixed: 137cabbd8c |
+| - | medium | A server did not start when its metrics store could not be opened | fixed: bf0cbb067b |
+| - | medium | After a reload that distrusts a CA a connection of the bus could stay that was being made at that moment | fixed: 4d295984bf |
+
 ## Decisions
 
 | Question | Decision |
@@ -488,6 +505,13 @@ The branches: `fix/rest-scheduler`, `fix/left-server-name`, `fix/rest-scaling`, 
 | A failed new version without a canary, for lost and added places (RV-001) | Stays in this round; changed later on a branch of its own. |
 | `stop_after_client_disconnect` beside a drain, a preemption or an update while the client is cut off (RA-009, RA-012) | Stays in this round, documented; changed later on a branch of its own. |
 | A rolling replacement that stopped, nodes that join but cannot run the work | No timed retry; the second is decided separately later. |
+| Parsing of job files for a request (B06-017, B06-018) | In a process of its own; its limits are settings of the server. |
+| Values that are not UTF-8 (B03-002) | Refused for secrets and for variables. |
+| Docker mounts that a link leads out of the directory of the task | Refused, also with `volumes.enabled = true`. |
+| Metrics store that cannot be opened | The server starts without it, with an error in the log. |
+| Free space on the disk of the state | Below 256 MiB an agent does not start, below 1 GiB it warns. |
+| Raft store on Windows servers | They stay supported; Badger syncs its files there too. |
+| A panic of one RPC request | It ends that request only. A panic while the Raft log is applied still stops the server. |
 
 ## Open
 
@@ -517,9 +541,9 @@ Found during the fixes and the reviews of the fixes. None is a loss against the 
 | Seed 322171111569 | A finding of the simulation shape `batch`, the same on 701d19ca3; not looked into. **Fixed:** 16bcd1891. |
 | RV-001 | A new version without a canary whose rollout failed is given to allocations that are lost or added afterwards. **Fixed** with `fix/failed-version-places`, merged 2026-12-26 (60cd039af, 74bc0d3ae): the places get the newest version that served, and the failed deployment of the current version is not collected. The counts of a drain and of a disruption budget follow that version too (`fix/drain-counts-failed-version`, merged 2026-12-26, 3426821d0): with the count of the failed version the budget allowed nothing for good. The places that are filled beyond it count as well, otherwise a drain with `max_parallel = 1` took 3 of 3 working allocations at once. |
 | RA-004, RA-005 | `stop_after_client_disconnect`: a suspended machine, or a clock set back while the client is down, lengthens the count on the client. RA-005 is **closed** 2026-12-26: the clocks of a cluster are synchronized (chrony or the like), that is a requirement, and it is documented. RA-004 is no matter of the clock sync: the count runs on the monotonic clock, which stands still while a machine is suspended. A pause shorter than `heartbeat_grace` is covered by it. |
-| RA-008 | The node comes back, asks for its allocations and is cut off again before a plan from its down time is applied: two can run. Milliseconds, seconds for thousands of allocations. The place is the plan applier. |
+| RA-008 | The node comes back, asks for its allocations and is cut off again before a plan from its down time is applied: two can run. Milliseconds, seconds for thousands of allocations. The place is the plan applier. **Fixed**, merged 2026-12-27 (14dabeb4d7): the applier drops such a stop, and the scheduler looks at the job again. |
 | RA-009, RA-012 | While the client is cut off and not yet found lost, a purge, `down` by hand, a drain, a preemption or a destructive update replaces the allocation without the wait: two can run. Older than the round, documented. **RA-012 fixed** (drain, move, preemption, update) with `fix/replace-while-cut-off`, merged 2026-12-26 (0049f5ccb): the place waits for the end that the client reports, and an update stops the old one only when the new version has a node. RA-009 (purge, `down` by hand) stays: the client counts from its next failed heartbeat, the servers from the change. Documented: stop the machine first. |
-| RA-011 | `stop_after_client_disconnect` is shortened while the client is cut off: the servers count the new time, the client the old one. Older than the round. |
+| RA-011 | `stop_after_client_disconnect` is shortened while the client is cut off: the servers count the new time, the client the old one. Older than the round. **Fixed**, merged 2026-12-27 (420c640705): the servers wait for the longest time that the client may still have. |
 | RA-013 | `failoverTTL` does not count nodes that were purged just before a change of the leader. Matters from about 7500 nodes. |
 | RA-014 | After a restart of the client an allocation with one failed task is not counted any more while others still run. **Fixed** with `fix/stop-after-partial-failure`, merged 2026-12-26 (6b6bdd45b): it has ended when no task runs or is still to start. |
 | RZ-002 | A request that is made again after all its machines were lost has the same number and names, so a node with a copy of the first bootstrap is made eligible. |
@@ -1313,6 +1337,30 @@ To repeat the second table: `go test ./norca -run TestFleet_ReserveIsBoughtOnce 
 - Two tests failed once each in a full run, for a reason of their own: they keep the first leader, and it lost the election right after
   (`TestTracing_LeaderChangeRootEval`, `TestMetricsStoreSample_ScalingSeriesLeaderOnly`). Not changed.
 
+### The first blocks of the code review (2026-12-26 to 2026-12-27)
+
+"Before" is norca 8dd414962 for the first five rows and a6a552f52 for the others.
+
+| What | Before | After |
+| --- | --- | --- |
+| B06-001: listings of a watch in 5 s after 410 Gone, without a change | 1572 | 2 |
+| RA-017: heartbeats with a new time in the moment of the loss, of 480 | 138 to 158 | 0 |
+| RA-011: two allocations at the same time, real client, network cut, then a shorter time in place | 16 to 33 s | none |
+| RA-008: plan with 10,000 lost allocations, the check of the applier | 87.5 ms | 85.3 ms |
+| RA-008, RA-011: random seeds of the shape `cut-off` until the rule breaks | 126 | none in 5,751 |
+| Raft store: disk space, 14 s of entries of 20 KB, peak / end | 1168 / 1243 MB | 588 / 355 to 500 MB |
+| Raft store: disk space, entries of mixed sizes, peak | 537 MB | 279 MB |
+| Raft store: time of an append, p99 / longest | 6.2 / 11 ms | 7.4 to 8.0 / 31 to 41 ms; the medians are the same |
+| Raft store on Windows: time of an append, median / p99 | 0 / 0.55 ms, not synced | 1.0 / 2.0 ms |
+| Metrics store: heap for a point | 103.5 bytes | 17.8 bytes |
+| Metrics store: insert for 50,000 series | 41.7 ms | 7.5 ms |
+| Metrics store: query over 14 days | 176 ms | 1.5 ms |
+| Metrics store: start after a crash, 5,000 series | 4.16 s | 0.07 s (50,000 series: 1.16 s) |
+| Metrics store: start after a stop / the stop | 0.02 / 1.49 s | 0.07 / 0.04 s |
+| Metrics store: first read of the autoscaler | 7.0 s | 0.006 s |
+| Metrics store: disk space after a stop | 59 MB | 71 MB |
+| Bus: runs of the reload that distrusts a CA in which a connection stayed | 2 of 120 | 0 of 48, and 0 of 24 with the race detector |
+
 ## Checks
 
 - Scheduler, state, deployments, autoscaler, rebalancer, command, agent, client, api, Rigger and UI tests on the merged tree, and `./norca` and `./client` with the race detector too.
@@ -1320,4 +1368,5 @@ To repeat the second table: `go test ./norca -run TestFleet_ReserveIsBoughtOnce 
 - The lab: a new case `scheduler` with 9 steps on 6 machines, and the cases `rebalance`, `appscaling` and `gate`.
 - Third round: the lab cases in "Lab, the branches of the third round".
 - The rest of the open list: the tests of all packages of the joined norca (race detector for the servers, clients, scheduler and state) and of norca-platform, and the lab cases in "Lab, the rest of the open list". After the fix of the secret store the whole `./norca` again (2359 tests), with `structs`, `state` and `secretstore`. Seven tests that failed now and then under load are mended; each was a fault of the test, but TestSeal_SecretCoreLeaderChange also showed the fault of the secret store.
+- The first blocks of the code review: the tests of all packages of the joined branch, `./norca` with 2404 and `command/agent` with 633 tests. Two tests of `raw_exec` need a container with an init process and pass there. The lab has not run on these fixes yet.
 - Not run: the tests on Windows, `norca/e2e` (needs a cluster of its own), a real Consul or Vault. The compliance audit ran on 2026-12-26: no candidate for BUSL code, and nothing new from this round (`clean-room-result`).

@@ -23,8 +23,14 @@ The state of each stage of [scheduler-review-plan.md](../scheduler-review-plan.m
 | [SRINT](SRINT.md) the joined branch of the fixes | scheduler review | reviewed | Claude Opus 5.6 | 1 | 0 | 0 | 0 | 3 | 3 | 2026-12-24 |
 | [SRFABLE](SRFABLE.md) node scaling, second opinion | scheduler review | reviewed | Claude Fable 5.2 | 1 | 0 | 3 | 11 | 8 | 22 | 2026-12-24 |
 | SR11 whole simulation, documentation, closing | scheduler review | reviewed | Claude Opus 5.6 | 1 | 0 | 0 | 0 | 0 | 0 | 2026-12-24 |
-| B01 core helpers and libraries | 1 | reviewed, the file follows with the fixes | Claude Opus 5.6, high effort | 1 | | | | | | 2026-12-26 |
-| B03 secret store core | 1 | reviewed, the file follows with the fixes | Claude Opus 5.6, high effort | 1 | | | | | | 2026-12-26 |
+| [B01](B01.md) core helpers and libraries | 1 | reviewed | Claude Opus 5.6, high effort | 1 | 3 | 2 | 8 | 10 | 18 | 2026-12-27 |
+| [B02](B02.md) local storage engines | 1 | reviewed | Claude Opus 5.6, high effort | 1 | 0 | 10 | 11 | 4 | 1 | 2026-12-27 |
+| [B03](B03.md) secret store core (uBixVault subtree) | 1 | reviewed | Claude Opus 5.6, high effort | 1 | 0 | 0 | 2 | 12 | 13 | 2026-12-27 |
+| [B04](B04.md) API client module | 1 | reviewed | Claude Opus 5.6, high effort | 2 | 0 | 2 | 13 | 18 | 30 | 2026-12-27 |
 | [B05](B05.md) build tools and generators | 1 | reviewed | Claude Opus 5.6, high effort | 1 | 0 | 0 | 8 | 11 | 19 | 2026-12-26 |
+| [B06](B06.md) spec parsers and controller SDK | 2 | reviewed | Claude Opus 5.6, high effort | 1 | 2 | 1 | 16 | 11 | 27 | 2026-12-27 |
+| [B07](B07.md) core model in `norca/structs` | 2 | reviewed | Claude Opus 5.6, high effort | 1 | 2 | 2 | 3 | 11 | 14 | 2026-12-27 |
 
 The numbers count the findings in the files; notes are not counted. The fixes of both rounds are merged since 2026-12-24; "Open" is the number when the file of the stage was written. The state of each finding after the fixes, and what is still open of the fixes themselves, is in [FIXES.md](FIXES.md); the files of the stages describe the code before them. SR0-008 and SR5-019 are the same defect and are counted in both.
+
+For the blocks B01 to B07 "Open" is the number after the fixes that were merged until 2026-12-27; what was fixed is in the file of the block.
