@@ -49,11 +49,12 @@ func (r *ResponseRecorder) Header() http.Header {
 	return r.rr.Header()
 }
 
-// Write to the underlying response buffer. Safe to call concurrent with Read.
+// Write to the underlying response. The first call sends the status 200, if
+// WriteHeader was not called, and the headers. Safe to call concurrent with Read.
 func (r *ResponseRecorder) Write(p []byte) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.rr.Body.Write(p)
+	return r.rr.Write(p)
 }
 
 // WriteHeader sets the response code. Safe to call concurrent with Read.
