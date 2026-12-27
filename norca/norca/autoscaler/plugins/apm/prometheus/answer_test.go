@@ -88,3 +88,26 @@ func TestAPMPlugin_AsksForTwoSeries(t *testing.T) {
 	must.Eq(t, "2", <-limits)
 	must.Eq(t, "2", <-limits)
 }
+
+// JSON has null for every object. In an answer it is an error of the query.
+func TestAPMPlugin_NullInAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		name, data, err string
+		isInstant       bool
+	}{
+		{"a series", `{"resultType":"matrix","result":[null]}`, "empty entry", false},
+		{"a sample", `{"resultType":"vector","result":[null]}`, "empty entry", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := testPlugin(t, func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, `{"status":"success","data":`+tc.data+`}`)
+			}, nil)
+			r := lastMinute()
+			if tc.isInstant {
+				r.From = r.To
+			}
+			_, err := p.Query("up", r)
+			must.ErrorContains(t, err, tc.err)
+		})
+	}
+}

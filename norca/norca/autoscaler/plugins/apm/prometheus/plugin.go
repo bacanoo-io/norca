@@ -224,6 +224,10 @@ func generateTLSConfig(config map[string]string) (*tls.Config, error) {
 	return &tlsConfig, nil
 }
 
+// errEmptyEntry is the error of an answer with null in place of a series, which
+// the client passes on (Norca).
+var errEmptyEntry = errors.New("the answer has an empty entry in place of a series")
+
 func parseScalar(s *model.Scalar) ([]sdk.TimestampedMetrics, error) {
 	if s == nil {
 		return nil, nil
@@ -244,6 +248,9 @@ func parseScalar(s *model.Scalar) ([]sdk.TimestampedMetrics, error) {
 func parseVector(v model.Vector) ([]sdk.TimestampedMetrics, error) {
 	result := make([]sdk.TimestampedMetrics, 0, len(v))
 	for _, s := range v {
+		if s == nil {
+			return nil, errEmptyEntry
+		}
 		tm, err := parseSample(*s)
 		if err != nil {
 			return nil, err
@@ -274,6 +281,9 @@ func parseMatrix(m model.Matrix) ([]sdk.TimestampedMetrics, error) {
 	ssList := []*model.SampleStream(m)
 	result := make([]sdk.TimestampedMetrics, len(ssList))
 	for i, ss := range ssList {
+		if ss == nil {
+			return nil, errEmptyEntry
+		}
 		var metrics sdk.TimestampedMetrics
 		for _, sp := range ss.Values {
 			tm, err := parseSample(sp)

@@ -218,6 +218,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* autoscaler: An answer of Prometheus with an empty entry is an error of the check, and so is every panic in a source or a strategy; the server logs its stack. Before, it ended the server.
+
 * autoscaler: An answer of Prometheus is read up to 2 MiB, and a query of a scaling policy that gives a larger one fails with an error that says so. Before, the server took answers of every size into memory. The query asks Prometheus for two series at most, one more than a check takes.
 
 * autoscaler: A source or an external strategy that answers slowly delays only the policies that use it. Before, enough of them held all evaluations of the server, and no policy was scaled in time, whatever its source. The policies wait and run by the sources and external strategies of their checks now, each such set with up to `eval_workers` evaluations at once. An evaluation asks them for a minute, or for its `evaluation_interval` when that is longer; the checks that are left have failed then, as with a source that gives an error. A policy that waits for longer than its interval is held for `waiting` in its status, the log names the sources, and the metric `norca.autoscaler.evaluate.wait` tells for how long the policies wait.

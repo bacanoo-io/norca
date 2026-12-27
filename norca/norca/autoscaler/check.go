@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"runtime/debug"
 	"sort"
 	"sync"
 	"time"
@@ -239,6 +240,37 @@ func (ch *checkRunner) getNewCountFromStrategy(ctx context.Context, count int64,
 	return a, nil
 }
 
+// callPlugin calls a source or a strategy and returns what it gives, or the
+// error of ctx when that ends first: the call then goes on by itself. A panic,
+// for example of an answer in a form that nobody thought of, is an error of the
+// check and does not end the server.
+func callPlugin[T any](ctx context.Context, log hclog.Logger, call func() (T, error)) (T, error) {
+	type result struct {
+		value T
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		var res result
+		defer func() {
+			if p := recover(); p != nil {
+				log.Error("panic in a source or strategy", "panic", p, "stack_trace", string(debug.Stack()))
+				res.err = fmt.Errorf("panic: %v", p)
+			}
+			done <- res
+		}()
+		res.value, res.err = call()
+	}()
+
+	select {
+	case <-ctx.Done():
+		var none T
+		return none, ctx.Err()
+	case res := <-done:
+		return res.value, res.err
+	}
+}
+
 func (ch *checkRunner) runStrategy(ctx context.Context, count int64, ms sdk.TimestampedMetrics) (sdk.ScalingAction, error) {
 	checkEval := &sdk.ScalingCheckEvaluation{
 		Check: ch.check,
@@ -257,29 +289,19 @@ func (ch *checkRunner) runStrategy(ctx context.Context, count int64, ms sdk.Time
 
 	defer metrics.MeasureSinceWithLabels([]string{"autoscaler", "strategy", "run"}, time.Now(), labels)
 
-	var runResp *sdk.ScalingCheckEvaluation
-	var err error
-
 	ch.log.Debug("running strategy", "strategy", ch.check.Strategy.Name, "check", ch.check.Name)
 
-	// Wrap call in a goroutine so we can listen for ctx as well.
-	strategyRunDoneCh := make(chan interface{})
-	go func() {
-		defer close(strategyRunDoneCh)
-		runResp, err = ch.strategyRunner.Run(checkEval, count)
-	}()
-
-	select {
-	case <-ctx.Done():
+	runResp, err := callPlugin(ctx, ch.log, func() (*sdk.ScalingCheckEvaluation, error) {
+		return ch.strategyRunner.Run(checkEval, count)
+	})
+	if ctx.Err() != nil {
 		return sdk.ScalingAction{}, ctx.Err()
-	case <-strategyRunDoneCh:
 	}
-
 	if err != nil {
 		return sdk.ScalingAction{}, fmt.Errorf("failed to execute strategy: %w", err)
 	}
 
-	if runResp == nil {
+	if runResp == nil || runResp.Action == nil {
 		return sdk.ScalingAction{}, nil
 	}
 
@@ -319,23 +341,13 @@ func (ch *checkRunner) queryMetrics(ctx context.Context, cache *queryMetricsCach
 
 	r := ch.queryRange()
 
-	var err error
-	ms := sdk.TimestampedMetrics{}
-
 	// Query check's APM.
-	// Wrap call in a goroutine so we can listen for ctx as well.
-	apmQueryDoneCh := make(chan interface{})
-	go func() {
-		defer close(apmQueryDoneCh)
-		ms, err = ch.metricsGetter.Query(ch.check.Query, r)
-	}()
-
-	select {
-	case <-ctx.Done():
+	ms, err := callPlugin(ctx, ch.log, func() (sdk.TimestampedMetrics, error) {
+		return ch.metricsGetter.Query(ch.check.Query, r)
+	})
+	if ctx.Err() != nil {
 		return nil, ctx.Err()
-	case <-apmQueryDoneCh:
 	}
-
 	if err != nil {
 		queryErr := fmt.Errorf("failed to query source: %w", err)
 		if cache != nil {
