@@ -254,6 +254,8 @@ BUG FIXES:
 
 * jobs: Constraints and affinities on attributes of devices compare numbers with units exactly, also very large ones and those of different units. A value that is not a number (`NaN`) is compared as a text, and a device plugin that reports one gets an error.
 
+* client: The `/etc/hosts` file of an allocation gets the new address and hostname when its network is made again, for example after a restart of the machine. Before, the hostname of its containers resolved to the old address, which another allocation may have. Lines that tasks have added stay.
+
 * client: A service with `address_mode = "driver"`, or `auto` where the driver advertises its address, is registered with the port number of a port that has no `to`. Before, it was registered with port 0.
 
 * client: After an update of a job in place exactly the checks of its new version can restart a task. Before, a check whose interval, timeout or path had changed was looked for on and on, with a warning each second in the log of the client, and a check whose `check_restart` block was removed went on restarting the task.

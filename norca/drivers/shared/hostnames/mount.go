@@ -5,7 +5,9 @@
 package hostnames
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -13,6 +15,63 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
 )
+
+const (
+	// hostsFile is the name of the hosts file in the allocation directory.
+	hostsFile = "hosts"
+
+	// allocationEntry is the line above the entry of the allocation itself.
+	allocationEntry = "# shared with tasks in the task group's network"
+
+	// maxHostsFile is the size of the largest hosts file that is updated: the
+	// tasks can write to it.
+	maxHostsFile = 1 << 20
+)
+
+// UpdateEtcHosts gives the hosts file in dir, if there is one, the address and
+// hostname of a network that was made again. oldAddress is the address of the
+// allocation in its earlier network. Lines with other addresses stay, as tasks
+// may have added them.
+func UpdateEtcHosts(dir, oldAddress string, conf *drivers.HostsConfig) error {
+	if conf == nil || conf.Address == "" || oldAddress == "" {
+		return nil
+	}
+	path := filepath.Join(dir, hostsFile)
+	info, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.Size() > maxHostsFile {
+		return fmt.Errorf("%s has %d bytes, more than %d", path, info.Size(), maxHostsFile)
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+
+	lines := strings.Split(string(content), "\n")
+	for i, line := range lines {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || fields[0] != oldAddress {
+			continue
+		}
+		if i > 0 && lines[i-1] == allocationEntry && len(fields) == 2 && conf.Hostname != "" {
+			// a job without a hostname has another one in each network
+			lines[i] = conf.Address + " " + conf.Hostname
+		} else {
+			lines[i] = strings.Replace(line, oldAddress, conf.Address, 1)
+		}
+	}
+
+	// The same file is written, not a new one: containers have it mounted.
+	if updated := strings.Join(lines, "\n"); updated != string(content) {
+		return os.WriteFile(path, []byte(updated), 0644)
+	}
+	return nil
+}
 
 // GenerateEtcHostsMount writes a /etc/hosts file using the network spec's
 // hosts configuration, and returns a mount config so that task drivers can
@@ -40,9 +99,9 @@ ff02::2 ip6-allrouters
 ff02::3 ip6-allhosts
 
 # this entry is the IP address and hostname of the allocation
-# shared with tasks in the task group's network
+%s
 %s %s
-`, hostsCfg.Address, hostsCfg.Hostname)
+`, allocationEntry, hostsCfg.Address, hostsCfg.Hostname)
 
 	if len(extraHosts) > 0 {
 		content.WriteString("\n# these entries are extra hosts added by the task config")
@@ -59,7 +118,7 @@ ff02::3 ip6-allhosts
 		content.WriteString("\n")
 	}
 
-	path := filepath.Join(taskDir, "hosts")
+	path := filepath.Join(taskDir, hostsFile)
 
 	// tasks within an alloc should be able to share and modify the file, so
 	// only write to it if it doesn't exist
