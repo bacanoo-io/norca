@@ -90,15 +90,19 @@ func (d *driverPluginClient) Fingerprint(ctx context.Context) (<-chan *Fingerpri
 	req := &proto.FingerprintRequest{}
 
 	// Join the passed context and the shutdown context
-	joinedCtx, _ := joincontext.Join(ctx, d.doneCtx)
+	joinedCtx, cancel := joincontext.Join(ctx, d.doneCtx)
 
 	stream, err := d.client.Fingerprint(joinedCtx, req)
 	if err != nil {
+		cancel()
 		return nil, grpcutils.HandleReqCtxGrpcErr(err, ctx, d.doneCtx)
 	}
 
 	ch := make(chan *Fingerprint, 1)
-	go d.handleFingerprint(ctx, ch, stream)
+	go func() {
+		defer cancel()
+		d.handleFingerprint(ctx, ch, stream)
+	}()
 
 	return ch, nil
 }
@@ -303,9 +307,10 @@ func (d *driverPluginClient) TaskStats(ctx context.Context, taskID string, inter
 		TaskId:             taskID,
 		CollectionInterval: durationpb.New(interval),
 	}
-	ctx, _ = joincontext.Join(ctx, d.doneCtx)
+	ctx, cancel := joincontext.Join(ctx, d.doneCtx)
 	stream, err := d.client.TaskStats(ctx, req)
 	if err != nil {
+		cancel()
 		st := status.Convert(err)
 		if len(st.Details()) > 0 {
 			if rec, ok := st.Details()[0].(*sproto.RecoverableError); ok {
@@ -316,7 +321,10 @@ func (d *driverPluginClient) TaskStats(ctx context.Context, taskID string, inter
 	}
 
 	ch := make(chan *cstructs.TaskResourceUsage, 1)
-	go d.handleStats(ctx, ch, stream)
+	go func() {
+		defer cancel()
+		d.handleStats(ctx, ch, stream)
+	}()
 
 	return ch, nil
 }
@@ -359,15 +367,19 @@ func (d *driverPluginClient) TaskEvents(ctx context.Context) (<-chan *TaskEvent,
 	req := &proto.TaskEventsRequest{}
 
 	// Join the passed context and the shutdown context
-	joinedCtx, _ := joincontext.Join(ctx, d.doneCtx)
+	joinedCtx, cancel := joincontext.Join(ctx, d.doneCtx)
 
 	stream, err := d.client.TaskEvents(joinedCtx, req)
 	if err != nil {
+		cancel()
 		return nil, grpcutils.HandleReqCtxGrpcErr(err, ctx, d.doneCtx)
 	}
 
 	ch := make(chan *TaskEvent, 1)
-	go d.handleTaskEvents(ctx, ch, stream)
+	go func() {
+		defer cancel()
+		d.handleTaskEvents(ctx, ch, stream)
+	}()
 	return ch, nil
 }
 

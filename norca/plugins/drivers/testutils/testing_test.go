@@ -9,6 +9,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -380,4 +382,49 @@ func TestDriverPlugin_NoResult(t *testing.T) {
 	ch, err := harness.WaitTask(context.Background(), "t")
 	require.NoError(t, err)
 	require.Error(t, (<-ch).Err)
+}
+
+// A stream that has ended leaves no goroutine, though the context of its caller
+// goes on.
+func TestDriverPlugin_EndedStreams(t *testing.T) {
+	harness := NewDriverHarness(t, &MockDriver{
+		FingerprintF: func(context.Context) (<-chan *drivers.Fingerprint, error) {
+			ch := make(chan *drivers.Fingerprint)
+			close(ch)
+			return ch, nil
+		},
+		TaskStatsF: func(context.Context, string, time.Duration) (<-chan *drivers.TaskResourceUsage, error) {
+			ch := make(chan *drivers.TaskResourceUsage)
+			close(ch)
+			return ch, nil
+		},
+		TaskEventsF: func(context.Context) (<-chan *drivers.TaskEvent, error) {
+			ch := make(chan *drivers.TaskEvent)
+			close(ch)
+			return ch, nil
+		},
+	})
+	defer harness.Kill()
+
+	joined := func() int {
+		buf := make([]byte, 4<<20)
+		return strings.Count(string(buf[:runtime.Stack(buf, true)]), "joincontext.(*joinContext).run(")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	for range 10 {
+		fingerprints, err := harness.Fingerprint(ctx)
+		require.NoError(t, err)
+		for range fingerprints {
+		}
+		stats, err := harness.TaskStats(ctx, "t", time.Second)
+		require.NoError(t, err)
+		for range stats {
+		}
+		events, err := harness.TaskEvents(ctx)
+		require.NoError(t, err)
+		for range events {
+		}
+	}
+	require.Eventually(t, func() bool { return joined() == 0 }, 5*time.Second, 10*time.Millisecond)
 }

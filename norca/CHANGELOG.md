@@ -1084,6 +1084,8 @@ BUG FIXES:
 
 * drain: A drain no longer stops more allocations of a group at once than `migrate.max_parallel` allows. An allocation marked for migration counted as healthy until the scheduler stopped it, so a change of another draining job in that moment released the next one; a group of 2 could lose both at once.
 
+* drivers: The client no longer keeps a goroutine for each ended stream of fingerprints, statistics and events of an external driver.
+
 * drivers: An external driver gets the ID of the parent job of a task. An external driver that returns no handle, no result or no CPU usage fails that call with an error. Before, its process ended with a panic, and all of its tasks lost their driver.
 
 * drivers: The client knows it when an external driver answers that it does not have a task. Before, it tried to kill a task that was gone again and again, and logged a warning at the cleanup.
