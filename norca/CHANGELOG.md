@@ -61,6 +61,7 @@ BREAKING CHANGES:
 SECURITY:
 
 * api: The Go client and the CLI do not follow a redirect to another host, or from `https` to `http`, with a request that has a token or another secret in its headers. The error names the target, which is the address to use then.
+
 * acl: A policy with a key that its block does not have, with a value given twice in one block, or with a block without its label is refused when it is written, with the name of the key and the block. A block in JSON that has nothing but blocks inside is refused too, because it can't be read as it is written: add `"capabilities": []` to it, or write the policy in HCL. Before, a misspelled key was passed over, and the policy granted something other than what it says. Policies that are stored already keep working; a policy of this kind is refused when it is written again, also when it is restored from a backup.
 
 * agent: The host data of an agent (`GET /v1/agent/host`, and the `agent-host.json` of `norca operator debug`) has the names of all environment variables, and the values of a few that are harmless and useful only: `GODEBUG`, `GOGC`, `GOMAXPROCS`, `GOMEMLIMIT`, `HOME`, `LANG`, `PATH`, `TZ`, `SSL_CERT_DIR` and `SSL_CERT_FILE`. The others are `<redacted>`. Before, only variables with some known names were redacted, so a secret in another one was shown.
@@ -68,7 +69,9 @@ SECURITY:
 * logs: The user and the password of the URLs of the configuration are removed from error texts also when the password has an `@` that is not escaped. When a configured URL can't be parsed, the whole text is replaced by a short one.
 
 * jobs: Admission policies see every secret that an embedded template of a job reads, however the call is written: with the path in backquotes or parentheses, or from a pipeline. A call whose path is not a constant text, or a template that does not parse, has the new field `computed` set in `request.secrets`, with an empty `path`, `provider` and `effective_provider`, so a rule that asks for a path or a provider refuses the job. Before, only a path in double quotes right behind the function was seen.
+
 * acl: A client refuses an ACL token as soon as a server refuses it. Before, it could go on with what it had in its cache. While no server answers, a known token keeps the rights that it had at the last answer, without those of policies and roles that were deleted before.
+
 * bus: A connection to the system bus whose token is malformed is refused. Before, it could end the server. A panic in the authentication of a connection, of a client, a reader of the change streams or a leaf node, refuses that connection now, and the server logs it with its stack.
 
 * event stream: A subscription to all namespaces (`namespace=*`) gets the events of the namespaces that its token may read, and a `deny` rule of a namespace holds. The right is checked for each event of every topic. Before, it was checked for the subscription only.
@@ -236,6 +239,7 @@ BUG FIXES:
 * api: A redirect that would turn a write into a read (status 301, 302 or 303, as from a proxy that sends `http` to `https`) is an error in the Go client and the CLI, and the error names the target. Before, a job that was stopped through such an address ran on, and the command reported success.
 
 * api: No call of the Go client changes the `QueryOptions` or `WriteOptions` that it gets, so a program can use one value for several calls, also at the same time. Before, the prefix, path or node of one call stayed in the options and went with the next ones, and the secrets of a CSI volume too. `Client.ACLOIDC()` returns a value that works.
+
 * jobs: A `restart` block of a task is validated as that of the group is: an unknown `mode`, an `interval` below 5 seconds, `mode = "delay"` with no `attempts`, and more attempts than fit into the interval are refused. Before, only a negative value was, and the task could be restarted without an end.
 
 * jobs: A group with more than one `network` block is refused; put all ports into one block. Before, the job was accepted, but only the first block was used, so the ports of the others did not exist.
@@ -257,6 +261,7 @@ BUG FIXES:
 * secrets: A read of a secret while it is written returns one of its versions. Before, it could fail with a version that is not found.
 
 * releases: The resources of a release have at most 8 MiB before they are compressed. An apply with more is refused with the size and the limit, before anything is written. Before, a release above 64 MiB was applied, but no server could read its revision, so it could not be changed or removed. `norca release uninstall` removes a release with a revision that can't be read by the list of its resources, without its hooks, and warns of what may be left.
+
 * objects: An integer above 2^53 in the spec or the status of an object keeps all its digits, up to 64 bits, from the file or the request through the servers, their webhooks, rules, migrations and default values to the events and the controllers. Before, it was rounded: `9007199254740993` was stored as `9007199254740992`. For users of the Go client: the numbers in `Spec` and `Status` of an `api.CustomObject` that was read, also from an event, have the type `json.Number` instead of `float64`. Code with a type assertion such as `obj.Spec["size"].(float64)` needs a change, for example to `json.Number` and its method `Int64`; decoding the spec into a struct through JSON works as before.
 
 * namespaces: A namespace file with an unknown key is refused, with the name of the key, and so are a second `capabilities` or `node_pool_config` block and one that is not a block. Before, a typing mistake such as `disable_task_drivers` was dropped, and the namespace had no such restriction.
@@ -290,10 +295,13 @@ BUG FIXES:
 * controllers: A controller reconciles the owner of each job that it finds, also when the object was deleted while no controller ran. Before, nothing cleaned up the jobs of such an object of the Variables storage.
 
 * controllers: A change that is made while an `EventSource`, or another source without an index, subscribes to the events is no longer lost: every object is reconciled once the subscription stands.
+
 * drain: A drain keeps the CSI plugins of the node until the volumes that its allocations used are released, at most until its deadline. Before, the plugins were stopped as soon as the tasks of the last allocation had ended, also while a volume was still being unmounted. Then the volume could stay claimed, and its job could not start elsewhere. System jobs that are no plugins are stopped as before, and a forced drain waits for nothing. While a drain waits, the node has the event `Node drain waits for volumes to be released`, with the plugins, the number of the volumes and the allocations, and `norca node drain -monitor` shows it. A drain without a deadline waits for a volume without a limit, as it does for an allocation; give the drain a deadline, or force it, to end that.
+
 * client: A task runs once also when the client was killed while it started it. The client saves that it is about to start the task before the driver starts it. When it finds this without a running task after a restart, it stops the process or the container that was left, with the `kill_signal` and the `kill_timeout` of the task, and starts the task after that. The new task event `Start Interrupted` tells it, and it does not count against the restart policy. Before, the process stayed without a client that watched it, beside the second one. The drivers `raw_exec`, `exec`, `exec2`, `java`, `qemu` and `docker` can look for what was left; with another driver the client logs a warning and starts the task as before.
 
 * client: A task whose start cannot be saved in the client state, because the disk is full for example, is not started: the event `Setup Failure` names the cause, and the restart policy decides on the next try. Before, the task was started, and the client did not know it after a restart.
+
 * client: The log line of the client about an exec session names the task that is entered and, apart from it, the workload that asked: `caller_namespace`, `caller_job_id`, `caller_alloc_id` and `caller_task`. Before, `task` was in the line twice, and with JSON logs only one of the two was left.
 
 * autoscaler: The log line that names what holds a node group has the keys of the other log lines: `node_name`, `alloc_id` and `job_id` instead of `node`, `allocation` and `job`.
@@ -303,6 +311,7 @@ BUG FIXES:
 * backups: A server that runs a pre-release refuses to restore a backup that a later pre-release of its version, or the final version, took, as it does for a later version.
 
 * build: The container image has the CA certificates of Mozilla, so Norca reaches HTTPS servers with a public certificate from it, and the Linux binaries have the time zones, so a periodic job with a `time_zone` is accepted where the system has none, as in the image. Before, both failed in the image.
+
 * cli: `alloc logs -f` without a flag for the stream ends when both streams have ended, as when the agent stops. Before, it went on for good and used a whole CPU.
 
 * cli: `operator debug` no longer ends with a panic when the event stream ends before the capture does.
@@ -312,6 +321,7 @@ BUG FIXES:
 * api: Every endpoint, the Task API and the Consul API of the clients answer a token that is not valid, not known or expired, and the workload identity of an ended allocation, with status 403. Before, many answered 500, and the agent logged each such request as an error.
 
 * api: `/v1/agent/monitor` answers a refused token with status 403. Before, a server answered 200 with an empty body. A refused `alloc exec` closes its websocket with code 1008 (policy violation) in every case. Before, it was 1011 when a server refused it.
+
 * bus: The keys of the Consul KV of a single server are kept until they are in the bucket of the region. Before, they could be deleted when a second server could not be reached, was removed, and was joined again, or when the first server stopped while the second one joined. A server that is started alone after a failed join gets its keys back by itself. The store of the bus from before the join stays in `<data_dir>/bus.standalone` (with a number behind it when there is more than one) until its keys are on two servers and the next join.
 
 * bus: A server starts also when its bus needs long to open its store, for example a big one after a crash. Before, the server ended with an error after 10 seconds, at every start again. Until the bus runs, what needs it answers with an error that says so, and `norca operator bus status` shows the new `State` (`starting`, `running` or `failed`) with the reason. A restart of the bus that fails when a second server joins is tried again.
@@ -325,7 +335,9 @@ BUG FIXES:
 * metrics: The metrics store records again when the clock of a server was ahead for a while. Before, it dropped the metrics of the present until the time that the clock had shown, also after a restart, and nothing said so. The server now sets the times that lie in the future back, at its start and while it runs, and logs a warning. The clock of another server no longer matters for the time of a report either.
 
 * metrics: The usage report of a node counts in the average of a task group, and for its scaling policy, with no more than the node can have measured of the allocations that it ran. Before, the number of measurements was taken as the node said it, and negative values were taken too, so one node could decide the average of a group. A value of the node itself that is not a finite number is left out.
+
 * bus: An event that is larger than `bus.max_payload` is published without its payload, with the header `Norca-Omitted` and the size of the event in its place, and the events after it follow. Before, it held up the export of all events, the admin events too, and events were lost.
+
 * exec, java: A task on cgroups v2 uses no swap above its memory limit, as on cgroups v1 and with the docker driver. Before, a machine with swap let it go on in swap without a limit.
 
 * artifact: git does not read `~/.gitconfig` and `~/.config/git/config` of the user who runs the client (git 2.32 and later). Before, every git artifact failed when there was such a file and the kernel has landlock. Credentials, a proxy and other settings of git for artifacts belong in `/etc/gitconfig`.
@@ -1470,10 +1482,6 @@ BUG FIXES:
 
 * scheduler: A job of the type `system` or `sysbatch` gets a warning when it is registered, planned or validated and a group asks for a CSI volume with an access mode that one allocation or one node can have: `single-node-reader-only`, `single-node-writer`, `single-node-single-writer`, `single-node-multi-writer`, and `multi-node-single-writer` when the volume is not read only. The job runs on every suitable node, so the allocations on the other nodes wait for the volume. The job is accepted, as such a volume is right when a constraint leaves one node.
 
-REMOVED:
-
-* jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.
-
 * logs: A task runs on when its log files cannot be written, as on a full disk. Its output is dropped until they can be written again, and the log of the agent says that it is, and how many bytes are missing. Before, the client stopped to read the output, so the task stopped at its next write, or got an error from it.
 
 * csi: A call to a plugin that is not ready yet, or does not answer in time, is made again, three times at most. Before, the client was meant to do that but gave up after the first error. The mount of a volume takes 5 minutes at most in all; then the start of the allocation fails with a reason that names the volume and the plugin. A stop of the allocation ends the mount and the wait for the claim at once. An unmount that hangs no longer holds up the stop for ever, and the volume stays claimed until it is unmounted.
@@ -1489,6 +1497,10 @@ REMOVED:
 * plugins: A driver or device plugin that does not answer no longer blocks the agent or a task for ever. The plugin has one minute to describe itself, and 5 minutes to take its configuration or to reserve devices; the error names the call. A stop of the task ends the wait for a reservation at once.
 
 * csi: A plugin that needs more than a second to say its name is no longer killed. It has the `health_timeout` of its task for that, as for its health check, and is asked again after an error.
+
+REMOVED:
+
+* jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.
 
 ## 1.6.5 (December 13, 2023)
 
