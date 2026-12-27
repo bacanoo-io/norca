@@ -184,6 +184,9 @@ var (
 	//		}
 	//		allow_privileged = false
 	//		allow_devices = ["/dev/ttyUSB0"]
+	//		allow_seccomp_profiles = ["/etc/norca/seccomp/web.json"]
+	//		allow_log_drivers = ["json-file", "local"]
+	//		verify_image_access = false
 	//		allow_caps = ["CHOWN", "NET_RAW" ... ]
 	//		nvidia_runtime = "nvidia"
 	//		}
@@ -264,6 +267,15 @@ var (
 		"allow_privileged": hclspec.NewAttr("allow_privileged", "bool", false),
 		// host paths of the devices that a job without privileges may have
 		"allow_devices": hclspec.NewAttr("allow_devices", "list(string)", false),
+		// host paths of the seccomp profiles that such a job may name
+		"allow_seccomp_profiles": hclspec.NewAttr("allow_seccomp_profiles", "list(string)", false),
+		// log drivers that a job may name, every one when the list is empty
+		"allow_log_drivers": hclspec.NewAttr("allow_log_drivers", "list(string)", false),
+		// ask the registry at each start whether the task may have its image
+		"verify_image_access": hclspec.NewDefault(
+			hclspec.NewAttr("verify_image_access", "bool", false),
+			hclspec.NewLiteral("false"),
+		),
 		"allow_caps": hclspec.NewDefault(
 			hclspec.NewAttr("allow_caps", "list(string)", false),
 			hclspec.NewLiteral(capabilities.HCLSpecLiteral),
@@ -650,6 +662,9 @@ type DriverConfig struct {
 	Volumes                       VolumeConfig  `codec:"volumes"`
 	AllowPrivileged               bool          `codec:"allow_privileged"`
 	AllowDevices                  []string      `codec:"allow_devices"`
+	AllowSeccompProfiles          []string      `codec:"allow_seccomp_profiles"`
+	AllowLogDrivers               []string      `codec:"allow_log_drivers"`
+	VerifyImageAccess             bool          `codec:"verify_image_access"`
 	AllowCaps                     []string      `codec:"allow_caps"`
 	GPURuntimeName                string        `codec:"nvidia_runtime"`
 	InfraImage                    string        `codec:"infra_image"`
@@ -765,6 +780,14 @@ func (d *Driver) SetConfig(c *base.Config) error {
 	}
 
 	if err := validateAllowDevices(d.config.AllowDevices); err != nil {
+		return err
+	}
+
+	if err := validateAllowSeccompProfiles(d.config.AllowSeccompProfiles); err != nil {
+		return err
+	}
+
+	if err := validateAllowLogDrivers(d.config.AllowLogDrivers); err != nil {
 		return err
 	}
 

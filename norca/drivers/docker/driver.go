@@ -62,9 +62,6 @@ var (
 	// taskHandleVersion is the version of task handle which this driver sets
 	// and understands how to decode driver state
 	taskHandleVersion = 1
-
-	// Nvidia-container-runtime environment variable names
-	nvidiaVisibleDevices = "NVIDIA_VISIBLE_DEVICES"
 )
 
 const (
@@ -651,10 +648,14 @@ func (d *Driver) createImage(task *drivers.TaskConfig, driverConfig *TaskConfig,
 	image := driverConfig.Image
 
 	// The archive of the job is its image, whatever has the name on this node. With an
-	// ID or a digest the job names the content, so what is there is right (Norca).
+	// ID or a digest the job names the content, so what is there is right, unless the
+	// task has to show that it has the image (Norca).
 	pinned := strings.Contains(image, "@") || hexID.MatchString(image)
-	if driverConfig.LoadImage != "" && !pinned {
+	if driverConfig.LoadImage != "" && (!pinned || d.config.VerifyImageAccess) {
 		return d.loadImage(task, driverConfig, client)
+	}
+	if d.config.VerifyImageAccess {
+		return d.verifiedImage(task, driverConfig, client)
 	}
 
 	repo, tag := parseDockerImage(image)
@@ -678,24 +679,31 @@ func (d *Driver) createImage(task *drivers.TaskConfig, driverConfig *TaskConfig,
 	}
 
 	// Download the image
-	return d.pullImage(task, driverConfig, client, repo, tag)
+	authOptions, err := d.registryAuth(driverConfig, repo)
+	if err != nil {
+		return "", err
+	}
+	return d.pullImage(task, driverConfig, image, authOptions)
 }
 
-// pullImage creates an image by pulling it from a docker registry
-func (d *Driver) pullImage(task *drivers.TaskConfig, driverConfig *TaskConfig, client *docker.Client, repo, tag string) (id string, err error) {
+// registryAuth returns the credentials of the task for a repository, nil when there are none.
+func (d *Driver) registryAuth(driverConfig *TaskConfig, repo string) (*docker.AuthConfiguration, error) {
 	authOptions, err := d.resolveRegistryAuthentication(driverConfig, repo)
 	if err != nil {
-		if driverConfig.AuthSoftFail {
-			d.logger.Warn("failed to find docker repo auth", "repo", repo, "error", err)
-		} else {
-			return "", nstructs.WrapRecoverable(fmt.Sprintf("Failed to find docker auth for repo %q: %v", repo, err), err)
+		if !driverConfig.AuthSoftFail {
+			return nil, nstructs.WrapRecoverable(fmt.Sprintf("Failed to find docker auth for repo %q: %v", repo, err), err)
 		}
+		d.logger.Warn("failed to find docker repo auth", "repo", repo, "error", err)
 	}
 
 	if authIsEmpty(authOptions) {
 		d.logger.Debug("did not find docker auth for repo", "repo", repo)
 	}
+	return authOptions, nil
+}
 
+// pullImage creates an image by pulling it from a docker registry
+func (d *Driver) pullImage(task *drivers.TaskConfig, driverConfig *TaskConfig, image string, authOptions *docker.AuthConfiguration) (id string, err error) {
 	d.eventer.EmitEvent(&drivers.TaskEvent{
 		TaskID:    task.ID,
 		AllocID:   task.AllocID,
@@ -703,7 +711,7 @@ func (d *Driver) pullImage(task *drivers.TaskConfig, driverConfig *TaskConfig, c
 		Timestamp: time.Now(),
 		Message:   "Downloading image",
 		Annotations: map[string]string{
-			"image": dockerImageRef(repo, tag),
+			"image": dockerImageRef(parseDockerImage(image)),
 		},
 	})
 
@@ -712,7 +720,7 @@ func (d *Driver) pullImage(task *drivers.TaskConfig, driverConfig *TaskConfig, c
 		return "", fmt.Errorf("Failed to parse image_pull_timeout: %v", err)
 	}
 
-	return d.coordinator.PullImage(driverConfig.Image, authOptions, task.ID, d.emitEventFunc(task), pullDur, d.config.pullActivityTimeoutDuration)
+	return d.coordinator.PullImage(image, authOptions, task.ID, d.emitEventFunc(task), pullDur, d.config.pullActivityTimeoutDuration)
 }
 
 func (d *Driver) emitEventFunc(task *drivers.TaskConfig) LogEventFn {
@@ -1006,7 +1014,12 @@ func (d *Driver) createContainerConfig(task *drivers.TaskConfig, driverConfig *T
 	}
 
 	containerRuntime := driverConfig.Runtime
-	if _, ok := task.DeviceEnv[nvidiaVisibleDevices]; ok {
+	_, hasGPU := task.DeviceEnv[nvidiaVisibleDevices]
+	gpuRuntimeOnly := !hasGPU && containerRuntime != "" && containerRuntime == d.config.GPURuntimeName
+	// The operator can permit a task such as an exporter of the metrics of all GPUs, which
+	// says itself which GPUs it sees and takes none from the scheduler (Norca)
+	choosesGPUs := gpuRuntimeOnly && d.config.AllowPrivileged
+	if hasGPU {
 		if !d.gpuRuntime.Load() {
 			return c, fmt.Errorf("requested docker runtime %q was not found", d.config.GPURuntimeName)
 		}
@@ -1014,9 +1027,17 @@ func (d *Driver) createContainerConfig(task *drivers.TaskConfig, driverConfig *T
 			return c, fmt.Errorf("conflicting runtime requests: gpu runtime %q conflicts with task runtime %q", d.config.GPURuntimeName, containerRuntime)
 		}
 		containerRuntime = d.config.GPURuntimeName
+	} else if gpuRuntimeOnly && !choosesGPUs {
+		// The scheduler counts who has which GPU, and this runtime does not know that (Norca)
+		return c, fmt.Errorf("runtime %q gives a container the GPUs of the node, and the scheduler gave this task no GPU: ask for one with a device block in the resources of the task. A task that watches all GPUs needs allow_privileged = true in the docker plugin", containerRuntime)
 	}
 	if _, ok := d.config.allowRuntimes[containerRuntime]; !ok && containerRuntime != "" {
 		return c, fmt.Errorf("requested runtime %q is not allowed", containerRuntime)
+	}
+	if !choosesGPUs {
+		if err := checkGPUMounts(driverConfig); err != nil {
+			return c, err
+		}
 	}
 
 	// Only windows supports alternative isolations modes
@@ -1114,20 +1135,8 @@ func (d *Driver) createContainerConfig(task *drivers.TaskConfig, driverConfig *T
 
 	}
 
-	loggingDriver := driverConfig.Logging.Type
-	if loggingDriver == "" {
-		loggingDriver = driverConfig.Logging.Driver
-	}
-
-	hostConfig.LogConfig = docker.LogConfig{
-		Type:   loggingDriver,
-		Config: driverConfig.Logging.Config,
-	}
-
-	if hostConfig.LogConfig.Type == "" && hostConfig.LogConfig.Config == nil {
-		logger.Trace("no docker log driver provided, defaulting to plugin config")
-		hostConfig.LogConfig.Type = d.config.Logging.Type
-		hostConfig.LogConfig.Config = d.config.Logging.Config
+	if hostConfig.LogConfig, err = d.config.logConfig(driverConfig.Logging); err != nil {
+		return c, err
 	}
 
 	logger.Debug("configured resources",
@@ -1412,6 +1421,9 @@ func (d *Driver) createContainerConfig(task *drivers.TaskConfig, driverConfig *T
 	logger.Debug("applied labels on the container", "labels", config.Labels)
 
 	config.Env = task.EnvList()
+	if !choosesGPUs {
+		config.Env = setVisibleGPUs(config.Env, task.DeviceEnv[nvidiaVisibleDevices])
+	}
 
 	name := containerName(task.Name, task.AllocID)
 	logger.Debug("setting container name", "container_name", name)
