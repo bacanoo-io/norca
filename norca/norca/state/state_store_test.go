@@ -2095,6 +2095,73 @@ func TestStateStore_UpdateNodeDrain_SelfDrainCarriesBlockedWork(t *testing.T) {
 	}
 }
 
+// TestStateStore_RebalanceRestore checks LastDrain.RebalanceRestore: a drain of
+// the rebalancer sets it, and only its completion keeps it.
+func TestStateStore_RebalanceRestore(t *testing.T) {
+	ci.Parallel(t)
+
+	var store *StateStore
+	var nodeID string
+	index := uint64(1000)
+	next := func() uint64 { index++; return index }
+	drain := func(accessor string, start, markEligible bool) {
+		var strategy *structs.DrainStrategy
+		var meta map[string]string
+		if start {
+			strategy = &structs.DrainStrategy{DrainSpec: structs.DrainSpec{Deadline: time.Hour}}
+		}
+		if accessor == structs.RebalancerAccessorID {
+			meta = map[string]string{structs.DrainMetaRebalance: "true"}
+		}
+		must.NoError(t, store.UpdateNodeDrain(structs.MsgTypeTestSetup, next(), nodeID, strategy, markEligible,
+			time.Now().Unix(), nil, meta, accessor))
+	}
+	complete := func() {
+		must.NoError(t, store.BatchUpdateNodeDrain(structs.MsgTypeTestSetup, next(), time.Now().Unix(),
+			map[string]*structs.DrainUpdate{nodeID: {}}, nil))
+	}
+	eligibility := func(value string) {
+		must.NoError(t, store.UpdateNodeEligibility(structs.MsgTypeTestSetup, next(), nodeID, value, time.Now().Unix(), nil, false))
+	}
+
+	for _, tc := range []struct {
+		name string
+		do   func() // after the start of a drain of the rebalancer
+		want bool
+	}{
+		{name: "running", do: func() {}, want: true},
+		{name: "completed", do: complete, want: true},
+		{name: "canceled", do: func() { drain(structs.RebalancerAccessorID, false, true) }},
+		{name: "taken over", do: func() { drain("ops", true, false); complete() }},
+		{name: "taken over without ACLs", do: func() { drain("", true, false); complete() }},
+		{name: "marked ineligible during the drain", do: func() { eligibility(structs.NodeSchedulingIneligible); complete() }},
+		{name: "marked ineligible after it", do: func() { complete(); eligibility(structs.NodeSchedulingIneligible) }},
+		{name: "marked eligible after it", do: func() { complete(); eligibility(structs.NodeSchedulingEligible) }},
+		{name: "drained again by an operator", do: func() { complete(); drain("ops", true, false); complete() }},
+		{name: "made ineligible by rejected plans", do: func() {
+			must.NoError(t, store.UpsertPlanResults(structs.MsgTypeTestSetup, next(), &structs.ApplyPlanResultsRequest{
+				AllocUpdateRequest: structs.AllocUpdateRequest{Job: mock.Job()},
+				IneligibleNodes:    []string{nodeID}, UpdatedAt: time.Now().Unix(),
+			}))
+			complete()
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store = testStateStore(t)
+			node := mock.Node()
+			nodeID = node.ID
+			must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, next(), node))
+			drain(structs.RebalancerAccessorID, true, false)
+
+			tc.do()
+
+			out, err := store.NodeByID(nil, nodeID)
+			must.NoError(t, err)
+			must.Eq(t, tc.want, out.LastDrain.RebalanceRestore)
+		})
+	}
+}
+
 // TestStateStore_UpdateNodeDrain_RebalancerGuard checks that a start of a
 // drain by the rebalancer applies only to a node that is not draining, and
 // its cancel only to a node that still drains under its drain: a drain that

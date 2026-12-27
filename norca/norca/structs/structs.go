@@ -2362,6 +2362,12 @@ type DrainMetadata struct {
 	// Meta includes the operator-submitted metadata about this drain operation
 	Meta map[string]string
 
+	// RebalanceRestore is set while the rebalancer may make the node eligible
+	// after this drain: from the start of a drain of the rebalancer on. A change
+	// of the drain or of the eligibility of the node by anyone else clears it,
+	// so that the node stays as they want it, and so does the restore.
+	RebalanceRestore bool
+
 	// CountedStartedAt is the start of the last drain before the node's own
 	// drain that was not the node's own, zero for none. It is read only
 	// while the drain is the node's own; a takeover leaves a stale value.

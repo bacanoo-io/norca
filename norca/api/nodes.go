@@ -557,6 +557,11 @@ type DrainMetadata struct {
 	AccessorID string
 	Meta       map[string]string
 
+	// RebalanceRestore is set while the rebalancer may make the node eligible
+	// after this drain. A change of the drain or of the eligibility of the node
+	// by anyone else clears it.
+	RebalanceRestore bool
+
 	// CountedStartedAt is the start of the last drain before the node's own
 	// drain that was not the node's own, zero for none. It is read only
 	// while the drain is the node's own; a takeover leaves a stale value.

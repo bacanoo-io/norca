@@ -6,7 +6,6 @@ package structs
 import (
 	"bytes"
 	"testing"
-	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/hashicorp/go-msgpack/codec"
@@ -254,25 +253,20 @@ func TestNode_CheckRebalanceDrainUpdate(t *testing.T) {
 func TestNode_CheckRebalanceRestore(t *testing.T) {
 	ci.Parallel(t)
 
-	started := time.Unix(1_700_000_000, 0)
-	event := func(subsystem, message string, at time.Time) *NodeEvent {
-		return &NodeEvent{Subsystem: subsystem, Message: message, Timestamp: at}
-	}
-	set := event(NodeEventSubsystemDrain, NodeDrainEventDrainSet, started)
-	completed := event(NodeEventSubsystemDrain, NodeDrainEventComplete, started.Add(time.Minute))
-	// completedNode returns an ineligible node whose drain of the
-	// rebalancer completed, with the events.
-	completedNode := func(events ...*NodeEvent) *Node {
-		return &Node{
+	// waiting returns a node that waits for the rebalancer after its drain,
+	// changed by mut.
+	waiting := func(mut func(*Node)) *Node {
+		n := &Node{
 			SchedulingEligibility: NodeSchedulingIneligible,
 			LastDrain: &DrainMetadata{
-				StartedAt:  started,
-				Status:     DrainStatusComplete,
-				AccessorID: RebalancerAccessorID,
-				Meta:       map[string]string{DrainMetaRebalance: "true"},
+				Status:           DrainStatusComplete,
+				AccessorID:       RebalancerAccessorID,
+				Meta:             map[string]string{DrainMetaRebalance: "true"},
+				RebalanceRestore: true,
 			},
-			Events: events,
 		}
+		mut(n)
+		return n
 	}
 
 	cases := []struct {
@@ -281,64 +275,19 @@ func TestNode_CheckRebalanceRestore(t *testing.T) {
 		reason string // the reason of RebalanceRestoreBlock
 		ok     bool
 	}{
-		{name: "completed with its start and completion", node: completedNode(set, completed), ok: true},
+		{name: "completed", node: waiting(func(*Node) {}), ok: true},
 		{
-			name: "an operator marked it ineligible during the drain",
-			node: completedNode(set,
-				event(NodeEventSubsystemCluster, NodeEligibilityEventIneligible, started.Add(30*time.Second)), completed),
+			name: "someone else changed the eligibility", node: waiting(func(n *Node) { n.LastDrain.RebalanceRestore = false }),
 			reason: RebalanceRestoreReasonOperator,
 		},
-		{
-			name: "an operator marked it ineligible after the completion",
-			node: completedNode(set, completed,
-				event(NodeEventSubsystemCluster, NodeEligibilityEventIneligible, started.Add(2*time.Minute))),
-			reason: RebalanceRestoreReasonOperator,
-		},
-		{
-			name:   "a change in the second the drain started",
-			node:   completedNode(event(NodeEventSubsystemCluster, NodeEligibilityEventEligible, started), set, completed),
-			reason: RebalanceRestoreReasonOperator,
-		},
-		{
-			name: "a change before the drain started counts not",
-			node: completedNode(event(NodeEventSubsystemCluster, NodeEligibilityEventIneligible, started.Add(-time.Second)),
-				set, completed),
-			ok: true,
-		},
-		{name: "the start is pruned", node: completedNode(completed), reason: RebalanceRestoreReasonNoCompletion},
-		{name: "no completion", node: completedNode(set), reason: RebalanceRestoreReasonNoCompletion},
-		{
-			name: "eligible already",
-			node: func() *Node {
-				n := completedNode(set, completed)
-				n.SchedulingEligibility = NodeSchedulingEligible
-				return n
-			}(),
-		},
-		{
-			name: "draining again",
-			node: func() *Node {
-				n := completedNode(set, completed)
-				n.DrainStrategy = &DrainStrategy{}
-				return n
-			}(),
-		},
-		{
-			name: "the drain was canceled",
-			node: func() *Node {
-				n := completedNode(set, completed)
-				n.LastDrain.Status = DrainStatusCanceled
-				return n
-			}(),
-		},
-		{
-			name: "the last drain is an operator's",
-			node: func() *Node {
-				n := completedNode(set, completed)
-				n.LastDrain.AccessorID = "ops"
-				return n
-			}(),
-		},
+		{name: "eligible already", node: waiting(func(n *Node) { n.SchedulingEligibility = NodeSchedulingEligible })},
+		{name: "still draining", node: waiting(func(n *Node) {
+			n.DrainStrategy, n.LastDrain.Status = &DrainStrategy{}, DrainStatusDraining
+		})},
+		{name: "the drain was canceled", node: waiting(func(n *Node) { n.LastDrain.Status = DrainStatusCanceled })},
+		{name: "the last drain is an operator's", node: waiting(func(n *Node) {
+			n.LastDrain = &DrainMetadata{Status: DrainStatusComplete, AccessorID: "ops"}
+		})},
 		{name: "no drain", node: &Node{SchedulingEligibility: NodeSchedulingIneligible}},
 	}
 	for _, tc := range cases {

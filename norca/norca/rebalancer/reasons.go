@@ -67,7 +67,6 @@ const (
 const (
 	KindMaxConcurrentDrains SkipKind = "max_concurrent_drains"
 	KindRestoreOperator     SkipKind = "restore_operator"
-	KindRestoreNoCompletion SkipKind = "restore_no_completion"
 	KindRestoreChanged      SkipKind = "restore_changed"
 	KindDryRunRestore       SkipKind = "dry_run_restore"
 	KindDryRunCancel        SkipKind = "dry_run_cancel"

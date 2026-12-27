@@ -1245,6 +1245,36 @@ func TestReconcile_RestoreAfterCompletion(t *testing.T) {
 		must.Len(t, 1, c.applier.CallsOf("MarkEligible"))
 	})
 
+	// The clock was a day ahead when the drain started, and was set right since.
+	t.Run("the clock was set back", func(t *testing.T) {
+		c := newCtlHarness(t)
+		c.fragmentedUnit("default", "dc1", "n", 1000)
+		c.start()
+		c.clock.Set(viewNow.Add(24 * time.Hour))
+		c.pass()
+		must.Len(t, 1, c.applier.CallsOf("StartDrain"))
+		c.clock.Set(viewNow.Add(10 * time.Minute))
+		c.completeDrain("n-1")
+
+		c.pass()
+
+		must.Eq(t, structs.NodeSchedulingEligible, c.node("n-1").SchedulingEligibility)
+	})
+
+	// A node keeps only its last events.
+	t.Run("the events of the drain are gone", func(t *testing.T) {
+		c := setup(t, AfterDrainEligible)
+		for range structs.MaxRetainedNodeEvents {
+			must.NoError(t, c.store.UpsertNodeEvents(structs.MsgTypeTestSetup, c.next(), map[string][]*structs.NodeEvent{
+				uid("n-1"): {nodeEvent(structs.NodeEventSubsystemDriver, "driver healthy", c.clock.Now())},
+			}))
+		}
+
+		c.pass()
+
+		must.Eq(t, structs.NodeSchedulingEligible, c.node("n-1").SchedulingEligibility)
+	})
+
 	t.Run("ineligible", func(t *testing.T) {
 		c := setup(t, AfterDrainIneligible)
 		st := c.pass()
@@ -1286,24 +1316,9 @@ func TestReconcile_RestoreRespectsOperator(t *testing.T) {
 			reason: reasonRestoreOperator,
 		},
 		{
-			name: "completion event pushed out",
-			mutate: func(c *ctlHarness) {
-				c.advance(time.Minute)
-				c.completeDrain("n-1")
-				c.advance(time.Minute)
-				events := make([]*structs.NodeEvent, 0, structs.MaxRetainedNodeEvents)
-				for range structs.MaxRetainedNodeEvents {
-					events = append(events, nodeEvent(structs.NodeEventSubsystemDriver, "driver healthy", c.clock.Now()))
-				}
-				must.NoError(c.t, c.store.UpsertNodeEvents(structs.MsgTypeTestSetup, c.next(),
-					map[string][]*structs.NodeEvent{uid("n-1"): events}))
-			},
-			reason: reasonRestoreNoCompletion,
-		},
-		{
 			// The ineligible event of the operator is older than the
 			// completion, so nine later events prune it first and leave
-			// the completion: the start of the drain is gone too.
+			// the completion.
 			name: "operator event pushed out before the completion",
 			mutate: func(c *ctlHarness) {
 				c.advance(time.Minute)
@@ -1325,7 +1340,7 @@ func TestReconcile_RestoreRespectsOperator(t *testing.T) {
 					return e.Message == structs.NodeEligibilityEventIneligible
 				}), must.Sprint("the operator's event is gone"))
 			},
-			reason: reasonRestoreNoCompletion,
+			reason: reasonRestoreOperator,
 		},
 	}
 	for _, tc := range cases {

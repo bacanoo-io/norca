@@ -29,7 +29,6 @@ const maxStatusSkips = 1000
 const (
 	reasonMaxConcurrent       = "max_concurrent_drains reached"
 	reasonRestoreOperator     = structs.RebalanceRestoreReasonOperator
-	reasonRestoreNoCompletion = structs.RebalanceRestoreReasonNoCompletion
 	reasonRestoreChanged      = "not restored: the node changed since the pass read it"
 	reasonDryRunRestore       = "not restored in dry_run"
 	reasonDryRunCancel        = "not canceled in dry_run: "
@@ -1234,14 +1233,7 @@ func (p *pass) restore() error {
 			continue
 		}
 		if reason := n.RebalanceRestoreBlock(); reason != "" {
-			kind := KindRestoreChanged // deliberate fallback for a block text this switch does not know
-			switch reason {
-			case structs.RebalanceRestoreReasonOperator:
-				kind = KindRestoreOperator
-			case structs.RebalanceRestoreReasonNoCompletion:
-				kind = KindRestoreNoCompletion
-			}
-			p.skip(nodeSkip(n, kind, reason))
+			p.skip(nodeSkip(n, KindRestoreOperator, reason))
 			continue
 		}
 		if p.cfg.DryRun {

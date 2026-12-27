@@ -101,8 +101,7 @@ func (n *Node) CheckRebalanceDrainUpdate(start bool) error {
 	return nil
 }
 
-// The messages of the node events of a drain that the rebalancer reads to
-// know whether the node events still reach back to the start of its drain.
+// The messages of the node events of a drain.
 const (
 	// NodeDrainEventDrainSet is the message of the node event of the start
 	// of a drain.
@@ -117,11 +116,8 @@ const (
 // the CSI plugins of the node until its volumes are released.
 const NodeDrainEventWaiting = "Node drain waits for volumes to be released"
 
-// The reasons of RebalanceRestoreBlock.
-const (
-	RebalanceRestoreReasonOperator     = "not restored: the eligibility of the node changed since its rebalance drain started"
-	RebalanceRestoreReasonNoCompletion = "not restored: the node events no longer cover its rebalance drain from its start to its completion"
-)
+// RebalanceRestoreReasonOperator is the reason of RebalanceRestoreBlock.
+const RebalanceRestoreReasonOperator = "not restored: the eligibility of the node changed since its rebalance drain started"
 
 // RebalanceOwnsLastDrain returns whether the last drain of n is the
 // rebalancer's: it carries the rebalancer's accessor and its meta mark.
@@ -139,32 +135,12 @@ func (n *Node) RebalanceRestorePending() bool {
 }
 
 // RebalanceRestoreBlock returns why the node of a completed rebalance drain
-// is not made eligible, "" when it is: the node events since the drain
-// started must hold its start, its completion and no change of eligibility.
-// The node keeps only its last events and drops the oldest first, so while
-// the start of the drain is kept, every later event is kept too: an
-// operator's change of eligibility during the drain cannot be dropped while
-// the completion stays. LastDrain.StartedAt is truncated to the second, so a
-// change in the second the drain started blocks the restore too.
+// is not made eligible, "" when it is. The state keeps the answer
+// (DrainMetadata.RebalanceRestore): neither the clocks of the servers nor the
+// node events, of which only the last are kept, can change it.
 func (n *Node) RebalanceRestoreBlock() string {
-	started := n.LastDrain.StartedAt
-	set, completed := false, false
-	for _, e := range n.Events {
-		if e == nil || e.Timestamp.Before(started) {
-			continue
-		}
-		switch {
-		case e.Subsystem == NodeEventSubsystemCluster &&
-			(e.Message == NodeEligibilityEventEligible || e.Message == NodeEligibilityEventIneligible):
-			return RebalanceRestoreReasonOperator
-		case e.Subsystem == NodeEventSubsystemDrain && e.Message == NodeDrainEventDrainSet:
-			set = true
-		case e.Subsystem == NodeEventSubsystemDrain && e.Message == NodeDrainEventComplete:
-			completed = true
-		}
-	}
-	if !set || !completed {
-		return RebalanceRestoreReasonNoCompletion
+	if !n.LastDrain.RebalanceRestore {
+		return RebalanceRestoreReasonOperator
 	}
 	return ""
 }

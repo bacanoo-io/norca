@@ -218,6 +218,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* rebalancer: A node is eligible again after its rebalance drain whatever the clocks of the servers say, and also when newer node events replaced those of the drain. Before, a node whose drain began while the clock of the leader was ahead, or that had ten newer events before its restore, stayed ineligible until an operator marked it eligible. The state now keeps whether the rebalancer may restore a node (`RebalanceRestore` of the last drain in the nodes API), and any other change of the drain or of the eligibility ends that: also a node that the servers made ineligible during the drain because its plans were rejected stays so. The skip kind `restore_no_completion` is gone.
+
 * api: Reading a network policy whose name ends in `/status` through the HTTP API answers that there is none; before, it answered with the status of the policy named by the rest.
 
 * api: The methods of `Event` in the Go client that return the object of an event (`Job`, `Node`, `Allocation` and the others) return what a read of the object returns. Before, many fields were left empty without an error, the drain strategy of a node and most blocks of a job among them, times in nanoseconds were rounded, and `AutopilotConfig` always failed.

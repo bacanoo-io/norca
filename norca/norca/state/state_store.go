@@ -1387,6 +1387,15 @@ func (s *StateStore) updateNodeDrainImpl(txn *txn, index uint64, nodeID string,
 			}
 		}
 
+		// Norca: the rebalancer makes the node eligible after its drain. Only the
+		// completion leaves that as it is: any other update cancels the drain or
+		// is by someone who took it over.
+		if startedDraining {
+			updatedNode.LastDrain.RebalanceRestore = updatedNode.RebalanceOwnsLastDrain()
+		} else if !drainCompleted {
+			updatedNode.LastDrain.RebalanceRestore = false
+		}
+
 		if updatedNode.DrainStrategy != nil {
 			updatedNode.LastDrain.Status = structs.DrainStatusDraining
 		} else if drainCompleted {
@@ -1479,6 +1488,12 @@ func (s *StateStore) updateNodeEligibilityImpl(index uint64, nodeID string, elig
 
 	// Update the eligibility in the copy
 	copyNode.SchedulingEligibility = eligibility
+
+	// Norca: whoever sets the eligibility decides on it, so the rebalancer has
+	// nothing to restore any more.
+	if copyNode.LastDrain != nil {
+		copyNode.LastDrain.RebalanceRestore = false
+	}
 	copyNode.ModifyIndex = index
 
 	// Insert the node
