@@ -116,6 +116,10 @@ type Config struct {
 	Destinations []*DestinationConfig
 	Encryption   *EncryptionConfig
 	Retention    *RetentionConfig
+
+	// Signing is optional: without it backups are neither signed nor checked for their
+	// origin.
+	Signing *SigningConfig
 }
 
 // DestinationConfig is an S3-compatible store or a directory.
@@ -245,6 +249,7 @@ func (c *Config) Copy() *Config {
 		r := *c.Retention
 		nc.Retention = &r
 	}
+	nc.Signing = c.Signing.Copy()
 	return &nc
 }
 
@@ -343,6 +348,10 @@ func (c *Config) Validate() error {
 				add("destination %q: encryption: %v", d.Name, err)
 			}
 		}
+	}
+
+	if err := c.Signing.Validate(); err != nil {
+		add("signing: %v", err)
 	}
 
 	if r := c.Retention; r != nil {

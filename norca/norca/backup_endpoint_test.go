@@ -19,6 +19,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/testutil"
+	"github.com/bacanoo-io/norca/rigger/sign"
 	msgpackrpc "github.com/hashicorp/net-rpc-msgpackrpc"
 	"github.com/shoenig/test/must"
 	"github.com/shoenig/test/wait"
@@ -534,4 +535,70 @@ func TestBackupEndpoint_Directory(t *testing.T) {
 	must.NoError(t, os.RemoveAll(filepath.Join(backupDir, "norca")))
 	err = msgpackrpc.CallWithCodec(codec, "Backup.Contents", contentsReq, &structs.BackupContentsResponse{})
 	must.ErrorContains(t, err, "shared storage")
+}
+
+// A signed backup whose record is lost is restored when its key is trusted, also after its
+// labels changed; without a trusted key the answer says that its origin was not checked.
+func TestBackupEndpoint_SignedWithoutRecord(t *testing.T) {
+	ci.Parallel(t)
+	identity, err := age.GenerateX25519Identity()
+	must.NoError(t, err)
+	key, err := sign.GenerateKey()
+	must.NoError(t, err)
+	private, err := sign.MarshalPrivateKey(key, nil)
+	must.NoError(t, err)
+	public, err := sign.MarshalPublicKey(&key.PublicKey)
+	must.NoError(t, err)
+	keyFile := filepath.Join(t.TempDir(), "backup.key")
+	must.NoError(t, os.WriteFile(keyFile, private, 0o600))
+
+	cfg := backup.DefaultConfig()
+	cfg.Encryption.Recipients = []string{identity.Recipient().String()}
+	cfg.Destinations = []*backup.DestinationConfig{{Name: "local", Type: backup.DestinationTypeDirectory, Path: t.TempDir(), Prune: true}}
+	cfg.Signing = &backup.SigningConfig{KeyFile: keyFile, TrustedKeys: []string{string(public)}}
+	srv, cleanup := TestServer(t, func(c *Config) {
+		c.DevMode = false
+		c.DataDir = t.TempDir()
+		c.NumSchedulers = 0
+		c.Backup = cfg
+	})
+	defer cleanup()
+	codec := rpcClient(t, srv)
+	testutil.WaitForLeader(t, srv.RPC)
+	waitForKeyring(t, srv)
+
+	write := structs.WriteRequest{Region: "global"}
+	var saved structs.BackupSaveResponse
+	must.NoError(t, msgpackrpc.CallWithCodec(codec, "Backup.Save", &structs.BackupSaveRequest{WriteRequest: write}, &saved))
+	must.NotEq(t, "", saved.Backup.SignedBy)
+	must.NoError(t, msgpackrpc.CallWithCodec(codec, "Backup.Update", &structs.BackupUpdateRequest{ID: saved.ID,
+		Labels: map[string]string{"note": "keep"}, WriteRequest: write}, &structs.BackupUpdateResponse{}))
+	_, _, err = srv.raftApply(structs.BackupDeleteRequestType, &structs.BackupDeleteRequest{IDs: []string{saved.ID}})
+	must.NoError(t, err)
+
+	restore := func() []string {
+		var resp structs.BackupRestoreResponse
+		must.NoError(t, msgpackrpc.CallWithCodec(codec, "Backup.Restore", &structs.BackupRestoreRequest{
+			ID: saved.ID, AgeIdentity: identity.String(), DryRun: true, WriteRequest: write,
+			Items: []*structs.BackupRestoreItem{{Type: structs.BackupRestoreItemNamespace, ID: "default"}}}, &resp))
+		return resp.Warnings
+	}
+	must.SliceEmpty(t, restore())
+
+	cfg = cfg.Copy()
+	cfg.Signing = nil
+	must.NoError(t, srv.backup.SetConfig(cfg))
+	warnings := restore()
+	must.Len(t, 1, warnings)
+	must.StrContains(t, warnings[0], "was not checked")
+
+	other, err := sign.GenerateKey()
+	must.NoError(t, err)
+	public, err = sign.MarshalPublicKey(&other.PublicKey)
+	must.NoError(t, err)
+	cfg.Signing = &backup.SigningConfig{TrustedKeys: []string{string(public)}}
+	must.NoError(t, srv.backup.SetConfig(cfg))
+	err = msgpackrpc.CallWithCodec(codec, "Backup.Contents", &structs.BackupContentsRequest{ID: saved.ID, AgeIdentity: identity.String(),
+		QueryOptions: structs.QueryOptions{Region: "global", Namespace: "*"}}, &structs.BackupContentsResponse{})
+	must.ErrorContains(t, err, "no trusted key signed it")
 }

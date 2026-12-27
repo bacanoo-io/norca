@@ -403,6 +403,9 @@ func (c *OperatorBackupRestoreCommand) Run(args []string) int {
 			out = append(out, fmt.Sprintf("%s|%s|%s|%s", formatBackupRestoreItem(r.Item), r.Action, r.Description, result))
 		}
 		c.Ui.Output(formatList(out))
+		for _, w := range resp.Warnings {
+			c.Ui.Warn("\nWarning: " + w)
+		}
 		if resp.Restore != nil {
 			c.Ui.Output(fmt.Sprintf("\nRestore %q %s", resp.Restore.ID, resp.Restore.Status))
 		}

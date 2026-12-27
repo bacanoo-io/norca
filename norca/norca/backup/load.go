@@ -43,6 +43,14 @@ type Loaded struct {
 	ConsulKV *consulkv.Export
 }
 
+// with returns the backup with the record of the current request: the one of the request that
+// loaded it can be older, or have been checked with other keys.
+func (l *Loaded) with(record *structs.BackupRecord) *Loaded {
+	nl := *l
+	nl.Record = record
+	return &nl
+}
+
 // RestoreFunc restores a Raft snapshot archive into a new state store.
 type RestoreFunc func(archive io.Reader) (*state.StateStore, error)
 
@@ -119,13 +127,13 @@ func (m *Manager) Load(ctx context.Context, record *structs.BackupRecord, destNa
 	// loads are serialized, so a cache hit no longer waits for the download
 	// and restore of another backup.
 	if loaded := m.cache.lookup(key); loaded != nil {
-		return loaded, nil
+		return loaded.with(record), nil
 	}
 	m.cache.loadMu.Lock()
 	defer m.cache.loadMu.Unlock()
 	// Loaded meanwhile by the request this one waited for.
 	if loaded := m.cache.lookup(key); loaded != nil {
-		return loaded, nil
+		return loaded.with(record), nil
 	}
 
 	loaded := &Loaded{Record: record, Destination: dest.Name()}

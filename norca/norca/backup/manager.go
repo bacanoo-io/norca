@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/norca/admission"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/version"
@@ -125,6 +126,8 @@ type Manager struct {
 	cfg      *Config
 	dests    []Destination
 	destsErr error
+	signer   *signer
+	trusted  []*admission.TrustedKey
 	leader   bool
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -204,10 +207,24 @@ func (m *Manager) SetConfig(cfg *Config) error {
 		}
 	}
 
+	var key *signer
+	var trusted []*admission.TrustedKey
+	if err == nil {
+		if key, trusted, err = cfg.Signing.load(); err != nil {
+			err = fmt.Errorf("signing: %w", err)
+			dests = nil
+		}
+	}
+	if key != nil && len(trusted) > 0 && !slices.ContainsFunc(trusted, func(k *admission.TrustedKey) bool { return k.ID == key.id }) {
+		m.logger.Warn("the trusted keys of the backups do not have the key that signs them: a restore will refuse the new ones", "key_id", key.id)
+	}
+
 	m.mu.Lock()
 	m.cfg = cfg
 	m.dests = dests
 	m.destsErr = err
+	m.signer = key
+	m.trusted = trusted
 	m.mu.Unlock()
 
 	select {
@@ -222,6 +239,22 @@ func (m *Manager) Config() *Config {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.cfg
+}
+
+// signingKeys returns the key that signs backups, if any, and the trusted ones.
+func (m *Manager) signingKeys() (*signer, []*admission.TrustedKey) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.signer, m.trusted
+}
+
+// fingerprint is that of the configuration and of the key that signs backups.
+func (m *Manager) fingerprint(cfg *Config) string {
+	key, _ := m.signingKeys()
+	if key == nil {
+		return cfg.Fingerprint()
+	}
+	return cfg.Fingerprint() + "/" + key.id
 }
 
 func (m *Manager) configAndDestinations() (*Config, []Destination, error) {
@@ -579,7 +612,7 @@ func (m *Manager) delegate(ctx context.Context, cfg *Config, dests []Destination
 		Trigger:     opts.Trigger,
 		Labels:      maps.Clone(opts.Labels),
 		Pin:         opts.Pin,
-		Fingerprint: cfg.Fingerprint(),
+		Fingerprint: m.fingerprint(cfg),
 	})
 	switch {
 	case errors.Is(err, ErrDelegateRefused):
@@ -667,8 +700,8 @@ func (m *Manager) TakeDelegated(ctx context.Context, req *DelegateRequest) (*str
 	if err != nil {
 		return nil, refuse("%v", err)
 	}
-	if fp := cfg.Fingerprint(); fp != req.Fingerprint {
-		return nil, refuse("its backup configuration differs from the leader's (destinations, encryption or keyring)")
+	if fp := m.fingerprint(cfg); fp != req.Fingerprint {
+		return nil, refuse("its backup configuration differs from the leader's (destinations, encryption, keyring or signing key)")
 	}
 	if expected, err := PathFor(req.ID); err != nil || expected == "" {
 		return nil, refuse("invalid backup ID %q", req.ID)
@@ -812,11 +845,20 @@ func (m *Manager) take(ctx context.Context, cfg *Config, dests []Destination, op
 	record.CompletedAt = time.Now().UTC()
 
 	// The manifest makes the backup visible in the store; write it last.
+	key, _ := m.signingKeys()
+	record.SignedBy = key.keyID()
 	for i, st := range statuses {
 		if st.Status != structs.BackupDestinationStatusVerified {
 			continue
 		}
-		if err := m.writeManifest(ctx, dests[i], record, st, true); err != nil {
+		var err error
+		if key != nil {
+			err = key.writeSignature(ctx, dests[i], record, NewManifest(record, st))
+		}
+		if err == nil {
+			err = m.writeManifest(ctx, dests[i], record, st, true)
+		}
+		if err != nil {
 			st.Status = structs.BackupDestinationStatusFailed
 			st.Error = err.Error()
 		}
@@ -884,6 +926,11 @@ func (m *Manager) finish(ctx context.Context, cfg *Config, dests []Destination, 
 		return record, err
 	}
 
+	if record.SignedBy == "" {
+		if records, err := m.deps.State().BackupsList(nil); err == nil && signedLately(records, time.Now()) != nil {
+			m.logger.Warn("the backup is not signed, but others are: this server has no signing key", "backup_id", record.ID)
+		}
+	}
 	if _, err := m.upsert(record); err != nil {
 		return nil, fmt.Errorf("backup %s was uploaded but could not be recorded: %w", record.ID, err)
 	}
@@ -1345,6 +1392,7 @@ func (m *Manager) LoadRecord(ctx context.Context, id, destName string) (*structs
 	if err != nil {
 		return nil, err
 	}
+	_, trusted := m.signingKeys()
 	names := cfg.DestinationNames()
 	if destName != "" {
 		names = []string{destName}
@@ -1356,7 +1404,7 @@ func (m *Manager) LoadRecord(ctx context.Context, id, destName string) (*structs
 		if err != nil {
 			return nil, err
 		}
-		record, err := ReadRecord(ctx, dest, id)
+		record, err := ReadRecord(ctx, dest, id, trusted)
 		if err == nil {
 			return record, nil
 		}
@@ -1371,8 +1419,9 @@ func (m *Manager) LoadRecord(ctx context.Context, id, destName string) (*structs
 }
 
 // ReadRecord reads the manifest of a backup from a destination and returns
-// the backup record it describes. A missing manifest is ErrNotFound.
-func ReadRecord(ctx context.Context, dest Destination, id string) (*structs.BackupRecord, error) {
+// the backup record it describes. A missing manifest is ErrNotFound. With
+// trusted keys, one of them must have signed the manifest.
+func ReadRecord(ctx context.Context, dest Destination, id string, trusted []*admission.TrustedKey) (*structs.BackupRecord, error) {
 	backupPath, err := PathFor(id)
 	if err != nil {
 		return nil, err
@@ -1390,7 +1439,13 @@ func ReadRecord(ctx context.Context, dest Destination, id string) (*structs.Back
 	if err := manifest.check(id); err != nil {
 		return nil, err
 	}
-	return manifest.Record(dest, backupPath), nil
+	record := manifest.Record(dest, backupPath)
+	if len(trusted) > 0 {
+		if record.SignedBy, err = checkSignature(ctx, dest, &manifest, trusted); err != nil {
+			return nil, err
+		}
+	}
+	return record, nil
 }
 
 // ReadLatest reads the latest.json pointer of a destination and returns

@@ -489,7 +489,7 @@ func TestManager_LoadCacheHitDoesNotWait(t *testing.T) {
 	}()
 	select {
 	case ld := <-hit:
-		must.True(t, ld == cached, must.Sprint("the cached backup is served"))
+		must.True(t, ld.State == cached.State, must.Sprint("the cached backup is served"))
 	case <-time.After(5 * time.Second):
 		t.Fatal("a cache hit waited for the load of another backup")
 	}

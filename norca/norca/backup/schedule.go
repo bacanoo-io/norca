@@ -130,6 +130,20 @@ func (c *Config) schedule(records []*structs.BackupRecord, region string, now ti
 	return st
 }
 
+// signedLately returns the newest signed backup of the last days, or nil. A server without a
+// signing key takes it as a sign that it lacks the key that others have. After some time
+// without the key it counts as wanted.
+func signedLately(records []*structs.BackupRecord, now time.Time) *structs.BackupRecord {
+	const lately = 30 * 24 * time.Hour
+	var last *structs.BackupRecord
+	for _, b := range records {
+		if b.Usable() && b.SignedBy != "" && now.Sub(b.StartedAt) < lately && (last == nil || b.StartedAt.After(last.StartedAt)) {
+			last = b
+		}
+	}
+	return last
+}
+
 // ScheduleStatus returns the state of the schedule for the API.
 func (c *Config) ScheduleStatus(records []*structs.BackupRecord, region string, now time.Time) *structs.BackupScheduleStatus {
 	status := &structs.BackupScheduleStatus{
@@ -153,6 +167,12 @@ func (c *Config) ScheduleStatus(records []*structs.BackupRecord, region string, 
 	}
 	if st.datedAhead != nil {
 		status.DatedAheadID = st.datedAhead.ID
+	}
+	if c.Signing == nil || c.Signing.KeyFile == "" {
+		if signed := signedLately(records, now); signed != nil {
+			status.SigningKeyMissing = true
+			status.LastSignedID = signed.ID
+		}
 	}
 	if status.Enabled {
 		status.NextDue = st.due

@@ -16,6 +16,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/norca/helper/consulkv"
+	"github.com/bacanoo-io/norca/norca/norca/admission"
 	"github.com/bacanoo-io/norca/norca/norca/backup"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/posener/complete"
@@ -119,6 +120,12 @@ Restore Bootstrap Options:
   -ca-file <path>
     A PEM bundle of CAs to trust for the endpoint.
 
+  -trusted-keys <path>
+    A file with the public keys (PEM) of which one must have signed the
+    backup: the trusted_keys of the backup signing block of the old servers.
+    Without it the origin of the backup is not checked, and everybody who can
+    write to the store can have written it.
+
   -allow-region-change
     Restore a backup of another region. The region references of the jobs
     are not rewritten.
@@ -141,6 +148,7 @@ func (c *OperatorBackupRestoreBootstrapCommand) AutocompleteFlags() complete.Fla
 			"-credentials-file":    complete.PredictFiles("*"),
 			"-profile":             complete.PredictAnything,
 			"-ca-file":             complete.PredictFiles("*"),
+			"-trusted-keys":        complete.PredictFiles("*"),
 			"-allow-region-change": complete.PredictNothing,
 			"-force":               complete.PredictNothing,
 		})
@@ -207,7 +215,7 @@ func parseBackupURL(raw string) (*backup.DestinationConfig, string, error) {
 }
 
 func (c *OperatorBackupRestoreBootstrapCommand) Run(args []string) int {
-	var identityPath, from string
+	var identityPath, from, trustedPath string
 	var allowRegionChange, force bool
 	// The S3 options; a file:// URL rejects them.
 	s3 := &backup.DestinationConfig{}
@@ -222,6 +230,7 @@ func (c *OperatorBackupRestoreBootstrapCommand) Run(args []string) int {
 	flags.StringVar(&s3.CredentialsFile, "credentials-file", "", "")
 	flags.StringVar(&s3.Profile, "profile", "", "")
 	flags.StringVar(&s3.CAFile, "ca-file", "", "")
+	flags.StringVar(&trustedPath, "trusted-keys", "", "")
 	flags.BoolVar(&allowRegionChange, "allow-region-change", false, "")
 	flags.BoolVar(&force, "force", false, "")
 	if err := flags.Parse(args); err != nil {
@@ -251,6 +260,18 @@ func (c *OperatorBackupRestoreBootstrapCommand) Run(args []string) int {
 	if err != nil {
 		c.Ui.Error(err.Error())
 		return 1
+	}
+
+	var trusted []*admission.TrustedKey
+	if trustedPath != "" {
+		text, err := os.ReadFile(trustedPath)
+		if err == nil {
+			trusted, err = backup.ParseTrustedKeys(string(text))
+		}
+		if err != nil {
+			c.Ui.Error(fmt.Sprintf("Error reading -trusted-keys: %s", err))
+			return 1
+		}
 	}
 
 	dcfg.Endpoint, dcfg.Region, dcfg.ForcePathStyle = s3.Endpoint, s3.Region, s3.ForcePathStyle
@@ -285,13 +306,21 @@ func (c *OperatorBackupRestoreBootstrapCommand) Run(args []string) int {
 			return 1
 		}
 	}
-	record, err := backup.ReadRecord(ctx, dest, id)
+	record, err := backup.ReadRecord(ctx, dest, id, trusted)
 	if err != nil {
 		if errors.Is(err, backup.ErrNotFound) {
 			err = fmt.Errorf("backup %s not found", id)
 		}
 		c.Ui.Error(fmt.Sprintf("Error reading the manifest: %s", err))
 		return 1
+	}
+	c.Ui.Output(fmt.Sprintf("Backup %s of region %q, taken %s by Norca %s at Raft index %d",
+		record.ID, record.Region, formatTime(record.StartedAt), record.NorcaVersion, record.RaftIndex))
+	if record.SignedBy != "" {
+		c.Ui.Output(fmt.Sprintf("Signed by the trusted key %s", record.SignedBy))
+	} else {
+		c.Ui.Warn("The origin of the backup was not checked, as no -trusted-keys are given: " +
+			"everybody who can write to the store can have written it")
 	}
 	if err := backup.CheckRestorable(record, region, allowRegionChange); err != nil {
 		if record.Region != region && !allowRegionChange {

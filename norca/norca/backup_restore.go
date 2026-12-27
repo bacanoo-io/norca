@@ -81,6 +81,10 @@ func (b *Backup) Restore(args *structs.BackupRestoreRequest, reply *structs.Back
 		return err
 	}
 
+	if w := backup.OriginUnchecked(loaded.Record); w != "" {
+		reply.Warnings = append(reply.Warnings, w)
+	}
+
 	var keyring *Encrypter
 	if loaded.Keys != nil {
 		if keyring, err = newBackupKeyring(loaded.Keys); err != nil {

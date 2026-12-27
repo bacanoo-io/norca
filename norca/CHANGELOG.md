@@ -60,6 +60,8 @@ BREAKING CHANGES:
 
 SECURITY:
 
+* backup: The new optional block `signing` in the `backup` block of the server configuration signs every backup with a private key (`key_file`). With `trusted_keys` a backup that has no record in the region is only read when one of these keys signed it and nothing was changed; `norca operator backup restore-bootstrap` has the option `-trusted-keys` for it. Without them, a restore from such a backup says that its origin was not checked. The status of the backups warns when a server has no signing key while others have one.
+
 * backup: Before a backup is browsed or restored, the region, the Norca version, the Raft index and the time in its manifest are compared with those in its state, and a difference is refused. So is a manifest that does not name a region or a version: the checks of both were left out then.
 
 * api: The Go client and the CLI do not follow a redirect to another host, or from `https` to `http`, with a request that has a token or another secret in its headers. The error names the target, which is the address to use then.

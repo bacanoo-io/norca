@@ -232,6 +232,9 @@ func (b *Backup) fullRestorePreview(loaded *backup.Loaded) (*structs.BackupResto
 		}
 	}
 
+	if w := backup.OriginUnchecked(loaded.Record); w != "" {
+		preview.Warnings = append(preview.Warnings, w)
+	}
 	if preview.AllocationsStopped > 0 {
 		preview.Warnings = append(preview.Warnings, fmt.Sprintf(
 			"%d running allocations are not in the backup; their clients stop them", preview.AllocationsStopped))

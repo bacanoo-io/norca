@@ -223,6 +223,10 @@ type BackupRecord struct {
 	Labels map[string]string
 	Pinned bool
 
+	// SignedBy is the ID of the key that signed the manifests of the backup. For a backup
+	// that was read from a store it is set only when that was checked.
+	SignedBy string
+
 	CreateIndex uint64
 	ModifyIndex uint64
 }
@@ -385,6 +389,11 @@ type BackupScheduleStatus struct {
 	// DatedAheadID is the newest scheduled backup whose time is still to come, as the
 	// clock of the server that took it was ahead. It does not count for the schedule.
 	DatedAheadID string
+
+	// SigningKeyMissing is set when this server has no key to sign backups, but others were
+	// signed lately, LastSignedID the last.
+	SigningKeyMissing bool
+	LastSignedID      string
 }
 
 // BackupUpsertRequest is the Raft request of creating or updating backup
@@ -710,6 +719,9 @@ type BackupRestoreResponse struct {
 
 	// Preview is the effect of a full restore on the current state.
 	Preview *BackupRestorePreview
+
+	// Warnings of a selective restore; those of a full one are in the preview.
+	Warnings []string
 	WriteMeta
 }
 

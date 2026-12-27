@@ -198,6 +198,10 @@ func formatBackupSchedule(s *api.BackupScheduleStatus) string {
 		out = append(out, fmt.Sprintf("Warning|the time of backup %s is still to come: "+
 			"the clock of a server is or was wrong, and the backup does not count for the schedule", s.DatedAheadID))
 	}
+	if s.SigningKeyMissing {
+		out = append(out, fmt.Sprintf("Warning|this server has no key to sign backups, but backup %s is signed: "+
+			"check the signing block of the configuration of every server", s.LastSignedID))
+	}
 	return formatKV(out)
 }
 
@@ -220,6 +224,7 @@ func formatBackup(b *api.Backup) string {
 		fmt.Sprintf("Taken By|%s", b.TakenBy),
 		fmt.Sprintf("Path|%s", b.Path),
 		fmt.Sprintf("Key IDs|%s", strings.Join(b.KeyIDs, ",")),
+		fmt.Sprintf("Signed By|%s", b.SignedBy),
 		fmt.Sprintf("Pinned|%t", b.Pinned),
 		fmt.Sprintf("Labels|%s", formatBackupLabels(b.Labels)),
 	)

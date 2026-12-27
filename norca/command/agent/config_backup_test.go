@@ -13,6 +13,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/norca/backup"
+	"github.com/bacanoo-io/norca/rigger/sign"
 	"github.com/shoenig/test/must"
 )
 
@@ -207,12 +208,14 @@ func TestConfig_Backup_Merge(t *testing.T) {
 			{Name: "dr", Bucket: "dr"},
 		},
 		Encryption: &BackupEncryptionConfig{Recipients: []string{"age1a"}},
+		Signing:    &BackupSigningConfig{KeyFile: "a", TrustedKeys: []string{"a"}},
 		Retention:  &BackupRetentionConfig{KeepHourly: pointer.Of(24), MinKeep: pointer.Of(3)},
 	}
 	b := &BackupConfig{
 		Enabled:      pointer.Of(true),
 		Destinations: []*BackupDestinationConfig{{Name: "primary", Bucket: "b"}},
 		Encryption:   &BackupEncryptionConfig{Recipients: []string{"age1b"}},
+		Signing:      &BackupSigningConfig{TrustedKeys: []string{"b"}},
 		Retention:    &BackupRetentionConfig{MinKeep: pointer.Of(5)},
 	}
 	m := a.Merge(b)
@@ -222,6 +225,7 @@ func TestConfig_Backup_Merge(t *testing.T) {
 	must.Eq(t, "b", m.Destinations[0].Bucket)
 	must.Eq(t, "dr", m.Destinations[1].Bucket)
 	must.Eq(t, []string{"age1b"}, m.Encryption.Recipients)
+	must.Eq(t, &BackupSigningConfig{KeyFile: "a", TrustedKeys: []string{"b"}}, m.Signing)
 	must.Eq(t, 24, *m.Retention.KeepHourly)
 	must.Eq(t, 5, *m.Retention.MinKeep)
 
@@ -259,4 +263,38 @@ func TestConfig_Backup_Merge_IntervalSchedule(t *testing.T) {
 	m = (&BackupConfig{Interval: "1h"}).Merge(&BackupConfig{Interval: "2h", Schedule: "0 3 * * *"})
 	_, err = m.toServerConfig()
 	must.ErrorContains(t, err, "mutually exclusive")
+}
+
+func TestConfig_Backup_Signing(t *testing.T) {
+	ci.Parallel(t)
+	key, err := sign.GenerateKey()
+	must.NoError(t, err)
+	private, err := sign.MarshalPrivateKey(key, nil)
+	must.NoError(t, err)
+	public, err := sign.MarshalPublicKey(&key.PublicKey)
+	must.NoError(t, err)
+	dir := t.TempDir()
+	keyFile := filepath.Join(dir, "backup.key")
+	must.NoError(t, os.WriteFile(keyFile, private, 0o600))
+	parse := func(signing string) (*backup.Config, error) {
+		path := filepath.Join(dir, "server.hcl")
+		must.NoError(t, os.WriteFile(path, []byte("server {\n  backup {\n    signing {\n"+signing+"\n    }\n  }\n}\n"), 0o600))
+		c, err := ParseConfigFile(path)
+		if err != nil {
+			return nil, err
+		}
+		return c.Server.Backup.Copy().toServerConfig()
+	}
+
+	cfg, err := parse("key_file = \"" + filepath.ToSlash(keyFile) + "\"\ntrusted_keys = [<<EOF\n" + string(public) + "EOF\n]")
+	must.NoError(t, err)
+	must.Eq(t, filepath.ToSlash(keyFile), cfg.Signing.KeyFile)
+	must.Len(t, 1, cfg.Signing.TrustedKeys)
+
+	_, err = parse(`key_file = "` + filepath.ToSlash(dir) + `/none.key"`)
+	must.ErrorContains(t, err, "signing: key_file")
+	_, err = parse(`trusted_keys = ["none"]`)
+	must.ErrorContains(t, err, "signing: trusted_keys[0]")
+	_, err = parse(`trusted_key = "none"`)
+	must.ErrorContains(t, err, "trusted_key")
 }
