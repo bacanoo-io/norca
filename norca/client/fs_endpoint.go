@@ -21,7 +21,6 @@ import (
 
 	metrics "github.com/hashicorp/go-metrics"
 	"github.com/hashicorp/go-msgpack/codec"
-	"github.com/hpcloud/tail/watch"
 
 	"github.com/bacanoo-io/norca/norca/acl"
 	"github.com/bacanoo-io/norca/norca/client/allocdir"
@@ -689,7 +688,7 @@ func (f *FileSystem) streamFile(ctx context.Context, offset int64, path string, 
 
 	// Only create the file change watcher once. But we need to do it after we
 	// read and reach EOF.
-	var changes *watch.FileChanges
+	var changes *allocdir.FileChanges
 
 	// Only watch file when there is a need for it
 	cancelReceived := cancelAfterFirstEof

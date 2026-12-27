@@ -26,8 +26,6 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	hclog "github.com/hashicorp/go-hclog"
 	multierror "github.com/hashicorp/go-multierror"
-	"github.com/hpcloud/tail/watch"
-	tomb "gopkg.in/tomb.v1"
 )
 
 const (
@@ -115,7 +113,7 @@ type AllocDirFS interface {
 	ReadAt(path string, offset int64) (io.ReadCloser, error)
 	Snapshot(w io.Writer) error
 	BlockUntilExists(ctx context.Context, path string) (chan error, error)
-	ChangeEvents(ctx context.Context, path string, curOffset int64) (*watch.FileChanges, error)
+	ChangeEvents(ctx context.Context, path string, curOffset int64) (*FileChanges, error)
 }
 
 // NewAllocDir initializes the AllocDir struct with allocDir as base path for
@@ -715,17 +713,9 @@ func (d *AllocDir) BlockUntilExists(ctx context.Context, path string) (chan erro
 		return nil, fmt.Errorf("Path escapes the alloc directory")
 	}
 
-	// Get the path relative to the alloc directory
-	p := filepath.Join(d.AllocDir, path)
-	watcher := getFileWatcher(p)
 	returnCh := make(chan error, 1)
-	t := &tomb.Tomb{}
 	go func() {
-		<-ctx.Done()
-		t.Kill(nil)
-	}()
-	go func() {
-		returnCh <- watcher.BlockUntilExists(t)
+		returnCh <- d.waitForFile(ctx, path)
 		close(returnCh)
 	}()
 	return returnCh, nil
@@ -734,28 +724,14 @@ func (d *AllocDir) BlockUntilExists(ctx context.Context, path string) (chan erro
 // ChangeEvents watches for changes to the passed path relative to the
 // allocation directory. The offset should be the last read offset. The context is
 // used to clean up the watch.
-func (d *AllocDir) ChangeEvents(ctx context.Context, path string, curOffset int64) (*watch.FileChanges, error) {
+func (d *AllocDir) ChangeEvents(ctx context.Context, path string, curOffset int64) (*FileChanges, error) {
 	if escapes, err := escapingfs.PathEscapesAllocDir(d.AllocDir, "", path); err != nil {
 		return nil, fmt.Errorf("Failed to check if path escapes alloc directory: %v", err)
 	} else if escapes {
 		return nil, fmt.Errorf("Path escapes the alloc directory")
 	}
 
-	t := &tomb.Tomb{}
-	go func() {
-		<-ctx.Done()
-		t.Kill(nil)
-	}()
-
-	// Get the path relative to the alloc directory
-	p := filepath.Join(d.AllocDir, path)
-	watcher := getFileWatcher(p)
-	return watcher.ChangeEvents(t, curOffset)
-}
-
-// getFileWatcher returns a FileWatcher for the given path.
-func getFileWatcher(path string) watch.FileWatcher {
-	return watch.NewPollingFileWatcher(path)
+	return d.watchFile(ctx, path, curOffset)
 }
 
 // fileCopy from src to dst setting the permissions and owner (if uid & gid are

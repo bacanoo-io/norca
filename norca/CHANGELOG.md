@@ -122,6 +122,8 @@ SECURITY:
 
 * jobs: A task can't have the name of a directory that the client uses itself (`alloc`, `.containers`, `.templates`), nor a name of dots only. The servers refuse such a job, and the client such a task.
 
+* client: Following a file or the logs of an allocation (`norca alloc fs -f`, `norca alloc logs -f`) ends when the file can no longer be reached. Before, some errors of the file system at that moment ended the client.
+
 FEATURES:
 
 * ui: the page of a batch job shows for each task group how much of its work is done, and the button "Run again" does all of its work again. The page of an allocation says why its work runs again, and a placement failure says when the room is held by allocations that may not be preempted. "Run again" keeps the counts that `job scale` has set. It is not there for a job that a periodic job launched or that was dispatched.
