@@ -430,6 +430,8 @@ BUG FIXES:
 
 * acl: An auth method without what each login needs is refused when it is written: every method needs a config, one of the type `OIDC` needs `OIDCDiscoveryURL` and `OIDCClientID`, and one of the type `JWT` needs `JWTValidationPubKeys`, `JWKSURL` or `OIDCDiscoveryURL`. Before, it was stored, and the logins with it failed. An auth method without a `MaxTokenTTL` that was read from the API can be sent back to it.
 
+* jobs: A job that is registered again without a change no longer gets a new version. A periodic job with a `time_zone` got one after the clocks there had changed, and a job that was sent to the HTTP API got one when it had an empty list, such as `"Constraints": []`, or a scaling policy without a target.
+
 * exec, java, raw_exec, qemu: A task whose executor does not answer any more, but still runs, is stopped nevertheless: one minute after the `kill_timeout` the client kills the executor and stops the processes of the task. Before, the stop waited for ever, and the allocation never ended.
 
 * cli: `norca job status -verbose` no longer crashes when an allocation waits to be rescheduled and its group is not in the current version of the job. It shows `<none>` as the policy.

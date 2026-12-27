@@ -5641,12 +5641,13 @@ func (j *Job) RequiredSignals() map[string]map[string][]string {
 // SpecChanged determines if the functional specification has changed between
 // two job versions.
 func (j *Job) SpecChanged(new *Job) bool {
-	if j == nil {
-		return new != nil
+	if j == nil || new == nil {
+		return j != new
 	}
 
-	// Create a copy of the new job
-	c := new.Copy()
+	// Copies of both: an empty list can be nil in a copy, which must not count
+	// as a change.
+	j, c := j.Copy(), new.Copy()
 
 	// Update the new job so we can do a reflect
 	c.Status = j.Status
@@ -5663,6 +5664,11 @@ func (j *Job) SpecChanged(new *Job) bool {
 	// The server records which token submitted the job; the same job sent
 	// with another token is the same spec (the job diff ignores it as well).
 	c.NomadTokenID = j.NomadTokenID
+	// The time zone is in the spec by its name. The location that was loaded for
+	// it also notes the offset of the day it was loaded on.
+	if j.Periodic != nil && c.Periodic != nil {
+		c.Periodic.location = j.Periodic.location
+	}
 
 	// cgbaker: FINISH: probably need some consideration of scaling policy ID here
 
@@ -6304,12 +6310,10 @@ func (p *PeriodicConfig) Warnings() error {
 }
 
 func (p *PeriodicConfig) Canonicalize() {
-	// Load the location
 	l, err := time.LoadLocation(p.TimeZone)
 	if err != nil {
-		p.location = time.UTC
+		l = time.UTC
 	}
-
 	p.location = l
 }
 
@@ -6771,6 +6775,7 @@ func (p *ScalingPolicy) Copy() *ScalingPolicy {
 		Policy:      copyOpaque(p.Policy),
 		Enabled:     p.Enabled,
 		Type:        p.Type,
+		Target:      maps.Clone(p.Target),
 		Min:         p.Min,
 		Max:         p.Max,
 		Engine:      p.Engine,
@@ -6783,10 +6788,6 @@ func (p *ScalingPolicy) Copy() *ScalingPolicy {
 		OnCheckError:          p.OnCheckError,
 		ScaleDuringDeployment: p.ScaleDuringDeployment,
 		Checks:                copyScalingChecks(p.Checks),
-	}
-	c.Target = make(map[string]string, len(p.Target))
-	for k, v := range p.Target {
-		c.Target[k] = v
 	}
 	return &c
 }
@@ -10782,9 +10783,6 @@ type Spread struct {
 
 	// SpreadTarget is used to describe desired percentages for each attribute value
 	SpreadTarget []*SpreadTarget
-
-	// Memoized string representation
-	str string
 }
 
 func (s *Spread) Equal(o *Spread) bool {
@@ -10839,11 +10837,7 @@ func (s *Spread) Copy() *Spread {
 }
 
 func (s *Spread) String() string {
-	if s.str != "" {
-		return s.str
-	}
-	s.str = fmt.Sprintf("%s %s %v", s.Attribute, s.SpreadTarget, s.Weight)
-	return s.str
+	return fmt.Sprintf("%s %s %v", s.Attribute, s.SpreadTarget, s.Weight)
 }
 
 func (s *Spread) Validate() error {
@@ -10883,9 +10877,6 @@ type SpreadTarget struct {
 
 	// Percent is the desired percentage of allocs
 	Percent uint8
-
-	// Memoized string representation
-	str string
 }
 
 func (s *SpreadTarget) Copy() *SpreadTarget {
@@ -10899,11 +10890,7 @@ func (s *SpreadTarget) Copy() *SpreadTarget {
 }
 
 func (s *SpreadTarget) String() string {
-	if s.str != "" {
-		return s.str
-	}
-	s.str = fmt.Sprintf("%q %v%%", s.Value, s.Percent)
-	return s.str
+	return fmt.Sprintf("%q %v%%", s.Value, s.Percent)
 }
 
 func (s *SpreadTarget) Equal(o *SpreadTarget) bool {
