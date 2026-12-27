@@ -141,7 +141,7 @@ func (h *mtlsEnvoyHook) newRunner(req *interfaces.TaskPrestartRequest) (*mtlspro
 		Datacenter:   h.datacenter,
 		CertDir:      filepath.Join(req.TaskDir.SecretsDir, mtlsDir),
 		AllocDir:     allocDir,
-		Writer:       &mtlsproxy.Writer{Dir: dir, AllocDir: allocDir, User: h.task.User},
+		Writer:       &mtlsproxy.Writer{Dir: dir, AllocDir: allocDir, User: req.Task.User},
 	}
 	if err := h.configure(&cfg, inTask); err != nil {
 		return nil, nil, structs.NewRecoverableError(err, false)

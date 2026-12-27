@@ -67,6 +67,16 @@ func (tr *TaskRunner) initHooks() {
 	tr.runnerHooks = []interfaces.TaskHook{
 		newValidateHook(tr.clientConfig, func() string { return tr.Task().User }, hookLogger),
 		newTaskDirHook(tr, hookLogger),
+	}
+
+	// If the driver runs a task without a user as a dynamic user, hand one
+	// out before the hooks that make files for the task (its token, the
+	// socket of the task API, templates): they belong to that user.
+	if tr.usesDynamicUser() {
+		tr.runnerHooks = append(tr.runnerHooks, newDynamicUserHook(tr, hookLogger))
+	}
+
+	tr.runnerHooks = append(tr.runnerHooks,
 		newIdentityHook(tr, hookLogger),
 		newLogMonHook(tr, hookLogger),
 		newDispatchHook(alloc, hookLogger),
@@ -75,13 +85,7 @@ func (tr *TaskRunner) initHooks() {
 		newStatsHook(tr, tr.clientConfig.StatsCollectionInterval, hookLogger),
 		newDeviceHook(tr.devicemanager, hookLogger),
 		newAPIHook(tr.shutdownCtx, tr.clientConfig.APIListenerRegistrar, hookLogger),
-	}
-
-	// If the driver runs a task without a user as a dynamic user, hand one
-	// out before the hooks that run as the task user (artifacts, templates).
-	if tr.usesDynamicUser() {
-		tr.runnerHooks = append(tr.runnerHooks, newDynamicUserHook(tr, hookLogger))
-	}
+	)
 
 	// If the task has a CSI block, add the hook.
 	if task.CSIPluginConfig != nil {

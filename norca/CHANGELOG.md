@@ -76,6 +76,8 @@ SECURITY:
 
 * qemu: `image_paths` and `args_allowlist` can no longer be passed by other values of a job. The `accelerator` is one that QEMU knows, a comma in a value does not begin another option, a relative `image_path` is checked where QEMU looks for it (the task directory), and it is always a file and never a protocol. With `args_allowlist` set, `args` cannot name a disk without an option, and QEMU gets no environment variables of the job.
 
+* client: The files that the client makes for a task without a `user` of the `exec2` driver belong to the dynamic user of the task from its first start on. Before, the workload identity token (`identity { file = true }`) was readable by all users of the node after the first start, and the socket of the task API was open to all of them.
+
 * exec2: A task that the operator lets run as root has no Linux capabilities, and can open only the devices that each container has, as `/dev/null`.
 
 * raw_exec, qemu: A task with a `user` has the groups of that user only. Before, it was in the group of root too. A task that could read or write something only by this group cannot do so any more.
