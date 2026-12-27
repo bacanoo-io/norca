@@ -5601,7 +5601,7 @@ func (j *Job) SpecChanged(new *Job) bool {
 	// cgbaker: FINISH: probably need some consideration of scaling policy ID here
 
 	// Deep equals the jobs
-	return !reflect.DeepEqual(j, c)
+	return !reflect.DeepEqual(j.withSortedSets(), c.withSortedSets())
 }
 
 // OnlyCountsChanged returns whether the two versions of a job differ at most in the counts of

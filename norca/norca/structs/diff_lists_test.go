@@ -146,7 +146,58 @@ func TestJobDiff_EntriesOfTheSameKey(t *testing.T) {
 	}
 }
 
-// The order of the arguments of a command and of the artifacts counts.
+// Mount flags and cipher suites have no order: the same ones in another order
+// are the same job. A changed one is shown.
+func TestJobDiff_Sets(t *testing.T) {
+	ci.Parallel(t)
+
+	flags := func(flags ...string) *TaskGroup {
+		return &TaskGroup{Name: "g", Volumes: map[string]*VolumeRequest{
+			"data": {Name: "data", Type: VolumeTypeCSI, MountOptions: &CSIMountOptions{MountFlags: flags}},
+		}}
+	}
+	suites := func(suites ...string) *TaskGroup {
+		return groupWithService(&Service{Name: "gw", Connect: &ConsulConnect{Gateway: &ConsulGateway{
+			Ingress: &ConsulIngressConfigEntry{TLS: &ConsulGatewayTLSConfig{Enabled: true, CipherSuites: suites}},
+		}}})
+	}
+	for name, tc := range map[string]struct {
+		group func(...string) *TaskGroup
+		path  string
+	}{
+		"mount flags":   {flags, "Volume.MountOptions.MountFlags.MountFlags"},
+		"cipher suites": {suites, "Service.ConsulConnect.Gateway.Ingress.TLS.CipherSuites.CipherSuites"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			job := func(values ...string) *Job {
+				tg := tc.group(values...)
+				tg.Tasks = []*Task{{Name: "t", Resources: &Resources{}, LogConfig: &LogConfig{}}}
+				return &Job{ID: "web", TaskGroups: []*TaskGroup{tg}}
+			}
+			old, reordered, changed := job("b", "a", "c"), job("c", "b", "a"), job("b", "a", "d")
+
+			diff, err := old.Diff(reordered, true)
+			must.NoError(t, err)
+			must.Eq(t, DiffTypeNone, diff.Type)
+			for _, group := range diff.TaskGroups {
+				must.Eq(t, DiffTypeNone, group.Type)
+				must.SliceEmpty(t, group.Objects)
+			}
+			must.False(t, old.SpecChanged(reordered))
+			must.False(t, TasksUpdated(old, reordered, "g").Modified)
+			must.Eq(t, job("b", "a", "c"), old, must.Sprint("the job keeps the order it was written in"))
+			must.Eq(t, job("c", "b", "a"), reordered)
+
+			must.Eq(t, []string{tc.path + `: "" => "d"`, tc.path + `: "c" => ""`},
+				shownFields(t, old.TaskGroups[0], changed.TaskGroups[0]))
+			must.True(t, old.SpecChanged(changed))
+			must.True(t, TasksUpdated(old, changed, "g").Modified)
+		})
+	}
+}
+
+// The order of the arguments of a command, of the artifacts and of the
+// templates counts.
 func TestJobDiff_OrderOfLists(t *testing.T) {
 	ci.Parallel(t)
 
@@ -161,6 +212,13 @@ func TestJobDiff_OrderOfLists(t *testing.T) {
 			list = append(list, &TaskArtifact{GetterSource: "https://a/" + dest, RelativeDest: dest})
 		}
 		return groupWithArtifacts(list...)
+	}
+	templates := func(dests ...string) *TaskGroup {
+		var list []*Template
+		for _, dest := range dests {
+			list = append(list, &Template{DestPath: dest, EmbeddedTmpl: "of " + dest})
+		}
+		return &TaskGroup{Name: "g", Tasks: []*Task{{Name: "t", Templates: list}}}
 	}
 	added := func(dest string) []string {
 		return []string{
@@ -206,6 +264,23 @@ func TestJobDiff_OrderOfLists(t *testing.T) {
 				`ArtifactOrder.RelativeDest[1]: "local/b" => "local/c"`,
 				`ArtifactOrder.RelativeDest[2]: "" => "local/a"`,
 			}, added("local/c")...),
+		},
+		{
+			name: "templates in another order",
+			old:  templates("local/a", "local/b", "local/c"), new: templates("local/b", "local/a", "local/c"),
+			want: []string{
+				`TemplateOrder.DestPath[0]: "local/a" => "local/b"`,
+				`TemplateOrder.DestPath[1]: "local/b" => "local/a"`,
+			},
+		},
+		{
+			name: "a template less",
+			old:  templates("local/a", "local/b", "local/c"), new: templates("local/b", "local/c"),
+			want: []string{
+				`Template.DestPath: "local/a" => ""`, `Template.EmbeddedTmpl: "of local/a" => ""`,
+				`Template.Envvars: "false" => ""`, `Template.ErrMissingKey: "false" => ""`,
+				`Template.Splay: "0" => ""`, `Template.VaultGrace: "0" => ""`,
+			},
 		},
 	}
 	for _, tc := range cases {

@@ -95,6 +95,7 @@ func (j *Job) Diff(other *Job, contextual bool) (*JobDiff, error) {
 		if j.ID != other.ID {
 			return nil, fmt.Errorf("can not diff jobs with different IDs: %q and %q", j.ID, other.ID)
 		}
+		j, other = j.withSortedSets(), other.withSortedSets()
 
 		oldPrimitiveFlat = flatmap.Flatten(j, filter, true)
 		newPrimitiveFlat = flatmap.Flatten(other, filter, true)
@@ -591,7 +592,8 @@ func (t *Task) Diff(other *Task, contextual bool) (*TaskDiff, error) {
 	if diffs != nil {
 		diff.Objects = append(diff.Objects, diffs...)
 	}
-	if oDiff := artifactOrderDiff(t.Artifacts, other.Artifacts, contextual); oDiff != nil {
+	if oDiff := orderDiff(t.Artifacts, other.Artifacts, func(a *TaskArtifact) string { return a.RelativeDest },
+		"ArtifactOrder", "RelativeDest", contextual); oDiff != nil {
 		diff.Objects = append(diff.Objects, oDiff)
 	}
 
@@ -610,6 +612,10 @@ func (t *Task) Diff(other *Task, contextual bool) (*TaskDiff, error) {
 	tmplDiffs := templateDiffs(t.Templates, other.Templates, contextual)
 	if tmplDiffs != nil {
 		diff.Objects = append(diff.Objects, tmplDiffs...)
+	}
+	if oDiff := orderDiff(t.Templates, other.Templates, (*Template).DiffID,
+		"TemplateOrder", "DestPath", contextual); oDiff != nil {
+		diff.Objects = append(diff.Objects, oDiff)
 	}
 
 	// Identity diff
@@ -2904,13 +2910,12 @@ func numberedKeys[T any](list []T, key func(T) string) []string {
 	return out
 }
 
-// artifactOrderDiff returns the destinations of the artifacts by their place
-// when the artifacts that are in both lists have another order. An artifact
-// that is only added or removed moves the others, which is no other order
-// (Norca).
-func artifactOrderDiff(old, new []*TaskArtifact, contextual bool) *ObjectDiff {
-	dest := func(a *TaskArtifact) string { return a.RelativeDest }
-	oldKeys, newKeys := numberedKeys(old, dest), numberedKeys(new, dest)
+// orderDiff returns the keys of the entries by their place, as the field of an
+// object of the name, when the entries that are in both lists have another
+// order. An entry that is only added or removed moves the others, which is no
+// other order (Norca).
+func orderDiff[T any](old, new []T, key func(T) string, name, field string, contextual bool) *ObjectDiff {
+	oldKeys, newKeys := numberedKeys(old, key), numberedKeys(new, key)
 	inBoth := func(keys, others []string) []string {
 		return slices.DeleteFunc(slices.Clone(keys), func(k string) bool { return !slices.Contains(others, k) })
 	}
@@ -2918,15 +2923,15 @@ func artifactOrderDiff(old, new []*TaskArtifact, contextual bool) *ObjectDiff {
 		return nil
 	}
 
-	dests := func(list []*TaskArtifact) []string {
+	keys := func(list []T) []string {
 		out := make([]string, len(list))
-		for i, a := range list {
-			out[i] = a.RelativeDest
+		for i, entry := range list {
+			out[i] = key(entry)
 		}
 		return out
 	}
-	diff := listDiff(dests(old), dests(new), "RelativeDest", contextual)
-	diff.Name = "ArtifactOrder"
+	diff := listDiff(keys(old), keys(new), field, contextual)
+	diff.Name = name
 	return diff
 }
 

@@ -224,6 +224,8 @@ BUG FIXES:
 
 * jobs: A service of a group with two checks of the same name is refused, as a service of a task is. This includes two checks without a name, which get the same default name.
 
+* jobs: `norca job plan` shows another order of the `template` blocks of a task (`TemplateOrder`), as it does for artifacts. Another order of the mount flags of a volume or of the cipher suites of a gateway is no change any more, neither in the plan nor for the version of the job: they have no order.
+
 * jobs: Another order of the arguments of a check is a change of the check. Before, the check went on with the old arguments.
 
 * jobs: Constraints and affinities on attributes of devices compare numbers with units exactly, also very large ones and those of different units. A value that is not a number (`NaN`) is compared as a text, and a device plugin that reports one gets an error.

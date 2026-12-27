@@ -294,7 +294,7 @@ func volumeDiff(have, want *structs.CSIVolume, register bool) []string {
 	if !slices.Equal(capKey(have.RequestedCapabilities), capKey(want.RequestedCapabilities)) {
 		out = append(out, "capability")
 	}
-	if !mountOptionsEqual(have.MountOptions, want.MountOptions) {
+	if !have.MountOptions.Equal(want.MountOptions) {
 		out = append(out, "mount_options")
 	}
 	if have.RequestedCapacityMin != want.RequestedCapacityMin || have.RequestedCapacityMax != want.RequestedCapacityMax {
@@ -307,15 +307,4 @@ func volumeDiff(have, want *structs.CSIVolume, register bool) []string {
 		out = append(out, "context")
 	}
 	return out
-}
-
-// mountOptionsEqual compares mount options; nil and empty are the same.
-func mountOptionsEqual(a, b *structs.CSIMountOptions) bool {
-	empty := func(o *structs.CSIMountOptions) bool {
-		return o == nil || (o.FSType == "" && len(o.MountFlags) == 0 && o.MountGroup == "")
-	}
-	if empty(a) || empty(b) {
-		return empty(a) && empty(b)
-	}
-	return a.FSType == b.FSType && slices.Equal(a.MountFlags, b.MountFlags) && a.MountGroup == b.MountGroup
 }

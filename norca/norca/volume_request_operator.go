@@ -693,7 +693,7 @@ func (o *volumeRequestOperator) keep(p *volumeRequestPass, obj *structs.CustomOb
 		// Merge refuses a change of the mount options of a volume in use,
 		// and takes none (nil) and empty ones for a change: the stored
 		// volume has empty ones where the request has none.
-		if mountOptionsEqual(changed.MountOptions, mergeIn.MountOptions) {
+		if changed.MountOptions.Equal(mergeIn.MountOptions) {
 			mergeIn.MountOptions = changed.MountOptions
 		}
 		if err := changed.Merge(&mergeIn); err != nil {
