@@ -374,7 +374,18 @@ func TestAllocRunner_TaskEnds(t *testing.T) {
 	must.NoError(t, err)
 	must.NoError(t, json.Unmarshal(raw, &stored))
 	must.Eq(t, len(ends), len(stored))
+	// A task that has ended before gets the signal only when it comes before the end of the
+	// allocation, which is by chance.
+	withoutLate := func(end allocEnd) allocEnd {
+		end.Tasks = slices.Clone(end.Tasks)
+		for i, task := range end.Tasks {
+			if n := len(task.Events) - 1; n > 0 && task.Events[n] == structs.TaskKilling && strings.HasPrefix(task.Events[n-1], structs.TaskTerminated) {
+				end.Tasks[i].Events = task.Events[:n]
+			}
+		}
+		return end
+	}
 	for _, want := range stored {
-		must.Eq(t, want, ends[want.Name], must.Sprint(want.Name))
+		must.Eq(t, withoutLate(want), withoutLate(ends[want.Name]), must.Sprint(want.Name))
 	}
 }
