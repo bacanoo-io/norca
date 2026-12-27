@@ -91,7 +91,7 @@ func Mounts(entries map[string]string, allocDir string) ([]*drivers.MountConfig,
 		}
 	}
 
-	below, err := mountsBelow(mounts, allocDir)
+	below, err := mountsBelow(mounts, allocDir, os.Stat)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read the mounts of the node: %w", err)
 	}
@@ -116,7 +116,7 @@ var pseudo = []string{
 
 // mountsBelow returns the mounts for what the node has mounted below the sources: a mount
 // of a directory does not have them.
-func mountsBelow(mounts []*drivers.MountConfig, allocDir string) ([]*drivers.MountConfig, error) {
+func mountsBelow(mounts []*drivers.MountConfig, allocDir string, stat func(string) (os.FileInfo, error)) ([]*drivers.MountConfig, error) {
 	infos, err := mountinfo.GetMounts(nil)
 	if err != nil {
 		return nil, err
@@ -129,10 +129,7 @@ func mountsBelow(mounts []*drivers.MountConfig, allocDir string) ([]*drivers.Mou
 			continue
 		}
 		seen[source] = true
-		// One that another mount of the node covers has no path.
-		if stat, err := os.Stat(source); err != nil || !stat.IsDir() && !stat.Mode().IsRegular() {
-			continue
-		}
+		var found []*drivers.MountConfig
 		for _, m := range mounts {
 			rel, err := filepath.Rel(m.HostPath, source)
 			if m.HostPath == "" || err != nil || rel == "." || !filepath.IsLocal(rel) {
@@ -145,8 +142,16 @@ func mountsBelow(mounts []*drivers.MountConfig, allocDir string) ([]*drivers.Mou
 			}) {
 				continue
 			}
-			out = append(out, &drivers.MountConfig{TaskPath: target, HostPath: source, Readonly: true, Chroot: true})
+			found = append(found, &drivers.MountConfig{TaskPath: target, HostPath: source, Readonly: true, Chroot: true})
 		}
+		if len(found) == 0 {
+			continue // and not looked at: that can take forever when its server is away
+		}
+		// One that another mount of the node covers has no path.
+		if info, err := stat(source); err != nil || !info.IsDir() && !info.Mode().IsRegular() {
+			continue
+		}
+		out = append(out, found...)
 	}
 	return out, nil
 }

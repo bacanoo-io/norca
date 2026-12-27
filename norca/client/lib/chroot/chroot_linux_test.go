@@ -4,6 +4,8 @@
 package chroot
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
@@ -12,6 +14,21 @@ import (
 	"github.com/shoenig/test/must"
 	"golang.org/x/sys/unix"
 )
+
+// A look at a mount can take forever, when the server of its file system is away.
+func TestMounts_OthersNotTouched(t *testing.T) {
+	ci.Parallel(t)
+	root := host(t, "etc/passwd", "alloc/")
+	touched := []string{}
+	stat := func(path string) (os.FileInfo, error) {
+		touched = append(touched, path)
+		return os.Stat(path)
+	}
+	below, err := mountsBelow([]*drivers.MountConfig{mount("/etc", filepath.Join(root, "etc"))}, filepath.Join(root, "alloc"), stat)
+	must.NoError(t, err)
+	must.SliceEmpty(t, below)
+	must.SliceEmpty(t, touched)
+}
 
 // A mount of a directory does not have what is mounted below it.
 func TestMounts_MountedBelow(t *testing.T) {

@@ -1323,9 +1323,6 @@ func (tr *TaskRunner) persistLocalState() error {
 	return tr.stateDB.PutTaskRunnerLocalState(tr.allocID, tr.taskName, tr.localState)
 }
 
-// buildTaskConfig builds a drivers.TaskConfig with an unique ID for the task.
-// The ID is unique for every invocation, it is built from the alloc ID, task
-// name and 8 random characters.
 // chrootMounts returns the mounts of the files of the node that a task in a chroot has.
 func (tr *TaskRunner) chrootMounts() ([]*drivers.MountConfig, error) {
 	entries := tr.clientConfig.ChrootEnv
@@ -1335,6 +1332,9 @@ func (tr *TaskRunner) chrootMounts() ([]*drivers.MountConfig, error) {
 	return chroot.Mounts(entries, tr.clientConfig.AllocDir)
 }
 
+// buildTaskConfig builds a drivers.TaskConfig with an unique ID for the task.
+// The ID is unique for every invocation, it is built from the alloc ID, task
+// name and 8 random characters.
 func (tr *TaskRunner) buildTaskConfig() *drivers.TaskConfig {
 	task := tr.Task()
 	alloc := tr.Alloc()
