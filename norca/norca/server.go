@@ -37,6 +37,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/helper/pool"
 	"github.com/bacanoo-io/norca/norca/helper/stats"
 	"github.com/bacanoo-io/norca/norca/helper/tlsutil"
+	"github.com/bacanoo-io/norca/norca/lib/auth/jwt"
 	"github.com/bacanoo-io/norca/norca/lib/auth/oidc"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler"
 	"github.com/bacanoo-io/norca/norca/norca/backup"
@@ -450,6 +451,11 @@ type Server struct {
 	// shutting down, the oidcProviderCache.Shutdown() function must be called.
 	oidcProviderCache *oidc.ProviderCache
 
+	// jwtValidator checks the tokens of the logins with JWT auth methods, and
+	// keeps the keys of their identity providers. It is shut down with the
+	// server as well.
+	jwtValidator *jwt.Validator
+
 	// leaderAcl is the management ACL token that is valid when resolved by the
 	// current leader.
 	leaderAcl     string
@@ -631,6 +637,7 @@ func NewServer(config *Config, consulCatalog consul.CatalogAPI, consulConfigEntr
 	// be done separately so that the server can stop all background processes
 	// when it shuts down itself.
 	s.oidcProviderCache = oidc.NewProviderCache()
+	s.jwtValidator = jwt.NewValidator()
 
 	// Initialize the RPC layer
 	if err := s.setupRPC(tlsWrap); err != nil {
@@ -1021,6 +1028,9 @@ func (s *Server) Shutdown() error {
 	// processes.
 	if s.oidcProviderCache != nil {
 		s.oidcProviderCache.Shutdown()
+	}
+	if s.jwtValidator != nil {
+		s.jwtValidator.Shutdown()
 	}
 
 	return nil

@@ -136,7 +136,9 @@ func TestValidate(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := Validate(context.Background(), tt.token, tt.conf)
+			validator := NewValidator()
+			defer validator.Shutdown()
+			got, err := validator.Validate(context.Background(), tt.token, &structs.ACLAuthMethod{Name: "jwt", Config: tt.conf})
 			if !tt.wantErr {
 				must.Nil(t, err, must.Sprint(err))
 			}

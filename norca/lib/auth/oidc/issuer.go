@@ -34,9 +34,6 @@ type providerMetadata struct {
 	IssParameterSupported bool `json:"authorization_response_iss_parameter_supported"`
 }
 
-// maxDiscoveryDocumentSize bounds the discovery document read.
-const maxDiscoveryDocumentSize = 1 << 20
-
 // CheckAuthResponseIssuer checks the iss parameter of an authorization
 // response against the discovery document of the provider: iss must be the
 // issuer of the document, and a provider that says it always sends iss must
@@ -64,8 +61,8 @@ func checkIssuer(meta *providerMetadata, iss string) error {
 }
 
 // fetchProviderMetadata reads the discovery document of the provider at its
-// well-known location, with the HTTP client of the provider (and so its CA
-// certificates).
+// well-known location, with an HTTP client that has the CA certificates of the
+// provider and the limits of auth.LimitProviderClient.
 func fetchProviderMetadata(ctx context.Context, client *http.Client, discoveryURL string) (*providerMetadata, error) {
 	wellKnown := strings.TrimSuffix(discoveryURL, "/") + "/.well-known/openid-configuration"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, wellKnown, nil)
@@ -81,8 +78,13 @@ func fetchProviderMetadata(ctx context.Context, client *http.Client, discoveryUR
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("failed to read the discovery document of the provider: %s", resp.Status)
 	}
+	// All of it, for the size limit of the client.
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the discovery document of the provider: %w", err)
+	}
 	var meta providerMetadata
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxDiscoveryDocumentSize)).Decode(&meta); err != nil {
+	if err := json.Unmarshal(body, &meta); err != nil {
 		return nil, fmt.Errorf("failed to decode the discovery document of the provider: %w", err)
 	}
 	return &meta, nil

@@ -7,10 +7,10 @@ package oidc
 import (
 	"context"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/helper/redact"
+	"github.com/bacanoo-io/norca/norca/lib/auth"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/hashicorp/cap/oidc"
 )
@@ -41,152 +41,52 @@ func providerConfig(authMethod *structs.ACLAuthMethod) (*oidc.Config, error) {
 // ProviderCache is a cache for OIDC providers. OIDC providers are something
 // you don't want to recreate per-request since they make HTTP requests
 // when they're constructed.
-//
-// The ProviderCache purges a provider under two scenarios: (1) the
-// provider config is updated, and it is different and (2) after a set
-// amount of time (see cacheExpiry for value) in case the remote provider
-// configuration changed.
-type ProviderCache struct {
-	providers map[string]*oidc.Provider
-	mu        sync.RWMutex
+type ProviderCache = auth.ProviderCache[*oidc.Provider]
 
-	// cancel is used to trigger cancellation of any routines when the cache
-	// has been informed its parent process is exiting.
-	cancel context.CancelFunc
-}
+// cacheExpiry is the duration after which a provider is made anew, in case
+// the configuration of the remote provider changed.
+const cacheExpiry = 6 * time.Hour
 
-// NewProviderCache should be used to initialize a provider cache. This
-// will start up background resources to manage the cache.
+// NewProviderCache should be used to initialize a provider cache. Shutdown
+// must be called to free its providers.
 func NewProviderCache() *ProviderCache {
-
-	// Create a context, so a server that is shutting down can correctly
-	// shut down the cache loop and OIDC provider background processes.
-	ctx, cancel := context.WithCancel(context.Background())
-
-	result := &ProviderCache{
-		providers: map[string]*oidc.Provider{},
-		cancel:    cancel,
-	}
-
-	// Start the cleanup timer
-	go result.runCleanupLoop(ctx)
-
-	return result
+	return auth.NewProviderCache(cacheExpiry, newProvider, (*oidc.Provider).Done)
 }
 
-// Get returns the OIDC provider for the given auth method configuration.
-// This will initialize the provider if it isn't already in the cache or
-// if the configuration changed.
-func (c *ProviderCache) Get(authMethod *structs.ACLAuthMethod) (*oidc.Provider, error) {
-
-	// No matter what we'll use the config of the arg method since we'll
-	// use it to compare to existing (if exists) or initialize a new provider.
+// newProvider makes the provider of an OIDC auth method. All its requests
+// have the limits of auth.LimitProviderClient.
+func newProvider(ctx context.Context, authMethod *structs.ACLAuthMethod) (*oidc.Provider, error) {
 	oidcCfg, err := providerConfig(authMethod)
 	if err != nil {
 		return nil, err
 	}
 
-	// Get any current provider for the named auth-method.
-	var (
-		current *oidc.Provider
-		ok      bool
-	)
-
-	c.mu.RLock()
-	current, ok = c.providers[authMethod.Name]
-	c.mu.RUnlock()
-
-	// If we have a current value, we want to compare hashes to detect changes.
-	if ok {
-		currentHash, err := current.ConfigHash()
-		if err != nil {
-			return nil, err
-		}
-
-		newHash, err := oidcCfg.Hash()
-		if err != nil {
-			return nil, err
-		}
-
-		// If the hashes match, this is can be classed as a cache hit.
-		if currentHash == newHash {
-			return current, nil
-		}
+	// The library reads the discovery document without a limit and does not
+	// let its client be set before that. So the document is read with a
+	// limited client first: a provider that stands still, or sends too much,
+	// fails here.
+	client, err := auth.NewProviderClient(oidcCfg.ProviderCA)
+	if err != nil {
+		return nil, err
+	}
+	defer client.CloseIdleConnections()
+	if _, err := fetchProviderMetadata(ctx, client, oidcCfg.Issuer); err != nil {
+		return nil, redact.CallError(err, authMethod.Config.OIDCDiscoveryURL)
 	}
 
-	// If we made it here, the provider isn't in the cache OR the config
-	// changed. We therefore, need to initialize a new provider.
-	newProvider, err := oidc.NewProvider(oidcCfg)
+	provider, err := oidc.NewProvider(oidcCfg)
 	if err != nil {
 		// The error is shown to whoever tries to log in: without the
 		// credentials of the discovery URL (Norca).
 		return nil, redact.CallError(err, authMethod.Config.OIDCDiscoveryURL)
 	}
 
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	// If we have an old provider, clean up resources.
-	if current != nil {
-		current.Done()
+	// The client that the provider uses from here on.
+	client, err = provider.HTTPClient()
+	if err != nil {
+		provider.Done()
+		return nil, err
 	}
-
-	c.providers[authMethod.Name] = newProvider
-
-	return newProvider, nil
+	auth.LimitProviderClient(client)
+	return provider, nil
 }
-
-// Delete force deletes a single auth method from the cache by name.
-func (c *ProviderCache) Delete(name string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	p, ok := c.providers[name]
-	if ok {
-		p.Done()
-		delete(c.providers, name)
-	}
-}
-
-// Shutdown stops any long-lived cache process and informs each OIDC provider
-// that they are done. This should be called whenever the Nomad server is
-// shutting down.
-func (c *ProviderCache) Shutdown() {
-	c.cancel()
-	c.clear()
-}
-
-// runCleanupLoop runs an infinite loop that clears the cache every cacheExpiry
-// duration. This ensures that we force refresh our provider info periodically
-// in case anything changes.
-func (c *ProviderCache) runCleanupLoop(ctx context.Context) {
-
-	ticker := time.NewTicker(cacheExpiry)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-
-		// We could be more clever and do a per-entry expiry but Nomad won't
-		// have more than one ot two auth methods configured, therefore it's
-		// not worth the added complexity.
-		case <-ticker.C:
-			c.clear()
-		}
-	}
-}
-
-// clear is called to delete all the providers in the cache.
-func (c *ProviderCache) clear() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for _, p := range c.providers {
-		p.Done()
-	}
-	c.providers = map[string]*oidc.Provider{}
-}
-
-// cacheExpiry is the duration after which the provider cache is reset.
-const cacheExpiry = 6 * time.Hour

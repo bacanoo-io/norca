@@ -40,7 +40,9 @@ func TestValidate_ErrorHidesURLCredentials(t *testing.T) {
 		"discovery": {OIDCDiscoveryURL: u.String(), SigningAlgs: []string{"RS256"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := Validate(context.Background(), token, conf)
+			validator := NewValidator()
+			defer validator.Shutdown()
+			_, err := validator.Validate(context.Background(), token, &structs.ACLAuthMethod{Name: "jwt", Config: conf})
 			must.Error(t, err)
 			must.StrNotContains(t, err.Error(), "SECRET")
 		})

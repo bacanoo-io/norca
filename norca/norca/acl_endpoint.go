@@ -66,6 +66,9 @@ type ACL struct {
 	// hashicorp/cap library. When performing an OIDC login flow, this cache
 	// should be used to obtain a provider from an auth-method.
 	oidcProviderCache *oidc.ProviderCache
+
+	// jwtValidator checks the tokens of the logins with JWT auth methods.
+	jwtValidator *jwt.Validator
 }
 
 func NewACLEndpoint(srv *Server, ctx *RPCContext) *ACL {
@@ -74,6 +77,7 @@ func NewACLEndpoint(srv *Server, ctx *RPCContext) *ACL {
 		ctx:               ctx,
 		logger:            srv.logger.Named("acl"),
 		oidcProviderCache: srv.oidcProviderCache,
+		jwtValidator:      srv.jwtValidator,
 	}
 }
 
@@ -1841,6 +1845,9 @@ func (a *ACL) UpsertAuthMethods(
 	if err != nil {
 		return err
 	}
+	for _, method := range args.AuthMethods {
+		a.forgetAuthMethod(method.Name)
+	}
 
 	// Populate the response. We do a lookup against the state to pick up the
 	// proper create / modify times.
@@ -1906,6 +1913,9 @@ func (a *ACL) DeleteAuthMethods(
 	_, index, err := a.srv.raftApply(structs.ACLAuthMethodsDeleteRequestType, args)
 	if err != nil {
 		return err
+	}
+	for _, name := range args.Names {
+		a.forgetAuthMethod(name)
 	}
 
 	// Update the index
@@ -2340,6 +2350,14 @@ func (a *ACL) GetBindingRule(
 	})
 }
 
+// forgetAuthMethod lets go of what the logins with an auth method keep of its
+// identity provider, after the method was changed or deleted. The logins run
+// on the leader, as the writes do; a former leader lets go of it after a time.
+func (a *ACL) forgetAuthMethod(name string) {
+	a.oidcProviderCache.Delete(name)
+	a.jwtValidator.Delete(name)
+}
+
 // OIDCAuthURL starts the OIDC login workflow. The response URL should be used
 // by the caller to authenticate the user. Once this has been completed,
 // OIDCCompleteAuth can be used for the remainder of the workflow.
@@ -2401,18 +2419,16 @@ func (a *ACL) OIDCAuthURL(args *structs.ACLOIDCAuthURLRequest, reply *structs.AC
 		return fmt.Errorf("failed to generate OIDC request: %v", err)
 	}
 
+	// Generate a context with a deadline, for the requests to the provider.
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(aclOIDCAuthURLRequestExpiryTime))
+	defer cancel()
+
 	// Use the cache to provide us with an OIDC provider for the auth method
 	// that was resolved from state.
-	oidcProvider, err := a.oidcProviderCache.Get(authMethod)
+	oidcProvider, err := a.oidcProviderCache.Get(ctx, authMethod)
 	if err != nil {
 		return fmt.Errorf("failed to generate OIDC provider: %v", err)
 	}
-
-	// Generate a context. This argument is required by the OIDC provider lib,
-	// but is not used in any way. This therefore acts for future proofing, if
-	// the provider lib uses the context.
-	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(aclOIDCAuthURLRequestExpiryTime))
-	defer cancel()
 
 	// Generate the URL, handling any error along with the URL.
 	authURL, err := oidcProvider.AuthURL(ctx, oidcReq)
@@ -2468,9 +2484,14 @@ func (a *ACL) OIDCCompleteAuth(
 		return structs.NewErrRPCCodedf(http.StatusBadRequest, "auth-method %q not found", args.AuthMethodName)
 	}
 
+	// Generate a context with a deadline. This is passed to the OIDC provider
+	// and used when making remote HTTP requests.
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(aclOIDCCallbackRequestExpiryTime))
+	defer cancel()
+
 	// Use the cache to provide us with an OIDC provider for the auth method
 	// that was resolved from state.
-	oidcProvider, err := a.oidcProviderCache.Get(authMethod)
+	oidcProvider, err := a.oidcProviderCache.Get(ctx, authMethod)
 	if err != nil {
 		return fmt.Errorf("failed to generate OIDC provider: %v", err)
 	}
@@ -2492,11 +2513,6 @@ func (a *ACL) OIDCCompleteAuth(
 	if err != nil {
 		return fmt.Errorf("failed to generate OIDC request: %v", err)
 	}
-
-	// Generate a context with a deadline. This is passed to the OIDC provider
-	// and used when making remote HTTP requests.
-	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(aclOIDCCallbackRequestExpiryTime))
-	defer cancel()
 
 	// The authorization response must come from the provider of the auth
 	// method, not from another provider that redirected to the same URI.
@@ -2650,7 +2666,7 @@ func (a *ACL) Login(args *structs.ACLLoginRequest, reply *structs.ACLLoginRespon
 	// Validate the token depending on its method type
 	switch authMethod.Type {
 	case structs.ACLAuthMethodTypeJWT:
-		claims, err = jwt.Validate(ctx, args.LoginToken, authMethod.Config)
+		claims, err = a.jwtValidator.Validate(ctx, args.LoginToken, authMethod)
 		if err != nil {
 			return structs.NewErrRPCCodedf(
 				http.StatusUnauthorized,

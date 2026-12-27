@@ -337,6 +337,12 @@ BUG FIXES:
 
 * acl: The type of a binding rule can be changed to `management`: the bind name of the old type is dropped. Before, the update was refused.
 
+* acl: While the identity provider of an auth method does not answer, its logins share one request to it, which ends after 30 seconds, and a login fails with an error after one minute at most. Before, each login kept a connection of the server open until the provider answered. An answer of more than 1 MiB is refused.
+
+* acl: The servers keep the keys of the provider of a JWT auth method for up to 5 minutes, and read them again at most every 5 seconds for a token of a key that they do not know. They ask the provider nothing for a login token that is no JSON Web Token. Before, every login made one or two requests. A change of the method takes effect at once.
+
+* acl: A JWT auth method with OIDC discovery uses all certificates of `DiscoveryCaPem`. Before, it used the first only.
+
 * cli: `acl binding-rule update` uses a flag that is given with an empty value, so `-selector ""` and `-description ""` clear the field.
 
 * services: Two services of a group with a check of the same name and settings each have a check of their own. Before, only the check of the first one ran, and its result counted for both, in the deployment and in the catalog.

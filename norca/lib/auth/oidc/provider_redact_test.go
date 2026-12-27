@@ -4,6 +4,7 @@
 package oidc
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -41,7 +42,7 @@ func TestProviderCache_ErrorHidesURLCredentials(t *testing.T) {
 	}
 	authMethod.SetHash()
 
-	_, err = testCache.Get(&authMethod)
+	_, err = testCache.Get(context.Background(), &authMethod)
 	must.Error(t, err)
 	must.StrNotContains(t, err.Error(), "SECRET")
 }

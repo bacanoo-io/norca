@@ -8,16 +8,33 @@ import (
 	"context"
 	"crypto"
 	"fmt"
-	"time"
 
+	gojwt "github.com/golang-jwt/jwt/v5"
 	"github.com/hashicorp/cap/jwt"
-	"github.com/hashicorp/go-metrics"
 	"golang.org/x/exp/slices"
 
 	"github.com/bacanoo-io/norca/norca/helper"
 	"github.com/bacanoo-io/norca/norca/helper/redact"
+	"github.com/bacanoo-io/norca/norca/lib/auth"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
+
+// Validator checks the tokens of the logins with JWT auth methods. It keeps
+// the keys of the identity providers for a while.
+type Validator struct {
+	keySets *auth.ProviderCache[*remoteKeySet]
+}
+
+// NewValidator returns a Validator. Shutdown must be called to free it.
+func NewValidator() *Validator {
+	return &Validator{keySets: newKeySetCache()}
+}
+
+// Delete lets go of the keys of an auth method that was changed or deleted.
+func (v *Validator) Delete(name string) { v.keySets.Delete(name) }
+
+// Shutdown lets go of all keys.
+func (v *Validator) Shutdown() { v.keySets.Shutdown() }
 
 // Validate performs token signature verification and JWT header validation,
 // and returns a list of claims or an error in case any validation or signature
@@ -25,15 +42,23 @@ import (
 //
 // The error is shown to whoever tried to log in: it never holds the
 // credentials of the JWKS or discovery URL of the auth method (Norca).
-func Validate(ctx context.Context, token string, methodConf *structs.ACLAuthMethodConfig) (map[string]any, error) {
-	claims, err := validate(ctx, token, methodConf)
+func (v *Validator) Validate(ctx context.Context, token string, method *structs.ACLAuthMethod) (map[string]any, error) {
+	claims, err := v.validate(ctx, token, method)
 	if err != nil {
-		return nil, redact.CallError(err, methodConf.JWKSURL, methodConf.OIDCDiscoveryURL)
+		return nil, redact.CallError(err, method.Config.JWKSURL, method.Config.OIDCDiscoveryURL)
 	}
 	return claims, nil
 }
 
-func validate(ctx context.Context, token string, methodConf *structs.ACLAuthMethodConfig) (map[string]any, error) {
+func (v *Validator) validate(ctx context.Context, token string, method *structs.ACLAuthMethod) (map[string]any, error) {
+	methodConf := method.Config
+
+	// Anybody may send anything here: the identity provider is not asked for
+	// the keys of a text that is no token.
+	if _, _, err := gojwt.NewParser().ParseUnverified(token, gojwt.MapClaims{}); err != nil {
+		return nil, fmt.Errorf("the login token is no JSON Web Token: %v", err)
+	}
+
 	var (
 		keySet jwt.KeySet
 		err    error
@@ -45,19 +70,11 @@ func validate(ctx context.Context, token string, methodConf *structs.ACLAuthMeth
 	// - or via OIDC provider
 	if len(methodConf.JWTValidationPubKeys) != 0 {
 		keySet, err = usingStaticKeys(methodConf.JWTValidationPubKeys)
-		if err != nil {
-			return nil, err
-		}
-	} else if methodConf.JWKSURL != "" {
-		keySet, err = usingJWKS(ctx, methodConf.JWKSURL, methodConf.JWKSCACert)
-		if err != nil {
-			return nil, err
-		}
-	} else if methodConf.OIDCDiscoveryURL != "" {
-		keySet, err = usingOIDC(ctx, methodConf.OIDCDiscoveryURL, methodConf.DiscoveryCaPem)
-		if err != nil {
-			return nil, err
-		}
+	} else if methodConf.JWKSURL != "" || methodConf.OIDCDiscoveryURL != "" {
+		keySet, err = v.keySets.Get(ctx, method)
+	}
+	if err != nil {
+		return nil, err
 	}
 
 	// SigningAlgs field is a string, we need to convert it to a type the go-jwt
@@ -110,32 +127,4 @@ func usingStaticKeys(keys []string) (jwt.KeySet, error) {
 		}
 	}
 	return jwt.NewStaticKeySet(parsedKeys)
-}
-
-func usingJWKS(ctx context.Context, jwksurl, jwkscapem string) (jwt.KeySet, error) {
-	// Measure the JWKS endpoint performance.
-	defer metrics.MeasureSince([]string{"server", "acl", "jwt", "jwks"}, time.Now())
-
-	keySet, err := jwt.NewJSONWebKeySet(ctx, jwksurl, jwkscapem)
-	if err != nil {
-		return nil, fmt.Errorf("unable to get validation keys from JWKS: %v", err)
-	}
-	return keySet, nil
-}
-
-func usingOIDC(ctx context.Context, oidcurl string, oidccapem []string) (jwt.KeySet, error) {
-	// Measure the OIDC endpoint performance.
-	defer metrics.MeasureSince([]string{"server", "acl", "jwt", "oidc_jwt"}, time.Now())
-
-	// TODO why do we have DiscoverCaPem as an array but JWKSCaPem as a single string?
-	pem := ""
-	if len(oidccapem) > 0 {
-		pem = oidccapem[0]
-	}
-
-	keySet, err := jwt.NewOIDCDiscoveryKeySet(ctx, oidcurl, pem)
-	if err != nil {
-		return nil, fmt.Errorf("unable to get validation keys from OIDC provider: %v", err)
-	}
-	return keySet, nil
 }
