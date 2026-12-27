@@ -70,6 +70,8 @@ SECURITY:
 
 * exec2: A task that the operator lets run as root has no Linux capabilities, and can open only the devices that each container has, as `/dev/null`.
 
+* raw_exec, qemu: A task with a `user` has the groups of that user only. Before, it was in the group of root too. A task that could read or write something only by this group cannot do so any more.
+
 * client: A user of `user.denylist` is refused however a job writes it: by the name, the ID, or with a group, and each user with the ID 0 counts as `root`. Before, the text was compared, so another way to write it passed. The drivers `exec` and `java` also refuse a name that has the ID of root in a passwd file which the task brings.
 
 * exec, java: A task has no Linux capabilities that its job did not ask for. Before, each task had the whole default set of `allow_caps`, also with a user other than `root`.
