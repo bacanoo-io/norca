@@ -79,6 +79,12 @@ type CheckRunnerConfig struct {
 	// check's query.
 	WrittenQuery string
 
+	// RemoteSource and RemoteStrategy say that the source or the strategy of
+	// the check answers from another process: an evaluation asks it for a
+	// limited time (queryMetricsCache.askUntil).
+	RemoteSource   bool
+	RemoteStrategy bool
+
 	// Now returns the current time.
 	Now func() time.Time
 }
@@ -126,6 +132,8 @@ type checkRunner struct {
 	strategyDriver string
 	fault          error
 	writtenQuery   string
+	remoteSource   bool
+	remoteStrategy bool
 	schedule       *compiledSchedule
 	scheduleErr    error
 	scheduleOnce   sync.Once
@@ -145,8 +153,19 @@ type queryMetricsCacheEntry struct {
 	err     error
 }
 
+// queryMetricsCache is what the checks of one evaluation share.
 type queryMetricsCache struct {
 	entries map[queryMetricsCacheKey]queryMetricsCacheEntry
+
+	// askUntil is until when the evaluation asks remote plugins; the zero time
+	// for no limit. It is looked at before a call: one that runs ends by its
+	// own limit, by which a plugin that hangs is known (external.CallTimeout).
+	askUntil time.Time
+}
+
+// isOver reports whether the evaluation asks no remote plugin any more.
+func (c *queryMetricsCache) isOver(now time.Time) bool {
+	return c != nil && !c.askUntil.IsZero() && !now.Before(c.askUntil)
 }
 
 func newQueryMetricsCache() *queryMetricsCache {
@@ -175,6 +194,8 @@ func newCheckRunner(config *CheckRunnerConfig, c *sdk.ScalingPolicyCheck) *check
 		strategyDriver: config.StrategyDriver,
 		fault:          config.Fault,
 		writtenQuery:   config.WrittenQuery,
+		remoteSource:   config.RemoteSource,
+		remoteStrategy: config.RemoteStrategy,
 		now:            config.Now,
 	}
 }
@@ -191,10 +212,14 @@ func (ch *checkRunner) ensureCompiledSchedule() error {
 // strategy that failed ends the evaluation or leaves the check out, as a
 // failed query does.
 func (ch *checkRunner) getNewCountFromStrategy(ctx context.Context, count int64,
-	metrics sdk.TimestampedMetrics) (sdk.ScalingAction, error) {
+	metrics sdk.TimestampedMetrics, cache *queryMetricsCache) (sdk.ScalingAction, error) {
 	ch.log.Debug("calculating new count", "desired_count", count)
 
-	a, err := ch.runStrategy(ctx, count, metrics)
+	var a sdk.ScalingAction
+	err := errEvaluationLimit
+	if !ch.remoteStrategy || !cache.isOver(ch.now()) {
+		a, err = ch.runStrategy(ctx, count, metrics)
+	}
 	if err != nil {
 		ch.log.Warn("failed to run check", "check", ch.check.Name,
 			"on_error", ch.check.OnError, "on_check_error",
@@ -281,6 +306,10 @@ func (ch *checkRunner) queryMetrics(ctx context.Context, cache *queryMetricsCach
 			}
 			return cloneMetrics(entry.metrics), nil
 		}
+	}
+
+	if ch.remoteSource && cache.isOver(ch.now()) {
+		return nil, errEvaluationLimit
 	}
 
 	// Trigger a metric measure to track latency of the call.
@@ -477,7 +506,7 @@ func (ch *checkRunner) runCheckAndCapCount(ctx context.Context, pop population, 
 		return sdk.ScalingAction{}, reading, fmt.Errorf("failed to lay the value on the count: %w", err)
 	}
 
-	action, err := ch.getNewCountFromStrategy(ctx, pop.desired, metrics)
+	action, err := ch.getNewCountFromStrategy(ctx, pop.desired, metrics, cache)
 	if err != nil {
 		return sdk.ScalingAction{}, reading, fmt.Errorf("failed get count from metrics: %w", err)
 	}

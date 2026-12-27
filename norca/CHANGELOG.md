@@ -218,6 +218,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* autoscaler: A source or an external strategy that answers slowly delays only the policies that use it. Before, enough of them held all evaluations of the server, and no policy was scaled in time, whatever its source. The policies wait and run by the sources and external strategies of their checks now, each such set with up to `eval_workers` evaluations at once. An evaluation asks them for a minute, or for its `evaluation_interval` when that is longer; the checks that are left have failed then, as with a source that gives an error. A policy that waits for longer than its interval is held for `waiting` in its status, the log names the sources, and the metric `norca.autoscaler.evaluate.wait` tells for how long the policies wait.
+
 * autoscaler: An external plugin (`plugin_dir`) whose process stands still is killed after three calls without an answer and started again. Before, the scaling of all policies stopped until the leader changed. The plugins start beside the autoscaler, so one that starts slowly delays only its own policies, and a start has one minute in all. The server waits for the end of its plugin processes when it shuts down, for 20 seconds at most, and after a change of the leader or of the configuration a new set of them starts when the old one has ended.
 
 * client: A driver or device plugin, a log collector (`logmon`) or a Docker logger whose process stands still is killed five seconds after it was asked to end. Before, the client waited for its answer without a limit: the stop of the task, or the shutdown of the client, did not end.

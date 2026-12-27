@@ -184,6 +184,9 @@ func (r *runner) reconcile(list *policyList, now time.Time) {
 				h.nextEval = latest
 			}
 		}
+		if h.queuedIn != nil && h.queuedIn.name != c.lane {
+			r.dequeue(p.ID, h) // it is due and gets into the queue of its new lane
+		}
 		h.compiled = c
 		h.modifyIndex = p.ModifyIndex
 	}
@@ -199,23 +202,11 @@ func (r *runner) reconcile(list *policyList, now time.Time) {
 			r.settle.forget(h.compiled.key)
 		}
 		delete(r.handles, id)
-		if h.queued {
-			r.removeFromQueue(id)
-		}
+		r.dequeue(id, h)
 	}
 
 	r.policyCount.Store(int64(len(r.handles)))
-	r.queueLen.Store(int64(len(r.queue)))
 	metrics.SetGauge([]string{"autoscaler", "policies"}, float32(len(r.handles)))
-}
-
-func (r *runner) removeFromQueue(id string) {
-	for i, qid := range r.queue {
-		if qid == id {
-			r.queue = append(r.queue[:i], r.queue[i+1:]...)
-			return
-		}
-	}
 }
 
 // compile parses, validates and canonicalizes a policy, and loads the
@@ -291,6 +282,7 @@ func (r *runner) compile(p *structs.ScalingPolicy) (*compiledPolicy, error) {
 		object:       object,
 		checkRunners: runners,
 		schedule:     schedule,
+		lane:         r.laneName(&sp),
 
 		scaleDuringDeployment: ScaleDuringDeployment(tp, true),
 	}, nil
