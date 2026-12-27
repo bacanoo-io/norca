@@ -68,6 +68,8 @@ BREAKING CHANGES:
 
 * docker: A task gets no `devices` of the host unless the operator allows them: the docker plugin has the new option `allow_devices`, a list of the paths of devices or of directories with devices, such as `allow_devices = ["/dev/ttyUSB0", "/dev/snd"]`. It is empty by default. The path in the job and the device that it leads to must both be in the list or below one of its directories; `/dev` allows every device, which is as much as `allow_privileged = true`, with which all devices are allowed as before. A task with another device fails with the name of the device. Devices of device plugins, such as GPUs, need nothing.
 
+* docker: A `security_opt` that takes a protection of the container away, `seccomp=unconfined`, `apparmor=unconfined`, `systempaths=unconfined` or `label=disable`, needs `allow_privileged = true` in the docker plugin. The path of a seccomp profile is relative to the directory of the task, such as `seccomp=local/profile.json`; it was relative to where the client runs. A profile that is elsewhere on the host needs `volumes.enabled = true`. The profile may also be given in the job itself, as `seccomp={...}`.
+
 SECURITY:
 
 * api: The Go client and the CLI do not follow a redirect to another host, or from `https` to `http`, with a request that has a token or another secret in its headers. The error names the target, which is the address to use then.
@@ -137,6 +139,8 @@ SECURITY:
 * docker: What a job mounts from the directory of its allocation is what was checked, also when another task of the group changes the directory while the container starts. A client on Linux that runs as root gives Docker a mount of its own for each such source, in the directory of the allocation, and takes it back once the container runs. `docker inspect` shows this path (`.docker-mounts-<task>`) as the source, and `docker cp` does not work with a container that has one: use `norca alloc fs` or `docker exec`.
 
 * docker: An image that a task loads from an archive (`load`) is the image of that task only. Docker gets the archive without its names, so it gives no name to an image and takes none from another, and a task without `load` pulls its image. The archive is a regular file in the directory of the task or the shared one.
+
+* docker: The client reads a seccomp profile only from a regular file of at most 1 MiB, and the error for one that is not valid JSON has nothing of the file in it.
 
 FEATURES:
 

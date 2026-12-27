@@ -974,7 +974,7 @@ func TestDockerDriver_SecurityOptUnconfined(t *testing.T) {
 	cfg.SecurityOpt = []string{"seccomp=unconfined"}
 	require.NoError(t, task.EncodeConcreteDriverConfig(cfg))
 
-	client, d, handle, cleanup := dockerSetup(t, task, nil)
+	client, d, handle, cleanup := dockerSetup(t, task, map[string]interface{}{"allow_privileged": true})
 	defer cleanup()
 	require.NoError(t, d.WaitUntilStarted(task.ID, 5*time.Second))
 
@@ -995,7 +995,9 @@ func TestDockerDriver_SecurityOptFromFile(t *testing.T) {
 
 	task, cfg, _ := dockerTask(t)
 
-	cfg.SecurityOpt = []string{"seccomp=./test-resources/docker/seccomp.json"}
+	profile, err := os.ReadFile("./test-resources/docker/seccomp.json")
+	require.NoError(t, err)
+	cfg.SecurityOpt = []string{"seccomp=" + string(profile)}
 	require.NoError(t, task.EncodeConcreteDriverConfig(cfg))
 
 	client, d, handle, cleanup := dockerSetup(t, task, nil)
