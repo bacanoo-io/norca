@@ -71,6 +71,12 @@ jobs:
             go -C "$m" build ./...
             echo "::endgroup::"
           done
+      - name: go build with the tags of the release
+        # Files with "//go:build !release" are for tests and missing here: a
+        # file of the product that needs one of them does not compile.
+        env:
+          GOOS: ${{ matrix.goos }}
+        run: go -C norca build -tags "ui codegen_generated release" -o /dev/null .
 
   vet:
     name: go vet
@@ -103,6 +109,8 @@ jobs:
       - name: Every package with tests is in a test group
         # The groups of make test (norca/ci/README.md).
         run: make -C norca missing
+      - name: No package for tests is part of the release build
+        run: make -C norca check-release-deps
       - name: logcheck
         # The hclog calls of the norca module follow the log convention
         # (norca/tools/logcheck); for Linux and Windows, as the build job.

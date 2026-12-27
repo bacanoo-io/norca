@@ -314,6 +314,8 @@ BUG FIXES:
 
 * build: The container image has the CA certificates of Mozilla, so Norca reaches HTTPS servers with a public certificate from it, and the Linux binaries have the time zones, so a periodic job with a `time_zone` is accepted where the system has none, as in the image. Before, both failed in the image.
 
+* build: The release binaries no longer contain the packages that only the tests of Norca need. The libraries that only those use, such as gofakeit, are gone from the binaries, the SBOMs and the third-party notices.
+
 * cli: `alloc logs -f` without a flag for the stream ends when both streams have ended, as when the agent stops. Before, it went on for good and used a whole CPU.
 
 * cli: `operator debug` no longer ends with a panic when the event stream ends before the capture does.
