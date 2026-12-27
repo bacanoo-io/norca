@@ -77,7 +77,7 @@ type HostStatsCollector struct {
 	numCores             int
 	statsCalculator      map[string]*HostCpuStatsCalculator
 	hostStats            *HostStats
-	hostStatsLock        sync.RWMutex
+	hostStatsLock        sync.Mutex // also held for a collection
 	allocDir             string
 	deviceStatsCollector DeviceStatsCollector
 
@@ -223,8 +223,8 @@ func (h *HostStatsCollector) collectDeviceGroupStats() []*DeviceGroupStats {
 
 // Stats returns the host stats that has been collected
 func (h *HostStatsCollector) Stats() *HostStats {
-	h.hostStatsLock.RLock()
-	defer h.hostStatsLock.RUnlock()
+	h.hostStatsLock.Lock()
+	defer h.hostStatsLock.Unlock()
 
 	if h.hostStats == nil {
 		if err := h.collectLocked(); err != nil {

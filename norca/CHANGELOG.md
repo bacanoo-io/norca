@@ -1524,6 +1524,8 @@ BUG FIXES:
 
 * client: On cgroups v1 a task with reserved cores starts again once the error of its cgroup is gone. Before, each later start failed with the old error.
 
+* client: Requests for the statistics of the host right after the start of the client, before the first collection, can no longer end the client or bring wrong first values.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

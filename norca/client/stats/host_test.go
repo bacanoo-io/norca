@@ -4,8 +4,10 @@
 package stats
 
 import (
+	"sync"
 	"testing"
 
+	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/shirou/gopsutil/v3/cpu"
 	"github.com/shoenig/test/must"
 )
@@ -51,4 +53,19 @@ func TestHostCpuStatsCalculator_DecreasedIOWait(t *testing.T) {
 
 	_, _, _, total := calculator.Calculate(times)
 	must.GreaterEq(t, 0.0, total, must.Sprint("total must never be negative"))
+}
+
+// Requests before the first collection make it once, whoever comes first (run with -race).
+func TestHostStatsCollector_Stats_First(t *testing.T) {
+	h := NewHostStatsCollector(testlog.HCLogger(t), t.TempDir(), nil)
+	var wg sync.WaitGroup
+	got := make([]*HostStats, 8)
+	for i := range got {
+		wg.Go(func() { got[i] = h.Stats() })
+	}
+	wg.Wait()
+	for _, stats := range got {
+		must.NotNil(t, stats)
+		must.True(t, stats == got[0], must.Sprint("the statistics were collected more than once"))
+	}
 }
