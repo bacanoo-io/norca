@@ -18,8 +18,9 @@ import (
 
 const PluginName = "docker_logger"
 
-// LaunchDockerLogger launches an instance of DockerLogger
-func LaunchDockerLogger(logger hclog.Logger) (DockerLogger, *plugin.Client, error) {
+// LaunchDockerLogger launches an instance of DockerLogger. The name of the container is in its
+// command line, by which a client that has no handle of the process finds it.
+func LaunchDockerLogger(logger hclog.Logger, containerName string) (DockerLogger, *plugin.Client, error) {
 	logger = logger.Named(PluginName)
 	bin, err := os.Executable()
 	if err != nil {
@@ -31,7 +32,7 @@ func LaunchDockerLogger(logger hclog.Logger) (DockerLogger, *plugin.Client, erro
 		Plugins: map[string]plugin.Plugin{
 			PluginName: &Plugin{impl: NewDockerLogger(logger)},
 		},
-		Cmd: exec.Command(bin, PluginName),
+		Cmd: exec.Command(bin, PluginName, containerName),
 		AllowedProtocols: []plugin.Protocol{
 			plugin.ProtocolGRPC,
 		},

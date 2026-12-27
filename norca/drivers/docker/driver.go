@@ -191,7 +191,7 @@ func (d *Driver) reattachToDockerLogger(reattachConfig *pstructs.ReattachConfig)
 }
 
 func (d *Driver) setupNewDockerLogger(container *docker.Container, cfg *drivers.TaskConfig, startTime time.Time) (docklog.DockerLogger, *plugin.Client, error) {
-	dlogger, pluginClient, err := docklog.LaunchDockerLogger(d.logger)
+	dlogger, pluginClient, err := docklog.LaunchDockerLogger(d.logger, containerName(cfg.Name, cfg.AllocID))
 	if err != nil {
 		if pluginClient != nil {
 			pluginClient.Kill()
@@ -1397,8 +1397,8 @@ func (d *Driver) createContainerConfig(task *drivers.TaskConfig, driverConfig *T
 
 	config.Env = task.EnvList()
 
-	containerName := fmt.Sprintf("%s-%s", strings.ReplaceAll(task.Name, "/", "_"), task.AllocID)
-	logger.Debug("setting container name", "container_name", containerName)
+	name := containerName(task.Name, task.AllocID)
+	logger.Debug("setting container name", "container_name", name)
 
 	var networkingConfig *docker.NetworkingConfig
 	if len(driverConfig.NetworkAliases) > 0 || driverConfig.IPv4Address != "" || driverConfig.IPv6Address != "" {
@@ -1437,7 +1437,7 @@ func (d *Driver) createContainerConfig(task *drivers.TaskConfig, driverConfig *T
 	}
 
 	return docker.CreateContainerOptions{
-		Name:             containerName,
+		Name:             name,
 		Config:           config,
 		HostConfig:       hostConfig,
 		NetworkingConfig: networkingConfig,
