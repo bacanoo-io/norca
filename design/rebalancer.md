@@ -339,7 +339,7 @@ from the UI are not planned.
 | `after_drain` | `"eligible"` / `"ineligible"` | `"eligible"` | What happens to the emptied node: `eligible` returns it to the pool as one large free slot; `ineligible` only makes sense together with the node scaler (section 2.2, step 1) |
 | `scope` | `"datacenter"` / `"region"` | `"datacenter"` | Where moved work may go: the candidate's datacenter only, or any datacenter of the region that the job allows. A group can narrow it with `migrate { rebalance_scope = "datacenter" }`, never widen it |
 
-Validation (the agent refuses to start otherwise): `interval` > 0; `max_concurrent_drains` >= 1; the four ratios
+Validation (the agent refuses to start otherwise): `interval` of at least 30 seconds; `max_concurrent_drains` >= 1; the four ratios
 in 0-1; `max_candidate_utilization` < `max_target_utilization`; `max_score_loss` a finite number of at least 0;
 `min_pool_nodes` >= 2; `drain_timeout` > 0
 (R6 relies on it); `node_cooldown` not negative (0 = no cooldown);

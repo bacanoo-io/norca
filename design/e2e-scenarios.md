@@ -5,7 +5,7 @@ SPDX-License-Identifier: MPL-2.0
 
 # The old e2e suites: what is worth taking over
 
-`norca/e2e` holds the end-to-end suites of the original version. This document compares their scenarios with the tests that exist today, and lists the ones worth writing again.
+`norca/e2e` held the end-to-end suites of the original version. It is removed since 9586ef47f2 (2026-12-27), and new tests took the place of the scenarios chosen below. This document compared their scenarios with the tests that existed at that time, and lists the ones that were worth writing again.
 Base: norca 8f2d656baa, 2026-12-27. The comparison was made by reading; section 8 says what that leaves open.
 
 ## 1. Short answer

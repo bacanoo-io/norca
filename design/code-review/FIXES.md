@@ -483,6 +483,67 @@ The fixes of the findings of B01 to B07 are in the files of the blocks ([index](
 | - | medium | A server did not start when its metrics store could not be opened | fixed: bf0cbb067b |
 | - | medium | After a reload that distrusts a CA a connection of the bus could stay that was being made at that moment | fixed: 4d295984bf |
 
+### The medium findings of the first blocks, and B10, B12, B13 (2026-12-27)
+
+The fixes of the findings are in the files of the blocks ([index](INDEX.md)). The rows here were found beside them, most by the tests that took the place of the old end-to-end tests (`norca/e2e`, removed: 9586ef47f2).
+
+| Finding | Severity | Title | State |
+| --- | --- | --- | --- |
+| - | medium | A drain stopped a CSI plugin before the volumes of the node were released | fixed: 9932bd7159 |
+| - | high | A client that was killed while it started a task ran the task a second time beside the first | fixed: 171df3d1b1, e8f7d62589, df67e3e79f |
+| - | medium | A client went on with the cached rights of a token that a server had refused | fixed: 62c2d33c66 |
+| - | medium | A refused credential was answered with 500 at some endpoints | fixed: 8863bc0568 |
+| - | low | An update of a job could take over the stored source of an older version | fixed: 587b13e80b |
+| - | low | `alloc logs -f` and `operator debug` did not end with their streams | fixed: e507791b66 |
+| - | low | Two checks of one name in a service of a group were accepted | fixed: 2b5fefc504 |
+| - | low | `job plan` did not show another order of the templates | fixed: aeecb596eb |
+| - | low | A network policy whose name ends in `/status` was answered with the status of another one | fixed: 0bc30c3ee8 |
+| - | low | The port that the DNS server chose for itself could be in use over TCP | fixed: 9453cefc56 |
+| - | medium | A reload of the TLS settings left the HTTP connections open whose client certificate is not accepted any more | fixed: 702abe2aa0 |
+| - | medium | `drain_on_shutdown` with `ignore_system_jobs` did not wait for the CSI plugins that run as system jobs | fixed: 2dbdfcedf4 |
+| - | low | The `~/.netrc` of the user of the client was read for artifacts | fixed: 91b9b90a0e |
+| - | high | A `raw_exec` task with certain names ran in a cgroup of another name, or did not start (cgroups v2) | fixed: bbdd03a2f5 |
+| - | medium | A git artifact without a branch did not work with the default destination, and a failed download left files that spoiled the next one | fixed: 21ca8797bb |
+| - | medium | Every git artifact failed when the user of the client had a `~/.gitconfig` | fixed: 9b4d87e635 |
+| - | medium | Tasks of `exec` and `java` could use swap without a limit on cgroups v2 | fixed: db211c05d4 |
+
+### The blocks B11 and B14 to B25 (2026-12-27)
+
+The fixes of the findings are in the files of the blocks ([index](INDEX.md)). The rows here were found beside them, or follow from a decision.
+
+| Finding | Severity | Title | State |
+| --- | --- | --- | --- |
+| - | medium | A failed allocation of a `system` job was tried again only at the next evaluation of its job | fixed: a3c7918023 |
+| - | medium | Regular expressions, filters and patterns of a request had no limit for the work that they need | fixed: 355f8f48fe, 13c29be635, 6327ed0988, b0ac4fe8ab |
+| - | low | A job that the servers refuse was answered with 500 | fixed: 54b6872e3e, 2b25dc1890 |
+| - | low | `job revert` did not print the warnings of the servers | fixed: b34702f6b1 |
+| - | medium | `job status -verbose` ended with a panic when a group of an older version is gone | fixed: fa78aa212e |
+| - | medium | A node could be kept away from its own allocations by a network policy | fixed: 73855ee8d6 |
+| - | medium | The network policies of a client and the firewall of the deployer used a table of the same name | fixed: 5cb08eebe9 |
+| - | low | The tests of the exec and raw_exec drivers did not run on a pull request | fixed: e413f1d061 |
+| - | low | An autoscaler plugin that starts too slowly gave a wrong error | fixed: d6ce431fc3 |
+| - | low | The operator could not limit a metric source of the autoscaler to some namespaces | fixed: 73d2616029 |
+| - | low | The rebalancer accepted an interval of any length | fixed: 2a0f612ac5 |
+| - | low | Deleted evaluations, allocations and deployments gave no event | fixed: b38b6d87c0 |
+| - | medium | exec, java: root had a capability that few tasks need | fixed: 3b159f8e61 |
+| - | medium | exec, java: the directory of the configuration of the agent was visible in the chroot | fixed: 0041e9d3dd |
+| - | medium | Two tasks could get the same dynamic user after a restart of the client | fixed: 641e378cf8, 0cba067945 |
+| - | medium | A file in the directory of a task belonged to its dynamic user only after the start | fixed: 0e33d05c86 |
+| - | medium | The stop of a task could wait for ever for its executor | fixed: d37d940541 |
+| - | medium | docker: GPUs of the node could be used without the scheduler | fixed: d1430ff3cf, b91763d75e, 684faad2da |
+| - | medium | docker: the operator could not limit the domain accounts of Windows tasks | fixed: 38a68119e5 |
+| - | low | B08-019, open in the first round: the events of an ACL auth method had a secret of its identity provider | fixed: 0f474896f5 |
+| - | medium | A task could have the group of root although nobody named or allowed it | fixed: 539e1c95d7 |
+| - | medium | exec, java: root had more capabilities that few tasks need | fixed: 333bb408bf, 7c7d6d6bc8 |
+| - | low | The agent did not warn for every secret in a directory that it shares with others | fixed: 8c4e22e050 |
+| - | medium | The data of an allocation could move to its successor while its tasks still ran | fixed: 33fa56d46d |
+| - | medium | A migration of data that was interrupted was not made again | fixed: 31487e007f |
+| - | medium | exec2: a task without a `user` could not use the files that it had kept from the allocation before ([design](../dynamic-users-and-kept-data.md)) | fixed: 92b7f22db8 |
+| - | low | Nothing told that the clock of a client or a server is off; the leader warns now | fixed: b433edb807, 8b335efda3 |
+| - | low | A caller that was not the node could write its events | fixed: d5209f44a9 |
+| - | low | The client read the ID of an allocation for its network policies without the lock that an update holds | fixed: 1bd37556e8 |
+| - | low | Seven tests failed now and then by timing or by chance | fixed: 7b09580825, 2d6dd83b60, 1e70f894b5, 206ff9e118, a175809f0e |
+
 ## Decisions
 
 | Question | Decision |
@@ -512,6 +573,59 @@ The fixes of the findings of B01 to B07 are in the files of the blocks ([index](
 | Free space on the disk of the state | Below 256 MiB an agent does not start, below 1 GiB it warns. |
 | Raft store on Windows servers | They stay supported; Badger syncs its files there too. |
 | A panic of one RPC request | It ends that request only. A panic while the Raft log is applied still stops the server. |
+| Integers above 2^53 in jobs, objects and claims (B06-007) | They keep all their digits. |
+| Version of a pre-release (B05-009) | The full name, everywhere. |
+| Generated protobuf files (B05-001) | The versions of the generators are pinned, and a workflow compares the output. |
+| CSI plugins in a drain | They stay until the claims of the node are released, at most until the deadline of the drain. |
+| `namespace=*` in event streams and lists (B12-002) | What lies in the namespaces that the token may read. |
+| Bus without ACLs, with TLS for RPC (B12-011) | A client needs a certificate of the CA. |
+| Runs of periodic and dispatched jobs in the metrics store (B12-009) | They count as their parent job. |
+| A bus that starts slowly or stops (B12-007, B12-008) | The server starts without it; the state of the bus shows it. |
+| Full disk under the log files of a task (B13) | The task runs on, its output is dropped. |
+| Calls to CSI plugins (B13) | Three tries at most, only when the plugin is not there or gives no answer; a mount ends after 5 minutes, and a stop ends it at once. |
+| Logs of docker after a break | Rather a line twice than one that is missing. |
+| JWT methods without `BoundAudiences` (B10-020) | A token that names an audience is refused. |
+| Unknown keys in the configuration of an agent (B10-010) | They stop the start in every block. |
+| A reload of the `tls` block (B10-007) | All settings are applied, or none. |
+| Licences of npm packages | MIT-0 is allowed. `glob` 7.2.0 is an exception: CC-BY-SA-4.0 covers its logo only. |
+| Open HTTP connections at a TLS reload | Each is checked again as a new handshake would be, and closed when it is refused. |
+| A failed allocation of a `system` job | It is tried again on its node after a wait that grows from 30 seconds to an hour (a3c7918023). |
+| Defaults of `metrics_store` | They stay. The documentation says how much disk a week of node metrics takes. |
+| Deletion of a namespace with secrets, secret engines or external services (B15-012, B16-001) | Refused. `norca namespace delete -purge-secrets` deletes them with it, after a question. |
+| Record of a restore (B15, B16) | It stays in the state after the restore. |
+| One-time tokens in a snapshot (B15-017) | They are in it. |
+| Deleted evaluations, allocations and deployments | Each gives an event with its ID. |
+| Kept counts (`PreserveCounts`, B11-006) | Policies and quotas decide on the kept count. What the stored job already breaks is let through with a warning when the job asks for no more; asking for more is refused. A scale down is always allowed. `job revert` has no switch for the counts. |
+| The two checks of a quota | They stay two: one at the submission, one in the scheduler. |
+| Names in DNS (B17-019) | Upper and lower case are the same. |
+| Network policies after a reboot of a node | The client keeps the last rules and applies them until the servers answer. |
+| HTTP checks (B20-008) | The path names no host, and a redirect is followed only within the service. |
+| `env` and `meta` of a task (B20-010) | They do not refer to each other. `job run` warns. |
+| `meta` and `address` of a Consul service (B20-003) | The servers check them when the job is submitted, the client checks what comes from a variable. |
+| Signatures of backups (B19-010) | An option of the servers, off by default. |
+| A backup that lacks a key (B19-018) | It is `partial` with the IDs of the keys, and sends `BackupFailed`. |
+| A full restore (B19-010) | The approval holds for the manifest that was shown, by its checksum. |
+| Metric sources of the autoscaler | An `apm` block can list the namespaces that may use it. |
+| Checks of a scaling policy (B21-002) | At most 20. |
+| Tasks of `exec` and `java` that are not root (B22-001) | They have only the capabilities that `cap_add` names. The chroot consists of read-only mounts of the directories of the node, no copies. |
+| Root in `exec` and `java` | It has the capabilities for mounts, devices and boot only when `cap_add` names them and the operator allows them. |
+| Dynamic users and kept data | The user of a task goes along with its files. The ways that were compared, and the rules, are in [dynamic-users-and-kept-data.md](../dynamic-users-and-kept-data.md). |
+| `user = "root"` with `exec2` (B22-004) | Refused by default. With the consent of the operator root has no capabilities. |
+| PID and IPC namespaces of the host (B22-013) | Only with an option of the operator. |
+| Variables that say where a task lies and who it is (B22-003, B22-019) | Only the client sets them. |
+| Script checks of `exec` | They run as the user of the task. |
+| `user` of a raw_exec task on Windows (B22-028) | It stays without an effect, and is documented. |
+| Namespaces, devices and security options of a Docker task (B23-003, B23-004, B23-005) | Namespaces of containers of the same allocation only. Devices, seccomp profiles and options that loosen the isolation need `allow_privileged` or a list of the operator. |
+| `memory_hard_limit` (B23-019) | At most `memory_max`, or `memory` without it. |
+| GPUs in Docker | The driver says which GPUs a container sees: those that the scheduler gave it. |
+| A client that lost the state of an allocation (B24-001, B24-006) | It stops what is left of it and starts it again on the same node. When the driver cannot tell what is left, the allocation fails with an event. |
+| Results of checks after a restart of their task (B24-002) | They start again. |
+| `min_healthy_time = 0` (B24-008) | Healthy as soon as all tasks run and each check has passed once. |
+| A panic in a loop of the leader (B25-004) | It ends that pass only: log, status and a counter, and the next pass tries again. |
+| Interval of the rebalancer | At least 30 seconds. |
+| Clocks of a cluster (B25-002) | They have to be synchronized; that is the duty of the administrator. No part of Norca works around it. The leader warns when one differs by more than a second; this limit is no setting. |
+| Size of patterns and filters | Fixed limits, no settings. |
+| Status of a refused job | 400, 403, 404 or 409 by the reason; 500 only for a failure of the servers. |
 
 ## Open
 
@@ -1361,6 +1475,57 @@ To repeat the second table: `go test ./norca -run TestFleet_ReserveIsBoughtOnce 
 | Metrics store: disk space after a stop | 59 MB | 71 MB |
 | Bus: runs of the reload that distrusts a CA in which a connection stayed | 2 of 120 | 0 of 48, and 0 of 24 with the race detector |
 
+### The medium findings of the first blocks, and B10, B12, B13 (2026-12-27)
+
+"Before" is norca f1a185bb02. The simulations of the metrics store have only nodes.
+
+| What | Before | After |
+| --- | --- | --- |
+| Drain: a look at the claims, 1 / 1,000 / 10,000 nodes | - | 33 / 34 / 27 µs, 16 KB |
+| Start of a task: one more synced write | - | 1.1 ms with Badger, 1.4 ms with BoltDB |
+| Metrics store: nodes whose history is stored, of 10,000 | about 3,400 (`max_series` full) | 10,000 |
+| Metrics store: heap after 12 h, 10,000 nodes | 1.2 GiB | 3.5 GiB |
+| Metrics store: an interval, 10,000 nodes | 80 ms | 218 ms |
+| Metrics store: disk after 12 h, 10,000 nodes | 0.7 GiB | 2.1 GiB, more than the default of `host_max_disk_size` |
+| Metrics store: heap, 1,000 nodes | - | 360 MiB |
+| Metrics store: heap after 3 h, 10,000 nodes, `partition_duration = "1h"` | - | 785 MiB |
+| Metrics store: disk for 7 days, 500 nodes, partitions of 6 h / 1 h | - | 713 / 774 MiB |
+| Metrics store: heap after 7 days, 500 nodes, partitions of 6 h / 1 h | - | 162 / 47 MiB |
+
+### The blocks B11 and B14 to B25 (2026-12-27)
+
+"Before" is the code without the fix. The numbers are from the tests of the branches; "-" stands where only the new code was measured.
+
+| What | Before | After |
+| --- | --- | --- |
+| Rebalancer, all nodes in one unit, every candidate refused, 1,000 nodes | 4.3 s, 1.93 GB | 3.4 s, 1.26 GB |
+| The same, 5,000 nodes | 13.8 s, 6.41 GB | 4.4 s, 1.44 GB |
+| The same, 10,000 nodes | 64.6 s, 19.7 GB | 5.1 s, 1.50 GB |
+| Rebalancer, refused by CPU and memory, 1,000 / 5,000 / 10,000 nodes | 0.49 / 13.9 / 55.5 s | 0.12 / 2.0 / 3.3 s |
+| Rebalancer, a plan is found, 1,000 / 5,000 / 10,000 nodes | 0.50 / 3.0 / 7.8 s | 0.40 / 2.3 / 5.2 s |
+| Autoscaler: evaluations of a policy with a fast source in 12 s, beside 60 policies with a query of 1 s | 2 | 12 |
+| The same, beside 10 policies with 30 queries of 1 s | 1 | 12 |
+| Autoscaler: time between two evaluations at an interval of 10 s, median / largest, 2,800 policies beside 200 slow ones | 19.1 / 20.1 s | 10.0 / 10.0 s |
+| The same, 2,980 beside 20 with 20 queries each | 21.4 / 40.2 s | 10.0 / 10.0 s |
+| Validation of a job without an expression | 0.08 ms, 51 KB | 0.06 ms, 48 KB |
+| Validation of a job with 100 host names | 0.74 ms, 328 KB | 0.44 ms, 203 KB |
+| Validation of a job with an expression of the largest size | 1.7 ms, 2.1 MB | 0.71 ms, 0.33 MB |
+| Validation of a job with 200 patterns for host names | 2.2 ms | 1.4 ms |
+| Reading a filter with 1,000 IDs joined by `or`, with the fork of go-bexpr | 24 ms | 19 ms |
+| Heartbeat of a client over the network, with the check of the clocks, median of 5 runs | 124.2 µs, 3,029 B, 69 allocations | 122.8 µs, 3,237 B, 74 allocations; the same within the noise |
+| Look of the leader at the clocks of 10,000 clients, every 10 s | - | 1.5 ms |
+| Check of a request before it goes to the Raft log, 1,000 allocations | - | 0.66 ms (encoding 10.6 ms, decoding 21.3 ms) |
+| Limit of the objects of a kind in the apply, 100 / 100,000 objects | 29.6 µs / 11.9 ms | 28 / 24 µs |
+| Apply of 7,280 deletions with their events | 145 to 177 ms without events | 198 ms, 3.3 MB in the event buffer |
+| DNS server of a client: queries for unknown names, 20,000 names | 20,000 entries, 83 MB | 1,024 entries, 176 KB |
+| DNS server of a client: blocking queries of an ordinary node per hour | 427 to 432 | 365 to 545 |
+| Network policy with 16,384 prefixes on a node | - | 0.5 to 1 s |
+| Lookup of a service without case, 100,000 registrations | - | about 4 µs |
+| Write of a service registration | 12.5 µs | 15.3 µs, 0.5 to 0.7 KB more |
+| Kept network rules of 100 allocations, 12 KB / 230 KB each, Badger | - | 0.21 / 0.32 s |
+| The same, BoltDB | - | 0.02 / 0.10 s |
+| Release binary for Linux | 207,348,008 bytes | 205,854,496 bytes |
+
 ## Checks
 
 - Scheduler, state, deployments, autoscaler, rebalancer, command, agent, client, api, Rigger and UI tests on the merged tree, and `./norca` and `./client` with the race detector too.
@@ -1369,4 +1534,11 @@ To repeat the second table: `go test ./norca -run TestFleet_ReserveIsBoughtOnce 
 - Third round: the lab cases in "Lab, the branches of the third round".
 - The rest of the open list: the tests of all packages of the joined norca (race detector for the servers, clients, scheduler and state) and of norca-platform, and the lab cases in "Lab, the rest of the open list". After the fix of the secret store the whole `./norca` again (2359 tests), with `structs`, `state` and `secretstore`. Seven tests that failed now and then under load are mended; each was a fault of the test, but TestSeal_SecretCoreLeaderChange also showed the fault of the secret store.
 - The first blocks of the code review: the tests of all packages of the joined branch, `./norca` with 2404 and `command/agent` with 633 tests. Two tests of `raw_exec` need a container with an init process and pass there. The lab has not run on these fixes yet.
-- Not run: the tests on Windows, `norca/e2e` (needs a cluster of its own), a real Consul or Vault. The compliance audit ran on 2026-12-26: no candidate for BUSL code, and nothing new from this round (`clean-room-result`).
+- All blocks on the joined branch: `go vet` for Linux and Windows, the check of the log calls, the linter on the changed lines, the notices, the test groups and the release builds for Linux and Windows. The linter has two notes, both that a call cannot be inlined.
+- All packages of all modules passed. `./norca` has 2534 tests, `./client` 289, `./command/agent` 664 and `./scheduler` 957. The docker driver ran with a daemon (20.10, cgroups v1). The other drivers and the allocation runner ran on a machine with cgroups v2 (kernel 6.1) too.
+- With the race detector: `./norca`, `./client`, `./helper`, and of the servers the state store, the event stream, the drainer, the deployment watcher, the autoscaler, the backups, the rebalancer and the structs, with all below them. It found one race in the client and one in a test, and one more test that depended on the order of two connections. All three are fixed, and these tests passed again. One test of a memory limit fails with the race detector only, because a program built with it ends in another way at the limit.
+- The UI: 1793 of 1795 tests passed, 2 are skipped.
+- The configurations, policies and jobs that the deployer writes were read by the joined agent, and the ones that have to be refused were refused.
+- Not run: the lab, a Windows node, Docker with cgroups v2 or the containerd store, a real GPU, a real QEMU guest, a real reboot, a store for backups that hangs, clocks that are really wrong.
+- The old end-to-end tests (`norca/e2e`) are removed (9586ef47f2); new tests took their place, by the list in [e2e-scenarios.md](../e2e-scenarios.md).
+- Not run: the tests on Windows, a real Consul or Vault. The compliance audit ran on 2026-12-26: no candidate for BUSL code, and nothing new from this round (`clean-room-result`).

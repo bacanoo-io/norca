@@ -5,10 +5,11 @@ SPDX-License-Identifier: MPL-2.0
 
 # Code review plan: the `norca` directory
 
-Status: plan, not started. Written 2026-12-20 against `origin/main` d100d4dcf.
+Status: in progress; the stages 1 to 6 (B01 to B25) are reviewed. Written 2026-12-20 against `origin/main` d100d4dcf.
 The maintainer decided the open questions on 2026-12-20 (section 12). The UI track is deferred: it comes last, on a separate request.
 Updated 2026-12-21: the rebalancer is in the plan (decision D12): block B25, link block K2, links N21 and N22, and its files in the blocks of section 3.4. Its numbers are from `origin/main` 2cc276d95 with the branch of rebalancer phase 2; the numbers of the other blocks are still from d100d4dcf and are counted again before the review starts (section 13).
 Updated 2026-12-22: the review of the scheduler and of the calculations around it runs **first**, by its own plan: [scheduler-review-plan.md](scheduler-review-plan.md). It covers B18 as a whole, and the calculations in B07, B09, B15, B16, B19, B21, B25 and S3 to S6. When these blocks are reviewed here, the covered formulas are taken as given (contracts used) and only read again where the code changed since; the rest of the blocks is reviewed as planned. Which files are covered and what is left for each block is in section 8 of that plan. The session numbers below do not contain this yet.
+Updated 2026-12-27: the blocks B01 to B17 and B19 to B25 are reviewed, and most of their findings are fixed; the state of each is in [code-review/INDEX.md](code-review/INDEX.md). B18 was covered as a whole by the scheduler review (SR0 to SR11) and has no file of its own; what section 8 of that plan leaves for it (the changes since, the link N18, and logging, tracing, metrics names and the API of the package) is done together with S3. Next is stage 7 (S1 to S8). The UI blocks stay deferred. The state of each block is the last column of the block list.
 
 This plan covers a full, bottom-up review of the `norca` directory. The review looks for logic defects, code defects and runtime defects. It moves block by block, from the foundations up. A block is reviewed only on stable code, and every block is read together with its links to the earlier blocks.
 
@@ -992,4 +993,4 @@ To redo the numbers after the code changes:
 3. `python blocks.py <dir>/pkgs.json <norca dir> code-review-blocks.csv`. It prints the order violations; the list must be empty.
 4. For a split package: `go run xref.go <package dir> > xref.txt`, then `python bestorder.py <package> xref.txt`.
 
-The CSV columns: `id`, `stage`, `name`, `nontest_lines`, `test_lines`, `generated_lines`, `test_ratio`, `depends_on_direct`, `depends_on_all`, `test_only_deps`, `sessions`, `packages`. The UI and K1 rows have estimated sizes and their scope in `packages`.
+The CSV columns: `id`, `stage`, `name`, `nontest_lines`, `test_lines`, `generated_lines`, `test_ratio`, `depends_on_direct`, `depends_on_all`, `test_only_deps`, `sessions`, `packages`, `state` (section 8.1; the state is kept by hand in `STATE` of `blocks.py`). The UI and K1 rows have estimated sizes and their scope in `packages`.

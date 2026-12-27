@@ -292,6 +292,10 @@ SESS = 5000  # non-test lines read per session, with the links
 BONUS = {"B25": 1, "B03": 1, "B07": 1, "B13": 1, "B15": 1, "B20": 1, "S5": 1, "A1": 1, "A2": 1, "B14": -1}
 # order dependencies that come from links, not imports
 LINKDEPS = {"E1": ["A2", "K1"]}
+# The state of the blocks (section 8.1 of the plan), changed by hand. What is not here is planned.
+# B18 was reviewed by scheduler-review-plan.md.
+STATE = {f"B{i:02d}": "reviewed" for i in range(1, 26)}
+
 EXTRA = [
     # id, stage, name, nontest, test, generated, deps, sessions, scope
     ("K1", 9, "Client-server links (RPC, bus, identity, mTLS, secrets, metrics)", 0, 0, 0, "S8 C4", 3,
@@ -310,7 +314,7 @@ EXTRA = [
 with open(sys.argv[3], "w", encoding="utf-8", newline="") as f:
     w = csv.writer(f, lineterminator="\n")
     w.writerow(["id", "stage", "name", "nontest_lines", "test_lines", "generated_lines", "test_ratio",
-                "depends_on_direct", "depends_on_all", "test_only_deps", "sessions", "packages"])
+                "depends_on_direct", "depends_on_all", "test_only_deps", "sessions", "packages", "state"])
     tot = {"nt": 0, "t": 0, "g": 0, "s": 0}
     SESSMAP = {}
     for b in ORDER:
@@ -323,12 +327,14 @@ with open(sys.argv[3], "w", encoding="utf-8", newline="") as f:
         SESSMAP[b] = sess
         w.writerow([b, META[b][1], META[b][2], s["nt"], s["t"], s["g"],
                     f'{(s["t"] / s["nt"]) if s["nt"] else 0:.2f}', " ".join(direct[b]),
-                    " ".join(sorted(deps[b], key=IDX.get)), " ".join(td), sess, " ".join(sorted(s["pkgs"]))])
+                    " ".join(sorted(deps[b], key=IDX.get)), " ".join(td), sess, " ".join(sorted(s["pkgs"])),
+                    STATE.get(b, "planned")])
         print(f'{b:4s} st{META[b][1]:2d} nt={s["nt"]:6d} t={s["t"]:6d} g={s["g"]:6d} sess={sess} '
               f'direct={",".join(direct[b])} testonly={",".join(td)} :: {META[b][2]}')
         tot["s"] += sess
     for e in EXTRA:
-        w.writerow([e[0], e[1], e[2], e[3], e[4], e[5], f"{(e[4] / e[3]) if e[3] else 0:.2f}", e[6], e[6], "", e[7], e[8]])
+        w.writerow([e[0], e[1], e[2], e[3], e[4], e[5], f"{(e[4] / e[3]) if e[3] else 0:.2f}", e[6], e[6], "", e[7], e[8],
+                    STATE.get(e[0], "planned")])
         tot["s"] += e[7]
         print(f"{e[0]:4s} st{e[1]:2d} nt={e[3]:6d} t={e[4]:6d} sess={e[7]} direct={e[6]} :: {e[2]}")
     print("TOTAL", tot)
