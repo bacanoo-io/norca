@@ -303,6 +303,10 @@ BUG FIXES:
 
 * bus: The bus works again by itself after the disk was full: it notices the streams that stopped after a failed write, `norca operator bus status` shows the state `degraded` with the streams, and the bus is restarted once the disk takes writes again. Before, these streams, or all of JetStream in a region with several servers, stood still until the server was restarted, and the bus looked healthy.
 
+* metrics: The runs of a periodic or dispatched job are recorded in the metrics store as their parent job: the usage is averaged and the allocations are added up over the runs. Before, each run had series of its own for the whole `retention`, so a job that runs every minute filled `max_series` in about a day, and nothing new was recorded after that, neither other jobs nor nodes. The history and the summary of a run (`/v1/metrics/history`, `/v1/metrics/summary` and the page of the task group in the UI) are those of its job, which `JobID` in the answer names. A scaling policy still gets no usage from runs.
+
+* metrics: `max_series` limits the series of the jobs only. The nodes, the datacenters and node pools, the quotas and the servers have a limit of their own, 160,000 series, with room for 10,000 nodes. `norca operator metrics-store status` shows it as `Cluster Series` and counts what did not fit in `Dropped Cluster Series`. A server logs a warning, at most once an hour, when it refuses new series. A region with thousands of nodes stores the history of all of them now, and its servers need the memory for it.
+
 * csi: A volume stays claimed until the client of the allocation that used it has unmounted it, or its node is down or removed. Before, the claim was released as soon as the allocation had to stop, or when the unmount failed, so another allocation could write to the volume while the first one still did.
 
 * csi: The controller plugin detaches a volume from a node only when no other allocation has it mounted there. Before, an allocation that was stopping or whose unmount had failed was not counted.

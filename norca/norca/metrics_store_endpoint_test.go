@@ -180,7 +180,10 @@ func TestMetricsStore_History(t *testing.T) {
 		QueryOptions: structs.QueryOptions{Region: "global", AuthToken: root.SecretID},
 	}, &status))
 	must.True(t, status.Status.Enabled)
-	must.GreaterEq(t, 18, status.Status.Series) // and the gauges of the cluster
+	must.GreaterEq(t, 18, status.Status.Series)
+	must.Eq(t, metricsstore.DefaultMaxSeries, status.Status.MaxSeries)
+	must.Positive(t, status.Status.ClusterSeries)
+	must.Greater(t, 0, status.Status.MaxClusterSeries)
 	must.False(t, status.Status.Newest.IsZero())
 	must.Eq(t, 2*time.Hour, status.Status.Retention)
 	must.Eq(t, metricsstore.DefaultMaxDiskSize, status.Status.MaxDiskSize)
@@ -191,7 +194,7 @@ func TestMetricsStore_History(t *testing.T) {
 	must.Eq(t, time.Hour, hosts.Retention)
 	must.Eq(t, metricsstore.DefaultHostMaxDiskSize, hosts.MaxDiskSize)
 	must.GreaterEq(t, 6, hosts.Series)
-	must.Less(t, status.Status.Series, hosts.Series)
+	must.LessEq(t, status.Status.ClusterSeries, hosts.Series)
 	must.False(t, hosts.Newest.IsZero())
 
 	// The servers sample the allocations by status from the job summaries.

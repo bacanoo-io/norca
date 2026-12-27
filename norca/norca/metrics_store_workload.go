@@ -29,7 +29,8 @@ type restartSampler struct {
 // call. The first call after the start of the server only takes the
 // restarts so far: they happened before. An allocation the servers removed
 // (garbage collected) no longer counts; it never makes an increase
-// negative, and a count that went back counts nothing.
+// negative, and a count that went back counts nothing. Those of the runs of a
+// job are added up.
 func (r *restartSampler) increase(snap *state.StateSnapshot) (map[metricsstore.GroupKey]int, error) {
 	iter, err := snap.Allocs(nil, state.SortDefault)
 	if err != nil {
@@ -52,7 +53,8 @@ func (r *restartSampler) increase(snap *state.StateSnapshot) (map[metricsstore.G
 		}
 		seen[alloc.ID] = n
 		if prev := r.last[alloc.ID]; r.started && n > prev {
-			key := metricsstore.GroupKey{Namespace: alloc.Namespace, Job: alloc.JobID, Group: alloc.TaskGroup}
+			key := metricsstore.GroupKey{Namespace: alloc.Namespace,
+				Job: usageJobID(&snap.StateStore, alloc.Namespace, alloc.JobID), Group: alloc.TaskGroup}
 			out[key] += int(n - prev)
 		}
 	}

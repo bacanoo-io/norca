@@ -66,6 +66,9 @@ Usage: norca operator metrics-store status [options]
   (norca.node.*, norca.server.* and norca.bus.*) with their own retention
   and disk cap. Without -server, the server answering the request reports.
 
+  max_series limits the series of the jobs. The series of the nodes and the
+  cluster have a fixed limit of their own.
+
   If ACLs are enabled, this command requires a token with the 'operator:read'
   capability.
 
@@ -165,9 +168,11 @@ func formatMetricsStoreStatus(st *api.MetricsStoreStatus) string {
 		}
 		return s
 	}
-	maxSeries := "unlimited"
-	if st.MaxSeries > 0 {
-		maxSeries = fmt.Sprint(st.MaxSeries)
+	series := func(n, limit int) string {
+		if limit <= 0 {
+			return fmt.Sprintf("%d of unlimited", n)
+		}
+		return fmt.Sprintf("%d of %d", n, limit)
 	}
 	disk := func(bytes, maxDisk int64) string {
 		limit := "unlimited"
@@ -180,7 +185,8 @@ func formatMetricsStoreStatus(st *api.MetricsStoreStatus) string {
 		fmt.Sprintf("Server|%s", st.Server),
 		fmt.Sprintf("Partitions|%d (%d on disk)", st.Partitions, st.DiskPartitions),
 		fmt.Sprintf("Disk|%s", disk(st.DiskBytes, st.MaxDiskSize)),
-		fmt.Sprintf("Series|%d of %s", st.Series, maxSeries),
+		fmt.Sprintf("Series|%s", series(st.Series, st.MaxSeries)),
+		fmt.Sprintf("Cluster Series|%s", series(st.ClusterSeries, st.MaxClusterSeries)),
 		fmt.Sprintf("Oldest Point|%s", timeOrNone(st.Oldest, formatTime(st.Oldest))),
 		fmt.Sprintf("Newest Point|%s", timeOrNone(st.Newest, formatTime(st.Newest))),
 		fmt.Sprintf("Retention|%s", formatMetricsRetention(st.Retention)),
@@ -190,6 +196,7 @@ func formatMetricsStoreStatus(st *api.MetricsStoreStatus) string {
 		fmt.Sprintf("Dropped Groups|%d", st.DroppedGroups),
 		fmt.Sprintf("Dropped Names|%d", st.DroppedNames),
 		fmt.Sprintf("Dropped Scaled Series|%d", st.DroppedScaledSeries),
+		fmt.Sprintf("Dropped Cluster Series|%d", st.DroppedClusterSeries),
 		fmt.Sprintf("Forgotten Series|%d", st.ForgottenSeries),
 	})
 	if h := st.Hosts; h != nil {

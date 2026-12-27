@@ -45,7 +45,8 @@ const (
 	// DefaultHostMaxDiskSize bounds the disk use of the hosts store.
 	DefaultHostMaxDiskSize = 1 << 30
 
-	// DefaultMaxSeries bounds the number of series.
+	// DefaultMaxSeries bounds the number of series of the jobs; those of the
+	// nodes and the cluster have a fixed limit of their own (see shares.go).
 	DefaultMaxSeries = 50000
 
 	// DefaultWALBufferedSize is the WAL buffer in bytes.
@@ -79,7 +80,7 @@ type Config struct {
 	MaxDiskSize     int64
 	HostMaxDiskSize int64
 
-	// MaxSeries is the cap of the number of series.
+	// MaxSeries is the cap of the number of series of the jobs.
 	MaxSeries int
 
 	// WALBufferedSize is the WAL buffer in bytes: 0 writes every batch,

@@ -40,18 +40,20 @@ func TestStore_Gauges(t *testing.T) {
 	_, _, err = s.QueryGauge("norca.cluster.unknown", nil, base, base.Add(time.Minute), 0)
 	must.ErrorContains(t, err, "unknown metric")
 	must.Len(t, 2, s.Gauges())
-	must.Eq(t, 4, s.Status().Series)
+	must.Eq(t, 4, s.Status().ClusterSeries)
 	must.NoError(t, s.Close())
 
-	// The series survive a restart; the limit counts them.
-	cfg.MaxSeries = 4
+	// The series survive a restart; max_series does not count them.
+	cfg.MaxSeries = 1
 	s = openTest(t, cfg)
 	defer func() { must.NoError(t, s.Close()) }()
 	must.Eq(t, []GaugeSeries{
 		{Metric: MetricClusterCPUUsed, Labels: dc1},
 		{Metric: MetricQuotaCPUUsed, Labels: map[string]string{"quota": "team"}},
 	}, s.Gauges())
-	s.RecordGauges(time.Now(), []Gauge{{Metric: MetricClusterNodesReady, Labels: dc1, Value: 3}})
+	must.Eq(t, 4, s.Status().ClusterSeries)
+	must.Eq(t, 0, s.Status().Series)
+	s.RecordGauges(time.Now(), []Gauge{{Metric: MetricJobsRunning, Labels: map[string]string{"ns": "default"}, Value: 3}})
 	must.Len(t, 2, s.Gauges())
 	must.Eq(t, 1, s.Status().DroppedGroups)
 	s.Ingest(usage("api", 1, 1, 1), time.Now())

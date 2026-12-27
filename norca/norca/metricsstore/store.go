@@ -40,6 +40,11 @@ type GroupKey struct {
 	Group     string
 }
 
+// String names the task group in the log.
+func (k GroupKey) String() string {
+	return fmt.Sprintf("task group %q of job %q in namespace %q", k.Group, k.Job, k.Namespace)
+}
+
 func (k GroupKey) labels() []tstorage.Label {
 	return []tstorage.Label{{Name: "ns", Value: k.Namespace}, {Name: "job", Value: k.Job}, {Name: "group", Value: k.Group}}
 }
@@ -131,8 +136,8 @@ func (d *database) status(series int) DatabaseStatus {
 // Store is the metrics store of a server. It keeps its points in two
 // databases: the host metrics (see HostMetric) in the hosts store, with their
 // own retention and disk cap, and every other metric in the main store. The
-// index of the series, the limit max_series and the series file (in the
-// directory of the main store) cover both.
+// index of the series, their limits (see shares.go) and the series file (in
+// the directory of the main store) cover both.
 type Store struct {
 	logger hclog.Logger
 	// cfg is the configuration the store was opened with; a reload changes
@@ -184,6 +189,13 @@ type Store struct {
 	// singleGauges is the number of gauge series stored as one series (see
 	// SingleValueGauge); the others are two.
 	singleGauges int
+	// jobGauges are the keys of the gauge series that count as series of the
+	// jobs (see ofJobsLocked).
+	jobGauges map[string]struct{}
+
+	// refusedJobs and refusedCluster are for the warnings about the series
+	// that did not fit (warnRefused).
+	refusedJobs, refusedCluster refusedSeries
 
 	// objectNames holds the keys of the series of reported values of each
 	// object (in gauges): their number is the object's names under the cap,
@@ -222,6 +234,9 @@ type Store struct {
 	// of the scaling gauges refused at max_series.
 	droppedNames        atomic.Uint64
 	droppedScaledSeries atomic.Uint64
+	// droppedClusterSeries counts the series of the nodes and the cluster
+	// refused at their own limit.
+	droppedClusterSeries atomic.Uint64
 
 	stopCh   chan struct{}
 	doneCh   chan struct{}
@@ -262,6 +277,7 @@ func Open(cfg *Config, logger hclog.Logger) (*Store, error) {
 		pending:      map[int64]map[GroupKey]*window{},
 		series:       map[GroupKey]*groupSeries{},
 		gauges:       map[string]GaugeSeries{},
+		jobGauges:    map[string]struct{}{},
 		gaugePending: map[int64]map[string]gaugeValue{},
 		groupLast:    map[GroupKey]int64{},
 		gaugeLast:    map[string]int64{},
@@ -362,16 +378,16 @@ func (s *Store) takeStreamPositionLocked(seq uint64) bool {
 // groupForIngestLocked returns the index entry of a group a report adds to:
 // the one there is (known), or a new one when the group fits under
 // max_series (not stored until it has a point). count is the number of series
-// with the new group; ok is false when the group is refused; s.mu is held.
+// of the jobs with the new group; ok is false when the group is refused; s.mu is held.
 func (s *Store) groupForIngestLocked(key GroupKey) (gs *groupSeries, known bool, count int, ok bool) {
 	gs, known = s.series[key]
-	count = s.seriesCountLocked()
+	count = s.jobSeriesLocked()
 	if known {
 		return gs, true, count, true
 	}
 	scaled := s.Scaled(key)
 	if !s.admitAtLocked(count, seriesPerGroup, scaled) {
-		s.refusedLocked(scaled)
+		s.refusedLocked(scaled, key.String())
 		return nil, false, count, false
 	}
 	return &groupSeries{}, false, count + seriesPerGroup, true
@@ -431,7 +447,7 @@ func (s *Store) ingestLocked(report *structs.TaskGroupUsageReport, at time.Time)
 			w.addCount(metricIndex(MetricOOMKills), float64(g.OOMKills))
 			stored = true
 		}
-		if s.ingestAppLocked(gs, w, start, g.App, count) {
+		if s.ingestAppLocked(key, gs, w, start, g.App, count) {
 			stored = true
 		}
 		if !stored {
@@ -508,7 +524,7 @@ func (s *Store) RecordAllocs(at time.Time, groups map[GroupKey]AllocCounts) {
 			}
 			scaled := s.Scaled(key)
 			if !s.admitLocked(seriesPerGroup, scaled) {
-				s.refusedLocked(scaled)
+				s.refusedLocked(scaled, key.String())
 				continue
 			}
 			s.series[key] = &groupSeries{}
@@ -643,12 +659,13 @@ func (s *Store) db(metric string) *database {
 }
 
 // maintain removes the oldest partitions above the disk cap of each
-// database, forgets the series without a point within the retention and
-// saves the series.
+// database, forgets the series without a point within the retention, warns of
+// the series that did not fit and saves the series.
 func (s *Store) maintain() {
 	if n := s.forget(time.Now()); n > 0 {
 		s.logger.Debug("forgot the series without a point within the retention", "series", n)
 	}
+	s.warnRefused(time.Now())
 	s.enforceDiskCap(s.main)
 	s.enforceDiskCap(s.hosts)
 	if err := s.saveSeries(); err != nil {
@@ -678,9 +695,9 @@ func (s *Store) enforceDiskCap(d *database) {
 
 // forget removes the task groups and the gauge series without a point within
 // the retention of their database before now from the index of the series,
-// and returns how many series that are (as counted toward max_series): a host
+// and returns how many series that are (as counted toward the limits): a host
 // series is forgotten after host_retention, any other after retention. They
-// no longer count toward max_series nor appear in the list of series; a
+// no longer count toward a limit nor appear in the list of series; a
 // forgotten series that gets a point again starts again. Their points stay
 // until their partition expires. A series with a point in a window not
 // written yet is kept: the index and the windows change under s.mu only, so a
@@ -738,13 +755,8 @@ func (s *Store) forget(now time.Time) int {
 		if last >= limit || s.gaugePendingLocked(key) {
 			continue
 		}
-		s.indexObjectNameLocked(key, g, false)
-		delete(s.gauges, key)
-		delete(s.gaugeLast, key)
+		s.dropGaugeLocked(key)
 		n += gaugeSeriesCount(g.Metric)
-		if SingleValueGauge(g.Metric) {
-			s.singleGauges--
-		}
 	}
 	s.pruneReportedLastLocked()
 	if n > 0 {
@@ -1161,14 +1173,16 @@ func (s *Store) loadSeries() error {
 	for _, g := range saved.Gauges {
 		if _, ok := gaugeLabelNames(g.Metric); ok {
 			key := gaugeKey(g.Metric, g.Labels)
-			if _, dup := s.gauges[key]; !dup && SingleValueGauge(g.Metric) {
-				s.singleGauges++
-			}
 			if _, dup := s.gauges[key]; !dup {
-				s.indexObjectNameLocked(key, g, true)
+				s.addGaugeLocked(key, g, false)
 			}
-			s.gauges[key] = g
 			s.gaugeLast[key] = lastOr(key)
+		}
+	}
+	// What a series counts toward depends on the others.
+	for key, g := range s.gauges {
+		if s.ofJobsLocked(g.Metric, g.Labels) {
+			s.jobGauges[key] = struct{}{}
 		}
 	}
 	return nil
@@ -1242,11 +1256,6 @@ type savedSeries struct {
 
 	// Reported are the names of the reported values, the same way.
 	Reported map[string]map[string]int64 `json:",omitempty"`
-}
-
-// seriesCountLocked is the number of series; s.mu is held.
-func (s *Store) seriesCountLocked() int {
-	return len(s.series)*seriesPerGroup + 2*(s.appNames+s.reportedNames) + 2*len(s.gauges) - s.singleGauges
 }
 
 // saveSeries writes the series when they changed, atomically.
@@ -1323,10 +1332,14 @@ type Status struct {
 	DiskPartitions int
 	DiskBytes      int64
 	MaxDiskSize    int64
-	// Series is the number of the series of both databases, which
-	// MaxSeries limits.
-	Series    int
-	MaxSeries int
+	// Series is the number of the series of the jobs, which MaxSeries
+	// limits. ClusterSeries is that of the nodes and the cluster, in both
+	// databases, which have a fixed limit of their own, MaxClusterSeries (0
+	// for none, like MaxSeries).
+	Series           int
+	MaxSeries        int
+	ClusterSeries    int
+	MaxClusterSeries int
 	// Oldest and Newest are the times of the oldest and the newest point.
 	Oldest time.Time
 	Newest time.Time
@@ -1342,10 +1355,13 @@ type Status struct {
 	// out 5 percent of max_series earlier, and counted in DroppedGroups.
 	DroppedNames        uint64
 	DroppedScaledSeries uint64
+	// DroppedClusterSeries counts the series of the nodes and the cluster
+	// left out at MaxClusterSeries.
+	DroppedClusterSeries uint64
 	// DuplicateReports counts the reports a stream delivered again.
 	DuplicateReports uint64
 	// ForgottenSeries counts the series removed from the index for having no
-	// point within the retention (as counted toward max_series).
+	// point within the retention (as counted toward the limits).
 	ForgottenSeries uint64
 	Retention       time.Duration
 	SampleInterval  time.Duration
@@ -1357,34 +1373,40 @@ type Status struct {
 // Status returns the state of the store.
 func (s *Store) Status() *Status {
 	s.mu.Lock()
-	series := s.seriesCountLocked()
+	series, clusterSeries := s.jobSeriesLocked(), s.clusterSeriesLocked()
 	hostSeries := 0
 	for _, g := range s.gauges {
 		if HostMetric(g.Metric) {
 			hostSeries += 2
 		}
 	}
-	maxSeries := s.cfg.MaxSeries
+	maxSeries, maxClusterSeries := s.cfg.MaxSeries, clusterSeriesLimit
+	if maxSeries <= 0 {
+		maxClusterSeries = 0
+	}
 	s.mu.Unlock()
-	main := s.main.status(series - hostSeries)
+	main := s.main.status(series + clusterSeries - hostSeries)
 	return &Status{
-		Partitions:          main.Partitions,
-		DiskPartitions:      main.DiskPartitions,
-		DiskBytes:           main.DiskBytes,
-		MaxDiskSize:         main.MaxDiskSize,
-		Series:              series,
-		MaxSeries:           maxSeries,
-		Oldest:              main.Oldest,
-		Newest:              main.Newest,
-		DroppedReports:      s.droppedReports.Load(),
-		DroppedGroups:       s.droppedGroups.Load(),
-		DroppedNames:        s.droppedNames.Load(),
-		DroppedScaledSeries: s.droppedScaledSeries.Load(),
-		DuplicateReports:    s.duplicateReports.Load(),
-		ForgottenSeries:     s.forgottenSeries.Load(),
-		Retention:           main.Retention,
-		SampleInterval:      s.cfg.SampleInterval,
-		Hosts:               s.hosts.status(hostSeries),
+		Partitions:           main.Partitions,
+		DiskPartitions:       main.DiskPartitions,
+		DiskBytes:            main.DiskBytes,
+		MaxDiskSize:          main.MaxDiskSize,
+		Series:               series,
+		MaxSeries:            maxSeries,
+		ClusterSeries:        clusterSeries,
+		MaxClusterSeries:     maxClusterSeries,
+		Oldest:               main.Oldest,
+		Newest:               main.Newest,
+		DroppedReports:       s.droppedReports.Load(),
+		DroppedGroups:        s.droppedGroups.Load(),
+		DroppedNames:         s.droppedNames.Load(),
+		DroppedScaledSeries:  s.droppedScaledSeries.Load(),
+		DroppedClusterSeries: s.droppedClusterSeries.Load(),
+		DuplicateReports:     s.duplicateReports.Load(),
+		ForgottenSeries:      s.forgottenSeries.Load(),
+		Retention:            main.Retention,
+		SampleInterval:       s.cfg.SampleInterval,
+		Hosts:                s.hosts.status(hostSeries),
 	}
 }
 

@@ -149,6 +149,11 @@ type MetricsHistory struct {
 	Enabled bool
 	Metric  string
 
+	// JobID is the job whose history it is: the parent for a run of a
+	// periodic or parameterized job, whose runs are recorded together. It is
+	// empty for a gauge.
+	JobID string
+
 	// Retention is the retention in effect on the server that answers for
 	// the store that keeps the metric (the hosts store for norca.node.*,
 	// norca.server.* and norca.bus.*): the longest range it holds.
@@ -249,8 +254,13 @@ func (m *MetricsStore) Series(q *QueryOptions) (*MetricsSeries, *QueryMeta, erro
 // against the CPU (MHz) and memory (MiB) an allocation of the current job
 // version has.
 type UsageSummary struct {
-	Enabled           bool
-	Window            time.Duration
+	Enabled bool
+	Window  time.Duration
+
+	// JobID is the job whose usage it is: the parent for a run of a periodic
+	// or parameterized job, whose runs are recorded together.
+	JobID string
+
 	AllocatedCPUMHz   int64
 	AllocatedMemoryMB int64
 	// Metrics is the summary of each usage metric, by name.
@@ -300,10 +310,16 @@ type MetricsStoreStatus struct {
 	DiskBytes      int64
 	MaxDiskSize    int64
 
-	// Series is the number of the series of both stores, which MaxSeries
-	// limits.
-	Series    int
-	MaxSeries int
+	// Series is the number of the series of the jobs, which MaxSeries
+	// limits: the task groups with their application and reported values, and
+	// the gauges of what is in a namespace. The runs of a periodic or
+	// parameterized job count as one job. ClusterSeries is the number of the
+	// series of the nodes and the cluster, which have a fixed limit of their
+	// own, MaxClusterSeries.
+	Series           int
+	MaxSeries        int
+	ClusterSeries    int
+	MaxClusterSeries int
 
 	// Oldest and Newest are the times of the oldest and the newest point.
 	Oldest time.Time
@@ -320,12 +336,14 @@ type MetricsStoreStatus struct {
 	// DroppedNames counts the application and reported values left out
 	// because their task group or object has the most names already, and
 	// DroppedScaledSeries the series of scaled task groups and of the scaling
-	// gauges left out at the series limit.
-	DroppedNames        uint64
-	DroppedScaledSeries uint64
+	// gauges left out at the series limit. DroppedClusterSeries counts the
+	// series of the nodes and the cluster left out at MaxClusterSeries.
+	DroppedNames         uint64
+	DroppedScaledSeries  uint64
+	DroppedClusterSeries uint64
 
 	// ForgottenSeries counts the series the store forgot for having no point
-	// within the retention, as they counted toward MaxSeries.
+	// within the retention, as they counted toward the limits.
 	ForgottenSeries uint64
 
 	// Retention is the retention in effect; a reload of the server

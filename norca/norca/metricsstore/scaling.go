@@ -56,8 +56,8 @@ func gaugeSeriesCount(metric string) int {
 // series of scaled groups may use.
 const scaledReservePercent = 5
 
-// admitAtLocked reports whether n more series fit when there are count now.
-// The series of scaled groups (their usage and application values, the
+// admitAtLocked reports whether n more series of the jobs fit when there are
+// count now. The series of scaled groups (their usage and application values, the
 // allocation counts and the scaling series) may use all of max_series; the
 // others stop at max_series less the reserve (an integer share of max_series,
 // so a small max_series has none). No max_series is no limit.
@@ -74,12 +74,14 @@ func (s *Store) admitAtLocked(count, n int, scaled bool) bool {
 
 // admitLocked is admitAtLocked for the series there are now; s.mu is held.
 func (s *Store) admitLocked(n int, scaled bool) bool {
-	return s.admitAtLocked(s.seriesCountLocked(), n, scaled)
+	return s.admitAtLocked(s.jobSeriesLocked(), n, scaled)
 }
 
-// refusedLocked counts a series that was not admitted: a scaled one as a
-// scaled series, another as a dropped group.
-func (s *Store) refusedLocked(scaled bool) {
+// refusedLocked counts a series of the jobs that was not admitted: a scaled
+// one as a scaled series, another as a dropped group. example names it in the
+// log (warnRefused); s.mu is held.
+func (s *Store) refusedLocked(scaled bool, example string) {
+	s.refusedJobs.example = example
 	if scaled {
 		s.droppedScaledSeries.Add(1)
 		return

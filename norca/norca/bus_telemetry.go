@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -205,6 +206,9 @@ func (s *Server) autoscalerUsageHistory(namespace, job, group, metric string, fr
 	if s.metricsStore == nil {
 		return 0, 0, 0, s.metricsStoreErr
 	}
+	if hasRuns(s.fsm.State(), namespace, job) {
+		return 0, 0, 0, nil
+	}
 	key := metricsstore.GroupKey{Namespace: namespace, Job: job, Group: group}
 	sum, err := s.metricsStore.SummarizeByAllocs(key, metric, from, to)
 	if err != nil {
@@ -252,6 +256,10 @@ func (s *Server) seedAutoscalerUsage() {
 		s.logger.Warn("metrics store: reading the usage for the autoscaler failed", "error", err)
 		return
 	}
+	store := s.fsm.State()
+	windows = slices.DeleteFunc(windows, func(w metricsstore.UsageWindow) bool {
+		return hasRuns(store, w.Usage.Namespace, w.Usage.JobID)
+	})
 	// The values reported for objects are gauge series of their own.
 	objects, err := s.metricsStore.ObjectReportedSince(from)
 	if err != nil {
@@ -279,7 +287,8 @@ func usageSeeds(windows []metricsstore.UsageWindow, objects []metricsstore.Objec
 }
 
 // allocCounts returns the allocations of every task group by status, from
-// the job summaries, and the task restarts since the previous call.
+// the job summaries, and the task restarts since the previous call. Those of
+// the runs of a job are added up.
 func (s *Server) allocCounts() (map[metricsstore.GroupKey]metricsstore.AllocCounts, error) {
 	snap, err := s.fsm.State().Snapshot()
 	if err != nil {
@@ -292,15 +301,16 @@ func (s *Server) allocCounts() (map[metricsstore.GroupKey]metricsstore.AllocCoun
 	out := map[metricsstore.GroupKey]metricsstore.AllocCounts{}
 	for raw := iter.Next(); raw != nil; raw = iter.Next() {
 		summary := raw.(*structs.JobSummary)
+		job := usageJobID(&snap.StateStore, summary.Namespace, summary.JobID)
 		for group, tg := range summary.Summary {
-			key := metricsstore.GroupKey{Namespace: summary.Namespace, Job: summary.JobID, Group: group}
-			out[key] = metricsstore.AllocCounts{
+			key := metricsstore.GroupKey{Namespace: summary.Namespace, Job: job, Group: group}
+			out[key] = addAllocCounts(out[key], metricsstore.AllocCounts{
 				Running:  tg.Running,
 				Queued:   tg.Queued,
 				Starting: tg.Starting,
 				Failed:   tg.Failed,
 				Lost:     tg.Lost,
-			}
+			})
 		}
 	}
 	restarts, err := s.metricsRestartsLast.increase(snap)
@@ -308,9 +318,7 @@ func (s *Server) allocCounts() (map[metricsstore.GroupKey]metricsstore.AllocCoun
 		return nil, err
 	}
 	for key, n := range restarts {
-		c := out[key]
-		c.Restarts = n
-		out[key] = c
+		out[key] = addAllocCounts(out[key], metricsstore.AllocCounts{Restarts: n})
 	}
 	return out, nil
 }
@@ -415,7 +423,7 @@ func (s *Server) handleTelemetry(m jetstream.Msg) {
 		sequence = meta.Sequence.Stream
 	}
 	if s.metricsStore != nil {
-		if !s.metricsStore.IngestStream(&report, published, sequence) {
+		if !s.metricsStore.IngestStream(usageOfRuns(s.fsm.State(), &report), published, sequence) {
 			return // delivered again: the autoscaler has it too
 		}
 		if report.Host != nil {

@@ -135,7 +135,7 @@ func TestStore_WorkloadState(t *testing.T) {
 func TestStore_Forget(t *testing.T) {
 	ci.Parallel(t)
 	cfg := testConfig(t.TempDir()) // retention 24h
-	cfg.MaxSeries = withReserve(2*2 + seriesPerGroup)
+	cfg.MaxSeries = withReserve(seriesPerGroup)
 	s := openTest(t, cfg)
 
 	now := time.Now()
@@ -147,7 +147,7 @@ func TestStore_Forget(t *testing.T) {
 	s.Ingest(usage("api", 1, 1, 1), old)
 	s.RecordNodeHost(node("n1"), host, old)
 	s.RecordNodeHost(node("n2"), host, now)
-	s.RecordNodeHost(node("n3"), host, now) // beyond max_series
+	s.Ingest(usage("other", 1, 1, 1), now) // beyond max_series
 	must.Len(t, 2, s.Gauges())
 	must.Eq(t, 1, s.Status().DroppedGroups)
 
@@ -163,7 +163,8 @@ func TestStore_Forget(t *testing.T) {
 	must.Eq(t, 2+seriesPerGroup, s.forget(later))
 	st := s.Status()
 	must.Eq(t, uint64(2+seriesPerGroup), st.ForgottenSeries)
-	must.Eq(t, 2, st.Series)
+	must.Eq(t, 0, st.Series)
+	must.Eq(t, 2, st.ClusterSeries)
 	must.SliceEmpty(t, s.Groups())
 	must.Eq(t, []GaugeSeries{{Metric: MetricNodeCPUUsed, Labels: node("n2")}}, s.Gauges())
 

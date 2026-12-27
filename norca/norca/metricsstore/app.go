@@ -226,24 +226,24 @@ func usableApp(v structs.AppUsageValue) bool {
 // (DroppedNames); a name that does not fit under max_series is dropped
 // (DroppedScaledSeries). A value that would make the sum of its window not
 // finite is left out, and a value counts with at most MaxAppSamples samples.
-func (s *Store) ingestAppLocked(gs *groupSeries, w *window, start int64, values map[string]structs.AppUsageValue, base int) bool {
-	return s.ingestNamesLocked(s.appIndex(gs, w), start, values, base)
+func (s *Store) ingestAppLocked(key GroupKey, gs *groupSeries, w *window, start int64, values map[string]structs.AppUsageValue, base int) bool {
+	return s.ingestNamesLocked(key, s.appIndex(gs, w), start, values, base)
 }
 
 // ingestReportedLocked is ingestAppLocked for the values of a message of
 // reported values: each is one sample. The limits are the same, counted apart
 // from the application names of the group.
-func (s *Store) ingestReportedLocked(gs *groupSeries, w *window, start int64, values map[string]float64, base int) bool {
+func (s *Store) ingestReportedLocked(key GroupKey, gs *groupSeries, w *window, start int64, values map[string]float64, base int) bool {
 	converted := make(map[string]structs.AppUsageValue, len(values))
 	for name, v := range values {
 		converted[name] = reportedUsage(v)
 	}
-	return s.ingestNamesLocked(s.reportedIndex(gs, w), start, converted, base)
+	return s.ingestNamesLocked(key, s.reportedIndex(gs, w), start, converted, base)
 }
 
-// ingestNamesLocked adds values to the window and to the names of idx; s.mu
-// is held.
-func (s *Store) ingestNamesLocked(idx nameIndex, start int64, values map[string]structs.AppUsageValue, base int) bool {
+// ingestNamesLocked adds values to the window and to the names of idx, those
+// of the task group key; s.mu is held.
+func (s *Store) ingestNamesLocked(key GroupKey, idx nameIndex, start int64, values map[string]structs.AppUsageValue, base int) bool {
 	if len(values) == 0 {
 		return false
 	}
@@ -263,7 +263,7 @@ func (s *Store) ingestNamesLocked(idx nameIndex, start int64, values map[string]
 				base -= 2
 			}
 			if !s.admitAtLocked(base, 2, true) {
-				s.refusedLocked(true)
+				s.refusedLocked(true, key.String())
 				continue
 			}
 			if *idx.names == nil {
@@ -369,7 +369,7 @@ func (s *Store) IngestReported(msg *structs.ReportedMetrics, at time.Time, seq u
 	if w == nil {
 		w = &window{}
 	}
-	if !s.ingestReportedLocked(gs, w, start, msg.Values, count) {
+	if !s.ingestReportedLocked(key, gs, w, start, msg.Values, count) {
 		return true
 	}
 	if !known {

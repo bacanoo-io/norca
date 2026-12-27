@@ -68,7 +68,8 @@ func TestStore_ScalingSeriesSingleValue(t *testing.T) {
 	s.RecordGauges(base.Add(2*time.Second), []Gauge{{Metric: MetricClusterCPUUsed, Labels: map[string]string{"dc": "dc1", "pool": "default"}, Value: 1}})
 	must.NoError(t, s.flush(base.Add(time.Minute)))
 
-	must.Eq(t, 3, s.Status().Series) // 1 + 2
+	must.Eq(t, 1, s.Status().Series)
+	must.Eq(t, 2, s.Status().ClusterSeries)
 
 	plain, err := s.selectPoints(MetricScalingDesired, gaugeTSLabels(MetricScalingDesired, labels), base.Unix(), base.Add(time.Minute).Unix())
 	must.NoError(t, err)
@@ -90,13 +91,13 @@ func TestStore_ScalingSeriesSingleValue(t *testing.T) {
 	// The count survives a restart, and the series is forgotten as one.
 	s = openTest(t, cfg)
 	defer func() { must.NoError(t, s.Close()) }()
-	must.Eq(t, 3, s.Status().Series)
+	must.Eq(t, 1, s.Status().Series)
 	must.Eq(t, 3, s.forget(time.Now().Add(48*time.Hour)))
 	must.Eq(t, 0, s.Status().Series)
 }
 
 // The series of scaled groups may use all of max_series; the other groups and
-// the gauges are refused 5 percent earlier.
+// the gauges of the jobs are refused 5 percent earlier.
 func TestStore_ScaledSeriesAdmittedFirst(t *testing.T) {
 	ci.Parallel(t)
 	cfg := testConfig(t.TempDir())
@@ -132,7 +133,7 @@ func TestStore_ScaledSeriesAdmittedFirst(t *testing.T) {
 	must.Eq(t, uint64(6), st.DroppedGroups)
 
 	// The reserve is used up: a gauge of another kind is refused.
-	s.RecordGauges(now, []Gauge{{Metric: MetricClusterCPUUsed, Labels: map[string]string{"dc": "dc1", "pool": "default"}, Value: 1}})
+	s.RecordGauges(now, []Gauge{{Metric: MetricJobsRunning, Labels: map[string]string{"ns": "default"}, Value: 1}})
 	must.Len(t, 3, s.Gauges())
 	must.Eq(t, uint64(7), s.Status().DroppedGroups)
 

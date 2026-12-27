@@ -112,9 +112,9 @@ func TestStore_HostStore(t *testing.T) {
 	must.Eq(t, 24*time.Hour, s.RetentionOf(MetricClusterNodesReady))
 	must.Eq(t, 24*time.Hour, s.RetentionOf(MetricCPU))
 
-	// max_series counts both; the status splits them.
 	st := s.Status()
-	must.Eq(t, 2+2+2+seriesPerGroup, st.Series)
+	must.Eq(t, seriesPerGroup, st.Series)
+	must.Eq(t, 2+2+2, st.ClusterSeries)
 	must.Eq(t, 4, st.Hosts.Series)
 	must.Eq(t, 24*time.Hour, st.Retention)
 	must.Eq(t, 12*time.Hour, st.Hosts.Retention)

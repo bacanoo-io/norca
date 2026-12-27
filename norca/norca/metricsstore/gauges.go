@@ -497,8 +497,8 @@ func (s *Store) gaugeWindowLocked(ts int64) (map[string]gaugeValue, int64) {
 
 // gaugeSeriesLocked returns the key of the series of a gauge metric with the
 // labels, adds the series if it is new, and notes a point in the window that
-// starts at start; false for an unknown metric or a new series beyond
-// max_series (the scaling series may use the reserve, see admitAtLocked).
+// starts at start; false for an unknown metric or a new series that does not
+// fit into its share (see admitGaugeLocked).
 // s.mu is held.
 func (s *Store) gaugeSeriesLocked(metric string, labels map[string]string, start int64) (string, bool) {
 	names, ok := gaugeLabelNames(metric)
@@ -507,20 +507,15 @@ func (s *Store) gaugeSeriesLocked(metric string, labels map[string]string, start
 	}
 	key := gaugeKey(metric, labels)
 	if _, ok := s.gauges[key]; !ok {
-		scaled := scalingGauge(metric)
-		if !s.admitLocked(gaugeSeriesCount(metric), scaled) {
-			s.refusedLocked(scaled)
+		ofJobs := s.ofJobsLocked(metric, labels)
+		if !s.admitGaugeLocked(metric, labels, ofJobs) {
 			return "", false
-		}
-		if SingleValueGauge(metric) {
-			s.singleGauges++
 		}
 		own := make(map[string]string, len(names))
 		for _, name := range names {
 			own[name] = labels[name]
 		}
-		s.gauges[key] = GaugeSeries{Metric: metric, Labels: own}
-		s.indexObjectNameLocked(key, s.gauges[key], true)
+		s.addGaugeLocked(key, GaugeSeries{Metric: metric, Labels: own}, ofJobs)
 		s.seriesDirty = true
 	}
 	s.gaugeLast[key] = max(s.gaugeLast[key], start)
@@ -529,7 +524,7 @@ func (s *Store) gaugeSeriesLocked(metric string, labels map[string]string, start
 
 // RecordGauges stores values sampled by the server at the time at: the last
 // value of an interval counts. Unknown metrics are ignored; new series
-// beyond max_series are left out.
+// beyond their share are left out.
 func (s *Store) RecordGauges(at time.Time, gauges []Gauge) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -945,9 +940,7 @@ func (s *Store) evictStaleObjectNameLocked(object ObjectKey) bool {
 	if !ok {
 		return false
 	}
-	s.indexObjectNameLocked(key, s.gauges[key], false)
-	delete(s.gauges, key)
-	delete(s.gaugeLast, key)
+	s.dropGaugeLocked(key)
 	s.seriesDirty = true
 	return true
 }

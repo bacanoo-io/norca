@@ -152,7 +152,8 @@ func allowGauge(aclObj *acl.ACL, metric string, labels map[string]string) bool {
 // History returns the history of a metric: of a task group (read-job in the
 // namespace of the request) or of a gauge (see allowGauge). Every server
 // keeps every report, so the request is answered locally, by ServerID when
-// set.
+// set. The history of a run of a periodic or parameterized job is that of the
+// job (see usageJobID), which the reply names.
 func (m *MetricsStore) History(args *structs.MetricsHistoryRequest, reply *structs.MetricsHistoryResponse) error {
 	aclObj, done, err := m.local(structs.MetricsStoreHistoryRPCMethod, args.ServerID, args, &args.QueryOptions, reply)
 	if done {
@@ -199,7 +200,8 @@ func (m *MetricsStore) History(args *structs.MetricsHistoryRequest, reply *struc
 	if gauge {
 		points, step, err = store.QueryGauge(args.Metric, args.Labels, from, to, args.MaxPoints)
 	} else {
-		key := metricsstore.GroupKey{Namespace: args.RequestNamespace(), Job: args.JobID, Group: args.Group}
+		reply.JobID = usageJobID(m.srv.State(), args.RequestNamespace(), args.JobID)
+		key := metricsstore.GroupKey{Namespace: args.RequestNamespace(), Job: reply.JobID, Group: args.Group}
 		points, step, err = store.Query(key, args.Metric, from, to, args.MaxPoints)
 	}
 	if err != nil {
@@ -252,7 +254,8 @@ var summaryMetrics = []string{
 
 // Summary returns the usage of a task group over a window against the
 // resources an allocation of the current job version has, for right-sizing.
-// It needs read-job in the namespace of the request.
+// It needs read-job in the namespace of the request. For a run of a periodic or
+// parameterized job it is the usage of all the runs, like History.
 func (m *MetricsStore) Summary(args *structs.MetricsSummaryRequest, reply *structs.MetricsSummaryResponse) error {
 	aclObj, done, err := m.local(structs.MetricsStoreSummaryRPCMethod, args.ServerID, args, &args.QueryOptions, reply)
 	if done {
@@ -271,7 +274,11 @@ func (m *MetricsStore) Summary(args *structs.MetricsSummaryRequest, reply *struc
 	reply.Window = window
 	reply.Metrics = map[string]*structs.MetricsSummary{}
 
+	reply.JobID = usageJobID(m.srv.State(), args.RequestNamespace(), args.JobID)
 	job, err := m.srv.State().JobByID(nil, args.RequestNamespace(), args.JobID)
+	if err == nil && job == nil { // a run that is gone
+		job, err = m.srv.State().JobByID(nil, args.RequestNamespace(), reply.JobID)
+	}
 	if err != nil {
 		return err
 	}
@@ -294,7 +301,7 @@ func (m *MetricsStore) Summary(args *structs.MetricsSummaryRequest, reply *struc
 	}
 	reply.Enabled = true
 	now := time.Now()
-	key := metricsstore.GroupKey{Namespace: args.RequestNamespace(), Job: args.JobID, Group: args.Group}
+	key := metricsstore.GroupKey{Namespace: args.RequestNamespace(), Job: reply.JobID, Group: args.Group}
 	for _, metric := range summaryMetrics {
 		sum, err := store.Summarize(key, metric, now.Add(-window), now)
 		if err != nil {
@@ -353,6 +360,8 @@ func (op *Operator) MetricsStoreStatus(args *structs.MetricsStoreStatusRequest, 
 	status.MaxDiskSize = st.MaxDiskSize
 	status.Series = st.Series
 	status.MaxSeries = st.MaxSeries
+	status.ClusterSeries = st.ClusterSeries
+	status.MaxClusterSeries = st.MaxClusterSeries
 	status.Oldest = st.Oldest
 	status.Newest = st.Newest
 	status.DroppedReports = st.DroppedReports
@@ -360,6 +369,7 @@ func (op *Operator) MetricsStoreStatus(args *structs.MetricsStoreStatusRequest, 
 	status.DroppedGroups = st.DroppedGroups
 	status.DroppedNames = st.DroppedNames
 	status.DroppedScaledSeries = st.DroppedScaledSeries
+	status.DroppedClusterSeries = st.DroppedClusterSeries
 	status.ForgottenSeries = st.ForgottenSeries
 	status.Retention = st.Retention
 	status.SampleInterval = st.SampleInterval
