@@ -220,6 +220,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* api: A list over all namespaces that is read in pages (`per_page`) has each element once and comes to an end, also when the name of one namespace is the name of another with `-` and more behind it, such as `dev` and `dev-eu`. Before, it could give the same pages again and again and leave out a namespace. Lists of jobs, volumes, variables, secrets, secret engines and network policies were affected.
+
 * deployments: All servers store the same progress deadline for a deployment that is promoted or goes on after a pause: it counts from the time of the request. Before, each server counted from its own clock when it applied the change, again after a restart, so a new leader could let a deployment without progress run much longer than its `progress_deadline`. The event of a node that is marked as ineligible after rejected plans has the time of the plan now, for the same reason.
 
 * api: Reading a network policy whose name ends in `/status` through the HTTP API answers that there is none; before, it answered with the status of the policy named by the rest.

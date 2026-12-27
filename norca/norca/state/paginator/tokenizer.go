@@ -119,22 +119,31 @@ func (it StructsTokenizer) GetToken(raw interface{}) string {
 	return strings.Join(parts, ".")
 }
 
-// CompareTokens orders tokens with a create index by its number: as strings
-// "10.x" sorts before "9.y", and a page that started at index 10 or later
-// returned the elements of index 9 and less a second time.
+// CompareTokens orders tokens part by part, as the tables order their elements.
+// As strings "10.x" sorts before "9.y", and "dev-eu.x" before "dev.y", since "-"
+// sorts before the separator: a page then began with elements of a page before.
 func (it StructsTokenizer) CompareTokens(a, b string) int {
-	if !it.opts.WithCreateIndex {
-		return strings.Compare(a, b)
+	if it.opts.WithCreateIndex {
+		aIndex, aRest, _ := strings.Cut(a, ".")
+		bIndex, bRest, _ := strings.Cut(b, ".")
+		aNum, aErr := strconv.ParseUint(aIndex, 10, 64)
+		bNum, bErr := strconv.ParseUint(bIndex, 10, 64)
+		if aErr != nil || bErr != nil {
+			return strings.Compare(a, b)
+		}
+		if c := cmp.Compare(aNum, bNum); c != 0 {
+			return c
+		}
+		a, b = aRest, bRest
 	}
-	aIndex, aRest, _ := strings.Cut(a, ".")
-	bIndex, bRest, _ := strings.Cut(b, ".")
-	aNum, aErr := strconv.ParseUint(aIndex, 10, 64)
-	bNum, bErr := strconv.ParseUint(bIndex, 10, 64)
-	if aErr != nil || bErr != nil {
-		return strings.Compare(a, b)
+	if it.opts.WithNamespace {
+		// The name of a namespace has no separator, an ID can have one
+		aNamespace, aID, _ := strings.Cut(a, ".")
+		bNamespace, bID, _ := strings.Cut(b, ".")
+		if c := strings.Compare(aNamespace, bNamespace); c != 0 {
+			return c
+		}
+		a, b = aID, bID
 	}
-	if c := cmp.Compare(aNum, bNum); c != 0 {
-		return c
-	}
-	return strings.Compare(aRest, bRest)
+	return strings.Compare(a, b)
 }
