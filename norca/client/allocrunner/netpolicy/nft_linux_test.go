@@ -159,22 +159,22 @@ func TestNft_EgressRules(t *testing.T) {
 		}},
 	}})
 	must.NoError(t, err)
-	must.NoError(t, Apply(a.path, rs))
+	must.NoError(t, applyNetNS(a.path, rs))
 
 	// The allowed destination works, the other one is dropped and counted.
 	must.True(t, dial(t, a, "10.99.0.2:8001"))
 	must.False(t, dial(t, a, "10.99.0.2:8002"))
-	counts, err := ReadCounters(a.path)
+	counts, err := readCounters(a.path, "")
 	must.NoError(t, err)
 	must.Positive(t, counts["egress_default"])
 
 	// Applying again replaces the rules atomically.
-	must.NoError(t, Apply(a.path, rs))
+	must.NoError(t, applyNetNS(a.path, rs))
 
 	// Removing the rule set restores the unrestricted behavior.
-	must.NoError(t, Apply(a.path, nil))
+	must.NoError(t, applyNetNS(a.path, nil))
 	must.True(t, dial(t, a, "10.99.0.2:8002"))
-	counts, err = ReadCounters(a.path)
+	counts, err = readCounters(a.path, "")
 	must.NoError(t, err)
 	must.MapEmpty(t, counts)
 }
@@ -206,11 +206,11 @@ func TestNft_IngressAdminDeny(t *testing.T) {
 		},
 	})
 	must.NoError(t, err)
-	must.NoError(t, Apply(b.path, rs))
+	must.NoError(t, applyNetNS(b.path, rs))
 
 	must.True(t, dial(t, a, "10.99.0.2:9001"))
 	must.False(t, dial(t, a, "10.99.0.2:9002"))
-	counts, err := ReadCounters(b.path)
+	counts, err := readCounters(b.path, "")
 	must.NoError(t, err)
 	must.Positive(t, counts["ingress_admin_0"])
 }
@@ -226,7 +226,7 @@ func TestNft_Gateways(t *testing.T) {
 	must.NoError(t, err)
 	must.NoError(t, ha.RouteAdd(&netlink.Route{LinkIndex: link.Attrs().Index, Gw: net.ParseIP("10.99.0.2")}))
 
-	gws, err := Gateways(a.path)
+	gws, err := gateways(a.path)
 	must.NoError(t, err)
 	must.Eq(t, []netip.Addr{netip.MustParseAddr("10.99.0.2")}, gws)
 }

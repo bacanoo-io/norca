@@ -6,8 +6,7 @@
 // namespace of the allocation.
 //
 // Compile is a pure function, so the semantics of network policies can be
-// tested without root; only Apply and ReadCounters (Linux) touch the
-// kernel.
+// tested without root; only Firewall (Linux) touches the kernel.
 //
 // The rule set lives in the table "inet norca" of the allocation network
 // namespace and has one base chain per restricted direction (hook input for
@@ -28,6 +27,22 @@
 // deny counts and drops, pass returns to the base chain, which then
 // evaluates the namespace layer. The namespace chain accepts the traffic the
 // rules of the namespace policies allow and counts and drops the rest.
+//
+// The two layers of the ingress are also in the table "inet norca" of the
+// network namespace of the node, for the connections that the node forwards to
+// the allocation. The node may masquerade them after its forward hook, and then
+// they arrive with the address of the node, which the base chain accepts:
+//
+//	map ingress_v4 { type ipv4_addr : verdict; elements = { <address> : jump alloc_<id>_ingress } }
+//	chain forward {
+//	  type filter hook forward priority 0; policy accept;
+//	  ct state new ip daddr vmap @ingress_v4  # the same for IPv6
+//	}
+//	chain alloc_<id>_ingress {
+//	  ip saddr <address> accept                # the allocation itself
+//	  jump alloc_<id>_ingress_admin            # as above
+//	  jump alloc_<id>_ingress_ns
+//	}
 package netpolicy
 
 import (

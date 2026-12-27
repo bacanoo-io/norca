@@ -60,6 +60,8 @@ BREAKING CHANGES:
 
 SECURITY:
 
+* network policies: The ingress rules of an allocation hold for the connections that its node forwards to it as well, such as those to its host ports. Before, some connections from other allocations of the same node were taken for traffic of the node itself, which is always allowed. An allocation that needs such a connection is allowed with a peer that selects it, as for a connection to the address of the allocation. The rules for forwarded connections are in the table `inet norca` of the network namespace of the node. Allocations that are running get them when their client is restarted with this version.
+
 * api: The Go client and the CLI do not follow a redirect to another host, or from `https` to `http`, with a request that has a token or another secret in its headers. The error names the target, which is the address to use then.
 
 * acl: A policy with a key that its block does not have, with a value given twice in one block, or with a block without its label is refused when it is written, with the name of the key and the block. A block in JSON that has nothing but blocks inside is refused too, because it can't be read as it is written: add `"capabilities": []` to it, or write the policy in HCL. Before, a misspelled key was passed over, and the policy granted something other than what it says. Policies that are stored already keep working; a policy of this kind is refused when it is written again, also when it is restored from a backup.

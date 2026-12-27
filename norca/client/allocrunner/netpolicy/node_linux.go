@@ -1,0 +1,266 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+//go:build linux
+
+package netpolicy
+
+import (
+	"fmt"
+	"net/netip"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/google/nftables"
+	"github.com/google/nftables/expr"
+	"golang.org/x/sys/unix"
+)
+
+// nodeLock keeps the allocations of a client from changing the table of the
+// node at once: a change follows from what is in it.
+var nodeLock sync.Mutex
+
+// nodeTable is the table in the network namespace of the node, with the
+// ingress rules of its allocations.
+var nodeTable = &nftables.Table{Name: TableName, Family: nftables.TableFamilyINet}
+
+// nodeMaps returns the maps from the address of an allocation to the jump to
+// its rules.
+func nodeMaps() []*nftables.Set {
+	return []*nftables.Set{
+		{Table: nodeTable, Name: nodeMapName(false), IsMap: true, KeyType: nftables.TypeIPAddr, DataType: nftables.TypeVerdict},
+		{Table: nodeTable, Name: nodeMapName(true), IsMap: true, KeyType: nftables.TypeIP6Addr, DataType: nftables.TypeVerdict},
+	}
+}
+
+// nodeEntries is what the table of the node holds of some allocations.
+type nodeEntries struct {
+	elements [][]nftables.SetElement // of nodeMaps
+	chains   []*nftables.Chain
+	counters []nftables.Obj
+}
+
+func (e *nodeEntries) empty() bool {
+	return len(e.chains) == 0 && !slices.ContainsFunc(e.elements, func(s []nftables.SetElement) bool { return len(s) > 0 })
+}
+
+// readNodeEntries reads what the table of the node holds of the allocation,
+// and of any other allocation at one of its addresses: that one is gone, or
+// the address would not have been given away.
+func readNodeEntries(conn *nftables.Conn, alloc Alloc) (*nodeEntries, error) {
+	chains, err := conn.ListChainsOfTableFamily(nodeTable.Family)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list the nftables chains of the node: %w", err)
+	}
+	chains = slices.DeleteFunc(chains, func(c *nftables.Chain) bool { return c.Table.Name != nodeTable.Name })
+	entries := &nodeEntries{}
+	if len(chains) == 0 {
+		return entries, nil
+	}
+
+	prefixes := []string{nodePrefix(alloc.ID)}
+	for _, m := range nodeMaps() {
+		elements, err := conn.GetSetElements(m)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read the nftables map %s of the node: %w", m.Name, err)
+		}
+		elements = slices.DeleteFunc(elements, func(e nftables.SetElement) bool {
+			prefix := verdictPrefix(e.Val)
+			if prefix == prefixes[0] {
+				return false
+			}
+			addr, ok := netip.AddrFromSlice(e.Key)
+			if !ok || !slices.Contains(alloc.Addrs, addr) {
+				return true
+			}
+			if prefix != "" {
+				prefixes = append(prefixes, prefix)
+			}
+			return false
+		})
+		for i := range elements {
+			elements[i] = nftables.SetElement{Key: elements[i].Key}
+		}
+		entries.elements = append(entries.elements, elements)
+	}
+
+	owned := func(name string) bool {
+		return slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(name, p) })
+	}
+	for _, c := range chains {
+		if owned(c.Name) {
+			entries.chains = append(entries.chains, c)
+		}
+	}
+	objs, err := conn.GetObjects(nodeTable)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list the nftables counters of the node: %w", err)
+	}
+	for _, obj := range objs {
+		if c, ok := obj.(*nftables.CounterObj); ok && owned(c.Name) {
+			entries.counters = append(entries.counters, c)
+		}
+	}
+	return entries, nil
+}
+
+// verdictPrefix returns the prefix of the names of the allocation that the
+// verdict of an element of nodeMaps jumps to.
+func verdictPrefix(verdict []byte) string {
+	_, name, _ := strings.Cut(string(verdict), nodeAllocPrefix)
+	id, _, ok := strings.Cut(name, "_")
+	if !ok {
+		return ""
+	}
+	return nodePrefix(id)
+}
+
+// remove removes the entries. The rules go first: they refer to the other
+// chains and to the counters.
+func (e *nodeEntries) remove(conn *nftables.Conn) error {
+	for i, m := range nodeMaps() {
+		if i < len(e.elements) && len(e.elements[i]) > 0 {
+			if err := conn.SetDeleteElements(m, e.elements[i]); err != nil {
+				return err
+			}
+		}
+	}
+	for _, c := range e.chains {
+		conn.FlushChain(c)
+	}
+	for _, c := range e.chains {
+		conn.DelChain(c)
+	}
+	for _, c := range e.counters {
+		conn.DeleteObject(c)
+	}
+	return nil
+}
+
+// applyNode replaces the ingress rules of the allocation in the network
+// namespace of the node; nil removes them.
+//
+// Connections that the node forwards to an allocation are decided there, and
+// not only in the namespace of the allocation: on their way they may be
+// masqueraded, and then come with the address of the node. That is so for a
+// connection to a host port from the bridge of the allocation, and for all
+// that comes from another bridge of the node. In the forward hook the
+// destination is the allocation already, and the source is still the real one.
+func (f *Firewall) applyNode(alloc Alloc, ingress *Chain, counters []*Counter) error {
+	nodeLock.Lock()
+	defer nodeLock.Unlock()
+
+	conn, release, err := openNetNS(f.NodeNS)
+	if err != nil {
+		return err
+	}
+	defer release()
+
+	old, err := readNodeEntries(conn, alloc)
+	if err != nil {
+		return err
+	}
+	if ingress == nil && old.empty() {
+		return nil
+	}
+
+	if ingress != nil {
+		if err := addNodeTable(conn); err != nil {
+			return err
+		}
+	}
+	if err := old.remove(conn); err != nil {
+		return err
+	}
+	if ingress != nil {
+		prefix := nodePrefix(alloc.ID)
+		addCounters(conn, nodeTable, prefix, ingress.Direction, counters)
+		chain := conn.AddChain(&nftables.Chain{Table: nodeTable, Name: prefix + baseChainName(ingress.Direction)})
+		// The allocation itself, through a host port that it publishes.
+		for _, addr := range alloc.Addrs {
+			conn.AddRule(&nftables.Rule{Table: nodeTable, Chain: chain, Exprs: append(
+				addrExprs(ingress.Direction, netip.PrefixFrom(addr, addr.BitLen())),
+				&expr.Verdict{Kind: expr.VerdictAccept})})
+		}
+		addLayers(conn, chain, prefix, ingress)
+		for i, m := range nodeMaps() {
+			var elements []nftables.SetElement
+			for _, addr := range alloc.Addrs {
+				if addr.Is6() == (i == 1) {
+					elements = append(elements, nftables.SetElement{
+						Key:         addr.AsSlice(),
+						VerdictData: &expr.Verdict{Kind: expr.VerdictJump, Chain: chain.Name},
+					})
+				}
+			}
+			if len(elements) == 0 {
+				continue
+			}
+			if err := conn.SetAddElements(m, elements); err != nil {
+				return err
+			}
+		}
+	}
+	if err := conn.Flush(); err != nil {
+		return fmt.Errorf("failed to program the nftables rules of the node: %w", err)
+	}
+	return nil
+}
+
+// addNodeTable adds the table of the node and the chain that finds the rules
+// of an allocation by the destination. Where they exist, they stay as they
+// are.
+func addNodeTable(conn *nftables.Conn) error {
+	conn.AddTable(nodeTable)
+	policy := nftables.ChainPolicyAccept
+	forward := conn.AddChain(&nftables.Chain{
+		Name:     nodeChainName,
+		Table:    nodeTable,
+		Type:     nftables.ChainTypeFilter,
+		Hooknum:  nftables.ChainHookForward,
+		Priority: nftables.ChainPriorityFilter,
+		Policy:   &policy,
+	})
+	conn.FlushChain(forward)
+	for i, m := range nodeMaps() {
+		if err := conn.AddSet(m, nil); err != nil {
+			return err
+		}
+		family, offset, length := byte(unix.NFPROTO_IPV4), uint32(16), uint32(4)
+		if i == 1 {
+			family, offset, length = byte(unix.NFPROTO_IPV6), 24, 16
+		}
+		// Only the first packets of a connection. What conntrack does not
+		// follow is not masqueraded either: it reaches the allocation with
+		// its real source, and is filtered there.
+		exprs := ctStateMatch(expr.CtStateBitNEW)
+		exprs = append(exprs,
+			&expr.Meta{Key: expr.MetaKeyNFPROTO, Register: 1},
+			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{family}},
+			&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: offset, Len: length},
+			&expr.Lookup{SourceRegister: 1, DestRegister: unix.NFT_REG_VERDICT, IsDestRegSet: true, SetName: m.Name, SetID: m.ID})
+		conn.AddRule(&nftables.Rule{Table: nodeTable, Chain: forward, Exprs: exprs})
+	}
+	return nil
+}
+
+// nodeApplied reports whether the ingress rules of the allocation are in the
+// table of the node: whoever loads the nftables rules of the node anew may
+// have removed them.
+func (f *Firewall) nodeApplied(alloc Alloc) (bool, error) {
+	conn, release, err := openNetNS(f.NodeNS)
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	chains, err := conn.ListChainsOfTableFamily(nodeTable.Family)
+	if err != nil {
+		return false, err
+	}
+	name := nodePrefix(alloc.ID) + baseChainName(structs.NetworkPolicyDirectionIngress)
+	return slices.ContainsFunc(chains, func(c *nftables.Chain) bool {
+		return c.Table.Name == nodeTable.Name && c.Name == name
+	}), nil
+}

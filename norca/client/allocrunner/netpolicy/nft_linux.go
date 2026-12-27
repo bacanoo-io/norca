@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"strings"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/google/nftables"
@@ -55,10 +56,42 @@ func openNetNS(nsPath string) (*nftables.Conn, func(), error) {
 	return conn, func() { f.Close() }, nil
 }
 
-// Apply atomically replaces the rule set of the network namespace at nsPath
-// with rs. An empty rule set removes the table, which restores the
-// unrestricted behavior.
-func Apply(nsPath string, rs *Ruleset) error {
+// Apply replaces the rules of the allocation with rs, in its network
+// namespace and in the one of the node, each in one transaction. An empty rule
+// set removes them, which restores the unrestricted behavior.
+func (f *Firewall) Apply(alloc Alloc, rs *Ruleset) error {
+	var ingress *Chain
+	var counters []*Counter
+	if rs != nil {
+		ingress, counters = rs.Ingress, rs.Counters
+	}
+	if err := f.applyNode(alloc, ingress, counters); err != nil {
+		return err
+	}
+	return applyNetNS(alloc.NSPath, rs)
+}
+
+// Remove removes the rules of an allocation from the network namespace of the
+// node. Those in the namespace of the allocation go with it.
+func (f *Firewall) Remove(alloc Alloc) error {
+	if Supported() != nil {
+		return nil // there are none
+	}
+	return f.applyNode(Alloc{ID: alloc.ID}, nil, nil)
+}
+
+// Applied reports whether the rules that Apply wrote are still in the network
+// namespace of the node.
+func (f *Firewall) Applied(alloc Alloc, rs *Ruleset) (bool, error) {
+	if rs == nil || rs.Ingress == nil {
+		return true, nil
+	}
+	return f.nodeApplied(alloc)
+}
+
+// applyNetNS atomically replaces the rule set of the network namespace at
+// nsPath.
+func applyNetNS(nsPath string, rs *Ruleset) error {
 	conn, release, err := openNetNS(nsPath)
 	if err != nil {
 		return err
@@ -72,11 +105,9 @@ func Apply(nsPath string, rs *Ruleset) error {
 	conn.DelTable(table)
 	if !rs.Empty() {
 		conn.AddTable(table)
-		for _, c := range rs.Counters {
-			conn.AddObj(&nftables.CounterObj{Table: table, Name: c.Name})
-		}
 		for _, chain := range []*Chain{rs.Ingress, rs.Egress} {
 			if chain != nil {
+				addCounters(conn, table, "", chain.Direction, rs.Counters)
 				addChain(conn, table, chain)
 			}
 		}
@@ -87,10 +118,27 @@ func Apply(nsPath string, rs *Ruleset) error {
 	return nil
 }
 
-// ReadCounters returns the packet counts of the drop counters of the rule
-// set in the network namespace at nsPath. It returns an empty map if there
-// is no rule set.
-func ReadCounters(nsPath string) (map[string]uint64, error) {
+// ReadCounters returns the packet counts of the drop counters of the
+// allocation: the sum of those in its network namespace and in the one of the
+// node. It returns an empty map if there is no rule set.
+func (f *Firewall) ReadCounters(alloc Alloc) (map[string]uint64, error) {
+	counts, err := readCounters(alloc.NSPath, "")
+	if err != nil {
+		return nil, err
+	}
+	node, err := readCounters(f.NodeNS, nodePrefix(alloc.ID))
+	if err != nil {
+		return nil, err
+	}
+	for name, packets := range node {
+		counts[name] += packets
+	}
+	return counts, nil
+}
+
+// readCounters returns the counters of the table in the network namespace at
+// nsPath whose name has the prefix, by the rest of the name.
+func readCounters(nsPath, prefix string) (map[string]uint64, error) {
 	conn, release, err := openNetNS(nsPath)
 	if err != nil {
 		return nil, err
@@ -108,10 +156,21 @@ func ReadCounters(nsPath string) (map[string]uint64, error) {
 	out := make(map[string]uint64, len(objs))
 	for _, obj := range objs {
 		if c, ok := obj.(*nftables.CounterObj); ok {
-			out[c.Name] = c.Packets
+			if name, ok := strings.CutPrefix(c.Name, prefix); ok {
+				out[name] = c.Packets
+			}
 		}
 	}
 	return out, nil
+}
+
+// addCounters adds the counters of a direction.
+func addCounters(conn *nftables.Conn, table *nftables.Table, prefix, direction string, counters []*Counter) {
+	for _, c := range counters {
+		if c.Direction == direction {
+			conn.AddObj(&nftables.CounterObj{Table: table, Name: prefix + c.Name})
+		}
+	}
 }
 
 func addChain(conn *nftables.Conn, table *nftables.Table, c *Chain) {
@@ -128,13 +187,6 @@ func addChain(conn *nftables.Conn, table *nftables.Table, c *Chain) {
 		Priority: nftables.ChainPriorityFilter,
 		Policy:   &policy,
 	})
-	var admin, ns *nftables.Chain
-	if len(c.Admin) > 0 {
-		admin = conn.AddChain(&nftables.Chain{Name: adminChainName(c.Direction), Table: table})
-	}
-	if c.Isolated {
-		ns = conn.AddChain(&nftables.Chain{Name: nsChainName(c.Direction), Table: table})
-	}
 
 	add := func(chain *nftables.Chain, exprs ...expr.Any) {
 		conn.AddRule(&nftables.Rule{Table: table, Chain: chain, Exprs: exprs})
@@ -160,24 +212,38 @@ func addChain(conn *nftables.Conn, table *nftables.Table, c *Chain) {
 		exprs := addrExprs(c.Direction, netip.PrefixFrom(addr, addr.BitLen()))
 		add(base, append(exprs, &expr.Verdict{Kind: expr.VerdictAccept})...)
 	}
-	if admin != nil {
-		add(base, &expr.Verdict{Kind: expr.VerdictJump, Chain: admin.Name})
+	addLayers(conn, base, "", c)
+}
+
+// addLayers adds the chains of the admin layer and of the namespace layer of a
+// direction, and the jumps to them at the end of from. The names of the chains
+// and counters start with prefix.
+func addLayers(conn *nftables.Conn, from *nftables.Chain, prefix string, c *Chain) {
+	table := from.Table
+	layer := func(name string) *nftables.Chain {
+		chain := conn.AddChain(&nftables.Chain{Name: prefix + name, Table: table})
+		conn.AddRule(&nftables.Rule{Table: table, Chain: from, Exprs: []expr.Any{
+			&expr.Verdict{Kind: expr.VerdictJump, Chain: chain.Name}}})
+		return chain
+	}
+	if len(c.Admin) > 0 {
+		chain := layer(adminChainName(c.Direction))
 		for _, rule := range c.Admin {
-			addRule(conn, table, admin, c.Direction, rule)
+			addRule(conn, chain, prefix, c.Direction, rule)
 		}
 	}
-	if ns != nil {
-		add(base, &expr.Verdict{Kind: expr.VerdictJump, Chain: ns.Name})
+	if c.Isolated {
+		chain := layer(nsChainName(c.Direction))
 		for _, rule := range c.Allow {
-			addRule(conn, table, ns, c.Direction, rule)
+			addRule(conn, chain, prefix, c.Direction, rule)
 		}
-		add(ns,
-			&expr.Objref{Type: nftObjectCounter, Name: c.DefaultCounter},
-			&expr.Verdict{Kind: expr.VerdictDrop})
+		conn.AddRule(&nftables.Rule{Table: table, Chain: chain, Exprs: []expr.Any{
+			&expr.Objref{Type: nftObjectCounter, Name: prefix + c.DefaultCounter},
+			&expr.Verdict{Kind: expr.VerdictDrop}}})
 	}
 }
 
-func addRule(conn *nftables.Conn, table *nftables.Table, chain *nftables.Chain, direction string, rule *Rule) {
+func addRule(conn *nftables.Conn, chain *nftables.Chain, prefix, direction string, rule *Rule) {
 	var udata []byte
 	if rule.Origin != "" {
 		udata = userdata.AppendString(nil, userdata.TypeComment, truncate(rule.Origin, 127))
@@ -191,10 +257,10 @@ func addRule(conn *nftables.Conn, table *nftables.Table, chain *nftables.Chain, 
 			exprs = append(exprs, portExprs(*m.port)...)
 		}
 		if rule.Counter != "" {
-			exprs = append(exprs, &expr.Objref{Type: nftObjectCounter, Name: rule.Counter})
+			exprs = append(exprs, &expr.Objref{Type: nftObjectCounter, Name: prefix + rule.Counter})
 		}
 		exprs = append(exprs, &expr.Verdict{Kind: verdictKind(rule.Verdict)})
-		conn.AddRule(&nftables.Rule{Table: table, Chain: chain, Exprs: exprs, UserData: udata})
+		conn.AddRule(&nftables.Rule{Table: chain.Table, Chain: chain, Exprs: exprs, UserData: udata})
 	}
 }
 
@@ -209,8 +275,13 @@ func verdictKind(v Verdict) expr.VerdictKind {
 	}
 }
 
-// ctStateExprs matches the conntrack state bits.
+// ctStateExprs decides the packets with one of the conntrack state bits.
 func ctStateExprs(bits uint32, verdict expr.VerdictKind) []expr.Any {
+	return append(ctStateMatch(bits), &expr.Verdict{Kind: verdict})
+}
+
+// ctStateMatch matches the conntrack state bits.
+func ctStateMatch(bits uint32) []expr.Any {
 	return []expr.Any{
 		&expr.Ct{Register: 1, Key: expr.CtKeySTATE},
 		&expr.Bitwise{
@@ -221,7 +292,6 @@ func ctStateExprs(bits uint32, verdict expr.VerdictKind) []expr.Any {
 			Xor:            binaryutil.NativeEndian.PutUint32(0),
 		},
 		&expr.Cmp{Op: expr.CmpOpNeq, Register: 1, Data: binaryutil.NativeEndian.PutUint32(0)},
-		&expr.Verdict{Kind: verdict},
 	}
 }
 
@@ -291,10 +361,16 @@ func portExprs(p PortRange) []expr.Any {
 	})
 }
 
-// Gateways returns the gateways of the default routes of the network
+// NodeAddrs returns the addresses that connections of the node itself to the
+// allocation come from.
+func (f *Firewall) NodeAddrs(alloc Alloc) ([]netip.Addr, error) {
+	return gateways(alloc.NSPath)
+}
+
+// gateways returns the gateways of the default routes of the network
 // namespace at nsPath. In bridge mode this is the address of the bridge on
 // the node, the source of traffic from the node itself.
-func Gateways(nsPath string) ([]netip.Addr, error) {
+func gateways(nsPath string) ([]netip.Addr, error) {
 	ns, err := netns.GetFromPath(nsPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open network namespace %q: %w", nsPath, err)

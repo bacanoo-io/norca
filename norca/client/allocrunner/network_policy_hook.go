@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -35,10 +36,11 @@ const (
 	networkPolicyCounterInterval = 10 * time.Second
 )
 
-// networkSpecGetter returns the network isolation spec of the allocation
-// once the network hook has created it.
-type networkSpecGetter interface {
+// networkGetter returns the network of the allocation once the network hook
+// has created it.
+type networkGetter interface {
 	networkSpec() *drivers.NetworkIsolationSpec
+	networkStatus() *structs.AllocNetworkStatus
 }
 
 // taskEventEmitter emits an event on every task of the allocation.
@@ -48,9 +50,11 @@ type taskEventEmitter interface {
 
 // networkPolicyBackend programs the rules; it is replaced in tests.
 type networkPolicyBackend interface {
-	Apply(nsPath string, rs *netpolicy.Ruleset) error
-	ReadCounters(nsPath string) (map[string]uint64, error)
-	Gateways(nsPath string) ([]netip.Addr, error)
+	Apply(alloc netpolicy.Alloc, rs *netpolicy.Ruleset) error
+	Applied(alloc netpolicy.Alloc, rs *netpolicy.Ruleset) (bool, error)
+	Remove(alloc netpolicy.Alloc) error
+	ReadCounters(alloc netpolicy.Alloc) (map[string]uint64, error)
+	NodeAddrs(alloc netpolicy.Alloc) ([]netip.Addr, error)
 }
 
 // networkSpec returns the network isolation spec created by the network
@@ -58,6 +62,12 @@ type networkPolicyBackend interface {
 // policy hook.
 func (h *networkHook) networkSpec() *drivers.NetworkIsolationSpec {
 	return h.spec
+}
+
+// networkStatus returns the addresses of the allocation, after a client
+// restart those of the client state.
+func (h *networkHook) networkStatus() *structs.AllocNetworkStatus {
+	return h.networkStatusSetter.NetworkStatus()
 }
 
 // allocTaskEvents emits task events on every task of an allocation.
@@ -71,20 +81,11 @@ func (a allocTaskEvents) EmitTaskEvents(event *structs.TaskEvent) {
 	}
 }
 
-type nftBackend struct{}
-
-func (nftBackend) Apply(nsPath string, rs *netpolicy.Ruleset) error {
-	return netpolicy.Apply(nsPath, rs)
-}
-func (nftBackend) ReadCounters(nsPath string) (map[string]uint64, error) {
-	return netpolicy.ReadCounters(nsPath)
-}
-func (nftBackend) Gateways(nsPath string) ([]netip.Addr, error) { return netpolicy.Gateways(nsPath) }
-
 // networkPolicyHook enforces the network policies selecting the allocation
 // (Kubernetes features spec, item 7, levels A and B). It writes the compiled
-// rule set into the network namespace of the allocation with nftables and
-// keeps it up to date with a blocking query of the effective rules. It does
+// rule set into the network namespace of the allocation with nftables, the
+// ingress rules also into the one of the node (netpolicy.Firewall), and keeps
+// it up to date with a blocking query of the effective rules. It does
 // nothing for allocations without a network namespace (host mode) and
 // writes no rules when no policy selects the allocation.
 type networkPolicyHook struct {
@@ -92,7 +93,7 @@ type networkPolicyHook struct {
 	rpc        config.RPCer
 	region     string
 	nodeSecret string
-	spec       networkSpecGetter
+	network    networkGetter
 	events     taskEventEmitter
 	backend    networkPolicyBackend
 
@@ -114,14 +115,14 @@ type networkPolicyHook struct {
 }
 
 func newNetworkPolicyHook(logger hclog.Logger, alloc *structs.Allocation, rpc config.RPCer,
-	clientConfig *config.Config, spec networkSpecGetter, events taskEventEmitter) *networkPolicyHook {
+	clientConfig *config.Config, network networkGetter, events taskEventEmitter) *networkPolicyHook {
 	ctx, cancel := context.WithCancel(context.Background())
 	h := &networkPolicyHook{
 		logger:  logger.Named("network_policy"),
 		rpc:     rpc,
-		spec:    spec,
+		network: network,
 		events:  events,
-		backend: nftBackend{},
+		backend: &netpolicy.Firewall{},
 		alloc:   alloc,
 		counts:  make(map[string]uint64),
 		ctx:     ctx,
@@ -141,32 +142,41 @@ func (h *networkPolicyHook) Name() string {
 	return "network_policy"
 }
 
-// netnsPath returns the path of the network namespace of the allocation or
-// "" if it has none or the group network mode cannot enforce rules.
-func (h *networkPolicyHook) netnsPath() string {
+// enforceable returns whether the network mode of the group can enforce rules.
+func (h *networkPolicyHook) enforceable() bool {
 	h.mu.Lock()
 	alloc := h.alloc
 	h.mu.Unlock()
 	if alloc.Job == nil {
-		return ""
+		return false
 	}
 	mode := structs.NetworkPolicyGroupMode(alloc.Job.LookupTaskGroup(alloc.TaskGroup))
-	if !structs.NetworkPolicyModeEnforceable(mode) || !structs.NetworkPolicyModeNeedsNftables(mode) {
-		return ""
+	return structs.NetworkPolicyModeEnforceable(mode) && structs.NetworkPolicyModeNeedsNftables(mode)
+}
+
+// target returns where the rules of the allocation go. It has no namespace if
+// the allocation has none or its network mode cannot enforce rules.
+func (h *networkPolicyHook) target() netpolicy.Alloc {
+	target := netpolicy.Alloc{ID: h.alloc.ID}
+	if !h.enforceable() || h.network == nil {
+		return target
 	}
-	if h.spec == nil {
-		return ""
+	if spec := h.network.networkSpec(); spec != nil {
+		target.NSPath = spec.Path
 	}
-	spec := h.spec.networkSpec()
-	if spec == nil || spec.Path == "" {
-		return ""
+	if status := h.network.networkStatus(); status != nil {
+		for _, s := range []string{status.Address, status.AddressIPv4, status.AddressIPv6} {
+			if addr, err := netip.ParseAddr(s); err == nil && !slices.Contains(target.Addrs, addr.Unmap()) {
+				target.Addrs = append(target.Addrs, addr.Unmap())
+			}
+		}
 	}
-	return spec.Path
+	return target
 }
 
 func (h *networkPolicyHook) Prerun() error {
-	nsPath := h.netnsPath()
-	if nsPath == "" {
+	target := h.target()
+	if target.NSPath == "" {
 		return nil
 	}
 
@@ -175,7 +185,7 @@ func (h *networkPolicyHook) Prerun() error {
 		// The rules programmed before a client restart stay in the network
 		// namespace; keep them and retry in the background.
 		h.logger.Warn("failed to fetch network policies, retrying in the background", "error", err)
-	} else if err := h.sync(nsPath, rules); err != nil {
+	} else if err := h.sync(target, rules); err != nil {
 		if requiresEnforcement(rules) {
 			return fmt.Errorf("failed to enforce network policies: %w", err)
 		}
@@ -183,10 +193,10 @@ func (h *networkPolicyHook) Prerun() error {
 	}
 
 	h.wg.Add(1)
-	go h.watch(nsPath, index)
+	go h.watch(target, index)
 	if h.publishMetrics {
 		h.wg.Add(1)
-		go h.collectCounters(nsPath)
+		go h.collectCounters(target)
 	}
 	return nil
 }
@@ -205,17 +215,31 @@ func (h *networkPolicyHook) stop() {
 	h.wg.Wait()
 }
 
+// remove removes the rules from the network namespace of the node.
+func (h *networkPolicyHook) remove() {
+	if !h.enforceable() {
+		return
+	}
+	if err := h.backend.Remove(netpolicy.Alloc{ID: h.alloc.ID}); err != nil {
+		h.logger.Warn("failed to remove the network policy rules from the network namespace of the node", "error", err)
+	}
+}
+
 // PreKill stops following rule changes before the tasks are killed. The
-// rules stay in place until the network namespace is destroyed.
+// rules stay in place until the tasks are gone.
 func (h *networkPolicyHook) PreKill() { h.stop() }
 
 func (h *networkPolicyHook) Postrun() error {
 	h.stop()
+	h.remove()
 	return nil
 }
 
+// Destroy removes the rules too: an allocation that ended while the client
+// was down has no Postrun.
 func (h *networkPolicyHook) Destroy() error {
 	h.stop()
+	h.remove()
 	return nil
 }
 
@@ -292,7 +316,7 @@ func requiresEnforcement(rules *structs.NetworkPolicyAllocRules) bool {
 }
 
 // sync compiles the rules and applies them if they changed.
-func (h *networkPolicyHook) sync(nsPath string, rules *structs.NetworkPolicyAllocRules) error {
+func (h *networkPolicyHook) sync(target netpolicy.Alloc, rules *structs.NetworkPolicyAllocRules) error {
 	h.mu.Lock()
 	alloc := h.alloc
 	h.mu.Unlock()
@@ -301,10 +325,10 @@ func (h *networkPolicyHook) sync(nsPath string, rules *structs.NetworkPolicyAllo
 	if alloc.AllocatedResources != nil {
 		ports = alloc.AllocatedResources.Shared.Ports
 	}
-	var gateways []netip.Addr
+	var nodeAddrs []netip.Addr
 	if !rules.Empty() {
 		var err error
-		gateways, err = h.backend.Gateways(nsPath)
+		nodeAddrs, err = h.backend.NodeAddrs(target)
 		if err != nil {
 			h.logger.Warn("failed to look up the node addresses of the allocation network", "error", err)
 		}
@@ -313,24 +337,31 @@ func (h *networkPolicyHook) sync(nsPath string, rules *structs.NetworkPolicyAllo
 		Namespace: alloc.Namespace,
 		Rules:     rules,
 		Ports:     ports,
-		NodeAddrs: gateways,
+		NodeAddrs: nodeAddrs,
 	})
 	if err != nil {
 		return err
 	}
 
-	rendered := rs.String()
+	if rs != nil && rs.Ingress != nil && len(target.Addrs) == 0 {
+		h.logger.Warn("the addresses of the allocation are not known, its ingress rules do not hold for connections that the node forwards")
+	}
+
+	rendered := rs.String() + rs.NodeString(target)
 	h.mu.Lock()
 	unchanged := rendered == h.applied
 	h.mu.Unlock()
 	if unchanged {
-		return nil
+		if applied, err := h.backend.Applied(target, rs); err != nil || applied {
+			return err
+		}
+		h.logger.Warn("the network policy rules are gone from the network namespace of the node, writing them again")
 	}
 
 	// Count the drops of the rules about to be replaced.
-	h.emitCounters(nsPath)
+	h.emitCounters(target)
 
-	if err := h.backend.Apply(nsPath, rs); err != nil {
+	if err := h.backend.Apply(target, rs); err != nil {
 		h.warn(fmt.Sprintf("network policies could not be enforced: %v", err))
 		return err
 	}
@@ -368,7 +399,7 @@ func (h *networkPolicyHook) warn(msg string) {
 }
 
 // watch follows the effective rules with a blocking query.
-func (h *networkPolicyHook) watch(nsPath string, index uint64) {
+func (h *networkPolicyHook) watch(target netpolicy.Alloc, index uint64) {
 	defer h.wg.Done()
 
 	retry := 0
@@ -390,7 +421,7 @@ func (h *networkPolicyHook) watch(nsPath string, index uint64) {
 			continue
 		}
 		retry = 0
-		if err := h.sync(nsPath, rules); err != nil {
+		if err := h.sync(target, rules); err != nil {
 			h.logger.Error("failed to apply network policies", "error", err)
 		}
 		if next <= index {
@@ -417,7 +448,7 @@ func (h *networkPolicyHook) sleep(d time.Duration) bool {
 }
 
 // collectCounters periodically publishes the drop counters.
-func (h *networkPolicyHook) collectCounters(nsPath string) {
+func (h *networkPolicyHook) collectCounters(target netpolicy.Alloc) {
 	defer h.wg.Done()
 	ticker := time.NewTicker(networkPolicyCounterInterval)
 	defer ticker.Stop()
@@ -426,14 +457,14 @@ func (h *networkPolicyHook) collectCounters(nsPath string) {
 		case <-h.ctx.Done():
 			return
 		case <-ticker.C:
-			h.emitCounters(nsPath)
+			h.emitCounters(target)
 		}
 	}
 }
 
 // emitCounters reads the drop counters and publishes their increase since
 // the last read as the client.allocs.network_policy.dropped metric.
-func (h *networkPolicyHook) emitCounters(nsPath string) {
+func (h *networkPolicyHook) emitCounters(target netpolicy.Alloc) {
 	h.mu.Lock()
 	counters := h.counters
 	alloc := h.alloc
@@ -442,7 +473,7 @@ func (h *networkPolicyHook) emitCounters(nsPath string) {
 		return
 	}
 
-	counts, err := h.backend.ReadCounters(nsPath)
+	counts, err := h.backend.ReadCounters(target)
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {
 			h.logger.Debug("failed to read network policy counters", "error", err)

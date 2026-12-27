@@ -27,11 +27,16 @@ func (f fakeNetSpec) networkSpec() *drivers.NetworkIsolationSpec {
 	return &drivers.NetworkIsolationSpec{Mode: drivers.NetIsolationModeGroup, Path: f.path}
 }
 
+func (f fakeNetSpec) networkStatus() *structs.AllocNetworkStatus {
+	return &structs.AllocNetworkStatus{Address: "172.26.64.2", AddressIPv4: "172.26.64.2", AddressIPv6: "fd00::2"}
+}
+
 // fakeNetPolicyRPC answers GetAllocRules from a queue; when the queue is
 // empty it blocks like a blocking query until the next push.
 type fakeNetPolicyRPC struct {
 	mu      sync.Mutex
 	queue   []*structs.NetworkPolicyAllocResponse
+	last    *structs.NetworkPolicyAllocRules
 	err     error
 	calls   int
 	pushed  chan struct{}
@@ -68,6 +73,7 @@ func (f *fakeNetPolicyRPC) RPC(method string, args, reply interface{}) error {
 		if len(f.queue) > 0 {
 			resp := f.queue[0]
 			f.queue = f.queue[1:]
+			f.last = resp.Rules
 			f.mu.Unlock()
 			*reply.(*structs.NetworkPolicyAllocResponse) = *resp
 			return nil
@@ -78,7 +84,9 @@ func (f *fakeNetPolicyRPC) RPC(method string, args, reply interface{}) error {
 		case <-time.After(200 * time.Millisecond):
 			// Simulate the end of a blocking query.
 			r := reply.(*structs.NetworkPolicyAllocResponse)
-			r.Rules = nil
+			f.mu.Lock()
+			r.Rules = f.last
+			f.mu.Unlock()
 			r.Index = req.MinQueryIndex
 			return nil
 		}
@@ -90,25 +98,43 @@ type fakeNetPolicyBackend struct {
 	applied  []*netpolicy.Ruleset
 	applyErr error
 	counts   map[string]uint64
+
+	target  netpolicy.Alloc // of the last Apply
+	lost    bool            // the rules of the node are gone
+	removed []string        // IDs of allocations
 }
 
-func (b *fakeNetPolicyBackend) Apply(_ string, rs *netpolicy.Ruleset) error {
+func (b *fakeNetPolicyBackend) Apply(target netpolicy.Alloc, rs *netpolicy.Ruleset) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.applyErr != nil {
 		return b.applyErr
 	}
 	b.applied = append(b.applied, rs)
+	b.target, b.lost = target, false
 	return nil
 }
 
-func (b *fakeNetPolicyBackend) ReadCounters(string) (map[string]uint64, error) {
+func (b *fakeNetPolicyBackend) Applied(netpolicy.Alloc, *netpolicy.Ruleset) (bool, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return !b.lost, nil
+}
+
+func (b *fakeNetPolicyBackend) Remove(target netpolicy.Alloc) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.removed = append(b.removed, target.ID)
+	return nil
+}
+
+func (b *fakeNetPolicyBackend) ReadCounters(netpolicy.Alloc) (map[string]uint64, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.counts, nil
 }
 
-func (b *fakeNetPolicyBackend) Gateways(string) ([]netip.Addr, error) {
+func (b *fakeNetPolicyBackend) NodeAddrs(netpolicy.Alloc) ([]netip.Addr, error) {
 	return []netip.Addr{netip.MustParseAddr("172.26.64.1")}, nil
 }
 
@@ -232,6 +258,39 @@ func TestNetworkPolicyHook_ApplyAndFollow(t *testing.T) {
 	must.NoError(t, h.Postrun())
 }
 
+// The part of the rules that is in the network namespace of the node goes by
+// the addresses of the allocation, comes back when it is lost, and goes with
+// the allocation.
+func TestNetworkPolicyHook_RulesOfTheNode(t *testing.T) {
+	ci.Parallel(t)
+
+	rules := testNetPolicyRules(structs.NetworkPolicyEnforcementRequired)
+	rules.Policies[0].DefaultDeny = []string{structs.NetworkPolicyDirectionIngress}
+	rpc := newFakeNetPolicyRPC()
+	rpc.push(10, rules)
+	alloc := testNetPolicyAlloc("bridge")
+	h, backend, _ := newTestNetPolicyHook(t, alloc, rpc)
+	must.NoError(t, h.Prerun())
+	must.Eq(t, netpolicy.Alloc{
+		ID:     alloc.ID,
+		NSPath: "/var/run/netns/test",
+		Addrs:  []netip.Addr{netip.MustParseAddr("172.26.64.2"), netip.MustParseAddr("fd00::2")},
+	}, backend.target)
+
+	backend.mu.Lock()
+	backend.lost = true
+	backend.mu.Unlock()
+	rpc.push(10, rules) // the end of a blocking query without a change
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
+		return len(backend.appliedRulesets()) == 2
+	}), wait.Timeout(5*time.Second), wait.Gap(20*time.Millisecond)))
+
+	h.Shutdown() // the client stops, the allocation runs on
+	must.SliceEmpty(t, backend.removed)
+	must.NoError(t, h.Destroy()) // also without Postrun
+	must.Eq(t, []string{alloc.ID}, backend.removed)
+}
+
 func TestNetworkPolicyHook_ApplyFailure(t *testing.T) {
 	ci.Parallel(t)
 
@@ -265,7 +324,7 @@ func TestNetworkPolicyHook_Counters(t *testing.T) {
 	backend.mu.Lock()
 	backend.counts = map[string]uint64{"egress_default": 7}
 	backend.mu.Unlock()
-	h.emitCounters("/var/run/netns/test")
+	h.emitCounters(h.target())
 	h.mu.Lock()
 	must.Eq(t, uint64(7), h.counts["egress_default"])
 	h.mu.Unlock()
