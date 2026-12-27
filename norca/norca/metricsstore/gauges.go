@@ -569,7 +569,7 @@ func (s *Store) RecordNodeHost(labels map[string]string, host *structs.NodeHostU
 			value{MetricNodeInodesUsedPercent, host.InodesUsedPercent})
 	}
 	ts := at.Unix()
-	weight := float64(host.Samples)
+	weight := float64(min(host.Samples, MaxAppSamples))
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -583,11 +583,19 @@ func (s *Store) RecordNodeHost(labels map[string]string, host *structs.NodeHostU
 		return
 	}
 	for _, v := range values {
+		// The numbers are what a client says. One that is not finite could not
+		// be read by anybody.
+		if !v.v.IsUsage() || math.IsInf(v.v.Avg*weight, 0) {
+			continue
+		}
 		key, ok := s.gaugeSeriesLocked(v.metric, labels, start)
 		if !ok {
 			continue
 		}
 		cur := pending[key]
+		if math.IsInf(cur.sum+v.v.Avg*weight, 0) {
+			continue
+		}
 		if cur.weight == 0 || v.v.Max > cur.max {
 			cur.max = v.v.Max
 		}

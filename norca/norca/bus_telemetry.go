@@ -339,14 +339,20 @@ func (s *Server) recordNodeHost(report *structs.TaskGroupUsageReport, at time.Ti
 	}, report.Host, at)
 }
 
-// keepOwnTaskGroups leaves in a report only the task groups its node has an
-// allocation of, running or ended, as the state of this server has them, and
-// no more allocations of a group than the node has. The node ID of a report
-// is checked against its subject; without this a node could still report the
-// usage of any job, move its autoscaler and fill the metrics store with
-// series of groups that do not exist. What is left out is counted
+// keepOwnTaskGroups leaves in a report, published at the time published, only
+// the task groups that its node can have run in the window of the report, as
+// the state of this server has them, each once, with no more allocations and
+// samples than these allocations can have (limitGroupUsage). The node ID of a
+// report is checked against its subject; without this a node could still
+// report the usage of any job, move its autoscaler and fill the metrics store
+// with series of groups that do not exist. What is left out is counted
 // (norca.server.bus.telemetry.foreign_groups) and logged once a minute.
-func (s *Server) keepOwnTaskGroups(report *structs.TaskGroupUsageReport) {
+func (s *Server) keepOwnTaskGroups(report *structs.TaskGroupUsageReport, published time.Time) {
+	window := s.usageWindow(report)
+	samples := usageSamples(window)
+	if report.Host != nil {
+		report.Host.Samples = min(report.Host.Samples, samples)
+	}
 	if len(report.Groups) == 0 {
 		return
 	}
@@ -357,21 +363,24 @@ func (s *Server) keepOwnTaskGroups(report *structs.TaskGroupUsageReport) {
 	}
 	type groupKey struct{ namespace, job, group string }
 	own := make(map[groupKey]int, len(allocs))
+	since := published.Add(-window)
 	for _, alloc := range allocs {
-		own[groupKey{alloc.Namespace, alloc.JobID, alloc.TaskGroup}]++
+		if ranSince(alloc, since) {
+			own[groupKey{alloc.Namespace, alloc.JobID, alloc.TaskGroup}]++
+		}
 	}
 	kept := report.Groups[:0]
 	for _, g := range report.Groups {
 		if g == nil {
 			continue
 		}
-		n, ok := own[groupKey{g.Namespace, g.JobID, g.TaskGroup}]
+		key := groupKey{g.Namespace, g.JobID, g.TaskGroup}
+		n, ok := own[key]
 		if !ok {
 			continue
 		}
-		if g.Allocs > n {
-			g.Allocs = n
-		}
+		delete(own, key) // a client names a group once
+		limitGroupUsage(g, n, samples)
 		kept = append(kept, g)
 	}
 	foreign := len(report.Groups) - len(kept)
@@ -384,7 +393,7 @@ func (s *Server) keepOwnTaskGroups(report *structs.TaskGroupUsageReport) {
 	now := time.Now().UnixNano()
 	if last := s.busTelemetryForeignLogged.Load(); now-last > int64(telemetryForeignLogInterval) &&
 		s.busTelemetryForeignLogged.CompareAndSwap(last, now) {
-		s.logger.Warn("system bus: a usage report named task groups its node has no allocation of; they are left out",
+		s.logger.Warn("system bus: a usage report named task groups its node did not run; they are left out",
 			"node_id", report.NodeID, "groups", foreign, "total", total)
 	}
 }
@@ -423,15 +432,15 @@ func (s *Server) handleTelemetry(m jetstream.Msg) {
 	}
 	// The report is handled by the time it is acknowledged.
 	defer func() { _ = m.Ack() }()
-	s.keepOwnTaskGroups(&report)
-	s.keepScaledAppMetrics(&report)
-
 	published := time.Now()
 	var sequence uint64
 	if meta, err := m.Metadata(); err == nil {
 		published = publishedTime(meta.Timestamp, published)
 		sequence = meta.Sequence.Stream
 	}
+	s.keepOwnTaskGroups(&report, published)
+	s.keepScaledAppMetrics(&report)
+
 	if s.metricsStore != nil {
 		if !s.metricsStore.IngestStream(usageOfRuns(s.fsm.State(), &report), published, sequence) {
 			return // delivered again: the autoscaler has it too

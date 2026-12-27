@@ -268,7 +268,7 @@ func TestBusTelemetry_TaskGroupUsage(t *testing.T) {
 	// The same on the report alone.
 	report := &structs.TaskGroupUsageReport{NodeID: node.ID, Groups: append(group("other"), group("api")...)}
 	report.Groups[1].Allocs = 7
-	s.keepOwnTaskGroups(report)
+	s.keepOwnTaskGroups(report, time.Now())
 	must.Len(t, 1, report.Groups)
 	must.Eq(t, "api", report.Groups[0].JobID)
 	must.Eq(t, 1, report.Groups[0].Allocs)

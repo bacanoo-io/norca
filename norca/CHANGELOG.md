@@ -309,6 +309,8 @@ BUG FIXES:
 
 * metrics: The metrics store records again when the clock of a server was ahead for a while. Before, it dropped the metrics of the present until the time that the clock had shown, also after a restart, and nothing said so. The server now sets the times that lie in the future back, at its start and while it runs, and logs a warning. The clock of another server no longer matters for the time of a report either.
 
+* metrics: The usage report of a node counts in the average of a task group, and for its scaling policy, with no more than the node can have measured of the allocations that it ran. Before, the number of measurements was taken as the node said it, and negative values were taken too, so one node could decide the average of a group. A value of the node itself that is not a finite number is left out.
+
 * csi: A volume stays claimed until the client of the allocation that used it has unmounted it, or its node is down or removed. Before, the claim was released as soon as the allocation had to stop, or when the unmount failed, so another allocation could write to the volume while the first one still did.
 
 * csi: The controller plugin detaches a volume from a node only when no other allocation has it mounted there. Before, an allocation that was stopping or whose unmount had failed was not counted.

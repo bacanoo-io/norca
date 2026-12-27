@@ -3,7 +3,10 @@
 
 package structs
 
-import "time"
+import (
+	"math"
+	"time"
+)
 
 // TaskGroupUsageReport is the resource usage of the task groups running on a
 // client node, aggregated by the client over one window. Clients publish it
@@ -121,6 +124,12 @@ type TaskGroupUsage struct {
 	// own number of samples; at most MaxAppMetricsPerGroup names. A group can
 	// carry them without any cgroup measurement (Samples is 0).
 	App map[string]AppUsageValue `json:",omitempty"`
+}
+
+// IsUsage reports whether the value can be a measured usage: neither number is
+// negative, infinite or not a number.
+func (v TaskGroupUsageValue) IsUsage() bool {
+	return v.Avg >= 0 && v.Avg <= math.MaxFloat64 && v.Max >= 0 && v.Max <= math.MaxFloat64
 }
 
 // TaskGroupUsageValue is the average and the maximum of a usage value.

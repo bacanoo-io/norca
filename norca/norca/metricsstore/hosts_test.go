@@ -5,6 +5,7 @@ package metricsstore
 
 import (
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -294,4 +295,24 @@ func TestStore_HostDiskCap(t *testing.T) {
 	last := s.Status()
 	must.True(t, last.Oldest.After(st.Oldest))
 	must.Eq(t, after.Hosts.Oldest, last.Hosts.Oldest)
+}
+
+// A value of a node that is not finite, or makes the average not finite, is
+// left out: nobody could read the history of the node.
+func TestStore_NodeHostNotFinite(t *testing.T) {
+	ci.Parallel(t)
+	s := openTest(t, testConfig(""))
+	defer func() { must.NoError(t, s.Close()) }()
+	at := time.Now().Add(-10 * time.Minute).Truncate(30 * time.Second)
+	good := &structs.NodeHostUsage{Samples: 1, CPUPercent: structs.TaskGroupUsageValue{Avg: 5, Max: 6}}
+	s.RecordNodeHost(nodeLabels("n1"), good, at)
+	for _, v := range []structs.TaskGroupUsageValue{{Avg: 1e308, Max: 1}, {Avg: math.NaN()}, {Max: math.Inf(1)}, {Avg: -1}} {
+		s.RecordNodeHost(nodeLabels("n1"), &structs.NodeHostUsage{Samples: 1 << 40, CPUPercent: v}, at)
+	}
+	must.NoError(t, s.flush(time.Now()))
+	points, _, err := s.QueryGauge(MetricNodeCPUUsed, nodeLabels("n1"), at, at.Add(time.Minute), 0)
+	must.NoError(t, err)
+	must.Len(t, 1, points)
+	must.Eq(t, 5.0, points[0].Avg)
+	must.Eq(t, 6.0, points[0].Max)
 }

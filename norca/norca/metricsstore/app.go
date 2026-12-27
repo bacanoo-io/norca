@@ -88,11 +88,10 @@ func (s *Store) reportedIndex(gs *groupSeries, w *window) nameIndex {
 	return nameIndex{names: &gs.reported, count: &s.reportedNames, values: &w.reported}
 }
 
-// MaxAppSamples is the most samples one application value of a report counts
-// with, in a window of the store and in a bucket of the autoscaler. The
-// number comes from a client: far more than the allocations of a node can
-// read in a report interval, it keeps one report from outweighing those of
-// every other node of the group.
+// MaxAppSamples is the most samples one value of a report counts with, in a
+// window of the store and in a bucket of the autoscaler. It keeps the sums
+// finite. What a node can have measured is far less: the server limits the
+// samples of a report to that before it hands the report on.
 const MaxAppSamples = 1 << 20
 
 // appWindow combines the values of an application value in one sample
