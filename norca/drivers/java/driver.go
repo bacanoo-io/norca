@@ -432,6 +432,7 @@ func (d *Driver) RecoverTask(handle *drivers.TaskHandle) error {
 	h := &taskHandle{
 		exec:         execImpl,
 		pid:          taskState.Pid,
+		oomKills:     cgutil.WatchOOMKills(taskState.Pid),
 		pluginClient: pluginClient,
 		taskConfig:   taskState.TaskConfig,
 		procState:    drivers.TaskStateRunning,
@@ -546,6 +547,7 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 	h := &taskHandle{
 		exec:         exec,
 		pid:          ps.Pid,
+		oomKills:     cgutil.WatchOOMKills(ps.Pid),
 		pluginClient: pluginClient,
 		taskConfig:   cfg,
 		procState:    drivers.TaskStateRunning,

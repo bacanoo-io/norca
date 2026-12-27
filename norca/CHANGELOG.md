@@ -250,6 +250,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* java: The end of a task that took more memory than its limit is reported as an OOM kill, as with `exec`.
+
 * exec, java, raw_exec: `alloc exec` without a terminal gets the exit code when the command ends. Before, it came only after the next input or the end of the input.
 
 * raw_exec, qemu: With `logs { disabled = true }` the end of a task is seen when its main process ends. Before, the task counted as running until each process that it had started ended.

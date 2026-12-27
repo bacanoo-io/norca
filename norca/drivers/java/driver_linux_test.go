@@ -10,6 +10,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	ctestutil "github.com/bacanoo-io/norca/norca/client/testutil"
+	"github.com/bacanoo-io/norca/norca/drivers/shared/executor"
 	"github.com/bacanoo-io/norca/norca/helper/pluginutils/hclutils"
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	basePlug "github.com/bacanoo-io/norca/norca/plugins/base"
@@ -77,4 +78,25 @@ func TestJavaDriver_ArgsNotLogged(t *testing.T) {
 	must.NoError(t, err)
 	t.Cleanup(func() { _ = harness.DestroyTask(task.ID, true) })
 	log.NotContains(t, task, "password-of-the-task")
+}
+
+// A task that takes more memory than its limit is reported as such.
+func TestTaskHandle_OOMKilled(t *testing.T) {
+	ci.Parallel(t)
+	for _, killed := range []bool{false, true} {
+		h := &taskHandle{exec: endedExecutor{}, oomKills: oomKills(killed), logger: testlog.HCLogger(t)}
+		h.run()
+		must.Eq(t, killed, h.exitResult.OOMKilled)
+		must.Eq(t, 137, h.exitResult.ExitCode)
+	}
+}
+
+type oomKills bool
+
+func (k oomKills) Killed() bool { return bool(k) }
+
+type endedExecutor struct{ executor.Executor }
+
+func (endedExecutor) Wait(context.Context) (*executor.ProcessState, error) {
+	return &executor.ProcessState{ExitCode: 137}, nil
 }
