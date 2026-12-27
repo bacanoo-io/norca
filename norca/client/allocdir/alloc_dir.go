@@ -734,32 +734,41 @@ func (d *AllocDir) ChangeEvents(ctx context.Context, path string, curOffset int6
 	return d.watchFile(ctx, path, curOffset)
 }
 
+// copySuffix is the end of the name of a file that is being copied.
+const copySuffix = ".norca-copy"
+
 // fileCopy from src to dst setting the permissions and owner (if uid & gid are
-// both greater than 0)
+// both greater than 0). dst is there only when it is complete: a copy that ends in the
+// middle, for a full disk or the end of the client, leaves a file of another name, which
+// the next copy replaces (Norca).
 func fileCopy(src, dst string, uid, gid int, perm os.FileMode) error {
-	// Do a simple copy.
 	srcFile, err := os.Open(src)
 	if err != nil {
 		return fmt.Errorf("Couldn't open src file %v: %v", src, err)
 	}
 	defer srcFile.Close()
 
-	dstFile, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	tmp := dst + copySuffix
+	if err := os.Remove(tmp); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("Couldn't remove an earlier copy %v: %v", tmp, err)
+	}
+	dstFile, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
 	if err != nil {
 		return fmt.Errorf("Couldn't create destination file %v: %v", dst, err)
 	}
-	defer dstFile.Close()
-
-	if _, err := io.Copy(dstFile, srcFile); err != nil {
-		return fmt.Errorf("Couldn't copy %q to %q: %v", src, dst, err)
+	_, err = io.Copy(dstFile, srcFile)
+	if err == nil && uid != idUnsupported && gid != idUnsupported {
+		err = dstFile.Chown(uid, gid)
 	}
-
-	if uid != idUnsupported && gid != idUnsupported {
-		if err := dstFile.Chown(uid, gid); err != nil {
-			return fmt.Errorf("Couldn't copy %q to %q: %v", src, dst, err)
-		}
+	// a file system may tell only now that it has no room for the content
+	err = errors.Join(err, dstFile.Close())
+	if err == nil {
+		err = os.Rename(tmp, dst)
 	}
-
+	if err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("Couldn't copy %q to %q: %w", src, dst, err)
+	}
 	return nil
 }
 

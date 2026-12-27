@@ -1512,6 +1512,8 @@ BUG FIXES:
 
 * client: A task that empties its `secrets` directory, or its shared `alloc` directory, no longer makes the client mount the directory a second time at the next start of the client or the task. The secrets were hidden and reported as lost, and the directory of the allocation could not be removed. The file `.nomad-mount` is not in the `secrets` directory any more.
 
+* client: A file that was cut while it was copied into the chroot of a task, by a full disk or the end of the client, is copied again at the next start of the task. Before, the task ran with the part of the library or program that was there.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.
