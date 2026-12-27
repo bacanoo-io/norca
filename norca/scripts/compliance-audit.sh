@@ -101,11 +101,28 @@ else
 fi
 
 # 4. Every modified upstream file keeps its HashiCorp copyright line and has a
-#    Norca line (Modifications Copyright or SPDX-FileCopyrightText).
+#    Norca line (Modifications Copyright or SPDX-FileCopyrightText). The
+#    upstream files are those of the import: Norca's own file at the path of a
+#    BUSL-1.1 file of the tag is not a modified one.
+
+# header_marks prints a line for each object named on the standard input: "u"
+# for an upstream copyright line and "n" for a Norca line in its first 12
+# lines, "-" for none.
+header_marks() {
+	git cat-file --batch='@@NORCA-AUDIT@@' | awk '
+		function marks() {
+			if (n) print (h ~ /Copyright (\(c\) )?(HashiCorp|IBM Corp)/ ? "u" : "-") (h ~ /Norca/ ? "n" : "-")
+		}
+		/^@@NORCA-AUDIT@@$/ { marks(); n++; h = ""; lines = 0; next }
+		lines < 12 { h = h "\n" $0; lines++ }
+		END { marks() }'
+}
+EMPTY=e69de29bb2d1d6434b8b29ae775ad8c2e48c5391 # the blob of an empty file
+
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
 {
-	git ls-tree -r "$NOMAD_TAG" | awk -F'\t' '{split($1, a, " "); p = $2; sub(/^nomad\//, "norca/", p); print "norca/" p "\t" a[3]}'
+	git ls-tree -r "$imp:nomad" | awk -F'\t' '{split($1, a, " "); p = $2; sub(/^nomad\//, "norca/", p); print "norca/" p "\t" a[3]}'
 	# Nomad Pack (norca/pack/) was removed from the tree in November 2026:
 	# no file at HEAD comes from it, and check 3 still reads its history.
 	# The exec2 driver came in unchanged from nomad-driver-exec2 v0.1.1 in one
@@ -115,23 +132,25 @@ trap 'rm -rf "$t"' EXIT
 } | LC_ALL=C sort >"$t/base"
 git ls-tree -r HEAD -- norca | awk -F'\t' '{split($1, a, " "); print $2 "\t" a[3]}' | LC_ALL=C sort >"$t/head"
 LC_ALL=C join -t "$(printf '\t')" -a 1 -e - -o 0,1.2,2.2 "$t/head" "$t/base" |
-	awk -F'\t' '$2 != $3 {print $1}' >"$t/changed"
-git cat-file --batch='@@NORCA-AUDIT@@' <<<"$(sed 's/^/HEAD:/' "$t/changed")" |
-	awk -v list="$t/changed" '
-		BEGIN { while ((getline f < list) > 0) files[++n] = f }
-		/^@@NORCA-AUDIT@@$/ { i++; lines = 0; next }
-		lines < 12 { h[i] = h[i] "\n" $0; lines++ }
-		END {
-			for (j = 1; j <= n; j++)
-				if (h[j] ~ /Copyright (\(c\) )?(HashiCorp|IBM Corp)/ && h[j] !~ /Norca/) print files[j]
-		}' >"$t/missing"
-nchanged=$(wc -l <"$t/changed")
-nmissing=$(wc -l <"$t/missing")
-if [ "$nmissing" -eq 0 ]; then
-	pass "all $nchanged modified upstream files carry a Norca copyright line"
-else
-	fail "$nmissing of $nchanged modified upstream files have no Norca copyright line:"
+	awk -F'\t' '$2 != $3' >"$t/changed"
+# path, marks at HEAD, marks of the upstream file; a file that is not at an
+# upstream path has "-" for the blob, and may still be a copy of an upstream one
+paste <(cut -f1 "$t/changed") <(cut -f2 "$t/changed" | header_marks) \
+	<(cut -f3 "$t/changed" | sed "s/^-$/$EMPTY/" | header_marks) >"$t/marks"
+awk -F'\t' '$2 == "u-" {print $1}' "$t/marks" >"$t/missing"
+awk -F'\t' '$3 ~ /^u/ && $2 !~ /^u/ {print $1}' "$t/marks" >"$t/lost"
+nchanged=$(awk -F'\t' '$3 != "-"' "$t/changed" | wc -l)
+if [ -s "$t/missing" ]; then
+	fail "$(wc -l <"$t/missing") files with an upstream copyright line have no Norca copyright line:"
 	sed 's/^/      /' "$t/missing"
+else
+	pass "every changed or new file with an upstream copyright line has a Norca line"
+fi
+if [ -s "$t/lost" ]; then
+	fail "$(wc -l <"$t/lost") of the $nchanged modified upstream files lost their upstream copyright line:"
+	sed 's/^/      /' "$t/lost"
+else
+	pass "the $nchanged modified upstream files keep their upstream copyright line"
 fi
 
 # 5. No upstream Nomad module comes from the module proxy. Each module on its
