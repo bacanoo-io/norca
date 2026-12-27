@@ -7,12 +7,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"time"
 
-	"github.com/bacanoo-io/norca/norca/client/allocrunner/taskrunner/state"
 	"github.com/bacanoo-io/norca/norca/client/logmon"
-	"github.com/bacanoo-io/norca/norca/helper/users/dynamic"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
 )
@@ -42,27 +39,6 @@ func (tr *TaskRunner) LoseState(again bool) {
 	}
 	tr.lostRun = !tr.state.StartedAt.IsZero() || tr.state.State == structs.TaskStateRunning
 	tr.state.State = structs.TaskStatePending // it runs once this runner has started it
-
-	// The process that is left has its dynamic user, and so have the files of the task
-	if tr.usesDynamicUser() {
-		if id, ok := tr.lostDynamicUser(); ok {
-			tr.localState.Hooks[dynamicUserHookName] = &state.HookState{
-				Data: map[string]string{dynamicUserStateKey: strconv.Itoa(int(id))},
-			}
-			tr.restoreDynamicUser()
-		}
-	}
-}
-
-// lostDynamicUser returns the dynamic user that the task had. The driver gave it the fifo of
-// the output, which the client had made.
-func (tr *TaskRunner) lostDynamicUser() (dynamic.UGID, bool) {
-	if tr.logmonHookConfig.disabled {
-		return 0, false
-	}
-	uid, ok := fifoOwner(tr.logmonHookConfig.stdoutFifo)
-	id, allowed := dynamic.UGID(uid), tr.clientConfig.DynamicUsers
-	return id, ok && id >= allowed.Min && id <= allowed.Max
 }
 
 // StopLost stops what is left of a task whose state is lost, and returns whether a process was
@@ -163,8 +139,11 @@ func (tr *TaskRunner) EndLost(blocked error, other string, startAgain bool) {
 		event.SetDisplayMessage(lostStateText + " No process was left, and how it ended is not known")
 	}
 
-	tr.lostLeft = blocked != nil && other == ""
-	tr.saveLost(tr.lostLeft || tr.lostRun && !tr.lostStopped)
+	left := blocked != nil && other == ""
+	if left {
+		tr.processesLeft()
+	}
+	tr.saveLost(left || tr.lostRun && !tr.lostStopped)
 	tr.EmitEvent(event)
 	if blocked != nil {
 		tr.killCtxCancel()

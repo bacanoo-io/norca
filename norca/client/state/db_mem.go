@@ -14,6 +14,7 @@ import (
 	driverstate "github.com/bacanoo-io/norca/norca/client/pluginmanager/drivermanager/state"
 	"github.com/bacanoo-io/norca/norca/client/serviceregistration/checks"
 	cstructs "github.com/bacanoo-io/norca/norca/client/structs"
+	"github.com/bacanoo-io/norca/norca/helper/users/dynamic"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/hashicorp/go-hclog"
 	"golang.org/x/exp/maps"
@@ -66,6 +67,9 @@ type MemDB struct {
 	lastResync     *cstructs.LastResync
 	selfDrain      *cstructs.SelfDrain
 
+	// alloc_id -> value
+	dynamicUsers map[string]*dynamic.Record
+
 	logger hclog.Logger
 
 	mu sync.RWMutex
@@ -78,6 +82,7 @@ func NewMemDB(logger hclog.Logger) *MemDB {
 		deployStatus:      make(map[string]deployStatusEntry),
 		networkStatus:     make(map[string]*structs.AllocNetworkStatus),
 		policyRules:       make(map[string]*arstate.NetworkPolicyRules),
+		dynamicUsers:      make(map[string]*dynamic.Record),
 		acknowledgedState: make(map[string]*arstate.State),
 		allocVolumeStates: make(map[string]*arstate.AllocVolumes),
 		localTaskState:    make(map[string]map[string]*state.LocalState),
@@ -402,6 +407,27 @@ func (m *MemDB) GetSelfDrain() (*cstructs.SelfDrain, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.selfDrain, nil
+}
+
+func (m *MemDB) PutDynamicUsers(allocID string, r *dynamic.Record) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if r == nil {
+		delete(m.dynamicUsers, allocID)
+	} else {
+		m.dynamicUsers[allocID] = r.Copy()
+	}
+	return nil
+}
+
+func (m *MemDB) GetDynamicUsers() (map[string]*dynamic.Record, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	all := make(map[string]*dynamic.Record, len(m.dynamicUsers))
+	for allocID, r := range m.dynamicUsers {
+		all[allocID] = r.Copy()
+	}
+	return all, nil
 }
 
 func (m *MemDB) PutLastResync(l *cstructs.LastResync) error {

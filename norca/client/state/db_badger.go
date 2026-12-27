@@ -21,6 +21,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/client/serviceregistration/checks"
 	cstructs "github.com/bacanoo-io/norca/norca/client/structs"
 	"github.com/bacanoo-io/norca/norca/helper/badgerdb"
+	"github.com/bacanoo-io/norca/norca/helper/users/dynamic"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/dgraph-io/badger/v4"
 	hclog "github.com/hashicorp/go-hclog"
@@ -43,6 +44,7 @@ by a zero byte (shown as /); values are MessagePack encoded:
 	a/<alloc-id>/t/<task>/local_state *trstate.LocalState
 	a/<alloc-id>/t/<task>/task_state  *structs.TaskState
 	c/<alloc-id>_<check-id>           *structs.CheckQueryResult
+	u/<alloc-id>                      *dynamic.Record
 	devicemanager/plugin_state        *dmstate.PluginState
 	drivermanager/plugin_state        *driverstate.PluginState
 	dynamicplugins/registry_state     *dynamicplugins.RegistryState
@@ -88,6 +90,8 @@ func checkPrefix(allocID string) []byte { return []byte("c" + sep + allocID + "_
 func checkKeyOf(allocID string, id structs.CheckID) []byte {
 	return append([]byte("c"+sep), keyForCheck(allocID, id)...)
 }
+
+func dynamicUsersKeyOf(allocID string) []byte { return []byte("u" + sep + allocID) }
 
 func singleKey(bucket, name string) []byte { return []byte(bucket + sep + name) }
 
@@ -751,6 +755,35 @@ func (s *BadgerStateDB) GetSelfDrain() (*cstructs.SelfDrain, error) {
 		return nil, err
 	}
 	return &d, nil
+}
+
+// PutDynamicUsers stores the dynamic users of an allocation; nil deletes them.
+func (s *BadgerStateDB) PutDynamicUsers(allocID string, r *dynamic.Record) error {
+	if r == nil {
+		return s.deleteKeys([][]byte{dynamicUsersKeyOf(allocID)})
+	}
+	return s.put(dynamicUsersKeyOf(allocID), r)
+}
+
+// GetDynamicUsers returns the dynamic users of all allocations.
+func (s *BadgerStateDB) GetDynamicUsers() (map[string]*dynamic.Record, error) {
+	all := make(map[string]*dynamic.Record)
+	prefix := dynamicUsersKeyOf("")
+	err := s.db.View(func(txn *badger.Txn) error {
+		it := txn.NewIterator(badger.IteratorOptions{Prefix: prefix, PrefetchValues: true})
+		defer it.Close()
+		for it.Rewind(); it.Valid(); it.Next() {
+			allocID := string(it.Item().Key()[len(prefix):])
+			r := &dynamic.Record{}
+			if err := it.Item().Value(func(v []byte) error { return decodeValue(v, r) }); err != nil {
+				s.logger.Error("the dynamic users of an allocation do not read", "alloc_id", allocID, "error", err)
+				r = nil
+			}
+			all[allocID] = r
+		}
+		return nil
+	})
+	return all, err
 }
 
 func (s *BadgerStateDB) PutLastResync(l *cstructs.LastResync) error {

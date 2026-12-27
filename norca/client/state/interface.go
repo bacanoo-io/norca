@@ -12,6 +12,7 @@ import (
 	driverstate "github.com/bacanoo-io/norca/norca/client/pluginmanager/drivermanager/state"
 	"github.com/bacanoo-io/norca/norca/client/serviceregistration/checks"
 	cstructs "github.com/bacanoo-io/norca/norca/client/structs"
+	"github.com/bacanoo-io/norca/norca/helper/users/dynamic"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
@@ -165,6 +166,15 @@ type StateDB interface {
 	// when none is stored.
 	GetSelfDrain() (*cstructs.SelfDrain, error)
 
+	// PutDynamicUsers stores the dynamic users of an allocation. A nil value
+	// deletes them. They are not part of the state of the allocation: they
+	// stay as long as its directory is there.
+	PutDynamicUsers(allocID string, r *dynamic.Record) error
+
+	// GetDynamicUsers returns the dynamic users of all allocations. The value
+	// of a damaged entry is nil.
+	GetDynamicUsers() (map[string]*dynamic.Record, error)
+
 	// PutLastResync stores the last completed resync.
 	PutLastResync(*cstructs.LastResync) error
 
@@ -175,7 +185,7 @@ type StateDB interface {
 	// DeleteAllAllocations removes the state of every allocation (allocation,
 	// task, network, deployment, acknowledged and volume state) and every
 	// check result. Node metadata, the node registration, the cluster
-	// lineage and the plugin states are kept.
+	// lineage, the plugin states and the dynamic users are kept.
 	DeleteAllAllocations() error
 
 	// Close the database. Unsafe for further use after calling regardless

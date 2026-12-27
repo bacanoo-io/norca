@@ -311,9 +311,6 @@ type TaskRunner struct {
 	// servers know that it had started, and whether a process was left and is stopped
 	lostRun, lostStopped bool
 
-	// lostLeft says that a process of a task whose state is lost may still run
-	lostLeft bool
-
 	// lostAgain is set for such a task that had ended, and runs again as its results are lost
 	lostAgain bool
 
@@ -337,10 +334,6 @@ type TaskRunner struct {
 	// secrets directory was mounted anew: the hooks after it run again,
 	// also those that are done. Only the prestart goroutine uses it.
 	secretsLost bool
-
-	// dynamicUser is the anonymous user the task runs as when its driver
-	// supports dynamic users and the task names none (dynamic_user_hook.go)
-	dynamicUser dynamicUser
 
 	// serviceRegWrapper is the handler wrapper that is used by service hooks
 	// to perform service and check registration and deregistration.
@@ -1297,6 +1290,7 @@ func (tr *TaskRunner) handleKill(resultCh <-chan *drivers.ExitResult) *drivers.E
 			}
 			tr.logger.Error("failed to wait on task. Resources may have been leaked", "error", err)
 			tr.setKillErr(killErr)
+			tr.processesLeft()
 			return nil
 		}
 	}
@@ -1478,9 +1472,6 @@ func (tr *TaskRunner) Reattach() {
 	// A task that is not running any more is past the restart that was asked for.
 	restarting := tr.localState.RestartAsked && !tr.localState.KillAsked && tr.state.State == structs.TaskStateRunning
 	tr.localState.RestartAsked = restarting
-
-	// take back the dynamic user before the task handle is recovered
-	tr.restoreDynamicUser()
 
 	// If a TaskHandle was persisted, ensure it is valid or destroy it.
 	if taskHandle := tr.localState.TaskHandle; taskHandle != nil {

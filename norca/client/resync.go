@@ -688,6 +688,7 @@ func (r *resyncer) removeAllocState(logger hclog.Logger, destroyed []string) (in
 		return 0, err
 	}
 	r.emptyAllocDir(logger)
+	c.GetConfig().DynamicIDs.Sweep(c.hasAllocDir)
 	return len(ids), nil
 }
 

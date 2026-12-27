@@ -150,6 +150,9 @@ func (tr *TaskRunner) signalHandle() *DriverHandle {
 
 // setKillErr stores any error that arouse while killing the task
 func (tr *TaskRunner) setKillErr(err error) {
+	if err != nil {
+		tr.processesLeft()
+	}
 	tr.killErrLock.Lock()
 	defer tr.killErrLock.Unlock()
 	tr.killErr = err

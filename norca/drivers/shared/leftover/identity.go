@@ -23,13 +23,13 @@ func Identify(pid int) (Process, error) {
 	if err != nil {
 		return Process{}, err
 	}
-	return Process{PID: pid, Started: started, Boot: bootID()}, nil
+	return Process{PID: pid, Started: started, Boot: BootID()}, nil
 }
 
 // Running tells whether the process still runs. One that has ended and waits for its parent
 // does not.
 func (p Process) Running() bool {
-	if p.PID <= 0 || p.Started == 0 || p.Boot != bootID() {
+	if p.PID <= 0 || p.Started == 0 || p.Boot != BootID() {
 		return false
 	}
 	started, ended, err := startOf(p.PID)

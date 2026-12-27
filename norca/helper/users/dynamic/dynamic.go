@@ -8,6 +8,10 @@
 // the same value as GID. The user does not exist in /etc/passwd: the task
 // runner passes it to the driver as a synthetic user name, which the driver
 // turns back into the IDs with LookupUser.
+//
+// The IDs belong to the allocation of the task (IDs), as its files do: they are
+// in use as long as its directory is there, and go to the allocation that takes
+// over its data.
 package dynamic
 
 import (
@@ -15,7 +19,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/bacanoo-io/norca/norca/helper/users"
 )
@@ -34,7 +37,7 @@ const (
 )
 
 var (
-	// ErrPoolExhausted is returned when every ID of the range is in use.
+	// ErrPoolExhausted is returned when not enough IDs of the range are free.
 	ErrPoolExhausted = errors.New("no free dynamic user ID")
 
 	// ErrNotDynamic is returned by Parse for the name of a real user.
@@ -83,31 +86,7 @@ func LookupUser(user string) (int, int, string, error) {
 	return uid, gid, u.HomeDir, nil
 }
 
-// Holder is the task that holds an ID.
-type Holder struct {
-	AllocID string
-	Task    string
-}
-
-// Pool hands out the IDs of a range, each to one task at a time. After a restart of the
-// client an ID can have more than one holder. It is free again when it has none.
-type Pool interface {
-	// Acquire returns a free ID, which holder has from now on.
-	Acquire(holder Holder) (UGID, error)
-
-	// Restore makes holder one of the holders of id, for a task the client recovers after a
-	// restart. It returns false for an ID outside of the range, which the pool never hands out.
-	Restore(holder Holder, id UGID) bool
-
-	// Avoid tells the pool that files of a task that ended before the client started may belong
-	// to id. The pool hands it out again only when it has no other.
-	Avoid(id UGID)
-
-	// Release takes id from holder. It does nothing when holder does not have it.
-	Release(holder Holder, id UGID)
-}
-
-// PoolConfig is the range of a Pool, inclusive at both ends.
+// PoolConfig is the range of the IDs that a client hands out, inclusive at both ends.
 type PoolConfig struct {
 	Min UGID
 	Max UGID
@@ -122,101 +101,4 @@ func (c PoolConfig) Validate() error {
 		return fmt.Errorf("dynamic user range start %d is above its end %d", c.Min, c.Max)
 	}
 	return nil
-}
-
-// New returns a Pool over the range of c, which must be valid.
-//
-// The first ID is the one behind the highest that Restore and Avoid name before, and the
-// pool goes round at the end of the range.
-func New(c PoolConfig) Pool {
-	return &pool{
-		min: c.Min, max: c.Max, next: c.Min,
-		holders: make(map[UGID]map[Holder]struct{}),
-		avoid:   make(map[UGID]struct{}),
-	}
-}
-
-type pool struct {
-	lock     sync.Mutex
-	min, max UGID
-	next     UGID                         // where the search for a free ID starts
-	highest  UGID                         // of the IDs from before the start of the client, or 0
-	holders  map[UGID]map[Holder]struct{} // the IDs in use; none has an empty set
-	avoid    map[UGID]struct{}            // the IDs that are taken only when there is no other
-}
-
-func (p *pool) Acquire(holder Holder) (UGID, error) {
-	p.lock.Lock()
-	defer p.lock.Unlock()
-
-	size := int(p.max-p.min) + 1
-	if len(p.holders) >= size {
-		return 0, ErrPoolExhausted
-	}
-
-	// round robin from the last handed out ID, so that an ID just released
-	// is not handed out again right away
-	for _, last := range []bool{false, true} {
-		id := p.next
-		for range size {
-			_, taken := p.holders[id]
-			if _, avoid := p.avoid[id]; !taken && (!avoid || last) {
-				p.holders[id] = map[Holder]struct{}{holder: {}}
-				delete(p.avoid, id)
-				p.next = p.wrap(id + 1)
-				return id, nil
-			}
-			id = p.wrap(id + 1)
-		}
-	}
-	return 0, ErrPoolExhausted
-}
-
-func (p *pool) wrap(id UGID) UGID {
-	if id > p.max {
-		return p.min
-	}
-	return id
-}
-
-func (p *pool) Restore(holder Holder, id UGID) bool {
-	if !p.inRange(id) {
-		return false
-	}
-	p.lock.Lock()
-	defer p.lock.Unlock()
-	if p.holders[id] == nil {
-		p.holders[id] = make(map[Holder]struct{})
-	}
-	p.holders[id][holder] = struct{}{}
-	p.beginBehind(id)
-	return true
-}
-
-func (p *pool) Avoid(id UGID) {
-	if !p.inRange(id) {
-		return
-	}
-	p.lock.Lock()
-	defer p.lock.Unlock()
-	p.avoid[id] = struct{}{}
-	p.beginBehind(id)
-}
-
-func (p *pool) inRange(id UGID) bool { return id >= p.min && id <= p.max }
-
-func (p *pool) beginBehind(id UGID) {
-	if id > p.highest {
-		p.highest = id
-		p.next = p.wrap(id + 1)
-	}
-}
-
-func (p *pool) Release(holder Holder, id UGID) {
-	p.lock.Lock()
-	defer p.lock.Unlock()
-	delete(p.holders[id], holder)
-	if len(p.holders[id]) == 0 {
-		delete(p.holders, id)
-	}
 }

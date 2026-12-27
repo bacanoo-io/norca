@@ -936,6 +936,8 @@ func TestResyncer_Procedure(t *testing.T) {
 	allocDir := c.GetConfig().AllocDir
 	must.NoError(t, os.MkdirAll(filepath.Join(allocDir, "leftover", "local"), 0o755))
 	must.NoError(t, os.WriteFile(filepath.Join(allocDir, "leftover", "local", "file"), []byte("x"), 0o644))
+	ids := c.GetConfig().DynamicIDs
+	must.NoError(t, ids.Assign("leftover", "local"))
 
 	first := make(chan structs.NodeSpecificRequest, 1)
 	c.allocWatcherLock.Lock()
@@ -997,6 +999,7 @@ func TestResyncer_Procedure(t *testing.T) {
 	entries, err := os.ReadDir(allocDir)
 	must.NoError(t, err)
 	must.SliceEmpty(t, entries, must.Sprint("the alloc dir is emptied"))
+	must.False(t, ids.Has("leftover"), must.Sprint("the users of its files are free"))
 
 	must.Eq(t, 0, indexAtResume.Load(), must.Sprint("the watcher's index is reset"))
 	lineage, err := c.stateDB.GetClusterLineage()

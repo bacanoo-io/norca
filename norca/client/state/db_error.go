@@ -14,6 +14,7 @@ import (
 	driverstate "github.com/bacanoo-io/norca/norca/client/pluginmanager/drivermanager/state"
 	"github.com/bacanoo-io/norca/norca/client/serviceregistration/checks"
 	cstructs "github.com/bacanoo-io/norca/norca/client/structs"
+	"github.com/bacanoo-io/norca/norca/helper/users/dynamic"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
@@ -176,6 +177,14 @@ func (m *ErrDB) PutSelfDrain(*cstructs.SelfDrain) error {
 }
 
 func (m *ErrDB) GetSelfDrain() (*cstructs.SelfDrain, error) {
+	return nil, fmt.Errorf("Error!")
+}
+
+func (m *ErrDB) PutDynamicUsers(string, *dynamic.Record) error {
+	return fmt.Errorf("Error!")
+}
+
+func (m *ErrDB) GetDynamicUsers() (map[string]*dynamic.Record, error) {
 	return nil, fmt.Errorf("Error!")
 }
 

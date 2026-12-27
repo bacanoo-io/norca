@@ -26,6 +26,7 @@ import (
 	cstructs "github.com/bacanoo-io/norca/norca/client/structs"
 	"github.com/bacanoo-io/norca/norca/helper"
 	"github.com/bacanoo-io/norca/norca/helper/tlsutil"
+	"github.com/bacanoo-io/norca/norca/helper/users/dynamic"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	nconfig "github.com/bacanoo-io/norca/norca/norca/structs/config"
 	hclog "github.com/hashicorp/go-hclog"
@@ -159,6 +160,10 @@ func newMigratorForAlloc(c Config, tg *structs.TaskGroup, watchedAllocID string,
 	tasks := tg.Tasks
 	migrate := tg.EphemeralDisk != nil && tg.EphemeralDisk.Migrate
 	sticky := tg.EphemeralDisk != nil && (tg.EphemeralDisk.Sticky || migrate)
+	var ids *dynamic.IDs
+	if c.Config != nil {
+		ids = c.Config.DynamicIDs
+	}
 
 	if m != nil {
 		// Local Allocation because there's an alloc runner
@@ -171,6 +176,7 @@ func newMigratorForAlloc(c Config, tg *structs.TaskGroup, watchedAllocID string,
 			prevListener: m.Listener(),
 			prevStatus:   m.Alloc(),
 			prevEnded:    m.EndedCh(),
+			ids:          ids,
 			logger:       logger,
 		}
 	}
@@ -185,6 +191,7 @@ func newMigratorForAlloc(c Config, tg *structs.TaskGroup, watchedAllocID string,
 		prevAllocID:  watchedAllocID,
 		tasks:        tasks,
 		config:       c.Config,
+		ids:          ids,
 		migrate:      migrate,
 		rpc:          c.RPC,
 		migrateToken: c.MigrateToken,
@@ -298,6 +305,9 @@ type localPrevAlloc struct {
 	// status is not enough: the servers may have set it, and a poststop task may still run.
 	prevEnded <-chan struct{}
 
+	// ids are the dynamic users, which go with the data
+	ids *dynamic.IDs
+
 	// waiting and migrating are true when alloc runner is waiting on the
 	// prevAllocWatcher. Writers must acquire the waitingLock and readers
 	// should use the helper methods IsWaiting and IsMigrating.
@@ -387,6 +397,10 @@ func (p *localPrevAlloc) Migrate(ctx context.Context, dest *allocdir.AllocDir) e
 
 	p.logger.Debug("copying previous alloc")
 
+	// The IDs are first: files of another allocation never belong to one that this does not have
+	if err := p.ids.Take(p.prevAllocID, p.allocID); err != nil {
+		return err
+	}
 	return dest.Move(p.prevAllocDir, p.tasks)
 }
 
@@ -404,6 +418,12 @@ type remotePrevAlloc struct {
 
 	// config for the Client to get AllocDir, Region, and Node.SecretID
 	config *config.Config
+
+	// ids are the dynamic users of this node
+	ids *dynamic.IDs
+
+	// prevTasks are the tasks of the group of the previous alloc, by their names. Set by Wait()
+	prevTasks []string
 
 	// migrate is true if data should be moved between nodes
 	migrate bool
@@ -590,6 +610,13 @@ func (p *remotePrevAlloc) Wait(ctx context.Context) error {
 		}
 		if resp.Alloc.Terminated() || resp.Alloc.ClientStatus == structs.AllocClientStatusUnknown {
 			p.nodeID = resp.Alloc.NodeID
+			if job := resp.Alloc.Job; job != nil {
+				if group := job.LookupTaskGroup(resp.Alloc.TaskGroup); group != nil {
+					for _, task := range group.Tasks {
+						p.prevTasks = append(p.prevTasks, task.Name)
+					}
+				}
+			}
 			return nil
 		}
 
@@ -1315,6 +1342,15 @@ func (p *remotePrevAlloc) streamAllocDir(ctx context.Context, resp io.ReadCloser
 		// setuid, setgid or sticky files on this node.
 		perm := os.FileMode(hdr.Mode) & os.ModePerm
 
+		if euid == 0 {
+			if hdr.Uid, err = p.ownerHere(hdr.Uid, hdr.Uname, false); err != nil {
+				return err
+			}
+			if hdr.Gid, err = p.ownerHere(hdr.Gid, hdr.Gname, true); err != nil {
+				return err
+			}
+		}
+
 		switch hdr.Typeflag {
 		case tar.TypeDir:
 			// If the header is for a directory we create the directory
@@ -1336,6 +1372,11 @@ func (p *remotePrevAlloc) streamAllocDir(ctx context.Context, resp io.ReadCloser
 			if err := root.Symlink(hdr.Linkname, name); err != nil {
 				return fmt.Errorf("error creating symlink: %v", err)
 			}
+			if euid == 0 {
+				if err := root.Lchown(name, hdr.Uid, hdr.Gid); err != nil {
+					return fmt.Errorf("error chowning symlink: %w", err)
+				}
+			}
 		case tar.TypeReg:
 			// If the header is a file, we write to a file
 			if err := p.streamFile(root, name, perm, hdr, euid, tr, buf, canceled); err != nil {
@@ -1349,6 +1390,35 @@ func (p *remotePrevAlloc) streamAllocDir(ctx context.Context, resp io.ReadCloser
 	}
 
 	return nil
+}
+
+// ownerHere returns the user or group that a file of the snapshot belongs to on this node. id is
+// the number on the previous node, and name what that says of it, which is not trusted beyond the
+// name of a task. A dynamic user of the previous node is another one here: that of the same task.
+// Where the task is not known, the file belongs to nobody, as any number of the range may be the
+// user of another allocation.
+func (p *remotePrevAlloc) ownerHere(id int, name string, group bool) (int, error) {
+	task, dynamicUser := dynamic.ParseOwnerName(name)
+	if dynamicUser && p.ids != nil && p.isTask(task) {
+		if err := p.ids.Assign(p.allocID, task); err != nil {
+			return 0, err
+		}
+		return int(p.ids.Of(p.allocID, task)), nil
+	}
+	if !dynamicUser && !p.ids.InRange(id) {
+		return id, nil
+	}
+	uid, gid, _, err := dynamic.LookupUser("nobody")
+	if group {
+		return gid, err
+	}
+	return uid, err
+}
+
+// isTask returns whether the group of the allocation, or that of the previous one, has the task.
+func (p *remotePrevAlloc) isTask(name string) bool {
+	return slices.Contains(p.prevTasks, name) ||
+		slices.ContainsFunc(p.tasks, func(t *structs.Task) bool { return t.Name == name })
 }
 
 // streamFile writes the content of the current tar entry to name in root.
