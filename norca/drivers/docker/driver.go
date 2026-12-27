@@ -1294,7 +1294,7 @@ func (d *Driver) createContainerConfig(task *drivers.TaskConfig, driverConfig *T
 	hostConfig.UsernsMode = driverConfig.UsernsMode
 	hostConfig.Sysctls = driverConfig.Sysctl
 
-	hostConfig.SecurityOpt, err = d.config.securityOpts(task, driverConfig.SecurityOpt)
+	hostConfig.SecurityOpt, err = d.config.securityOpts(runtime.GOOS, task, driverConfig.SecurityOpt)
 	if err != nil {
 		return c, fmt.Errorf("failed to parse security_opt configuration: %w", err)
 	}

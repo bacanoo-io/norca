@@ -185,6 +185,7 @@ var (
 	//		allow_privileged = false
 	//		allow_devices = ["/dev/ttyUSB0"]
 	//		allow_seccomp_profiles = ["/etc/norca/seccomp/web.json"]
+	//		allow_credential_specs = ["file://web.json", "registry://web"]
 	//		allow_log_drivers = ["json-file", "local"]
 	//		verify_image_access = false
 	//		allow_caps = ["CHOWN", "NET_RAW" ... ]
@@ -269,6 +270,8 @@ var (
 		"allow_devices": hclspec.NewAttr("allow_devices", "list(string)", false),
 		// host paths of the seccomp profiles that such a job may name
 		"allow_seccomp_profiles": hclspec.NewAttr("allow_seccomp_profiles", "list(string)", false),
+		// domain accounts that such a job may name for a Windows container
+		"allow_credential_specs": hclspec.NewAttr("allow_credential_specs", "list(string)", false),
 		// log drivers that a job may name, every one when the list is empty
 		"allow_log_drivers": hclspec.NewAttr("allow_log_drivers", "list(string)", false),
 		// ask the registry at each start whether the task may have its image
@@ -663,6 +666,7 @@ type DriverConfig struct {
 	AllowPrivileged               bool          `codec:"allow_privileged"`
 	AllowDevices                  []string      `codec:"allow_devices"`
 	AllowSeccompProfiles          []string      `codec:"allow_seccomp_profiles"`
+	AllowCredentialSpecs          []string      `codec:"allow_credential_specs"`
 	AllowLogDrivers               []string      `codec:"allow_log_drivers"`
 	VerifyImageAccess             bool          `codec:"verify_image_access"`
 	AllowCaps                     []string      `codec:"allow_caps"`
@@ -784,6 +788,10 @@ func (d *Driver) SetConfig(c *base.Config) error {
 	}
 
 	if err := validateAllowSeccompProfiles(d.config.AllowSeccompProfiles); err != nil {
+		return err
+	}
+
+	if err := validateAllowCredentialSpecs(d.config.AllowCredentialSpecs); err != nil {
 		return err
 	}
 
