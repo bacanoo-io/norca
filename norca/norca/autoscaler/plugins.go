@@ -26,14 +26,16 @@ import (
 // The returned plugins must isolate failures: a crashed or hung plugin
 // process only makes the calls to it fail.
 type ExternalPluginLoader interface {
-	// APM returns a running APM plugin instance for the driver (the binary
-	// name in plugin_dir), started with args and configured with config.
+	// APM returns an APM plugin instance for the driver (the binary name in
+	// plugin_dir), started with args and configured with config. It does not
+	// wait for the start: the calls to the plugin do.
 	APM(name, driver string, args []string, config map[string]string) (plugins.APM, error)
 
-	// Strategy returns a running strategy plugin instance for the driver.
+	// Strategy returns a strategy plugin instance for the driver, like APM.
 	Strategy(name, driver string, args []string, config map[string]string) (plugins.Strategy, error)
 
-	// Shutdown stops all plugin processes.
+	// Shutdown stops all plugin processes and waits for their end, for a
+	// limited time.
 	Shutdown()
 }
 

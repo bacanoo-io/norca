@@ -22,6 +22,7 @@ import (
 	"github.com/hashicorp/go-plugin"
 
 	"github.com/bacanoo-io/norca/norca/drivers/docker/docklog"
+	"github.com/bacanoo-io/norca/norca/helper/pluginutils"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
 	pstructs "github.com/bacanoo-io/norca/norca/plugins/shared/structs"
 )
@@ -252,7 +253,7 @@ func (h *taskHandle) shutdownLogger() {
 		h.logger.Error("failed to stop docker logger process during StopTask",
 			"error", err, "logger_pid", h.dloggerPluginClient.ReattachConfig().Pid)
 	}
-	h.dloggerPluginClient.Kill()
+	pluginutils.Kill(h.dloggerPluginClient)
 }
 
 func (h *taskHandle) run() {

@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/helper/pluginutils"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/plugins"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/sdk"
 	hclog "github.com/hashicorp/go-hclog"
@@ -32,10 +33,20 @@ const (
 	// stableAfter is how long a plugin must run before its earlier failures
 	// are forgotten.
 	stableAfter = 5 * time.Minute
+
+	// shutdownTimeout is how long Shutdown waits for the processes. It is
+	// longer than pluginutils.Kill takes at most.
+	shutdownTimeout = 12 * time.Second
 )
+
+// startTimeout is how long a start may take, from the process to the
+// configured plugin.
+var startTimeout = time.Minute
 
 // ErrShutdown is returned by the plugins of a loader that was shut down.
 var ErrShutdown = errors.New("plugin host is shut down")
+
+var errStartTimeout = errors.New("the plugin did not start in time")
 
 // Loader launches the external plugins of the built-in autoscaler from a
 // plugin directory and supervises them. It implements the autoscaler's
@@ -85,7 +96,8 @@ func NewLoader(logger hclog.Logger, dir string) *Loader {
 
 // APM returns the APM plugin named name, served by the binary driver of the
 // plugin directory and configured with config. The plugin is started right
-// away; if that fails the error is logged and the start is retried on use.
+// away, beside the caller; if that fails the error is logged and the start is
+// retried on use.
 func (l *Loader) APM(name, driver string, args []string, config map[string]string) (plugins.APM, error) {
 	inst, err := l.load(name, driver, sdk.PluginTypeAPM, args, config)
 	if err != nil {
@@ -104,8 +116,8 @@ func (l *Loader) Strategy(name, driver string, args []string, config map[string]
 	return &strategyInstance{inst}, nil
 }
 
-// Shutdown stops all plugin processes. The plugins of the loader return
-// ErrShutdown afterwards.
+// Shutdown stops all plugin processes and waits for their end, for at most
+// shutdownTimeout. The plugins of the loader return ErrShutdown afterwards.
 func (l *Loader) Shutdown() {
 	l.l.Lock()
 	l.shutdown = true
@@ -115,6 +127,13 @@ func (l *Loader) Shutdown() {
 
 	for _, inst := range instances {
 		inst.close()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+	for _, inst := range instances {
+		if !inst.wait(ctx.Done()) {
+			inst.logger.Error("the external plugin has not ended, it is not waited for any longer")
+		}
 	}
 }
 
@@ -131,8 +150,11 @@ func (l *Loader) load(name, driver, pluginType string, args []string, config map
 			"plugin", name, "error", err)
 	}
 
+	ctx, cancel := context.WithCancel(context.Background())
 	inst := &instance{
 		loader:     l,
+		ctx:        ctx,
+		cancel:     cancel,
 		name:       name,
 		driver:     driver,
 		pluginType: pluginType,
@@ -145,22 +167,22 @@ func (l *Loader) load(name, driver, pluginType string, args []string, config map
 	}
 
 	l.l.Lock()
+	defer l.l.Unlock()
 	if l.shutdown {
-		l.l.Unlock()
+		cancel()
 		return nil, ErrShutdown
 	}
 	l.instances = append(l.instances, inst)
-	l.l.Unlock()
 
-	if _, err := inst.get(); err != nil {
-		inst.logger.Error("failed to start external plugin, it will be restarted when used", "error", err)
-	} else {
-		inst.logger.Info("started external plugin")
-	}
+	// Started now and not at the first call, which would wait for it.
+	inst.l.Lock()
+	defer inst.l.Unlock()
+	inst.startLocked()
 	return inst, nil
 }
 
-// instance is a supervised external plugin process.
+// instance is a supervised external plugin process. Nothing that waits for the
+// process (a start, a call, its end) runs with the lock held.
 type instance struct {
 	loader     *Loader
 	name       string
@@ -169,6 +191,11 @@ type instance struct {
 	args       []string
 	logger     hclog.Logger
 
+	// ctx ends when the instance is closed: it interrupts a start, and whoever
+	// waits for one.
+	ctx    context.Context
+	cancel context.CancelFunc
+
 	l        sync.Mutex
 	config   map[string]string
 	client   *plugin.Client
@@ -176,16 +203,24 @@ type instance struct {
 	started  time.Time
 	failures int
 	retryAt  time.Time
-	closed   bool
 
-	// starting is closed when the start in progress ends; nil when none is
-	// (Norca, review finding ASP-8: the start ran under the lock, and every
-	// call, setConfig and close waited for it, up to about three minutes).
-	starting chan struct{}
+	// starting is the start in progress, nil when there is none.
+	starting *start
+
+	// ending is closed when the last process that was taken out of use has
+	// ended, or was given up; nil when there was none.
+	ending chan struct{}
 
 	// timeouts counts the calls in a row that ran out of CallTimeout on the
 	// running process (Norca, hungAfter).
 	timeouts int
+}
+
+// start is one start of a process. raw and err are set when done is closed.
+type start struct {
+	done chan struct{}
+	raw  plugins.Base
+	err  error
 }
 
 // hungAfter is the number of calls in a row that run out of CallTimeout after
@@ -196,47 +231,65 @@ type instance struct {
 const hungAfter = 3
 
 // get returns the running plugin, restarting it if it has exited and the
-// restart backoff allows it. The process is started without the lock held,
-// once for all the callers that need it meanwhile: they wait for that start.
+// restart backoff allows it. All callers that need the process meanwhile wait
+// for the same start.
 func (i *instance) get() (plugins.Base, error) {
 	i.l.Lock()
-	for i.starting != nil && !i.closed {
-		starting := i.starting
-		i.l.Unlock()
-		<-starting
-		i.l.Lock()
+	raw, starting, err := i.getLocked()
+	i.l.Unlock()
+	if starting == nil {
+		return raw, err
 	}
-	if i.closed {
-		i.l.Unlock()
+	select {
+	case <-starting.done:
+		return starting.raw, starting.err
+	case <-i.ctx.Done():
 		return nil, ErrShutdown
+	}
+}
+
+// getLocked returns the running plugin, or the start to wait for. The lock must
+// be held.
+func (i *instance) getLocked() (plugins.Base, *start, error) {
+	if i.ctx.Err() != nil {
+		return nil, nil, ErrShutdown
+	}
+	if i.starting != nil {
+		return nil, i.starting, nil
 	}
 
 	now := i.loader.now()
 	if i.client != nil {
 		if !i.client.Exited() {
-			raw := i.raw
-			i.l.Unlock()
-			return raw, nil
+			return i.raw, nil, nil
 		}
 		i.logger.Warn("external plugin exited unexpectedly")
 		metrics.IncrCounterWithLabels([]string{"autoscaler", "plugin", "exited"}, 1,
 			[]metrics.Label{{Name: "plugin_name", Value: i.name}})
-		i.client.Kill()
-		i.client, i.raw = nil, nil
+		i.retireLocked()
 		i.failedLocked(now, now.Sub(i.started) >= stableAfter)
 	}
-
 	if now.Before(i.retryAt) {
-		i.l.Unlock()
-		return nil, fmt.Errorf("external plugin %q is not running, next start attempt in %s",
+		return nil, nil, fmt.Errorf("external plugin %q is not running, next start attempt in %s",
 			i.name, i.retryAt.Sub(now).Round(time.Millisecond))
 	}
 
-	starting := make(chan struct{})
-	i.starting = starting
-	config := maps.Clone(i.config)
-	i.l.Unlock()
+	return nil, i.startLocked(), nil
+}
 
+// startLocked begins a start. The lock must be held.
+func (i *instance) startLocked() *start {
+	i.starting = &start{done: make(chan struct{})}
+	go i.start(i.starting, i.ending, maps.Clone(i.config))
+	return i.starting
+}
+
+// start starts the process, once the one before it (ending) is gone, and tells
+// those who wait for s.
+func (i *instance) start(s *start, ending <-chan struct{}, config map[string]string) {
+	if ending != nil {
+		<-ending
+	}
 	if hook := i.loader.beforeLaunch; hook != nil {
 		hook()
 	}
@@ -245,23 +298,41 @@ func (i *instance) get() (plugins.Base, error) {
 	i.l.Lock()
 	defer i.l.Unlock()
 	i.starting = nil
-	close(starting)
-	if i.closed {
-		// Closed while it started: the process does not outlive the loader.
-		if client != nil {
-			client.Kill()
+	defer close(s.done)
+	if err == nil {
+		i.client, i.raw, i.started = client, raw, i.loader.now()
+		if i.ctx.Err() != nil {
+			// Closed while it started: the process does not outlive the loader.
+			i.retireLocked()
+			err = ErrShutdown
 		}
-		return nil, ErrShutdown
 	}
 	if err != nil {
-		i.failedLocked(now, false)
-		return nil, err
+		if i.ctx.Err() == nil {
+			i.failedLocked(i.loader.now(), false)
+			i.logger.Error("failed to start external plugin, it is started again when it is used", "error", err)
+		}
+		s.err = err
+		return
 	}
-	if i.failures > 0 {
-		i.logger.Info("restarted external plugin")
-	}
-	i.client, i.raw, i.started = client, raw, now
-	return raw, nil
+	i.logger.Info("started external plugin", "failures_before", i.failures)
+	s.raw = raw
+}
+
+// retireLocked takes the process out of use and ends it beside the callers.
+// The lock must be held.
+func (i *instance) retireLocked() {
+	client, before, ended := i.client, i.ending, make(chan struct{})
+	i.client, i.raw, i.timeouts, i.ending = nil, nil, 0, ended
+	go func() {
+		defer close(ended)
+		if !pluginutils.Kill(client) {
+			i.logger.Error("the process of an external plugin does not end", "pid", client.ID())
+		}
+		if before != nil {
+			<-before
+		}
+	}()
 }
 
 // failedLocked records a failure and schedules the next start attempt. The
@@ -283,14 +354,24 @@ func (i *instance) failedLocked(now time.Time, wasStable bool) {
 }
 
 // launch starts the plugin process, dispenses the plugin, checks that it is
-// the expected plugin and configures it with config. It runs without the lock.
+// the expected plugin and configures it with config. A start that takes longer
+// than startTimeout, or that the end of the instance interrupts, ends its
+// process, which ends whatever step waits for it.
 func (i *instance) launch(config map[string]string) (*plugin.Client, plugins.Base, error) {
 	path, err := resolve(i.loader.dir, i.driver)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	cmd := exec.Command(path, i.args...)
+	ctx, kill := context.WithCancelCause(context.Background())
+	stopTimer := time.AfterFunc(startTimeout, func() { kill(errStartTimeout) }).Stop
+	stopClose := context.AfterFunc(i.ctx, func() { kill(ErrShutdown) })
+	defer func() {
+		stopTimer()
+		stopClose()
+	}()
+
+	cmd := exec.CommandContext(ctx, path, i.args...)
 	cmd.Env = LegacyHandshakeEnv()
 	client := plugin.NewClient(&plugin.ClientConfig{
 		HandshakeConfig:  Handshake,
@@ -298,10 +379,15 @@ func (i *instance) launch(config map[string]string) (*plugin.Client, plugins.Bas
 		Cmd:              cmd,
 		AllowedProtocols: []plugin.Protocol{plugin.ProtocolGRPC},
 		Logger:           i.logger,
+		StartTimeout:     startTimeout,
 	})
 
 	fail := func(err error) (*plugin.Client, plugins.Base, error) {
-		client.Kill()
+		if cause := context.Cause(ctx); cause != nil {
+			err = fmt.Errorf("plugin %q: %w", i.name, cause)
+		}
+		kill(nil)
+		pluginutils.Kill(client)
 		return nil, nil, err
 	}
 
@@ -355,16 +441,42 @@ func (i *instance) setConfig(config map[string]string) error {
 	return raw.SetConfig(config)
 }
 
-// close kills the plugin process.
+// close ends the plugin process and interrupts a start. It returns at once;
+// wait waits for both.
 func (i *instance) close() {
 	i.l.Lock()
 	defer i.l.Unlock()
-
-	i.closed = true
+	i.cancel()
 	if i.client != nil {
-		i.client.Kill()
-		i.client, i.raw = nil, nil
+		i.retireLocked()
 	}
+}
+
+// wait waits until the start and the process of a closed instance have ended.
+// It is false when expired is closed before.
+func (i *instance) wait(expired <-chan struct{}) bool {
+	i.l.Lock()
+	starting := i.starting
+	i.l.Unlock()
+	if starting != nil {
+		select {
+		case <-starting.done:
+		case <-expired:
+			return false
+		}
+	}
+	// Read after the start: it may have left a process to end.
+	i.l.Lock()
+	ending := i.ending
+	i.l.Unlock()
+	if ending != nil {
+		select {
+		case <-ending:
+		case <-expired:
+			return false
+		}
+	}
+	return true
 }
 
 // call runs fn against the running plugin. A panic while handling the
@@ -404,8 +516,7 @@ func (i *instance) noteCall(raw plugins.Base, err error) {
 		"timeouts", i.timeouts, "call_timeout", CallTimeout)
 	metrics.IncrCounterWithLabels([]string{"autoscaler", "plugin", "hung"}, 1,
 		[]metrics.Label{{Name: "plugin_name", Value: i.name}})
-	i.client.Kill()
-	i.client, i.raw, i.timeouts = nil, nil, 0
+	i.retireLocked()
 	i.failedLocked(i.loader.now(), false)
 }
 

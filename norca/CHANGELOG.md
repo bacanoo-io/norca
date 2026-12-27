@@ -218,6 +218,10 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* autoscaler: An external plugin (`plugin_dir`) whose process stands still is killed after three calls without an answer and started again. Before, the scaling of all policies stopped until the leader changed. The plugins start beside the autoscaler, so one that starts slowly delays only its own policies, and a start has one minute in all. The server waits for the end of its plugin processes when it shuts down, for 20 seconds at most, and after a change of the leader or of the configuration a new set of them starts when the old one has ended.
+
+* client: A driver or device plugin, a log collector (`logmon`) or a Docker logger whose process stands still is killed five seconds after it was asked to end. Before, the client waited for its answer without a limit: the stop of the task, or the shutdown of the client, did not end.
+
 * api: Reading a network policy whose name ends in `/status` through the HTTP API answers that there is none; before, it answered with the status of the policy named by the rest.
 
 * api: The methods of `Event` in the Go client that return the object of an event (`Job`, `Node`, `Allocation` and the others) return what a read of the object returns. Before, many fields were left empty without an error, the drain strategy of a node and most blocks of a job among them, times in nanoseconds were rounded, and `AutopilotConfig` always failed.

@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"math/rand"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -210,16 +211,20 @@ func newRunner(logger hclog.Logger, cfg *Config, deps *Deps, now func() time.Tim
 	}
 }
 
-// run schedules the policy evaluations until ctx is canceled.
+// run schedules the policy evaluations until ctx is canceled, and returns when
+// what it started has ended (waitForEnd).
 func (r *runner) run(ctx context.Context) {
+	var started sync.WaitGroup
+	defer r.waitForEnd(&started)
+
 	for i := 0; i < r.cfg.EvalWorkers; i++ {
-		go r.worker(ctx)
+		started.Go(func() { r.worker(ctx) })
 	}
 
 	updatesCh := make(chan *policyList, 1)
-	go r.watchPolicies(ctx, updatesCh)
+	started.Go(func() { r.watchPolicies(ctx, updatesCh) })
 	if r.deps.BlockedDemand != nil || r.deps.GaugeHistory != nil {
-		go r.demandLoop(ctx)
+		started.Go(func() { r.demandLoop(ctx) })
 	}
 
 	timer := time.NewTimer(0)
@@ -259,6 +264,21 @@ func (r *runner) run(ctx context.Context) {
 		case res := <-r.resultCh:
 			r.finish(res)
 		}
+	}
+}
+
+// waitForEnd waits until the goroutines of the run have ended, for at most
+// evaluationsEndTimeout: the next run does not begin beside them.
+func (r *runner) waitForEnd(started *sync.WaitGroup) {
+	ended := make(chan struct{})
+	go func() {
+		started.Wait()
+		close(ended)
+	}()
+	select {
+	case <-ended:
+	case <-time.After(evaluationsEndTimeout):
+		r.logger.Warn("an evaluation or the scaling of nodes has not ended with the run of the autoscaler")
 	}
 }
 

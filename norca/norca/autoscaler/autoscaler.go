@@ -23,6 +23,16 @@ import (
 // run a version that supports it.
 var versionCheckInterval = 10 * time.Second
 
+const (
+	// evaluationsEndTimeout is how long the end of a run waits for its
+	// evaluations. One ends at once, unless its scaling is being written.
+	evaluationsEndTimeout = 5 * time.Second
+
+	// stopTimeout is how long Stop waits for the end of the run: for its
+	// evaluations and then for its plugin processes.
+	stopTimeout = 20 * time.Second
+)
+
 // Deps are the server facilities the autoscaler uses.
 type Deps struct {
 	// State returns the current state store.
@@ -117,7 +127,12 @@ type Autoscaler struct {
 
 	// cancel stops the current run; nil when not running.
 	cancel context.CancelFunc
+	// doneCh is closed when the last run has ended, with its plugin processes.
+	// It stays when the run is canceled: the next run and Stop wait for it.
+	// Nil when there was no run.
 	doneCh chan struct{}
+	// stopped is set by Stop, after which no run starts.
+	stopped bool
 
 	// usage keeps the task group usage reported by clients while the
 	// autoscaler runs.
@@ -267,23 +282,30 @@ func (a *Autoscaler) Running() bool {
 	return a.cancel != nil
 }
 
-// Stop stops the autoscaler and waits for it to exit.
+// Stop stops the autoscaler for good and waits until its run and the plugin
+// processes of it have ended, for at most stopTimeout. A process that is still
+// there when the server ends would stay behind.
 func (a *Autoscaler) Stop() {
 	a.l.Lock()
-	doneCh := a.doneCh
-	a.leader = false
+	a.stopped = true
 	a.reconcileLocked(false)
+	doneCh := a.doneCh
 	a.l.Unlock()
 
-	if doneCh != nil {
-		<-doneCh
+	if doneCh == nil {
+		return
+	}
+	select {
+	case <-doneCh:
+	case <-time.After(stopTimeout):
+		a.logger.Error("the built-in autoscaler has not ended, it is not waited for any longer")
 	}
 }
 
 // reconcileLocked starts or stops the run to match the desired state. The
 // lock must be held.
 func (a *Autoscaler) reconcileLocked(restart bool) {
-	shouldRun := a.leader && a.config.Enabled
+	shouldRun := a.leader && a.config.Enabled && !a.stopped
 
 	// The usage collector starts empty on every leader change.
 	a.usage.setActive(shouldRun, a.config.MetricsWindow, a.now())
@@ -292,23 +314,28 @@ func (a *Autoscaler) reconcileLocked(restart bool) {
 		a.logger.Info("stopping built-in autoscaler")
 		a.cancel()
 		a.cancel = nil
-		a.doneCh = nil
 		a.began = time.Time{}
 	}
 
 	if shouldRun && a.cancel == nil {
 		ctx, cancel := context.WithCancel(context.Background())
-		doneCh := make(chan struct{})
+		before, doneCh := a.doneCh, make(chan struct{})
 		a.cancel = cancel
 		a.doneCh = doneCh
 		a.began = a.now()
-		go a.run(ctx, a.config.Copy(), doneCh)
+		go a.run(ctx, a.config.Copy(), before, doneCh)
 	}
 }
 
-// run is one run of the autoscaler. It blocks until ctx is canceled.
-func (a *Autoscaler) run(ctx context.Context, cfg *Config, doneCh chan struct{}) {
+// run is one run of the autoscaler. It blocks until ctx is canceled. It begins
+// when the run before it has ended (before; nil for none): two would each have
+// plugin processes and cooldowns of their own. The end of a run takes a limited
+// time (runner.run, ExternalPluginLoader.Shutdown).
+func (a *Autoscaler) run(ctx context.Context, cfg *Config, before <-chan struct{}, doneCh chan struct{}) {
 	defer close(doneCh)
+	if before != nil {
+		<-before
+	}
 
 	// The built-in engine starts only when all servers of the region run a
 	// version that supports it.

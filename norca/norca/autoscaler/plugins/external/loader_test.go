@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/norca/autoscaler/plugins"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/plugins/external/externaltest"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/sdk"
 	hclog "github.com/hashicorp/go-hclog"
@@ -41,6 +42,16 @@ func newTestLoader(t *testing.T, dir string) (*Loader, *testClock) {
 	l.now = clock.Now
 	t.Cleanup(l.Shutdown)
 	return l, clock
+}
+
+// started waits for the start of the process of a loaded plugin and returns its
+// instance.
+func started(t *testing.T, apm plugins.APM) *instance {
+	t.Helper()
+	inst := apm.(*apmInstance).instance
+	_, err := inst.get()
+	must.NoError(t, err)
+	return inst
 }
 
 func waitFor(f func() bool) *wait.Constraint {
@@ -174,6 +185,8 @@ func TestLoader_MissingBinaryAndTypeMismatch(t *testing.T) {
 	apm, err := l.APM("my-apm", "test-apm", nil, nil)
 	must.NoError(t, err)
 	_, err = apm.Query("1", testRange())
+	must.Error(t, err) // the first start has failed by now
+	_, err = apm.Query("1", testRange())
 	must.ErrorContains(t, err, "next start attempt")
 	clock.Advance(time.Second)
 	_, err = apm.Query("1", testRange())
@@ -200,7 +213,7 @@ func TestLoader_Shutdown(t *testing.T) {
 	l, _ := newTestLoader(t, dir)
 	apm, err := l.APM("my-apm", "test-apm", nil, nil)
 	must.NoError(t, err)
-	inst := apm.(*apmInstance).instance
+	inst := started(t, apm)
 	inst.l.Lock()
 	client := inst.client
 	inst.l.Unlock()
