@@ -7782,11 +7782,7 @@ func (tg *TaskGroup) validateNetworks() error {
 				}
 			}
 
-			if port.To < -1 {
-				err := fmt.Errorf("Port %q cannot be mapped to negative value %d", port.Label, port.To)
-				mErr.Errors = append(mErr.Errors, err)
-			} else if port.To > math.MaxUint16 {
-				err := fmt.Errorf("Port %q cannot be mapped to a port (%d) greater than %d", port.Label, port.To, math.MaxUint16)
+			if err := port.validateTo(); err != nil {
 				mErr.Errors = append(mErr.Errors, err)
 			}
 		}
@@ -7808,6 +7804,7 @@ func (tg *TaskGroup) validateNetworks() error {
 			continue
 		}
 
+		taskLabels := make(map[string]struct{})
 		for _, net := range task.Resources.Networks {
 			if err := net.validateMBits(); err != nil {
 				mErr.Errors = append(mErr.Errors, fmt.Errorf("Task %s: %v", task.Name, err))
@@ -7816,6 +7813,13 @@ func (tg *TaskGroup) validateNetworks() error {
 			for _, port := range append(net.ReservedPorts, net.DynamicPorts...) {
 				if other, ok := portLabels[port.Label]; ok {
 					mErr.Errors = append(mErr.Errors, fmt.Errorf("Port label %s already in use by %s", port.Label, other))
+				} else if _, ok := taskLabels[port.Label]; ok {
+					mErr.Errors = append(mErr.Errors, fmt.Errorf("Port label %s already in use by task %s", port.Label, task.Name))
+				}
+				taskLabels[port.Label] = struct{}{}
+
+				if err := port.validateTo(); err != nil {
+					mErr.Errors = append(mErr.Errors, err)
 				}
 
 				if port.Value != 0 {
@@ -7845,6 +7849,18 @@ func (tg *TaskGroup) validateNetworks() error {
 		}
 	}
 	return mErr.ErrorOrNil()
+}
+
+// validateTo checks the port that p is mapped to: -1 stands for the same port as on the node, 0
+// for no mapping.
+func (p Port) validateTo() error {
+	if p.To < -1 {
+		return fmt.Errorf("Port %q cannot be mapped to negative value %d", p.Label, p.To)
+	}
+	if p.To > math.MaxUint16 {
+		return fmt.Errorf("Port %q cannot be mapped to a port (%d) greater than %d", p.Label, p.To, math.MaxUint16)
+	}
+	return nil
 }
 
 // validateServices runs Service.Validate() on group-level services, checks
@@ -8770,7 +8786,8 @@ func validateServices(t *Task, tgNetworks Networks) error {
 		}
 		servicePorts[label][service] = struct{}{}
 	}
-	knownServices := make(map[string]struct{})
+	type serviceID struct{ name, port string }
+	knownServices := make(map[serviceID]struct{})
 	for i, service := range t.Services {
 		if err := service.Validate(); err != nil {
 			outer := fmt.Errorf("service[%d] %+q validation failed: %s", i, service.Name, err)
@@ -8783,18 +8800,21 @@ func validateServices(t *Task, tgNetworks Networks) error {
 
 		// Ensure that services with the same name are not being registered for
 		// the same port
-		if _, ok := knownServices[service.Name+service.PortLabel]; ok {
+		id := serviceID{service.Name, service.PortLabel}
+		if _, ok := knownServices[id]; ok {
 			mErr.Errors = append(mErr.Errors, fmt.Errorf("service %q is duplicate", service.Name))
 		}
-		knownServices[service.Name+service.PortLabel] = struct{}{}
+		knownServices[id] = struct{}{}
 
 		if service.PortLabel != "" {
 			if service.AddressMode == "driver" {
 				// Numeric port labels are valid for address_mode=driver
-				_, err := strconv.Atoi(service.PortLabel)
+				port, err := strconv.Atoi(service.PortLabel)
 				if err != nil {
 					// Not a numeric port label, add it to list to check
 					addServicePort(service.PortLabel, service.Name)
+				} else if port <= 0 || port > math.MaxUint16 {
+					mErr.Errors = append(mErr.Errors, fmt.Errorf("service %q has invalid numeric port %d", service.Name, port))
 				}
 			} else {
 				addServicePort(service.PortLabel, service.Name)
@@ -8836,7 +8856,7 @@ func validateServices(t *Task, tgNetworks Networks) error {
 
 			// Numeric ports are fine for address_mode = "driver"
 			if check.AddressMode == "driver" && isNumeric {
-				if portNumber <= 0 {
+				if portNumber <= 0 || portNumber > math.MaxUint16 {
 					mErr.Errors = append(mErr.Errors, fmt.Errorf("check %q has invalid numeric port %d", check.Name, portNumber))
 				}
 				continue
@@ -9347,6 +9367,9 @@ func (cs *ChangeScript) Validate() error {
 	if cs.Command == "" {
 		return fmt.Errorf("must specify script path value when change mode is script")
 	}
+	if cs.Timeout < 0 {
+		return fmt.Errorf("timeout of the change script can't be negative (got %v)", cs.Timeout)
+	}
 
 	return nil
 }
@@ -9387,7 +9410,14 @@ func (wc *WaitConfig) Validate() error {
 		return nil
 	}
 
-	// If either one is nil, they aren't comparable, so they can't be invalid.
+	if wc.Min != nil && *wc.Min < 0 {
+		return fmt.Errorf("wait min can't be negative (got %v)", *wc.Min)
+	}
+	if wc.Max != nil && *wc.Max < 0 {
+		return fmt.Errorf("wait max can't be negative (got %v)", *wc.Max)
+	}
+
+	// If either one is nil, they aren't comparable.
 	if wc.Min == nil || wc.Max == nil {
 		return nil
 	}
@@ -10557,7 +10587,7 @@ func (c *Constraint) Validate() error {
 	}
 
 	for _, target := range []string{c.LTarget, c.RTarget} {
-		if err := validateConstraintTarget(target); err != nil {
+		if err := validateNodeTarget(target); err != nil {
 			mErr.Errors = append(mErr.Errors, err)
 		}
 	}
@@ -10623,8 +10653,8 @@ func hasMainTask(tasks []*Task) bool {
 	return false
 }
 
-// constraintNodeTargets are the node fields a constraint can name.
-var constraintNodeTargets = map[string]bool{
+// targetNodeFields are the node fields a target can name.
+var targetNodeFields = map[string]bool{
 	"node.unique.id":   true,
 	"node.datacenter":  true,
 	"node.unique.name": true,
@@ -10632,20 +10662,20 @@ var constraintNodeTargets = map[string]bool{
 	"node.pool":        true,
 }
 
-// validateConstraintTarget checks a constraint target that names a value of
+// validateNodeTarget checks a target of a constraint, an affinity or a spread that names a value of
 // the node ("${...}"): it must be one name in one "${...}", and a name the
 // scheduler can resolve. Any other target is a literal value. Without this
-// check a malformed target never matches a node, and the job stays pending
-// with no hint why.
-func validateConstraintTarget(target string) error {
+// check a malformed target never matches a node: with a constraint the job stays
+// pending, and an affinity or a spread does nothing, with no hint why.
+func validateNodeTarget(target string) error {
 	if !strings.HasPrefix(target, "${") {
 		return nil
 	}
 	name, ok := strings.CutSuffix(target[2:], "}")
 	if !ok || strings.ContainsAny(name, "${}") {
-		return fmt.Errorf("Constraint target %q must be one ${...} reference", target)
+		return fmt.Errorf("Target %q must be one ${...} reference", target)
 	}
-	if constraintNodeTargets[name] {
+	if targetNodeFields[name] {
 		return nil
 	}
 	for _, prefix := range []string{"attr.", "meta.", "device."} {
@@ -10653,7 +10683,7 @@ func validateConstraintTarget(target string) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("Constraint target %q names no node attribute, metadata or field", target)
+	return fmt.Errorf("Target %q names no node attribute, metadata or field", target)
 }
 
 type Constraints []*Constraint
@@ -10760,6 +10790,12 @@ func (a *Affinity) Validate() error {
 		mErr.Errors = append(mErr.Errors, fmt.Errorf("No LTarget provided but is required"))
 	}
 
+	for _, target := range []string{a.LTarget, a.RTarget} {
+		if err := validateNodeTarget(target); err != nil {
+			mErr.Errors = append(mErr.Errors, err)
+		}
+	}
+
 	// Ensure that weight is between -100 and 100, and not zero
 	if a.Weight == 0 {
 		mErr.Errors = append(mErr.Errors, fmt.Errorf("Affinity weight cannot be zero"))
@@ -10844,6 +10880,9 @@ func (s *Spread) Validate() error {
 	var mErr multierror.Error
 	if s.Attribute == "" {
 		mErr.Errors = append(mErr.Errors, errors.New("Missing spread attribute"))
+	}
+	if err := validateNodeTarget(s.Attribute); err != nil {
+		mErr.Errors = append(mErr.Errors, err)
 	}
 	if s.Weight <= 0 || s.Weight > 100 {
 		mErr.Errors = append(mErr.Errors, errors.New("Spread block must have a positive weight from 0 to 100"))
