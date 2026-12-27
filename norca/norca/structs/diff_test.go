@@ -8028,7 +8028,7 @@ func TestTaskDiff(t *testing.T) {
 										Fields: []*FieldDiff{
 											{
 												Type: DiffTypeAdded,
-												Name: "Args",
+												Name: "Args[0]",
 												Old:  "",
 												New:  "-debugss",
 											},
@@ -8146,7 +8146,7 @@ func TestTaskDiff(t *testing.T) {
 										Fields: []*FieldDiff{
 											{
 												Type: DiffTypeDeleted,
-												Name: "Args",
+												Name: "Args[0]",
 												Old:  "-debugs",
 												New:  "",
 											},

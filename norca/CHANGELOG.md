@@ -202,6 +202,10 @@ BUG FIXES:
 
 * scheduler: A job is not placed on a CSI volume that does not allow its `access_mode` and `attachment_mode`, and the plan and the evaluation name the reason. The servers refuse such a claim too. Before, the job was placed and could use the volume in a mode that it was not registered for. A writer is not placed on another node than the reader of a volume of one node either.
 
+* plan: `job plan` shows each change in a list whose entries have the same name or destination: artifacts of the same destination, service checks of the same name, upstreams and ingress services of the same name, and an equal block such as a constraint that is there once more. Before, it compared only the last of them, and the job was marked as edited without a field.
+
+* plan: `job plan` shows another order of the artifacts of a task (`ArtifactOrder`), and each argument of a `change_script` by its place (`Args[0]`), so another order or an argument that is there twice is in the plan.
+
 * connect: A change of the `meta`, the exposed paths, `disable_default_tcp_check` or the `mesh_gateway` mode of an upstream of a sidecar, which updates the allocation in place, reaches Consul. Before, the running allocations kept the old settings. After a start of the agent, services with a `connect` block are registered in Consul once more.
 
 * acl: An update of a token that does not name its expiration time or TTL keeps it. Before, the token was valid for good after such an update.

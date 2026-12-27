@@ -591,6 +591,9 @@ func (t *Task) Diff(other *Task, contextual bool) (*TaskDiff, error) {
 	if diffs != nil {
 		diff.Objects = append(diff.Objects, diffs...)
 	}
+	if oDiff := artifactOrderDiff(t.Artifacts, other.Artifacts, contextual); oDiff != nil {
+		diff.Objects = append(diff.Objects, oDiff)
+	}
 
 	// Services diff
 	if sDiffs := serviceDiffs(t.Services, other.Services, contextual); sDiffs != nil {
@@ -1512,19 +1515,13 @@ func connectGatewayIngressListenerDiff(prev, next *ConsulIngressListener, contex
 }
 
 // connectGatewayIngressServicesDiff diffs are a set of ingress services keyed by their service name, which
-// is a workaround for having slices instead of maps. Presumably the service name is a unique key, because if
-// no the config entry is not going to make sense anyway.
+// is a workaround for having slices instead of maps. A listener can have a service of the same name for
+// each of several hosts.
 func connectGatewayIngressServicesDiff(prev, next []*ConsulIngressService, contextual bool) []*ObjectDiff {
 
-	prevMap := make(map[string]*ConsulIngressService, len(prev))
-	nextMap := make(map[string]*ConsulIngressService, len(next))
-
-	for _, s := range prev {
-		prevMap[s.Name] = s
-	}
-	for _, s := range next {
-		nextMap[s.Name] = s
-	}
+	key := func(s *ConsulIngressService) string { return s.Name }
+	prevMap := byKey(prev, key)
+	nextMap := byKey(next, key)
 
 	var diffs []*ObjectDiff
 	for name, oldIS := range prevMap {
@@ -1823,19 +1820,11 @@ func consulExposeDiff(prev, next *ConsulExposeConfig, contextual bool) *ObjectDi
 // consulProxyUpstreamsDiff diffs a set of connect upstreams. If contextual diff is
 // enabled, unchanged fields within objects nested in the tasks will be returned.
 func consulProxyUpstreamsDiff(old, new []ConsulUpstream, contextual bool) []*ObjectDiff {
-	oldMap := make(map[string]ConsulUpstream, len(old))
-	newMap := make(map[string]ConsulUpstream, len(new))
-
-	idx := func(up ConsulUpstream) string {
+	key := func(up ConsulUpstream) string {
 		return fmt.Sprintf("%s/%s", up.Datacenter, up.DestinationName)
 	}
-
-	for _, o := range old {
-		oldMap[idx(o)] = o
-	}
-	for _, n := range new {
-		newMap[idx(n)] = n
-	}
+	oldMap := byKey(old, key)
+	newMap := byKey(new, key)
 
 	var diffs []*ObjectDiff
 	for index, oldUpstream := range oldMap {
@@ -1897,14 +1886,9 @@ func consulProxyUpstreamDiff(prev, next ConsulUpstream, contextual bool) *Object
 // enabled, unchanged fields within objects nested in the tasks will be
 // returned.
 func serviceCheckDiffs(old, new []*ServiceCheck, contextual bool) []*ObjectDiff {
-	oldMap := make(map[string]*ServiceCheck, len(old))
-	newMap := make(map[string]*ServiceCheck, len(new))
-	for _, o := range old {
-		oldMap[o.Name] = o
-	}
-	for _, n := range new {
-		newMap[n.Name] = n
-	}
+	key := func(c *ServiceCheck) string { return c.Name }
+	oldMap := byKey(old, key)
+	newMap := byKey(new, key)
 
 	var diffs []*ObjectDiff
 	for name, oldCheck := range oldMap {
@@ -2012,8 +1996,8 @@ func changeScriptDiff(old, new *ChangeScript, contextual bool) *ObjectDiff {
 	diff.Fields = fieldDiffs(oldPrimitiveFlat, newPrimitiveFlat, contextual)
 
 	// Args diffs
-	if setDiff := stringSetDiff(old.Args, new.Args, "Args", contextual); setDiff != nil {
-		diff.Objects = append(diff.Objects, setDiff)
+	if argsDiff := listDiff(old.Args, new.Args, "Args", contextual); argsDiff != nil {
+		diff.Objects = append(diff.Objects, argsDiff)
 	}
 
 	return diff
@@ -2567,21 +2551,10 @@ func (r *RequestedDevice) Diff(other *RequestedDevice, contextual bool) *ObjectD
 
 // requestedDevicesDiffs diffs a set of RequestedDevices. If contextual diff is enabled,
 // non-changed fields will still be returned.
-// Two devices can have the same name: the first is compared with the first (Norca).
 func requestedDevicesDiffs(old, new []*RequestedDevice, contextual bool) []*ObjectDiff {
-	makeSet := func(devices []*RequestedDevice) map[string]*RequestedDevice {
-		deviceMap := make(map[string]*RequestedDevice, len(devices))
-		seen := make(map[string]int, len(devices))
-		for _, d := range devices {
-			deviceMap[fmt.Sprintf("%s %d", d.Name, seen[d.Name])] = d
-			seen[d.Name]++
-		}
-
-		return deviceMap
-	}
-
-	oldSet := makeSet(old)
-	newSet := makeSet(new)
+	key := func(d *RequestedDevice) string { return d.Name }
+	oldSet := byKey(old, key)
+	newSet := byKey(new, key)
 
 	var diffs []*ObjectDiff
 	for k, oldV := range oldSet {
@@ -2907,6 +2880,56 @@ func stringSetDiff(old, new []string, name string, contextual bool) *ObjectDiff 
 	return diff
 }
 
+// byKey returns the entries of list by their key and their number within the
+// key: when several entries have the same key, the first one is compared with
+// the first one of the other list, and none is lost (Norca).
+func byKey[T any](list []T, key func(T) string) map[string]T {
+	out := make(map[string]T, len(list))
+	for i, k := range numberedKeys(list, key) {
+		out[k] = list[i]
+	}
+	return out
+}
+
+// numberedKeys returns the key of each entry of list with its number within the
+// key.
+func numberedKeys[T any](list []T, key func(T) string) []string {
+	out := make([]string, len(list))
+	seen := make(map[string]int, len(list))
+	for i, entry := range list {
+		k := key(entry)
+		out[i] = fmt.Sprintf("%s %d", k, seen[k])
+		seen[k]++
+	}
+	return out
+}
+
+// artifactOrderDiff returns the destinations of the artifacts by their place
+// when the artifacts that are in both lists have another order. An artifact
+// that is only added or removed moves the others, which is no other order
+// (Norca).
+func artifactOrderDiff(old, new []*TaskArtifact, contextual bool) *ObjectDiff {
+	dest := func(a *TaskArtifact) string { return a.RelativeDest }
+	oldKeys, newKeys := numberedKeys(old, dest), numberedKeys(new, dest)
+	inBoth := func(keys, others []string) []string {
+		return slices.DeleteFunc(slices.Clone(keys), func(k string) bool { return !slices.Contains(others, k) })
+	}
+	if slices.Equal(inBoth(oldKeys, newKeys), inBoth(newKeys, oldKeys)) {
+		return nil
+	}
+
+	dests := func(list []*TaskArtifact) []string {
+		out := make([]string, len(list))
+		for i, a := range list {
+			out[i] = a.RelativeDest
+		}
+		return out
+	}
+	diff := listDiff(dests(old), dests(new), "RelativeDest", contextual)
+	diff.Name = "ArtifactOrder"
+	return diff
+}
+
 // listDiff diffs two lists of strings whose order counts: each place is a field (Norca).
 func listDiff(old, new []string, name string, contextual bool) *ObjectDiff {
 	flat := func(list []string) map[string]string {
@@ -3006,30 +3029,21 @@ Loop:
 // contextual diff is enabled, objects' primitive fields will be returned even if
 // no diff exists.
 func primitiveObjectSetDiff(old, new []interface{}, filter []string, name string, contextual bool) []*ObjectDiff {
-	makeSet := func(objects []interface{}) map[string]interface{} {
-		objMap := make(map[string]interface{}, len(objects))
-		for _, obj := range objects {
-			var key string
-
-			if diffable, ok := obj.(DiffableWithID); ok {
-				key = diffable.DiffID()
+	key := func(obj interface{}) string {
+		if diffable, ok := obj.(DiffableWithID); ok {
+			if id := diffable.DiffID(); id != "" {
+				return id
 			}
-
-			if key == "" {
-				hash, err := hashstructure.Hash(obj, nil)
-				if err != nil {
-					panic(err)
-				}
-				key = fmt.Sprintf("%d", hash)
-			}
-			objMap[key] = obj
 		}
-
-		return objMap
+		hash, err := hashstructure.Hash(obj, nil)
+		if err != nil {
+			panic(err)
+		}
+		return fmt.Sprintf("%d", hash)
 	}
 
-	oldSet := makeSet(old)
-	newSet := makeSet(new)
+	oldSet := byKey(old, key)
+	newSet := byKey(new, key)
 
 	var diffs []*ObjectDiff
 	for k, oldObj := range oldSet {
