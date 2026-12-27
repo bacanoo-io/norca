@@ -7,6 +7,7 @@ package stream
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -188,10 +189,13 @@ func filter(req *SubscribeRequest, events []structs.Event) []structs.Event {
 		return nil
 	}
 
+	// "*" among the keys stands for all of them, whatever is beside it
+	allKeys := string(structs.TopicAll)
 	allTopicKeys := req.Topics[structs.TopicAll]
+	allTopics := slices.Contains(allTopicKeys, allKeys)
 
 	// Return all events if subscribed to all namespaces and all topics
-	if req.Namespace == "*" && len(allTopicKeys) == 1 && allTopicKeys[0] == string(structs.TopicAll) {
+	if req.Namespace == "*" && allTopics {
 		return events
 	}
 
@@ -202,28 +206,9 @@ func filter(req *SubscribeRequest, events []structs.Event) []structs.Event {
 			continue
 		}
 
-		// *[*] always matches
-		if len(allTopicKeys) == 1 && allTopicKeys[0] == string(structs.TopicAll) {
+		matches := func(key string) bool { return key == allKeys || eventMatchesKey(event, key) }
+		if allTopics || slices.ContainsFunc(allTopicKeys, matches) || slices.ContainsFunc(req.Topics[event.Topic], matches) {
 			result = append(result, event)
-			continue
-		}
-
-		keys := allTopicKeys
-
-		if topicKeys, ok := req.Topics[event.Topic]; ok {
-			keys = append(keys, topicKeys...)
-		}
-
-		if len(keys) == 1 && keys[0] == string(structs.TopicAll) {
-			result = append(result, event)
-			continue
-		}
-
-		for _, key := range keys {
-			if eventMatchesKey(event, key) {
-				result = append(result, event)
-				break
-			}
 		}
 	}
 

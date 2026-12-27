@@ -212,3 +212,23 @@ func TestFilter_FilterKeys(t *testing.T) {
 
 	require.Equal(t, 1, cap(actual))
 }
+
+// Keys beside "*" take nothing away from it.
+func TestFilter_AllKeysAndAnother(t *testing.T) {
+	ci.Parallel(t)
+
+	events := []structs.Event{{Topic: "Test", Key: "One"}, {Topic: "Test", Key: "Two"}}
+	for name, topics := range map[string]map[structs.Topic][]string{
+		"one key":                 {"Test": {"*", "One"}},
+		"the same twice":          {"Test": {"*", "*"}},
+		"a key of all topics":     {"*": {"Other"}, "Test": {"*"}},
+		"all topics, another key": {"*": {"*", "One"}},
+		"all topics, a topic":     {"*": {"*"}, "Test": {"One"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, namespace := range []string{"default", "*"} {
+				require.Equal(t, events, filter(&SubscribeRequest{Namespace: namespace, Topics: topics}, events))
+			}
+		})
+	}
+}
