@@ -774,19 +774,6 @@ func pathExists(path string) bool {
 	return true
 }
 
-// pathEmpty returns true if a path exists, is listable, and is empty. If the
-// path does not exist or is not listable an error is returned. The path is that
-// of a directory in the directory of a task, and not of a link there (Norca).
-func pathEmpty(path string) (bool, error) {
-	dir, err := taskfs.OpenDir(taskfs.AllocDirOf(path), path)
-	if err != nil {
-		return false, err
-	}
-	defer dir.Close()
-	entries, err := dir.ReadDir()
-	return err == nil && len(entries) == 0, err
-}
-
 // createDir creates a directory structure inside the basepath. This functions
 // preserves the permissions of each of the subdirectories in the relative path
 // by looking up the permissions in the host.

@@ -1510,6 +1510,8 @@ BUG FIXES:
 
 * csi: A volume is unstaged on a client only when no allocation there uses it any more. Before, the stop of one allocation could unstage it under another one, after a restart of the client, after an update of the node plugin, or when the allocations had `mount_options`. The statistics of a volume also go on after a restart of the client or an update of the plugin.
 
+* client: A task that empties its `secrets` directory, or its shared `alloc` directory, no longer makes the client mount the directory a second time at the next start of the client or the task. The secrets were hidden and reported as lost, and the directory of the allocation could not be removed. The file `.nomad-mount` is not in the `secrets` directory any more.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

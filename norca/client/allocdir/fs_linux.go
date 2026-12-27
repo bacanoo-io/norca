@@ -7,7 +7,6 @@ package allocdir
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 	"syscall"
 
 	"github.com/bacanoo-io/norca/norca/helper/taskfs"
@@ -17,10 +16,6 @@ import (
 const (
 	// secretDirTmpfsSize is the size of the tmpfs per task in MBs
 	secretDirTmpfsSize = 1
-
-	// secretMarker is the filename of the marker created so Nomad doesn't
-	// try to mount the secrets tmpfs more than once
-	secretMarker = ".nomad-mount"
 )
 
 // linkDir bind mounts src to dst as Linux doesn't support hardlinking
@@ -75,28 +70,16 @@ func createSecretDir(dir string) error {
 		return nil
 	}
 
-	// Check for marker file and skip mounting if it exists
-	if _, err := opened.Lstat(secretMarker); err == nil {
-		return nil
+	mounted, err := onOwnFileSystem(base, dir)
+	if err != nil || mounted {
+		return err
 	}
 
 	flags := uintptr(syscall.MS_NOEXEC)
 	options := fmt.Sprintf("size=%dm", secretDirTmpfsSize)
-	err = opened.WithPath(func(path string) error {
+	return os.NewSyscallError("mount", opened.WithPath(func(path string) error {
 		return syscall.Mount("tmpfs", path, "tmpfs", flags, options)
-	})
-	if err != nil {
-		return os.NewSyscallError("mount", err)
-	}
-
-	// Create the marker file so we don't try to mount more than once. The
-	// directory opened above is the one below the tmpfs.
-	f, err := taskfs.OpenAppend(base, filepath.Join(dir, secretMarker), 0666)
-	if err != nil {
-		// Hard fail since if this fails something is really wrong
-		return err
-	}
-	return f.Close()
+	}))
 }
 
 // removeSecretDir removes the secrets dir folder

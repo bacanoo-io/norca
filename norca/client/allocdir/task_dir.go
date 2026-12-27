@@ -173,17 +173,35 @@ func makeDir(allocDir, path string, perm os.FileMode) error {
 // linkSharedDir links the shared directory of the allocation into the directory of
 // the task, if it isn't yet.
 func (t *TaskDir) linkSharedDir() error {
-	// If the path doesn't exist OR it exists and is empty, link it
-	empty, err := pathEmpty(t.SharedTaskDir)
-	if errors.Is(err, taskfs.ErrWrongType) {
+	linked, err := t.sharedDirLinked()
+	if err == nil && !linked {
+		err = linkDir(t.SharedAllocDir, t.SharedTaskDir)
+	}
+	if err != nil {
 		return fmt.Errorf("Failed to mount shared directory for task: %w", err)
 	}
-	if !pathExists(t.SharedTaskDir) || empty {
-		if err := linkDir(t.SharedAllocDir, t.SharedTaskDir); err != nil {
-			return fmt.Errorf("Failed to mount shared directory for task: %v", err)
+	return nil
+}
+
+// sharedDirLinked returns whether the shared directory in the directory of the task is the
+// one of the allocation. What is in it says nothing: the tasks write there.
+func (t *TaskDir) sharedDirLinked() (bool, error) {
+	var infos [2]os.FileInfo
+	for i, path := range []string{t.SharedAllocDir, t.SharedTaskDir} {
+		dir, err := taskfs.OpenDir(t.AllocDir, path)
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		infos[i], err = dir.Stat()
+		_ = dir.Close()
+		if err != nil {
+			return false, err
 		}
 	}
-	return nil
+	return os.SameFile(infos[0], infos[1]), nil
 }
 
 // Remount mounts again what Build mounted in the task directory and is gone,

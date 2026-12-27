@@ -5,7 +5,6 @@ package taskrunner
 
 import (
 	"os"
-	"path/filepath"
 	"syscall"
 	"testing"
 
@@ -51,6 +50,5 @@ func TestTaskRunner_Prestart_SecretsLost(t *testing.T) {
 
 	must.NoError(t, tr.prestart())
 	must.Eq(t, 2, mockHook.called, must.Sprint("the done hook did not run again after the secrets were lost"))
-	_, err = os.Stat(filepath.Join(tr.taskDir.SecretsDir, ".nomad-mount"))
-	must.NoError(t, err, must.Sprint("the secrets directory was not mounted again"))
+	must.NoError(t, syscall.Unmount(tr.taskDir.SecretsDir, 0), must.Sprint("the secrets directory was not mounted again"))
 }
