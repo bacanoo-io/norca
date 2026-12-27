@@ -4,6 +4,8 @@
 package norca
 
 import (
+	"bytes"
+	"compress/gzip"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -1052,4 +1054,91 @@ func TestReleaseResources_Encoding(t *testing.T) {
 	must.Len(t, len(resources), decoded)
 	must.Eq(t, resources[0].Job.ID, decoded[0].Job.ID)
 	must.Eq(t, resources[5].Variable.Items, decoded[5].Variable.Items)
+
+	// The writer and the reader have one limit for the size before the
+	// compression, which hardly depends on the size of the content.
+	job := &structs.ReleaseResource{Type: structs.ReleaseResourceJob, Job: testReleaseJob("enc")}
+	job.Source = strings.Repeat("a", structs.MaxReleaseResourcesSize-64<<10)
+	content, _, err = structs.EncodeReleaseResources([]*structs.ReleaseResource{job})
+	must.NoError(t, err)
+	decoded, err = structs.DecodeReleaseResources(content)
+	must.NoError(t, err)
+	must.Eq(t, job.Source, decoded[0].Source)
+
+	job.Source = strings.Repeat("a", structs.MaxReleaseResourcesSize)
+	_, _, err = structs.EncodeReleaseResources([]*structs.ReleaseResource{job})
+	must.ErrorContains(t, err, "too large for a release")
+	must.ErrorContains(t, err, "at most 8388608")
+	_, err = structs.DecodeReleaseResources(gzipBase64(t, make([]byte, structs.MaxReleaseResourcesSize+1)))
+	must.ErrorIs(t, err, structs.ErrReleaseRevisionContent)
+	must.ErrorContains(t, err, "more than 8388608 bytes")
+}
+
+func gzipBase64(t *testing.T, raw []byte) string {
+	t.Helper()
+	var zipped bytes.Buffer
+	zw := gzip.NewWriter(&zipped)
+	_, err := zw.Write(raw)
+	must.NoError(t, err)
+	must.NoError(t, zw.Close())
+	return base64.StdEncoding.EncodeToString(zipped.Bytes())
+}
+
+// Resources that no server could read again are refused before anything is
+// written.
+func TestRelease_TooLargeResources(t *testing.T) {
+	ci.Parallel(t)
+	c, cleanup := newReleaseTestClient(t)
+	defer cleanup()
+
+	_, err := c.apply("default", "big", &structs.ReleaseApplyRequest{
+		Pack: &structs.ReleasePack{Name: "p"},
+		Resources: []*structs.ReleaseResource{{
+			Type: structs.ReleaseResourceJob, Job: testReleaseJob("big"), Source: strings.Repeat("a", structs.MaxReleaseResourcesSize),
+		}},
+	})
+	must.ErrorContains(t, err, "too large for a release")
+	must.Nil(t, c.get("default", "big"))
+	job, err := c.srv.State().JobByID(nil, "default", "big")
+	must.NoError(t, err)
+	must.Nil(t, job)
+}
+
+// A release with a revision that can't be read is uninstalled by the list of
+// its resources. The answer warns of what was not done.
+func TestRelease_UninstallUnreadableRevision(t *testing.T) {
+	ci.Parallel(t)
+	c, cleanup := newReleaseTestClient(t)
+	defer cleanup()
+	store := c.srv.State()
+
+	hook := testReleaseJob("app-cleanup")
+	hook.Type = structs.JobTypeBatch
+	hook.Meta = map[string]string{structs.ReleaseMetaHook: structs.ReleaseHookPreDelete}
+	_, err := c.apply("default", "app", &structs.ReleaseApplyRequest{
+		Pack: &structs.ReleasePack{Name: "p"},
+		Resources: []*structs.ReleaseResource{
+			{Type: structs.ReleaseResourceJob, Job: testReleaseJob("app-web")},
+			{Type: structs.ReleaseResourceJob, Job: hook},
+		},
+	})
+	must.NoError(t, err)
+
+	obj, err := store.CustomObjectByName(nil, structs.ReleaseObjectGroup, structs.ReleaseRevisionKind, "default", "app.1")
+	must.NoError(t, err)
+	obj = obj.Copy()
+	obj.Spec["content"] = gzipBase64(t, make([]byte, structs.MaxReleaseResourcesSize+1))
+	index, err := store.LatestIndex()
+	must.NoError(t, err)
+	must.NoError(t, store.UpsertCustomObject(structs.MsgTypeTestSetup, index+1, obj, obj.ModifyIndex))
+
+	resp, err := c.uninstall("default", "app", "")
+	must.NoError(t, err)
+	must.Nil(t, c.get("default", "app"))
+	job, err := store.JobByID(nil, "default", "app-web")
+	must.NoError(t, err)
+	must.True(t, job == nil || job.Stop)
+	warnings := strings.Join(resp.Release.Status.LastOperation.Warnings, "\n")
+	must.StrContains(t, warnings, "the hooks of revision 1 don't run")
+	must.StrContains(t, warnings, "the hook jobs of revision 1 may be left")
 }

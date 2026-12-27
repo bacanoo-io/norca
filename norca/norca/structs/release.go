@@ -10,9 +10,11 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"slices"
 	"sort"
 	"strconv"
@@ -67,6 +69,10 @@ const (
 	// a revision so that the revision object stays below the object size
 	// limit.
 	MaxReleaseRevisionContentSize = MaxCustomObjectSize - 32*1024
+
+	// MaxReleaseResourcesSize bounds the encoding of the resources of a release
+	// before it is compressed. The writer and the reader of a revision use it.
+	MaxReleaseResourcesSize = 8 << 20
 
 	// maxReleaseNameLength leaves room for the revision suffix in the names
 	// of revision objects.
@@ -1229,11 +1235,15 @@ func ReleaseResourceTypeOrder(t string) int {
 
 // EncodeReleaseResources encodes resources for the content of a revision:
 // msgpack, gzip, base64. It also returns the hex SHA-256 of the msgpack
-// encoding.
+// encoding. Resources above MaxReleaseResourcesSize are refused.
 func EncodeReleaseResources(resources []*ReleaseResource) (content, digest string, err error) {
 	var raw bytes.Buffer
 	if err := codec.NewEncoder(&raw, MsgpackHandle).Encode(resources); err != nil {
 		return "", "", err
+	}
+	if raw.Len() > MaxReleaseResourcesSize {
+		return "", "", NewErrRPCCodedf(http.StatusRequestEntityTooLarge,
+			"the rendered resources are too large for a release (%d bytes, at most %d)", raw.Len(), MaxReleaseResourcesSize)
 	}
 	sum := sha256.Sum256(raw.Bytes())
 
@@ -1251,24 +1261,30 @@ func EncodeReleaseResources(resources []*ReleaseResource) (content, digest strin
 	return base64.StdEncoding.EncodeToString(zipped.Bytes()), "sha256:" + hex.EncodeToString(sum[:]), nil
 }
 
+// ErrReleaseRevisionContent is the error of a revision whose content can't be
+// decoded.
+var ErrReleaseRevisionContent = errors.New("invalid revision content")
+
 // DecodeReleaseResources decodes the content of a revision.
 func DecodeReleaseResources(content string) ([]*ReleaseResource, error) {
 	zipped, err := base64.StdEncoding.DecodeString(content)
 	if err != nil {
-		return nil, fmt.Errorf("invalid revision content: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrReleaseRevisionContent, err)
 	}
 	zr, err := gzip.NewReader(bytes.NewReader(zipped))
 	if err != nil {
-		return nil, fmt.Errorf("invalid revision content: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrReleaseRevisionContent, err)
 	}
-	// The content is bounded by the object size; bound the expansion too.
-	raw, err := io.ReadAll(io.LimitReader(zr, 64<<20))
+	raw, err := io.ReadAll(io.LimitReader(zr, MaxReleaseResourcesSize+1))
 	if err != nil {
-		return nil, fmt.Errorf("invalid revision content: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrReleaseRevisionContent, err)
+	}
+	if len(raw) > MaxReleaseResourcesSize {
+		return nil, fmt.Errorf("%w: the resources have more than %d bytes", ErrReleaseRevisionContent, MaxReleaseResourcesSize)
 	}
 	var resources []*ReleaseResource
 	if err := codec.NewDecoder(bytes.NewReader(raw), MsgpackHandle).Decode(&resources); err != nil {
-		return nil, fmt.Errorf("invalid revision content: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrReleaseRevisionContent, err)
 	}
 	return resources, nil
 }

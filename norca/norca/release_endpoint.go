@@ -412,10 +412,15 @@ func (r *Release) Delete(args *structs.ReleaseDeleteRequest, reply *structs.Rele
 	if rel == nil {
 		return structs.NewErrRPCCodedf(http.StatusNotFound, "release %q not found", args.Name)
 	}
+	// A revision that can't be read must not keep the release for ever: its
+	// resources are deleted by the list in the status of the release.
 	var resources []*structs.ReleaseResource
+	var unreadable error
 	if rel.Status.Revision > 0 {
 		rev, _, err := releaseRevision(snap, namespace, args.Name, rel.Status.Revision)
-		if err != nil {
+		if errors.Is(err, structs.ErrReleaseRevisionContent) {
+			unreadable = err
+		} else if err != nil {
 			return err
 		}
 		if rev != nil {
@@ -465,6 +470,9 @@ func (r *Release) Delete(args *structs.ReleaseDeleteRequest, reply *structs.Rele
 	}
 
 	runHooks := !args.NoHooks && !orphan
+	if runHooks && unreadable != nil {
+		op.warn("the hooks of revision %d don't run, it can't be read: %v", rel.Status.Revision, unreadable)
+	}
 	if runHooks {
 		if err := op.runHooks(resources, structs.ReleaseHookPreDelete); err != nil {
 			return fail(err)
@@ -481,7 +489,7 @@ func (r *Release) Delete(args *structs.ReleaseDeleteRequest, reply *structs.Rele
 		// of every kept revision. Hook jobs are not among the resources of
 		// the release, so nothing reserves their IDs: only a live job that
 		// carries the marks of this release is one of its hooks.
-		hookRefs, err := releaseHookRefs(snap, namespace, args.Name)
+		hookRefs, err := op.hookRefs(snap)
 		if err != nil {
 			return fail(err)
 		}
@@ -537,9 +545,10 @@ func (r *Release) Delete(args *structs.ReleaseDeleteRequest, reply *structs.Rele
 	return nil
 }
 
-// releaseHookRefs returns the hook jobs of all kept revisions of a release.
-func releaseHookRefs(snap *state.StateSnapshot, namespace, name string) ([]*structs.ReleaseResourceRef, error) {
-	revs, err := releaseRevisions(snap, namespace, name)
+// hookRefs returns the hook jobs of all kept revisions of the release. It warns
+// of a revision that can't be read.
+func (op *releaseOp) hookRefs(snap *state.StateSnapshot) ([]*structs.ReleaseResourceRef, error) {
+	revs, err := releaseRevisions(snap, op.namespace, op.name)
 	if err != nil {
 		return nil, err
 	}
@@ -548,7 +557,8 @@ func releaseHookRefs(snap *state.StateSnapshot, namespace, name string) ([]*stru
 	for _, rev := range revs {
 		resources, err := structs.DecodeReleaseResources(rev.Spec.Content)
 		if err != nil {
-			return nil, err
+			op.warn("the hook jobs of revision %d may be left, it can't be read: %v", rev.Revision, err)
+			continue
 		}
 		for _, res := range resources {
 			if !res.IsHook() {
