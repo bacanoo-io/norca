@@ -766,6 +766,8 @@ github.com/aws/aws-sdk-go v1.44.184 h1:/MggyE66rOImXJKl1HqhLQITvWvqIV7w1Q4MaG6FH
 github.com/aws/aws-sdk-go v1.44.184/go.mod h1:aVsgQcEevwlmQ7qHE9I3h+dtQgpqhFB+i8Phjh7fkwI=
 github.com/bacanoo-io/badger/v4 v4.9.6-norca.1 h1:IIxICDtXsz1/a3pkQ/0hrs3kG7Ff4BHEsp14omNBVSA=
 github.com/bacanoo-io/badger/v4 v4.9.6-norca.1/go.mod h1:Xa9dAupjbwAacupWFCpa6YEn9E1PjBXkfZYr2I/8aWg=
+github.com/bacanoo-io/go-bexpr v0.1.16-norca.1 h1:z+4E0XOcWqc3lN1kZGgRE2Bw/E2FTlGwpmCy2Z+jnBo=
+github.com/bacanoo-io/go-bexpr v0.1.16-norca.1/go.mod h1:WU6qoyA0Iuhl/lIppNzjPGETWlyq5uyhH8z8cQaOaTM=
 github.com/bacanoo-io/go-cty v1.20.0 h1:AJ6Dy8xpxTMU3YnXloceXPiMbXkhhO7o+mD0gfCYFcE=
 github.com/bacanoo-io/go-cty v1.20.0/go.mod h1:12W89jGn3JCOIQi7infWr9m80rOkb5RNYJqXMZcN4c8=
 github.com/bacanoo-io/hcl/v2 v2.25.1-norca.1 h1:QBy8PbeqVWcJpWCtn1w7NWFh1t7iRH5xox5+2OSB8KM=
@@ -1208,8 +1210,6 @@ github.com/hashicorp/cronexpr v1.1.2/go.mod h1:P4wA0KBl9C5q2hABiMO7cp6jcIg96CDh1
 github.com/hashicorp/errwrap v1.0.0/go.mod h1:YH+1FKiLXxHSkmPseP+kNlulaMuP3n2brvKWEqk/Jc4=
 github.com/hashicorp/errwrap v1.1.0 h1:OxrOeh75EUXMY8TBjag2fzXGZ40LB6IKw45YeGUDY2I=
 github.com/hashicorp/errwrap v1.1.0/go.mod h1:YH+1FKiLXxHSkmPseP+kNlulaMuP3n2brvKWEqk/Jc4=
-github.com/hashicorp/go-bexpr v0.1.13 h1:HNwp7vZrMpRq8VZXj8VF90LbZpRjQQpim1oJF0DgSwg=
-github.com/hashicorp/go-bexpr v0.1.13/go.mod h1:gN7hRKB3s7yT+YvTdnhZVLTENejvhlkZ8UE4YVBS+Q8=
 github.com/hashicorp/go-cleanhttp v0.5.0/go.mod h1:JpRdi6/HCYpAwUzNwuwqhbovhLtngrth3wmdIIUrZ80=
 github.com/hashicorp/go-cleanhttp v0.5.2 h1:035FKYIWjmULyFRBKPs8TBQoi0x6d9G4xc9neXJWAZQ=
 github.com/hashicorp/go-cleanhttp v0.5.2/go.mod h1:kO/YDlP8L1346E6Sodw+PrpBSV4/SoxCXGY6BqNFT48=

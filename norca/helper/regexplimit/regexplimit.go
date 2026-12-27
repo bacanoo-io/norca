@@ -33,19 +33,19 @@ const (
 	// MaxFilterLength is the largest length of a filter or selector in bytes.
 	MaxFilterLength = 100_000
 
-	// maxFilterDepth is how deep parentheses may be nested. A filter with more
-	// would not pass maxFilterSteps either, so nothing else is refused here;
-	// but it is known before the parser starts.
-	maxFilterDepth = 6
+	// maxFilterDepth is how deep parentheses may be nested. The parser calls
+	// itself for each level and needs about 5 KB of stack for it.
+	maxFilterDepth = 100
 
 	// maxFilterSteps is the work of the parser, in expressions of its grammar.
-	// A filter with a thousand IDs joined with "or" stays below it.
+	// A filter with as many IDs as MaxFilterLength allows, about 2000, stays
+	// below it.
 	maxFilterSteps = 1_000_000
 )
 
 var (
 	errTotalRead     = errors.New("the patterns together are too complex to read: use fewer or shorter ones, or fewer character classes")
-	errFilterComplex = errors.New("the filter is too complex: use fewer terms or fewer nested parentheses")
+	errFilterComplex = errors.New("the filter is too complex: use fewer terms")
 )
 
 // Size returns the size of an expression: about the number of the instructions

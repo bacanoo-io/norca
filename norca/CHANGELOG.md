@@ -130,7 +130,7 @@ SECURITY:
 
 * autoscaler: The headers and the basic authentication of a Prometheus source go only to the scheme, host and port of its `address`. Before, a redirect of that server sent them to every host that it named. Where Prometheus is reached through a redirect to another host, port or scheme, set the `address` to where it leads.
 
-* api, acl, client: The `filter` of a request and the selector of an ACL binding rule have limits: 100,000 bytes, 6 levels of nested parentheses, and a limit for the work of reading it, which a filter with a thousand IDs joined by `or` stays below. The `filter` of the Consul-compatible API of a client has them too, and those for regular expressions. More is refused with the status 400; an ACL binding rule that is stored already with such a selector matches no login.
+* api, acl, client: The `filter` of a request and the selector of an ACL binding rule have limits: 100,000 bytes, 100 levels of nested parentheses, and a limit for the work of reading it, which a filter with two thousand IDs joined by `or` stays below. Nested parentheses do not multiply that work any more. The `filter` of the Consul-compatible API of a client has them too, and those for regular expressions. More is refused with the status 400; an ACL binding rule that is stored already with such a selector matches no login.
 
 * jobs, api, acl, admission: A regular expression that takes long to read is refused before it is read, also when its size is small: one longer than 50,000 bytes, or with more than about 300 character classes such as `\p{L}`; when it ignores case (`(?i)`), half of that, or with more than a few ranges that go over a large part of Unicode. Ranges such as `[a-z]` make no difference. This holds for jobs, for the `filter` of a request, for the selectors of ACL binding rules, for `matches()` in policies and for the patterns of schemas. All expressions of a job or a filter together may take ten times as much, and a schema counts what its patterns take.
 
@@ -479,6 +479,8 @@ BUG FIXES:
 * cli: `norca job revert` prints the warnings that the servers give for the job, as `norca job run` does. A revert that is refused is no longer reported as an error of reading the versions of the job.
 
 * jobs: The forced launch of a periodic job that is stopped, or whose `periodic` block is not enabled, says so.
+
+* api: A filter that asks whether a number, or a value that is not set, `is empty` gives the status 400 and says why, instead of 500. Filters can use `is nil` and `is not nil`.
 
 * api: A filter that is not valid gives the status 400 instead of 500 when evaluations are counted or deleted. A `matches` in a filter or in the selector of an ACL binding rule whose regular expression does not compile is refused at once; before, a list without elements passed over it, and such a rule was stored.
 

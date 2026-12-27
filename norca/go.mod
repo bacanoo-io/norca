@@ -89,7 +89,7 @@ require (
 	github.com/hashicorp/consul/api v1.26.1
 	github.com/hashicorp/consul/sdk v0.15.0
 	github.com/hashicorp/cronexpr v1.1.2
-	github.com/hashicorp/go-bexpr v0.1.13
+	github.com/hashicorp/go-bexpr v0.1.16
 	github.com/hashicorp/go-cleanhttp v0.5.2
 	github.com/hashicorp/go-connlimit v0.3.0
 	github.com/hashicorp/go-discover v0.0.0-20220621183603-a413e131e836
@@ -410,6 +410,10 @@ replace github.com/hashicorp/raft => github.com/bacanoo-io/raft v1.8.0-norca.1
 // The badger fork is v4.9.6 with the changes of its NORCA.md: a full disk gives an
 // error instead of the end of the process, and a sync reaches the disk on Windows.
 replace github.com/dgraph-io/badger/v4 => github.com/bacanoo-io/badger/v4 v4.9.6-norca.1
+
+// The go-bexpr fork is the state after v0.1.16 with the change of its NORCA.md:
+// nested parentheses in a filter do not multiply the work of the parser.
+replace github.com/hashicorp/go-bexpr => github.com/bacanoo-io/go-bexpr v0.1.16-norca.1
 
 // hcl and go-cty come from the forks of the organization. The hcl fork is
 // v2.25.0 with the patches the job decoder needs: EvalContext.UndefinedVariable
