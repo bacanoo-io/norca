@@ -40,7 +40,7 @@ The reference pages adapt the Nomad v1.6.5 documentation text (MPL 2.0, with att
 | `norca/secretstore/ubix/` | uBixVault v1.5.0 | `817554750c2ccd2dd9a8ac072615630ade05b025` | BSD-3-Clause |
 | `norca/internal/tstorage/` | tstorage v0.3.6, with parts of go-tsz | tag `v0.3.6` | Apache-2.0 AND BSD-2-Clause |
 
-The Raft library is [bacanoo-io/raft](https://github.com/bacanoo-io/raft), a fork of hashicorp/raft v1.8.0 (MPL 2.0), used as a Go module. The database of the Raft log and the client state is [bacanoo-io/badger](https://github.com/bacanoo-io/badger), a fork of dgraph-io/badger v4.9.6 (Apache 2.0), also used as a module.
+The Raft library is [bacanoo-io/raft](https://github.com/bacanoo-io/raft), a fork of hashicorp/raft v1.8.0 (MPL 2.0), used as a Go module. The database of the Raft log and the client state is [bacanoo-io/badger](https://github.com/bacanoo-io/badger), a fork of dgraph-io/badger v4.9.6 (Apache 2.0), also used as a module. The filters of the API are read by [bacanoo-io/go-bexpr](https://github.com/bacanoo-io/go-bexpr), a fork of hashicorp/go-bexpr v0.1.16 (MPL 2.0), used as a module too.
 
 **Why v1.6.5 is MPL 2.0.** HashiCorp announced its license change on 2023-08-10, but the release/1.6.x branch stayed under MPL 2.0 until 2024-01-02 (upstream commit `7a2f26e`, merged after v1.6.5). v1.6.5 (2023-12-13) is the last release tagged with an MPL 2.0 `LICENSE`. As an extra precaution the imported git history stops at `8495495ba` (2023-08-09); the later 1.6.x changes up to v1.6.5 are in the import commit.
 

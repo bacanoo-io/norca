@@ -110,6 +110,12 @@ func TestNewFilter(t *testing.T) {
 		_, err := NewFilter(`Name matches "a("`)
 		must.ErrorContains(t, err, "missing closing )")
 	})
+	t.Run("empty number", func(t *testing.T) {
+		filter, err := NewFilter(`Count is empty`)
+		must.NoError(t, err)
+		_, err = filter.Evaluate(struct{ Count int }{3})
+		must.ErrorContains(t, err, "Count")
+	})
 	t.Run("no filter", func(t *testing.T) {
 		_, err := NewFilter(`Name matches`)
 		must.ErrorContains(t, err, "no match found")
@@ -138,7 +144,9 @@ func TestNewFilter_Complexity(t *testing.T) {
 		"200 groups":            ids(200, `(ID == "%s" and Name == "a")`),
 		"200 IDs in a pattern":  `ID matches "^(` + strings.ReplaceAll(ids(200, `%s`), " or ", "|") + `)$"`,
 		"groups in groups":      `((Name == "a" or Name == "b") and (ID != "" or not (Name == "c" and (ID == "d" or ID == "e")))) or Name == "f"`,
-		"6 pairs":               nested(6, `Name == "a"`),
+		"100 pairs":             nested(100, `Name == "a"`),
+		"1000 IDs in 100 pairs": nested(100, ids(1000, `ID == "%s"`)),
+		"2000 IDs":              ids(2000, `ID == "%s"`),
 		"parentheses in a text": `Name != "` + strings.Repeat("(", 100) + `" and Name != ` + "`" + strings.Repeat(`(")`, 100) + "`",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -151,12 +159,11 @@ func TestNewFilter_Complexity(t *testing.T) {
 	}
 
 	for name, tc := range map[string]struct{ expr, err string }{
-		"nested":              {nested(7, `Name == "a"`), "nested deeper than 6"},
-		"nested after a text": {`Name == "(" and ` + nested(7, `Name == "a"`), "nested deeper than 6"},
-		"deep":                {nested(MaxFilterLength/4, `Name == "a"`), "nested deeper than 6"},
-		"complex":             {nested(6, ids(3, `ID == "%s"`)), "too complex"},
-		"complex and matches": {nested(6, ids(3, `ID matches "%s"`)), "too complex"},
-		"too many terms":      {ids(1900, `ID == "%s"`), "too complex"},
+		"nested":              {nested(101, `Name == "a"`), "nested deeper than 100"},
+		"nested after a text": {`Name == "(" and ` + nested(101, `Name == "a"`), "nested deeper than 100"},
+		"deep":                {nested(MaxFilterLength/4, `Name == "a"`), "nested deeper than 100"},
+		"too many terms":      {strings.Repeat("ID == 1 or ", 9000) + "ID == 1", "too complex"},
+		"too many patterns":   {strings.Repeat("ID matches a or ", 6000) + "ID matches a", "too complex"},
 		"collections":         {strings.Repeat("any a as b{", 9000) + `Name == "a"`, "too complex"},
 		"long":                {`Name == "` + strings.Repeat("a", MaxFilterLength) + `"`, "too long"},
 	} {

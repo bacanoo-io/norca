@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -257,9 +258,9 @@ func TestConsulCompat_Conformance(t *testing.T) {
 	must.ErrorContains(t, err, "400")
 
 	_, _, err = c.consul.Health().Service("web", "", false,
-		&consulapi.QueryOptions{Filter: `(((((((ServiceID == "a")))))))`})
+		&consulapi.QueryOptions{Filter: strings.Repeat("(", 101) + `ServiceID == "a"` + strings.Repeat(")", 101)})
 	must.ErrorContains(t, err, "400")
-	must.ErrorContains(t, err, "nested deeper than 6")
+	must.ErrorContains(t, err, "nested deeper than 100")
 
 	// registrations without health are healthy while ready
 	entries, _, err = c.consul.Health().Service("db", "", true, nil)

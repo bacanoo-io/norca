@@ -1796,7 +1796,7 @@ func TestEvalEndpoint_Filter_Pattern(t *testing.T) {
 		"too large":        fmt.Sprintf("JobID matches %q", strings.Repeat("a", 10_001)),
 		"does not compile": `JobID matches "a("`,
 		"no filter":        `JobID ==`,
-		"nested":           `(((((((JobID != "")))))))`,
+		"nested":           strings.Repeat("(", 101) + `JobID != ""` + strings.Repeat(")", 101),
 	} {
 		t.Run(name, func(t *testing.T) {
 			query := structs.QueryOptions{Region: "global", Namespace: structs.AllNamespacesSentinel, Filter: filter}
