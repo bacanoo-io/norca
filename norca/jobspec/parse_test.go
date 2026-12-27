@@ -2148,6 +2148,20 @@ func TestParse_VolumeWithAMistake(t *testing.T) {
 	}
 }
 
+func TestParse_ProxyConfigWithoutABlock(t *testing.T) {
+	ci.Parallel(t)
+
+	for name, proxy := range map[string]string{
+		"sidecar": "sidecar_service {\n proxy {\n config = []\n}\n}",
+		"gateway": "gateway {\n proxy {\n config = []\n}\n}",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := Parse(strings.NewReader("job \"j\" {\n group \"g\" {\n service {\n connect {\n" + proxy + "\n}\n}\n}\n}"))
+			require.ErrorContains(t, err, "config")
+		})
+	}
+}
+
 func TestPortParsing(t *testing.T) {
 	ci.Parallel(t)
 

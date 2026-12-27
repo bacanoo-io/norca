@@ -441,8 +441,9 @@ func parseGatewayProxy(o *ast.ObjectItem) (*api.ConsulGatewayProxy, error) {
 			return nil, err
 		}
 
-		if len(mSlice) > 1 {
-			return nil, fmt.Errorf("only 1 meta object supported")
+		// "config = []" gives none
+		if len(mSlice) != 1 {
+			return nil, fmt.Errorf("config of a proxy must be one block, found %d", len(mSlice))
 		}
 
 		m := mSlice[0]
@@ -868,8 +869,9 @@ func parseProxy(o *ast.ObjectItem) (*api.ConsulProxy, error) {
 			return nil, err
 		}
 
-		if len(mSlice) > 1 {
-			return nil, fmt.Errorf("only 1 meta object supported")
+		// "config = []" gives none
+		if len(mSlice) != 1 {
+			return nil, fmt.Errorf("config of a proxy must be one block, found %d", len(mSlice))
 		}
 
 		m := mSlice[0]

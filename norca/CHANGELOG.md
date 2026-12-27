@@ -253,6 +253,8 @@ BUG FIXES:
 
 * jobspec: The `weight` of an `affinity` must be a whole number from -100 to 100, and in HCL 1 the `weight` and `percent` of a `spread` must be whole numbers that fit too. Before, another number was cut to fit: a weight of 200 was stored as -56, so the job avoided the nodes that it should prefer.
 
+* jobspec: An empty list as the `config` of a Connect proxy in an HCL 1 job file is an error. Before, the parser crashed.
+
 * jobspec: A mistake in one `volume` block of an HCL 1 job file is an error. Before, the group lost all its volumes without a word.
 
 * jobspec: A null among the objects of a list in the `config` of a task no longer panics while an HCL 2 job file is parsed.
