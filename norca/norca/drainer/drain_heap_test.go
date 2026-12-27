@@ -184,3 +184,39 @@ func TestDeadlineHeap_MultipleForce(t *testing.T) {
 	require.Len(batch, 1)
 	require.Equal(nodeID, batch[0])
 }
+
+// A deadline that was over once comes again with another node, or with the same one.
+func TestDeadlineHeap_SameDeadlineAgain(t *testing.T) {
+	ci.Parallel(t)
+	for name, deadline := range map[string]time.Time{"passed": time.Now().Add(-time.Second), "forced": {}} {
+		t.Run(name, func(t *testing.T) {
+			ci.Parallel(t)
+			h := NewDeadlineHeap(t.Context(), time.Millisecond)
+			for _, node := range []string{"1", "2", "2"} {
+				h.Watch(node, deadline)
+				select {
+				case batch := <-h.NextBatch():
+					require.Equal(t, []string{node}, batch)
+				case <-time.After(5 * time.Second):
+					t.Fatalf("the deadline of node %s does not come", node)
+				}
+				time.Sleep(20 * time.Millisecond) // the heap waits for the next one
+			}
+		})
+	}
+}
+
+// The forced drain of a node does not wait for the deadline of another one. The heap is
+// not started, so that nothing takes the nodes.
+func TestDeadlineHeap_ForcedBesideALaterDeadline(t *testing.T) {
+	ci.Parallel(t)
+	h := &deadlineHeap{coalesceWindow: time.Second, nodes: map[string]time.Time{"forced": {}}}
+	for _, node := range []string{"1", "2", "3"} {
+		h.nodes[node] = time.Now().Add(time.Hour)
+	}
+	for range 100 { // the order of the nodes is another one each time
+		next, ok := h.calculateNextDeadline()
+		require.True(t, ok)
+		require.True(t, next.IsZero())
+	}
+}

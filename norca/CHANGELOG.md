@@ -218,6 +218,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* drain: The drain of a node ends at its deadline only when all allocations that are left are marked to stop, and the leader tries a write again that failed, after a pause that grows from one second to 30. Before, a node could be reported as drained while its allocations ran on, and the drain of an empty node could go on for ever when the write of its end failed once. A forced drain does not wait any more for the deadline of another node.
+
 * deployments: The leader tries again, after a pause that grows from one second to 30, when a write or a query for a deployment fails. Before, a deployment whose failure could not be written once was watched no longer: it stayed `running` after its `progress_deadline`, without `auto_revert`, until another server became the leader. An evaluation or an automatic promotion that could not be written was lost in the same way.
 
 * backup: A backup is not deleted while a restore of it waits for approval or runs, neither by the retention nor by `norca operator backup delete`, which names the restore. The backup that a full restore takes before it starts runs no retention. Before, the retention after that backup could delete the one that was being restored, and the restore failed.

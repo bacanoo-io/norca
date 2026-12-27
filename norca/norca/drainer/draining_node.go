@@ -28,10 +28,14 @@ type drainingNode struct {
 	known map[string]struct{}
 	stop  context.CancelFunc
 
-	// ctx ends with the drain. watchesClaims is whether the drain waits, or waited, for
-	// claims on volumes, which one goroutine watches (Norca).
-	ctx           context.Context
-	watchesClaims bool
+	// ctx ends with the drain. isFollowed is whether a goroutine looks after the drain, as
+	// it waits, or waited, for claims on volumes, or something failed (Norca).
+	ctx        context.Context
+	isFollowed bool
+
+	// failedDeadlines is how many times the end of the drain at its deadline failed. Only
+	// the run loop of the drainer uses it (Norca).
+	failedDeadlines uint64
 }
 
 func NewDrainingNode(node *structs.Node, state *state.StateStore) *drainingNode {
@@ -310,15 +314,15 @@ func (n *drainingNode) leftover(ws memdb.WatchSet) (*leftover, error) {
 	return left, nil
 }
 
-// takeClaimsWatch returns the context of the drain for the one goroutine that watches the
-// claims, and nil when there is one already.
-func (n *drainingNode) takeClaimsWatch() context.Context {
+// takeFollow returns the context of the drain for the one goroutine that looks after it,
+// and nil when there is one already.
+func (n *drainingNode) takeFollow() context.Context {
 	n.l.Lock()
 	defer n.l.Unlock()
-	if n.watchesClaims {
+	if n.isFollowed {
 		return nil
 	}
-	n.watchesClaims = true
+	n.isFollowed = true
 	return n.ctx
 }
 

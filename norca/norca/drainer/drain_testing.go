@@ -51,6 +51,13 @@ func (m *MockJobWatcher) Migrated() <-chan []*structs.Allocation {
 	return m.migratedCh
 }
 
+// Done returns a closed channel: the mock has no goroutine.
+func (m *MockJobWatcher) Done() <-chan struct{} {
+	done := make(chan struct{})
+	close(done)
+	return done
+}
+
 type MockDeadlineNotifier struct {
 	expiredCh <-chan []string
 	nodes     map[string]struct{}

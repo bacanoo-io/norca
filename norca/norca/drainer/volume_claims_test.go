@@ -154,6 +154,13 @@ func (c *claimNode) start() *NodeDrainer {
 	return d
 }
 
+// stop ends a drainer, as the loss of the leadership does. What it writes after that Raft
+// refuses, but not this test, so stop waits for the end of its work.
+func (c *claimNode) stop(d *NodeDrainer) {
+	d.SetEnabled(false, nil)
+	d.work.Wait()
+}
+
 func (c *claimNode) node() *structs.Node {
 	c.t.Helper()
 	node, err := c.s.NodeByID(nil, c.id)
@@ -485,18 +492,17 @@ func TestDrainer_VolumeClaims_NewLeader(t *testing.T) {
 	c.end(first)
 	c.end(second)
 	c.drain(&structs.DrainSpec{})
-	c.start().SetEnabled(false, nil)
+	c.stop(c.start())
 	d := c.start()
 	c.waits()
-	d.SetEnabled(false, nil)
+	c.stop(d)
 
 	d = c.start()
 	c.keeps(plugin)
 	c.release(first)
 	c.keeps(plugin)
 	must.Len(t, 1, c.told())
-	d.SetEnabled(false, nil)
-	time.Sleep(50 * time.Millisecond)
+	c.stop(d)
 
 	c.release(second)
 	must.False(t, c.marked(plugin))

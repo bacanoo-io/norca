@@ -17,6 +17,7 @@ import (
 	log "github.com/hashicorp/go-hclog"
 	memdb "github.com/hashicorp/go-memdb"
 
+	"github.com/bacanoo-io/norca/norca/helper"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -52,6 +53,11 @@ const (
 	// claimsInterval is the time between two looks at the claims on volumes that a drain
 	// waits for, when they change often (Norca).
 	claimsInterval = 1 * time.Second
+
+	// retryMin and retryMax bound the pause before a write that ends a drain, or a mark
+	// that belongs to it, is made again after it failed (Norca).
+	retryMin = 1 * time.Second
+	retryMax = 30 * time.Second
 
 	// NodeDrainEventDrainSet is the message of the node event of the start
 	// of a drain. The rebalancer reads it to know whether the node events
@@ -134,13 +140,9 @@ type allocMigrateBatcher struct {
 	// to complete. This may be nil if no batch is pending.
 	updateFuture *structs.BatchFuture
 
-	// updateTimer is the timer that will trigger the next batch
-	// update, and may be nil if there is no batch pending.
-	updateTimer *time.Timer
-
 	batchWindow time.Duration
 
-	// synchronizes access to the updates list, the future and the timer.
+	// synchronizes access to the updates list and the future.
 	sync.Mutex
 }
 
@@ -199,6 +201,12 @@ type NodeDrainer struct {
 	ctx    context.Context
 	exitFn context.CancelFunc
 
+	// work has every goroutine of the term of the leader that writes, or that changes
+	// the drainer: the next term starts when all of them have ended (Norca). enableLock
+	// is held while a term ends and the next starts.
+	work       sync.WaitGroup
+	enableLock sync.Mutex
+
 	l sync.RWMutex
 }
 
@@ -222,30 +230,37 @@ func NewNodeDrainer(c *NodeDrainerConfig) *NodeDrainer {
 
 // SetEnabled will start or stop the node draining goroutine depending on the
 // enabled boolean.
+//
+// (Norca) Disabling cancels the work of the term and does not wait for it. Enabling
+// waits for the end of what is left of the term before: it would write a second time what
+// this term writes, and put its nodes into this one.
 func (n *NodeDrainer) SetEnabled(enabled bool, state *state.StateStore) {
-	n.l.Lock()
-	defer n.l.Unlock()
+	n.enableLock.Lock()
+	defer n.enableLock.Unlock()
 
-	// If we are starting now or have a new state, init state and start the
-	// run loop
+	n.l.Lock()
 	n.enabled = enabled
-	if enabled {
-		n.flush(state)
-		// The run loop gets the context and watchers of this generation: a
-		// later flush replaces the fields while the old loop may still run.
-		go n.run(n.ctx, n.deadlineNotifier, n.jobWatcher)
-	} else if !enabled && n.exitFn != nil {
+	if n.exitFn != nil {
 		n.exitFn()
 	}
+	n.l.Unlock()
+	if !enabled {
+		return
+	}
+	n.work.Wait()
+
+	// Init the state and start the run loop
+	n.l.Lock()
+	defer n.l.Unlock()
+	n.flush(state)
+	ctx, deadlineNotifier, jobWatcher, nodeWatcher := n.ctx, n.deadlineNotifier, n.jobWatcher, n.nodeWatcher
+	n.work.Go(func() { n.run(ctx, deadlineNotifier, jobWatcher) })
+	n.work.Go(func() { <-jobWatcher.Done() })
+	n.work.Go(func() { <-nodeWatcher.Done() })
 }
 
 // flush is used to clear the state of the watcher
 func (n *NodeDrainer) flush(state *state.StateStore) {
-	// Cancel anything that may be running.
-	if n.exitFn != nil {
-		n.exitFn()
-	}
-
 	// Store the new state
 	if state != nil {
 		n.state = state
@@ -266,9 +281,9 @@ func (n *NodeDrainer) run(ctx context.Context, deadlineNotifier DrainDeadlineNot
 		case <-ctx.Done():
 			return
 		case nodes := <-deadlineNotifier.NextBatch():
-			n.handleDeadlinedNodes(nodes)
+			n.handleDeadlinedNodes(ctx, nodes)
 		case req := <-jobWatcher.Drain():
-			n.handleJobAllocDrain(req)
+			n.handleJobAllocDrain(ctx, req)
 		case allocs := <-jobWatcher.Migrated():
 			n.handleMigratedAllocs(allocs)
 		}
@@ -277,17 +292,22 @@ func (n *NodeDrainer) run(ctx context.Context, deadlineNotifier DrainDeadlineNot
 
 // handleDeadlinedNodes handles a set of nodes reaching their drain deadline.
 // The handler detects the remaining allocations on the nodes and immediately
-// marks them for migration.
-func (n *NodeDrainer) handleDeadlinedNodes(nodes []string) {
+// marks them for migration. (Norca) The drain of a node ends only when all its
+// allocations are marked. The deadline of a node for which something failed comes
+// again.
+func (n *NodeDrainer) handleDeadlinedNodes(ctx context.Context, nodeIDs []string) {
 	// Retrieve the set of allocations that will be force stopped.
 	var forceStop []*structs.Allocation
+	var done []string
+	nodes := make(map[string]*drainingNode, len(nodeIDs))
 	n.l.RLock()
-	for _, node := range nodes {
+	for _, node := range nodeIDs {
 		draining, ok := n.nodes[node]
 		if !ok {
 			n.logger.Debug("skipping untracked deadlined node", "node_id", node)
 			continue
 		}
+		nodes[node] = draining
 
 		allocs, err := draining.RemainingAllocs()
 		if err != nil {
@@ -297,9 +317,16 @@ func (n *NodeDrainer) handleDeadlinedNodes(nodes []string) {
 
 		n.logger.Debug("node deadlined causing allocs to be force stopped", "node_id", node, "num_allocs", len(allocs))
 		forceStop = append(forceStop, allocs...)
+		done = append(done, node)
 	}
 	n.l.RUnlock()
-	n.batchDrainAllocs(nil, forceStop)
+
+	if len(forceStop) > 0 {
+		if _, err := n.batchDrainAllocs(ctx, nil, forceStop); err != nil {
+			n.logger.Error("failed to stop the allocs on deadlined nodes", "num_allocs", len(forceStop), "error", err)
+			done = nil
+		}
+	}
 
 	// Create the node event
 	event := structs.NewNodeEvent().
@@ -309,18 +336,43 @@ func (n *NodeDrainer) handleDeadlinedNodes(nodes []string) {
 
 	// Submit the node transitions in a sharded form to ensure a reasonable
 	// Raft transaction size.
-	for _, nodes := range partitionIds(defaultMaxIdsPerTxn, nodes) {
-		if _, err := n.raft.NodesDrainComplete(nodes, event); err != nil {
+	for _, ids := range partitionIds(defaultMaxIdsPerTxn, done) {
+		if _, err := n.raft.NodesDrainComplete(ids, event); err != nil {
 			n.logger.Error("failed to unset drain for nodes", "error", err)
+			continue
 		}
+		for _, id := range ids {
+			delete(nodes, id)
+		}
+	}
+	n.deadlineAgain(nodes)
+}
+
+// deadlineAgain lets the deadline of the nodes come again after a pause that grows, unless
+// the drain has ended or got another deadline since (Norca).
+func (n *NodeDrainer) deadlineAgain(nodes map[string]*drainingNode) {
+	n.l.Lock()
+	defer n.l.Unlock()
+	now := time.Now()
+	for id, draining := range nodes {
+		if n.nodes[id] != draining {
+			continue
+		}
+		if inf, deadline := draining.DeadlineTime(); inf || deadline.After(now) {
+			continue
+		}
+		wait := helper.Backoff(retryMin, retryMax, draining.failedDeadlines)
+		draining.failedDeadlines++
+		n.logger.Info("trying again to end the drain of a deadlined node", "node_id", id, "wait", wait)
+		n.deadlineNotifier.Watch(id, now.Add(wait))
 	}
 }
 
 // handleJobAllocDrain handles marking a set of allocations as having a desired
 // transition to drain. The handler blocks till the changes to the allocation
 // have occurred.
-func (n *NodeDrainer) handleJobAllocDrain(req *DrainRequest) {
-	index, err := n.batchDrainAllocs(req.Allocs, nil)
+func (n *NodeDrainer) handleJobAllocDrain(ctx context.Context, req *DrainRequest) {
+	index, err := n.batchDrainAllocs(ctx, req.Allocs, nil)
 	req.Resp.Respond(index, err)
 }
 
@@ -343,28 +395,31 @@ func (n *NodeDrainer) handleMigratedAllocs(allocs []*structs.Allocation) {
 // drainLeftover goes on with those of the nodes whose batch and service allocations have
 // ended: it stops the system jobs and plugins on them and ends their drain. While a plugin
 // is needed for a volume (see leftover), the plugin stays and the drain goes on. It returns
-// false when something failed, which it logs. The caller must not hold n.l (Norca).
+// false when something failed, which it logs. A drain that waits, or for which something
+// failed, is followed from then on (see follow). The caller must not hold n.l (Norca).
 func (n *NodeDrainer) drainLeftover(ws memdb.WatchSet, nodes ...*drainingNode) (ok bool) {
 	ok = true
 	var done []string
 	var remainingAllocs []*structs.Allocation
-	var waiting []*drainingNode
+	notDone := make(map[string]*drainingNode, len(nodes))
 	for _, draining := range nodes {
+		id := draining.GetNode().ID
 		left, err := draining.leftover(ws)
 		if err != nil {
-			n.logger.Error("error checking if node is done draining", "node_id", draining.GetNode().ID, "error", err)
+			n.logger.Error("error checking if node is done draining", "node_id", id, "error", err)
 			ok = false
+			notDone[id] = draining
 			continue
 		}
 		if left == nil {
 			continue
 		}
 		remainingAllocs = append(remainingAllocs, left.drain...)
+		notDone[id] = draining
 		if len(left.claims) == 0 {
-			done = append(done, left.node.ID)
+			done = append(done, id)
 			continue
 		}
-		waiting = append(waiting, draining)
 		if err := n.tellClaims(left); err != nil {
 			n.logger.Error("failed to write what a drain waits for", "node_id", left.node.ID, "error", err)
 			ok = false
@@ -378,6 +433,7 @@ func (n *NodeDrainer) drainLeftover(ws memdb.WatchSet, nodes ...*drainingNode) (
 		if err := future.Wait(); err != nil {
 			n.logger.Error("failed to drain remaining allocs from done nodes", "num_allocs", len(remainingAllocs), "error", err)
 			ok = false
+			done = nil // their system jobs would run on
 		}
 	}
 
@@ -396,12 +452,15 @@ func (n *NodeDrainer) drainLeftover(ws memdb.WatchSet, nodes ...*drainingNode) (
 			continue
 		}
 		n.logger.Info("nodes completed draining at index", "node_ids", nodes, "index", index)
+		for _, id := range nodes {
+			delete(notDone, id)
+		}
 	}
 
-	// The watch looks at the node at once, so it comes last
-	for _, draining := range waiting {
-		if ctx := draining.takeClaimsWatch(); ctx != nil {
-			go n.watchClaims(ctx, draining)
+	// The one that follows looks at the node at once, so it comes last
+	for _, draining := range notDone {
+		if ctx := draining.takeFollow(); ctx != nil {
+			n.work.Go(func() { n.follow(ctx, draining) })
 		}
 	}
 	return ok
@@ -444,8 +503,9 @@ func (n *NodeDrainer) tellClaims(left *leftover) error {
 }
 
 // batchDrainAllocs is used to batch the draining of allocations. It will block
-// until the batch is complete.
-func (n *NodeDrainer) batchDrainAllocs(allocs, forced []*structs.Allocation) (uint64, error) {
+// until the batch is complete. (Norca) When ctx, that of the term, ends first, nothing is
+// written.
+func (n *NodeDrainer) batchDrainAllocs(ctx context.Context, allocs, forced []*structs.Allocation) (uint64, error) {
 	// Add this to the batch
 	n.batcher.Lock()
 	n.batcher.updates = append(n.batcher.updates, allocs...)
@@ -456,15 +516,25 @@ func (n *NodeDrainer) batchDrainAllocs(allocs, forced []*structs.Allocation) (ui
 	if future == nil {
 		future = structs.NewBatchFuture()
 		n.batcher.updateFuture = future
-		n.batcher.updateTimer = time.AfterFunc(n.batcher.batchWindow, func() {
+		n.work.Go(func() {
+			timer, stop := helper.NewSafeTimer(n.batcher.batchWindow)
+			defer stop()
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+			}
+
 			// Get the pending updates
 			n.batcher.Lock()
 			updates, forced := n.batcher.updates, n.batcher.forced
 			future := n.batcher.updateFuture
 			n.batcher.updates, n.batcher.forced = nil, nil
 			n.batcher.updateFuture = nil
-			n.batcher.updateTimer = nil
 			n.batcher.Unlock()
+			if err := ctx.Err(); err != nil {
+				future.Respond(0, err)
+				return
+			}
 
 			// Perform the batch update. No caller of batchDrainAllocs holds
 			// n.l while it waits for the batch.
