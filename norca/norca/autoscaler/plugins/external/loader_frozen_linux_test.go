@@ -4,14 +4,36 @@
 package external
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/plugins/external/externaltest"
 	"github.com/shoenig/test/must"
+	"github.com/shoenig/test/wait"
 )
+
+// isStopped reports whether every thread of the process stands still.
+func isStopped(pid int) bool {
+	files, _ := filepath.Glob(fmt.Sprintf("/proc/%d/task/*/stat", pid))
+	for _, file := range files {
+		stat, err := os.ReadFile(file)
+		if err != nil {
+			return false // the thread ended meanwhile: look again
+		}
+		// The state follows the name of the program, which is in parentheses.
+		_, state, _ := strings.Cut(string(stat), ") ")
+		if !strings.HasPrefix(state, "T") {
+			return false
+		}
+	}
+	return len(files) > 0
+}
 
 // A plugin process that stands still as a whole does not answer the request to
 // end either. It is killed after hungAfter timeouts and started again, no call
@@ -36,6 +58,9 @@ func TestLoader_FrozenProcessIsKilled(t *testing.T) {
 		pid, err := strconv.Atoi(inst.client.ID())
 		must.NoError(t, err)
 		must.NoError(t, syscall.Kill(pid, syscall.SIGSTOP))
+		// The signal returns before the threads stop, and one that still runs can answer a call.
+		must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool { return isStopped(pid) }),
+			wait.Timeout(10*time.Second), wait.Gap(time.Millisecond)))
 		return pid
 	}
 	// A call that does not return fails the test, it does not hold it.
