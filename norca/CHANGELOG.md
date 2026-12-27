@@ -240,7 +240,7 @@ BUG FIXES:
 
 * backup: A directory destination that does not answer, such as a network mount whose server is gone, does not stop the backups and deletions on the other destinations any more. Its calls end with the time limit of the backup, and it counts as failed until it answers again.
 
-* backup: One leader with a clock that is ahead does not stop the scheduled backups any more until that time comes. A backup that is dated in the future counts neither for the schedule nor for the age metric nor against the newer backups in the retention, and `norca operator backup status` names it.
+* backup: One leader with a clock that is ahead does not stop the scheduled backups any more until that time comes. A backup that is dated in the future counts neither for the schedule nor for the age metric nor against the newer backups in the retention, and `norca operator backup list` names it.
 
 * backup: What a backup uploaded is removed also when the leader changes or the time of the backup runs out. A new leader removes the objects of a backup that has neither a manifest nor a record, on the destinations that allow pruning; before, they stayed in the store for ever.
 
