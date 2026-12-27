@@ -220,6 +220,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* jobs: Rebuilding the summaries of the jobs (`PUT /v1/system/reconcile/summaries`) counts for a periodic or parameterized job only its own children. Before, it counted those of a job with the same ID in another namespace too.
+
 * csi: The list of the volumes of a plugin (`GET /v1/volumes?type=csi&plugin_id=<id>`) wakes a reader that waits for a change, has only the volumes whose ID begins with the `prefix`, and works for all namespaces (`namespace=*`). Before, the reader waited until its time was over, volumes with another prefix were in the list, and the list of all namespaces was empty.
 
 * csi: A reader that waits for a change of CSI plugins (`GET /v1/plugins` and `/v1/plugin/csi/<id>` with an `index`) learns that a plugin lost a node because an allocation ended, and that a plugin was deleted. Before, it slept on until its time was over.

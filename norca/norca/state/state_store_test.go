@@ -11794,3 +11794,33 @@ func TestStateStore_UpsertAllocs_LinkStaysWithTheLastReplacement(t *testing.T) {
 	upsert(1003, lost)
 	must.Eq(t, c.ID, link(a.ID))
 }
+
+// Periodic jobs of two namespaces can have the same ID: each summary has the
+// children of its own job.
+func TestStateStore_ReconcileJobSummaries_ParentsOfTwoNamespaces(t *testing.T) {
+	ci.Parallel(t)
+
+	state := testStateStore(t)
+	must.NoError(t, state.UpsertNamespaces(5, []*structs.Namespace{{Name: "one"}, {Name: "two"}}))
+	for i, namespace := range []string{"one", "two"} {
+		parent := mock.PeriodicJob()
+		parent.ID, parent.Namespace = "backup", namespace
+		must.NoError(t, state.UpsertJob(structs.MsgTypeTestSetup, uint64(10+i), nil, parent))
+	}
+	child := mock.Job()
+	child.ID, child.Namespace, child.ParentID = "backup/periodic-1", "one", "backup"
+	must.NoError(t, state.UpsertJob(structs.MsgTypeTestSetup, 12, nil, child))
+	must.NoError(t, state.ReconcileJobSummaries(13, nil))
+
+	for namespace, pending := range map[string]int64{"one": 1, "two": 0} {
+		summary, err := state.JobSummaryByID(nil, namespace, "backup")
+		must.NoError(t, err)
+		must.Eq(t, pending, summary.Children.Pending, must.Sprintf("namespace %s", namespace))
+	}
+
+	// What is right already is not written again
+	must.NoError(t, state.ReconcileJobSummaries(14, nil))
+	summary, err := state.JobSummaryByID(nil, "one", "backup")
+	must.NoError(t, err)
+	must.Eq(t, 13, summary.ModifyIndex)
+}

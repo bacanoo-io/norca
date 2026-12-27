@@ -2769,7 +2769,7 @@ func (s *StateStore) CSIVolumesByPluginID(ws memdb.WatchSet, namespace, prefix, 
 	}
 	ws.Add(iter.WatchCh())
 
-	// Filter the iterator by namespace
+	// The filter returns true for what is left out
 	f := func(raw interface{}) bool {
 		v := raw.(*structs.CSIVolume)
 		return namespace != structs.AllNamespacesSentinel && v.Namespace != namespace ||
@@ -5464,7 +5464,7 @@ func (s *StateStore) ReconcileJobSummaries(index uint64, queued []*structs.JobQu
 	}
 	// COMPAT: Remove after 0.11
 	// Iterate over jobs to build a list of parent jobs and their children
-	parentMap := make(map[string][]*structs.Job)
+	parentMap := make(map[structs.NamespacedID][]*structs.Job)
 	for {
 		rawJob := iter.Next()
 		if rawJob == nil {
@@ -5472,9 +5472,8 @@ func (s *StateStore) ReconcileJobSummaries(index uint64, queued []*structs.JobQu
 		}
 		job := rawJob.(*structs.Job)
 		if job.ParentID != "" {
-			children := parentMap[job.ParentID]
-			children = append(children, job)
-			parentMap[job.ParentID] = children
+			parent := structs.NamespacedID{Namespace: job.Namespace, ID: job.ParentID}
+			parentMap[parent] = append(parentMap[parent], job)
 		}
 	}
 
@@ -5508,15 +5507,16 @@ func (s *StateStore) ReconcileJobSummaries(index uint64, queued []*structs.JobQu
 
 			// Create an empty summary
 			summary := &structs.JobSummary{
-				JobID:     job.ID,
-				Namespace: job.Namespace,
-				Summary:   make(map[string]structs.TaskGroupSummary),
-				Children:  &structs.JobChildrenSummary{},
+				JobID:       job.ID,
+				Namespace:   job.Namespace,
+				Summary:     make(map[string]structs.TaskGroupSummary),
+				Children:    &structs.JobChildrenSummary{},
+				CreateIndex: job.CreateIndex, // same as the job's
+				ModifyIndex: oldSummary.ModifyIndex,
 			}
 
 			// Iterate over children of this job if any to fix summary counts
-			children := parentMap[job.ID]
-			for _, childJob := range children {
+			for _, childJob := range parentMap[job.NamespacedID()] {
 				switch childJob.Status {
 				case structs.JobStatusPending:
 					summary.Children.Pending++
@@ -5529,9 +5529,6 @@ func (s *StateStore) ReconcileJobSummaries(index uint64, queued []*structs.JobQu
 
 			// Insert the job summary if its different
 			if !reflect.DeepEqual(summary, oldSummary) {
-				// Set the create index of the summary same as the job's create index
-				// and the modify index to the current index
-				summary.CreateIndex = job.CreateIndex
 				summary.ModifyIndex = index
 
 				if err := txn.Insert("job_summary", summary); err != nil {
@@ -6328,13 +6325,13 @@ func (s *StateStore) updatePluginForTerminalAlloc(index uint64, alloc *structs.A
 	txn *txn) error {
 
 	if !alloc.ServerTerminalStatus() {
-	if tg == nil {
-		return nil
-	}
 		return nil
 	}
 
 	tg := alloc.Job.LookupTaskGroup(alloc.TaskGroup)
+	if tg == nil {
+		return nil
+	}
 	for _, t := range tg.Tasks {
 		if t.CSIPluginConfig != nil {
 			pluginID := t.CSIPluginConfig.ID
