@@ -1047,17 +1047,19 @@ func TestLeader_ClusterID_upgradePath(t *testing.T) {
 		})
 	}
 
-	// Now we can tickle the leader into making a cluster ID
-	leaderID := ""
-	for _, s := range servers {
-		if s.s.IsLeader() {
-			id, err := s.s.ClusterID()
-			require.NoError(t, err)
-			leaderID = id
-			break
+	// Now we can tickle the leader into making a cluster ID. The old server that
+	// left last may have been the leader, so there may be none for a moment.
+	testutil.WaitForResult(func() (bool, error) {
+		for _, s := range servers {
+			if s.s.IsLeader() {
+				id, err := s.s.ClusterID()
+				return helper.IsUUID(id), err
+			}
 		}
-	}
-	require.True(t, helper.IsUUID(leaderID))
+		return false, errors.New("no leader")
+	}, func(err error) {
+		require.NoError(t, err)
+	})
 
 	// Now every participating server has been upgraded, each one should be
 	// able to get the cluster ID, having been plumbed all the way through.

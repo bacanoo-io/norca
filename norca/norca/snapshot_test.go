@@ -1193,18 +1193,18 @@ func TestSnapshotSchedule_DeleteBackoff(t *testing.T) {
 	obj, _ := c.schedule("db")
 	writeTestScheduleStatus(t, c.s, obj, &snapshotScheduleStatus{Snapshots: listedSnapshots(fake, "db", 3)})
 
-	// Three rounds of the two deletions.
+	// Three rounds of the two deletions. The status of a round is saved after it.
 	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
 		n := 0
 		fake.set(func(f *fakeSnapshotCSI) { n = len(f.deleteSecrets) })
 		return n >= 6
 	}), wait.Timeout(40*time.Second), wait.Gap(100*time.Millisecond)))
 	st := c.waitSchedule("db", "the failures in the status", func(obj *structs.CustomObject, st *snapshotScheduleStatus) bool {
-		return len(st.Snapshots) == 3 && st.Snapshots[1].DeleteError != "" && st.Snapshots[2].DeleteError != ""
+		return len(st.Snapshots) == 3 && st.Snapshots[1].DeleteError != "" && st.Snapshots[2].DeleteError != "" &&
+			st.DeleteFailures >= 3
 	})
 	must.Eq(t, "", st.Snapshots[0].DeleteError)
 	must.Eq(t, 2, c.deleteFailedEvents("db"))
-	must.GreaterEq(t, 3, st.DeleteFailures)
 	must.NotEq(t, "", st.DeleteRetryAt)
 
 	fake.set(func(f *fakeSnapshotCSI) { f.deleteErr = nil })
