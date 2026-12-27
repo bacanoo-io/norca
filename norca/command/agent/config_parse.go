@@ -230,6 +230,18 @@ func namesAuthoritativeRegion(keys []string) bool {
 	})
 }
 
+// removeConfigKeys removes the key of a block and the keys of the blocks in it
+// from the unexpected keys.
+func removeConfigKeys(keys *[]string, key string, block map[string]any) {
+	helper.RemoveEqualFold(keys, key)
+	for k, v := range block {
+		blocks, _ := v.([]map[string]any)
+		for _, b := range blocks {
+			removeConfigKeys(keys, k, b)
+		}
+	}
+}
+
 func extraKeys(c *Config) error {
 	// A server with an authoritative region is refused with the way to
 	// configure the regions, not as an unknown key.
@@ -249,6 +261,13 @@ func extraKeys(c *Config) error {
 		helper.RemoveEqualFold(&c.ExtraKeysHCL, p.Name)
 		helper.RemoveEqualFold(&c.ExtraKeysHCL, "config")
 		helper.RemoveEqualFold(&c.ExtraKeysHCL, "plugin")
+		// UnusedKeys doesn't descend into slices, check the blocks here. The
+		// plugin itself checks its config, whose blocks are left behind in
+		// JSON.
+		removeConfigKeys(&p.ExtraKeysHCL, "config", p.Config)
+		if err := helper.UnusedKeys(p); err != nil {
+			return fmt.Errorf("plugin.%s: %w", p.Name, err)
+		}
 	}
 
 	for _, k := range []string{"options", "meta", "chroot_env", "servers", "server_join"} {

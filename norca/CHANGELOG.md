@@ -883,6 +883,8 @@ BUG FIXES:
 
 * agent: A negative `num_schedulers` is refused, and a value above the CPU count is logged as a warning.
 
+* agent: An unknown key in the blocks `vault`, `ui`, `limits`, `artifact`, `drain_on_shutdown` and `plugin` of the configuration stops the start with an error that names it, as in all other blocks. Before, a misspelt key was ignored without a word, and the default value was in force. The `config` block of a plugin is checked by the plugin, as before.
+
 * agent: A reserved port of 65536, alone or in a range, is refused at the start of the agent: the last valid port is 65535. This covers `reserved_ports` of the `reserved` and `host_network` blocks and, on Windows, `client_max_port`. Before, the value was accepted, every evaluation that considered such a node failed, and a plan for it could crash the leader. `min_dynamic_port` and `max_dynamic_port` refuse 65536 too: with both at 65536, an evaluation that asked for a dynamic port failed. A node that is already registered with such a reserved port, or with both dynamic ports at 65536, gets no new allocations until its configuration is corrected; the other nodes are not affected.
 
 * api: A `lifecycle` block with only `sidecar` reaches validation and is refused there.

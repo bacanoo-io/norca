@@ -19,6 +19,9 @@ type DrainConfig struct {
 	// Force causes the drain to stop all the allocations immediately, ignoring
 	// their jobs' migrate blocks.
 	Force *bool `hcl:"force"`
+
+	// ExtraKeysHCL is used by hcl to surface unexpected keys
+	ExtraKeysHCL []string `hcl:",unusedKeys" json:"-"`
 }
 
 func (d *DrainConfig) Copy() *DrainConfig {

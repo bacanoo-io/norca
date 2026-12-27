@@ -79,7 +79,7 @@ func TestLimits_Merge(t *testing.T) {
 	// Use short struct initialization style so it fails to compile if
 	// fields are added
 	expected := Limits{"10s", pointer.Of(100), "5s", pointer.Of(100), nil, nil, nil, nil, pointer.Of(1 << 20),
-		"512MiB", "10s", pointer.Of(4), "8MiB"}
+		"512MiB", "10s", pointer.Of(4), "8MiB", nil}
 	require.Equal(t, expected, m2)
 
 	// The token rate limits (Norca) merge like the other pointers.

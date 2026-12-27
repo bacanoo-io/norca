@@ -108,6 +108,9 @@ type Limits struct {
 	ParseMaxTime        string `hcl:"parse_max_time"`
 	ParseMaxConcurrent  *int   `hcl:"parse_max_concurrent"`
 	ParseMaxRequestSize string `hcl:"parse_max_request_size"`
+
+	// ExtraKeysHCL is used by hcl to surface unexpected keys
+	ExtraKeysHCL []string `hcl:",unusedKeys" json:"-"`
 }
 
 // ParseLimits are the parse_* limits, with their defaults.

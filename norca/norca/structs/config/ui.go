@@ -32,6 +32,9 @@ type UIConfig struct {
 
 	// Label configures UI label styles
 	Label *LabelUIConfig `hcl:"label"`
+
+	// ExtraKeysHCL is used by hcl to surface unexpected keys
+	ExtraKeysHCL []string `hcl:",unusedKeys" json:"-"`
 }
 
 // only covers the elements of
@@ -44,6 +47,9 @@ type ContentSecurityPolicy struct {
 	ImgSrc         []string `hcl:"img_src"`
 	ScriptSrc      []string `hcl:"script_src"`
 	StyleSrc       []string `hcl:"style_src"`
+
+	// ExtraKeysHCL is used by hcl to surface unexpected keys
+	ExtraKeysHCL []string `hcl:",unusedKeys" json:"-"`
 }
 
 // Copy returns a copy of this Vault UI config.
@@ -121,6 +127,9 @@ type ConsulUIConfig struct {
 	// BaseUIURL provides the full base URL to the UI, ex:
 	// https://consul.example.com:8500/ui/
 	BaseUIURL string `hcl:"ui_url"`
+
+	// ExtraKeysHCL is used by hcl to surface unexpected keys
+	ExtraKeysHCL []string `hcl:",unusedKeys" json:"-"`
 }
 
 // VaultUIConfig configures deep links to this cluster's Vault
@@ -128,6 +137,9 @@ type VaultUIConfig struct {
 	// BaseUIURL provides the full base URL to the UI, ex:
 	// https://vault.example.com:8200/ui/
 	BaseUIURL string `hcl:"ui_url"`
+
+	// ExtraKeysHCL is used by hcl to surface unexpected keys
+	ExtraKeysHCL []string `hcl:",unusedKeys" json:"-"`
 }
 
 // Label configures UI label styles
@@ -135,6 +147,9 @@ type LabelUIConfig struct {
 	Text            string `hcl:"text"`
 	BackgroundColor string `hcl:"background_color"`
 	TextColor       string `hcl:"text_color"`
+
+	// ExtraKeysHCL is used by hcl to surface unexpected keys
+	ExtraKeysHCL []string `hcl:",unusedKeys" json:"-"`
 }
 
 // DefaultUIConfig returns the canonical defaults for the Nomad
