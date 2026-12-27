@@ -23,6 +23,10 @@ const (
 // operator goes through the leader.
 const MaxOperatorItems = 64 << 10
 
+// MaxOperatorRef bounds the reference of a credential: it is stored with the
+// lease.
+const MaxOperatorRef = 1 << 10
+
 // OperatorCall posts a call of the operator contract to the operator of an
 // engine and decodes its answer. The server supplies it: it finds the
 // instances of the service and holds the certificates.
@@ -92,8 +96,8 @@ type OperatorRenewResponse struct {
 }
 
 // OperatorRevokeRequest is the body of the revoke call: every revoked
-// credential that has not expired yet, by its Ref, or by the lease ID when
-// the lease has no Ref because its issue did not finish. It is sent again
+// credential that has not expired yet, by its Ref and by its lease ID. The
+// lease ID is for a credential whose answer never arrived. It is sent again
 // with each change and periodically, so it must be idempotent, and it must
 // accept unknown references.
 type OperatorRevokeRequest struct {
@@ -154,6 +158,9 @@ func (*Operator) Issue(ctx context.Context, req *IssueRequest) (*Credential, err
 	}
 	if err := checkOperatorItems(out.Items); err != nil {
 		return nil, err
+	}
+	if len(out.Ref) > MaxOperatorRef {
+		return nil, fmt.Errorf("the reference of the operator is longer than %d bytes", MaxOperatorRef)
 	}
 	ref := out.Ref
 	if ref == "" {

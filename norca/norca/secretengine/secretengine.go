@@ -74,8 +74,8 @@ type Credential struct {
 type SyncRequest struct {
 	Engine *structs.SecretEngine
 
-	// Revoked are the backend references of the revoked leases whose
-	// credentials have not expired yet, with their revocation times.
+	// Revoked are the backend references and the IDs of the revoked leases
+	// whose credentials have not expired yet, with their revocation times.
 	Revoked map[string]time.Time
 
 	// Call is the call of the operator.

@@ -226,6 +226,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* secrets: The credential of an operator with an end after the year 2262, which operators send for "no end", gets a lease up to `max_ttl`. Its lease had ended the moment it was made, so the credential was never revoked. A credential that has ended already, or a reference longer than 1 KiB, is an error now. Revocations name a credential by its reference and also by its lease ID, so that a credential whose answer was lost is revoked too.
+
 * admission webhooks: A job with a whole number in the `config` of a task gets no new version, evaluation and deployment any more each time it is registered without a change while a mutating webhook patches it. The patch can also no longer set fields that only the servers write, such as `Stable` and `Version`.
 
 * admission policies: Each policy has 2 seconds of its own, and all policies of a request 6 seconds together. Before, all shared the 2 seconds, so one slow policy, even one that only warns, let the `deny` policies after it refuse every job. When the time of all is over, the message names the policy that took the longest.
