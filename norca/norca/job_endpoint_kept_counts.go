@@ -238,7 +238,7 @@ func (j *Job) enforceKeptQuota(job *structs.Job, kept keptCounts) (error, error)
 	case exceeded == nil:
 		return nil, nil
 	case len(kept.groups) == 0 || quotaSubmitDemand(j.srv, spec, kept.withFileCounts(job)) != nil:
-		return nil, structs.NewErrRPCCoded(http.StatusForbidden, exceeded.Error())
+		return nil, refused(exceeded)
 	}
 	before := runningVersion{breaks: true}
 	switch {
@@ -249,7 +249,7 @@ func (j *Job) enforceKeptQuota(job *structs.Job, kept keptCounts) (error, error)
 		kept.more = append(kept.more, "the job as a whole asks for more of the quota than the running version")
 	}
 	if len(before.meets) > 0 || !kept.atMostRunning() {
-		return nil, structs.NewErrRPCCodedf(http.StatusForbidden, "%v: %s", exceeded, kept.refusal("quota", before))
+		return nil, refused(fmt.Errorf("%w: %s", exceeded, kept.refusal("quota", before)))
 	}
 	return fmt.Errorf("%v: %s", exceeded, kept.warning("quota")), nil
 }
