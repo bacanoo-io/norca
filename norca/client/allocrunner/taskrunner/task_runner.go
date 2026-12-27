@@ -134,6 +134,10 @@ type TaskRunner struct {
 	// client restarted while it stopped the task to restart it (Norca).
 	restartRestored bool
 
+	// leftoverBackoff is the first wait between two attempts to stop what is left of an
+	// interrupted start
+	leftoverBackoff time.Duration
+
 	// shutDownBeforeStart is set when Run returned for a shutdown before
 	// its first start attempt: nothing of the task changed, so Shutdown
 	// persists nothing (Norca). A task runner of an allocation whose prerun
@@ -456,6 +460,7 @@ func NewTaskRunner(config *Config) (*TaskRunner, error) {
 		vaultClient:            config.Vault,
 		state:                  tstate,
 		localState:             state.NewLocalState(),
+		leftoverBackoff:        killBackoffBaseline,
 		allocHookResources:     config.AllocHookResources,
 		rpcClient:              config.RPCClient,
 		serviceLookupResolver:  config.serviceLookupResolver,
@@ -635,6 +640,12 @@ func (tr *TaskRunner) Run() {
 	dead := tr.state.State == structs.TaskStateDead
 	runComplete := tr.localState.RunComplete
 	tr.stateLock.RUnlock()
+
+	// Before anything else: what is left of the task uses its ports, files and volumes.
+	if !tr.stopLeftover() {
+		tr.shutDownBeforeStart.Store(true)
+		return
+	}
 
 	// If restoring a dead task, ensure the task is cleared and, if the local
 	// state indicates that the previous Run() call is complete, execute all
@@ -1067,6 +1078,20 @@ func (tr *TaskRunner) runDriver() error {
 		return nil
 	}
 
+	// A client that ends from here on until the handle is saved has to know of the start.
+	// Without that a process could be left that nobody stops, so the task does not start.
+	if err := tr.storePendingStart(taskConfig); err != nil {
+		err = structs.NewRecoverableError(fmt.Errorf("failed to save the start of the task in the client state: %w", err), true)
+		tr.EmitEvent(structs.NewTaskEvent(structs.TaskSetupFailure).SetSetupError(err))
+		return err
+	}
+	started := false
+	defer func() {
+		if !started {
+			tr.clearPendingStart()
+		}
+	}()
+
 	// Start the job if there's no existing handle (or if RecoverTask failed)
 	handle, net, err := tr.startDriverTask(taskConfig)
 	if err != nil {
@@ -1093,7 +1118,9 @@ func (tr *TaskRunner) runDriver() error {
 		}
 	}
 
+	started = true
 	tr.stateLock.Lock()
+	tr.localState.PendingStart = nil
 	tr.localState.TaskHandle = redactVaultCompatToken(redactSecretEnv(handle, tr.Task()), tr.vaultClient)
 	tr.localState.DriverNetwork = net
 	if err := tr.stateDB.PutTaskRunnerLocalState(tr.allocID, tr.taskName, tr.localState); err != nil {

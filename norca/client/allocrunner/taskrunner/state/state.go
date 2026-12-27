@@ -5,6 +5,7 @@
 package state
 
 import (
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
 	"golang.org/x/exp/maps"
 )
@@ -20,6 +21,11 @@ type LocalState struct {
 
 	// TaskHandle is the handle used to reattach to the task during recovery
 	TaskHandle *drivers.TaskHandle
+
+	// PendingStart is set right before the driver starts the task, until TaskHandle or the
+	// failure of the start is saved. A restarted client that finds it does not know the process
+	// that the start may have left.
+	PendingStart *drivers.TaskStart
 
 	// RunComplete is set to true when the TaskRunner.Run() method finishes.
 	// It is used to distinguish between a dead task that could be restarted
@@ -71,6 +77,7 @@ func (s *LocalState) Copy() *LocalState {
 		Hooks:         make(map[string]*HookState, len(s.Hooks)),
 		DriverNetwork: s.DriverNetwork.Copy(),
 		TaskHandle:    s.TaskHandle.Copy(),
+		PendingStart:  pointer.Copy(s.PendingStart),
 		RunComplete:   s.RunComplete,
 		KillAsked:     s.KillAsked,
 		RestartAsked:  s.RestartAsked,

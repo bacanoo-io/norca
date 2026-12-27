@@ -9712,6 +9712,11 @@ const (
 	// allocation of an ephemeral_disk with migrate did not reach this
 	// allocation; the task starts without it. The message is the reason.
 	TaskPreviousDataNotMigrated = "Previous Data Not Migrated"
+
+	// TaskStartInterrupted indicates that the client ended while the driver started the task.
+	// The restarted client starts it again, which is no restart of the task: it does not count
+	// against the restart policy. The message says what became of the first process.
+	TaskStartInterrupted = "Start Interrupted"
 )
 
 // TaskEvent is an event that effects the state of a task and contains meta-data

@@ -1119,6 +1119,10 @@ const (
 	// did not get the data of its previous allocation (ephemeral_disk
 	// migrate); the message is the reason.
 	TaskPreviousDataNotMigrated = "Previous Data Not Migrated"
+
+	// TaskStartInterrupted is the event of a task whose client ended while it
+	// started the task; the message says what became of the first process.
+	TaskStartInterrupted = "Start Interrupted"
 )
 
 // TaskEvent is an event that effects the state of a task and contains meta-data
