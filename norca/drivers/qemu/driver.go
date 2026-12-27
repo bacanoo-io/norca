@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -337,11 +338,9 @@ func (d *Driver) RecoverTask(handle *drivers.TaskHandle) error {
 	return nil
 }
 
+// isAllowedImagePath returns whether the VM may use the image. imagePath is absolute, and is the
+// path that QEMU gets.
 func isAllowedImagePath(allowedPaths []string, allocDir, imagePath string) bool {
-	if !filepath.IsAbs(imagePath) {
-		imagePath = filepath.Join(allocDir, imagePath)
-	}
-
 	isParent := func(parent, path string) bool {
 		rel, err := filepath.Rel(parent, path)
 		return err == nil && !strings.HasPrefix(rel, "..")
@@ -380,24 +379,77 @@ func isAllowedDriveInterface(driveInterface string) bool {
 	return false
 }
 
+// accelerators are those that QEMU knows.
+var accelerators = []string{"hax", "hvf", "kvm", "mshv", "nitro", "nvmm", "tcg", "whpx", "xen"}
+
+// isAllowedAccelerator returns whether accelerator is one of QEMU, or several of them with a
+// colon in between, of which QEMU takes the first that works. More than that could set any
+// property of the machine.
+func isAllowedAccelerator(accelerator string) bool {
+	for _, name := range strings.Split(accelerator, ":") {
+		if !slices.Contains(accelerators, name) {
+			return false
+		}
+	}
+	return true
+}
+
+// optionValue returns s as a part of an option of QEMU: a comma in it does not end that part.
+func optionValue(s string) string {
+	return strings.ReplaceAll(s, ",", ",,")
+}
+
+// flagArgs are the options of QEMU that take no value.
+var flagArgs = []string{
+	"S", "alt-grab", "audio-help", "ctrl-grab", "curses", "daemonize", "enable-fips", "enable-kvm",
+	"full-screen", "h", "help", "mem-prealloc", "no-acpi", "no-fd-bootchk", "no-frame", "no-hax",
+	"no-hpet", "no-kvm", "no-kvm-irqchip", "no-kvm-pit", "no-kvm-pit-reinjection", "no-quit",
+	"no-reboot", "no-shutdown", "no-user-config", "nodefaults", "nodefconfig", "nographic", "old-param",
+	"only-migratable", "portrait", "preconfig", "rtc-td-hack", "s", "sdl", "semihosting", "singlestep",
+	"snapshot", "tdf", "usb", "version", "win2k-hack",
+}
+
+// takesValue returns whether the argument after arg is its value.
+func takesValue(arg string) bool {
+	if !strings.HasPrefix(arg, "-") {
+		return false
+	}
+	name := strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-") // QEMU takes both forms
+	return !slices.Contains(flagArgs, name)
+}
+
 // validateArgs ensures that all QEMU command line params are in the
-// allowlist. This function must be called after all interpolation has
-// taken place.
+// allowlist. An argument that is neither an option nor the value of one is
+// refused: QEMU would take it as the path of another disk. This function must
+// be called after all interpolation has taken place.
 func validateArgs(pluginConfigAllowList, args []string) error {
 	if len(pluginConfigAllowList) > 0 {
 		allowed := map[string]struct{}{}
 		for _, arg := range pluginConfigAllowList {
 			allowed[arg] = struct{}{}
 		}
-		for _, arg := range args {
+		for i, arg := range args {
 			if strings.HasPrefix(strings.TrimSpace(arg), "-") {
 				if _, ok := allowed[arg]; !ok {
 					return fmt.Errorf("%q is not in args_allowlist", arg)
 				}
+			} else if i == 0 || !takesValue(args[i-1]) {
+				return fmt.Errorf("%q is not the value of an option, which args_allowlist requires", arg)
 			}
 		}
 	}
 	return nil
+}
+
+// processEnv returns the environment of the QEMU process, which the guest does not see. The
+// environment can tell a process to load code or a configuration, so where the operator limits
+// the options, the job sets none of it.
+func (d *Driver) processEnv(cfg *drivers.TaskConfig) []string {
+	env := cfg.EnvList()
+	if len(d.config.ArgsAllowList) == 0 {
+		return env
+	}
+	return slices.DeleteFunc(env, func(v string) bool { return !strings.HasPrefix(v, "NORCA_") })
 }
 
 func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drivers.DriverNetwork, error) {
@@ -428,6 +480,12 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 	}
 	vmID := filepath.Base(vmPath)
 
+	// QEMU runs in the task directory. It gets the path that is checked, and an absolute one:
+	// the begin of another one could name a protocol instead of a file.
+	if !filepath.IsAbs(vmPath) {
+		vmPath = filepath.Join(cfg.TaskDir().Dir, vmPath)
+	}
+
 	if !isAllowedImagePath(d.config.ImagePaths, cfg.AllocDir, vmPath) {
 		return nil, nil, fmt.Errorf("image_path is not in the allowed paths")
 	}
@@ -437,6 +495,9 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 	accelerator := "tcg"
 	if driverConfig.Accelerator != "" {
 		accelerator = driverConfig.Accelerator
+	}
+	if !isAllowedAccelerator(accelerator) {
+		return nil, nil, fmt.Errorf("Unsupported accelerator %q", accelerator)
 	}
 
 	mb := cfg.Resources.NomadResources.Memory.MemoryMB
@@ -461,20 +522,20 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 	args := []string{
 		absPath,
 		"-machine", "type=pc,accel=" + accelerator,
-		"-name", vmID,
+		"-name", optionValue(vmID),
 		"-m", mem,
-		"-drive", "file=" + vmPath + ",if=" + driveInterface,
+		"-drive", "file=" + optionValue(vmPath) + ",if=" + driveInterface,
 		"-nographic",
 	}
 
 	var netdevArgs []string
 	if cfg.DNS != nil {
 		if len(cfg.DNS.Servers) > 0 {
-			netdevArgs = append(netdevArgs, "dns="+cfg.DNS.Servers[0])
+			netdevArgs = append(netdevArgs, "dns="+optionValue(cfg.DNS.Servers[0]))
 		}
 
 		for _, s := range cfg.DNS.Searches {
-			netdevArgs = append(netdevArgs, "dnssearch="+s)
+			netdevArgs = append(netdevArgs, "dnssearch="+optionValue(s))
 		}
 	}
 
@@ -492,7 +553,7 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 			return nil, nil, err
 		}
 		d.logger.Debug("got monitor path", "monitor_path", monitorPath)
-		args = append(args, "-monitor", fmt.Sprintf("unix:%s,server,nowait", monitorPath))
+		args = append(args, "-monitor", fmt.Sprintf("unix:%s,server,nowait", optionValue(monitorPath)))
 	}
 
 	if driverConfig.GuestAgent {
@@ -505,7 +566,7 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 			return nil, nil, err
 		}
 
-		args = append(args, "-chardev", fmt.Sprintf("socket,path=%s,server,nowait,id=qga0", agentSocketPath))
+		args = append(args, "-chardev", fmt.Sprintf("socket,path=%s,server,nowait,id=qga0", optionValue(agentSocketPath)))
 		args = append(args, "-device", "virtio-serial")
 		args = append(args, "-device", "virtserialport,chardev=qga0,name=org.qemu.guest_agent.0")
 	}
@@ -586,7 +647,7 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 	execCmd := &executor.ExecCommand{
 		Cmd:                args[0],
 		Args:               args[1:],
-		Env:                cfg.EnvList(),
+		Env:                d.processEnv(cfg),
 		User:               cfg.User,
 		BasicProcessCgroup: runtime.GOOS == "linux" && os.Geteuid() == 0,
 		TaskDir:            cfg.TaskDir().Dir,

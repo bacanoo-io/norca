@@ -328,7 +328,7 @@ func TestIsAllowedImagePath(t *testing.T) {
 	allocDir := "/opt/nomad/some-alloc-dir"
 
 	validPaths := []string{
-		"local/path",
+		allocDir + "/vm/local/path",
 		"/tmp/subdir/qemu-image",
 		"/opt/qemu/image",
 		"/opt/qemu/subdir/image",
@@ -337,7 +337,7 @@ func TestIsAllowedImagePath(t *testing.T) {
 
 	invalidPaths := []string{
 		"/image.img",
-		"../image.img",
+		allocDir + "/../image.img",
 		"/tmpimage.img",
 		"/opt/other/image.img",
 		"/opt/nomad-submatch.img",
@@ -367,7 +367,7 @@ func TestIsAllowedImagePath_Links(t *testing.T) {
 		}
 	}
 	allowed := func(name string) bool {
-		return isAllowedImagePath([]string{images}, alloc, filepath.Join("vm", "local", name))
+		return isAllowedImagePath([]string{images}, alloc, filepath.Join(local, name))
 	}
 	require.True(t, allowed("disk"))
 	require.True(t, allowed("images"))
@@ -384,6 +384,7 @@ func TestArgsAllowList(t *testing.T) {
 	validArgs := [][]string{
 		{"-drive", "/path/to/wherever", "-snapshot"},
 		{"-net", "tap,vlan=0,ifname=tap0"},
+		{"-snapshot", "-drive", "", "-net", "user"},
 	}
 
 	invalidArgs := [][]string{
@@ -392,6 +393,11 @@ func TestArgsAllowList(t *testing.T) {
 		{"--singlestep"},
 		{" -singlestep"},
 		{"\t-singlestep"},
+		// QEMU takes these as disks
+		{"/dev/sda"},
+		{""},
+		{"-drive", "file=a", "/dev/sda"},
+		{"-snapshot", "/dev/sda"},
 	}
 
 	for _, args := range validArgs {
