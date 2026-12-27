@@ -83,17 +83,24 @@ func LookupUser(user string) (int, int, string, error) {
 	return uid, gid, u.HomeDir, nil
 }
 
-// Pool hands out the IDs of a range, each to one task at a time.
+// Holder is the task that holds an ID.
+type Holder struct {
+	AllocID string
+	Task    string
+}
+
+// Pool hands out the IDs of a range, each to one task at a time. After a restart of the
+// client an ID can have more than one holder. It is free again when it has none.
 type Pool interface {
-	// Acquire reserves a free ID.
-	Acquire() (UGID, error)
+	// Acquire returns a free ID, which holder has from now on.
+	Acquire(holder Holder) (UGID, error)
 
-	// Restore marks id as in use again, for a task the client recovers
-	// after a restart. An ID outside the range is ignored.
-	Restore(id UGID)
+	// Restore makes holder one of the holders of id, for a task the client recovers after a
+	// restart. It returns false for an ID outside of the range, which the pool never hands out.
+	Restore(holder Holder, id UGID) bool
 
-	// Release frees id. Releasing a free ID does nothing.
-	Release(id UGID)
+	// Release takes id from holder. It does nothing when holder does not have it.
+	Release(holder Holder, id UGID)
 }
 
 // PoolConfig is the range of a Pool, inclusive at both ends.
@@ -115,22 +122,22 @@ func (c PoolConfig) Validate() error {
 
 // New returns a Pool over the range of c, which must be valid.
 func New(c PoolConfig) Pool {
-	return &pool{min: c.Min, max: c.Max, next: c.Min, used: make(map[UGID]struct{})}
+	return &pool{min: c.Min, max: c.Max, next: c.Min, holders: make(map[UGID]map[Holder]struct{})}
 }
 
 type pool struct {
 	lock     sync.Mutex
 	min, max UGID
-	next     UGID // where the search for a free ID starts
-	used     map[UGID]struct{}
+	next     UGID                         // where the search for a free ID starts
+	holders  map[UGID]map[Holder]struct{} // the IDs in use; none has an empty set
 }
 
-func (p *pool) Acquire() (UGID, error) {
+func (p *pool) Acquire(holder Holder) (UGID, error) {
 	p.lock.Lock()
 	defer p.lock.Unlock()
 
 	size := int(p.max-p.min) + 1
-	if len(p.used) >= size {
+	if len(p.holders) >= size {
 		return 0, ErrPoolExhausted
 	}
 
@@ -138,8 +145,8 @@ func (p *pool) Acquire() (UGID, error) {
 	// is not handed out again right away
 	id := p.next
 	for range size {
-		if _, taken := p.used[id]; !taken {
-			p.used[id] = struct{}{}
+		if _, taken := p.holders[id]; !taken {
+			p.holders[id] = map[Holder]struct{}{holder: {}}
 			p.next = p.wrap(id + 1)
 			return id, nil
 		}
@@ -155,17 +162,24 @@ func (p *pool) wrap(id UGID) UGID {
 	return id
 }
 
-func (p *pool) Restore(id UGID) {
+func (p *pool) Restore(holder Holder, id UGID) bool {
 	if id < p.min || id > p.max {
-		return
+		return false
 	}
 	p.lock.Lock()
 	defer p.lock.Unlock()
-	p.used[id] = struct{}{}
+	if p.holders[id] == nil {
+		p.holders[id] = make(map[Holder]struct{})
+	}
+	p.holders[id][holder] = struct{}{}
+	return true
 }
 
-func (p *pool) Release(id UGID) {
+func (p *pool) Release(holder Holder, id UGID) {
 	p.lock.Lock()
 	defer p.lock.Unlock()
-	delete(p.used, id)
+	delete(p.holders[id], holder)
+	if len(p.holders[id]) == 0 {
+		delete(p.holders, id)
+	}
 }

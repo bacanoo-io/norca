@@ -11,12 +11,15 @@ import (
 	"github.com/bacanoo-io/norca/norca/client/allocrunner/interfaces"
 	"github.com/bacanoo-io/norca/norca/client/allocrunner/taskrunner/state"
 	"github.com/bacanoo-io/norca/norca/client/config"
+	cstate "github.com/bacanoo-io/norca/norca/client/state"
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/helper/users/dynamic"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
 	"github.com/shoenig/test/must"
 )
+
+var other = dynamic.Holder{AllocID: "other", Task: "web"}
 
 // dynamicUserRunner is the part of a TaskRunner the dynamic user hook uses.
 func dynamicUserRunner(t *testing.T, user string, dynamicUsers bool, pool dynamic.Pool) *TaskRunner {
@@ -25,6 +28,7 @@ func dynamicUserRunner(t *testing.T, user string, dynamicUsers bool, pool dynami
 		driverCapabilities: &drivers.Capabilities{DynamicWorkloadUsers: dynamicUsers},
 		clientConfig:       &config.Config{DynamicUserPool: pool},
 		localState:         state.NewLocalState(),
+		stateDB:            cstate.NoopDB{},
 		logger:             testlog.HCLogger(t),
 	}
 }
@@ -64,9 +68,9 @@ func TestDynamicUserHook_lifecycle(t *testing.T) {
 	must.Eq(t, "", tr.taskUser())
 
 	// both IDs are free again
-	a, err := pool.Acquire()
+	a, err := pool.Acquire(other)
 	must.NoError(t, err)
-	b, err := pool.Acquire()
+	b, err := pool.Acquire(other)
 	must.NoError(t, err)
 	must.SliceContainsAll(t, []dynamic.UGID{100, 101}, []dynamic.UGID{a, b})
 }
@@ -85,10 +89,10 @@ func TestDynamicUserHook_restore(t *testing.T) {
 	must.Eq(t, "norca:101", tr.taskUser())
 
 	// the restored ID is not handed out to another task
-	id, err := pool.Acquire()
+	id, err := pool.Acquire(other)
 	must.NoError(t, err)
 	must.Eq(t, dynamic.UGID(100), id)
-	_, err = pool.Acquire()
+	_, err = pool.Acquire(other)
 	must.ErrorIs(t, err, dynamic.ErrPoolExhausted)
 }
 
