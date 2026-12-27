@@ -6,6 +6,8 @@ BREAKING CHANGES:
 
 * exec, java: `pid_mode = "host"` and `ipc_mode = "host"` of a job are refused, unless the operator allows them with the new options `allow_host_pid_mode` and `allow_host_ipc_mode` in the configuration of the plugin, or has set the default mode of the plugin to `host`. The nodes that allow it have the attributes `driver.exec.host_pid_mode.enabled` and `driver.exec.host_ipc_mode.enabled` (`driver.java...` for java), and the servers place such a task only there: its group gets a constraint, which `norca job plan` names when no node fits. Before, the operator could not forbid it, and a task with such a mode sees the processes of the host.
 
+* client: Where `root` is refused as the user of a task (`user.checked_drivers`, `user.denylist`), a `user` that is only a number needs a group too, as `user = "1234:1234"`, unless the node has a user with that ID. Before, `exec` and `java` ran such a task with the group of root. When the node has the user, but the passwd file that the task sees does not, those drivers refuse the task for the same reason. `norca job validate`, `plan` and `run` warn about such a user.
+
 * qemu: Where the plugin has `image_paths`, a task needs the new option `format`, and only the formats `raw`, `vdi`, `vhdx` and `vpc` are allowed, as an image of another one can name further files, which `image_paths` does not see. Convert such an image, as with `qemu-img convert -O raw`. Without `image_paths` a task can set `format` too, and QEMU takes the image for that. It finds the format out by itself only when none is given, as before.
 
 * exec2: A task cannot run as `root`, unless the operator allows it: `exec2` is one of the default `user.checked_drivers`, as `exec`, `java` and `qemu` are.
@@ -92,7 +94,7 @@ SECURITY:
 
 * raw_exec, qemu: A task with a `user` has the groups of that user only. Before, it was in the group of root too. A task that could read or write something only by this group cannot do so any more.
 
-* client: Where `root` is refused as the user of a task (`user.checked_drivers`, `user.denylist`), a job cannot name its group either, as in `user = "nobody:root"` or `"nobody:0"`, nor another group that has the ID 0 on the node. A `user` without a name before the colon, as `":www"`, counts as `root`, which it is for the drivers. `exec` and `java` also refuse a group with the ID of root in a group file which the task brings. The groups that a user has on the node by itself stay as they are.
+* client: Where `root` is refused as the user of a task (`user.checked_drivers`, `user.denylist`), a job cannot name its group either, as in `user = "nobody:root"` or `"nobody:0"`, nor another group that has the ID 0 on the node. A `user` without a name before the colon, as `":www"`, counts as `root`, which it is for the drivers. `exec` and `java` also refuse a user or a group that has the group of root only by a passwd or group file which the task brings. The groups that a user has on the node by itself stay as they are.
 
 * client: A user of `user.denylist` is refused however a job writes it: by the name, the ID, or with a group, and each user with the ID 0 counts as `root`. Before, the text was compared, so another way to write it passed. The drivers `exec` and `java` also refuse a name that has the ID of root in a passwd file which the task brings.
 

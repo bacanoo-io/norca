@@ -6,8 +6,10 @@
 package executor
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/bacanoo-io/norca/norca/helper/users"
@@ -50,6 +52,18 @@ func setProcessUser(process *libcontainer.Process, command *ExecCommand, userSpe
 	if execUser.Uid != 0 && execUser.Gid == 0 && group != "" && !users.IsRootGroup(group) {
 		return fmt.Errorf("group %q has the ID of root in the group file of the task", group)
 	}
+	entries, err := user.ParsePasswdFileFilter(passwdPath, func(u user.User) bool { return u.Uid == execUser.Uid })
+	if err != nil {
+		entries = nil // no passwd file
+	}
+	if execUser.Uid != 0 && group == "" && (execUser.Gid == 0 || slices.Contains(execUser.Sgids, 0)) {
+		// A user that the node gives this group keeps it. One in no file has it too, which
+		// the client has refused already, unless it allows root.
+		if in, err := users.InRootGroup(name); !in && (!errors.Is(err, users.ErrUnknown) || len(entries) > 0) {
+			return fmt.Errorf("user %q would have the group of root, which it does not have on this node: the passwd and group files "+
+				"of the task say so, or have no entry for it; name the group too, as in \"1234:1234\"", userSpec)
+		}
+	}
 
 	process.UID = execUser.Uid
 	process.GID = execUser.Gid
@@ -58,9 +72,7 @@ func setProcessUser(process *libcontainer.Process, command *ExecCommand, userSpe
 	// The environment of the task came from the agent, which runs as
 	// another user: USER, LOGNAME and HOME named that user.
 	if userSpec != "" {
-		if entries, err := user.ParsePasswdFileFilter(passwdPath, func(u user.User) bool {
-			return u.Uid == execUser.Uid
-		}); err == nil && len(entries) > 0 {
+		if len(entries) > 0 {
 			name = entries[0].Name
 		}
 		process.Env = withUserEnv(process.Env, name, execUser.Home)
