@@ -442,6 +442,11 @@ func upsertCustomObjectTxn(txn *txn, index uint64, obj *structs.CustomObject, ex
 	if existing != nil {
 		obj.CreateIndex = existing.CreateIndex
 	} else {
+		if kind.Namespaced {
+			if err := requireNamespaceTxn(txn, obj.Namespace); err != nil {
+				return err
+			}
+		}
 		obj.CreateIndex = index
 	}
 	obj.ModifyIndex = index

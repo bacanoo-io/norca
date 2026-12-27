@@ -122,6 +122,9 @@ func (s *StateStore) ApplySecret(msgType structs.MessageType, index uint64, req 
 		secret.CreateIndex = existing.CreateIndex
 		secret.CreateTime = existing.CreateTime
 	} else {
+		if err := requireNamespaceTxn(txn, secret.Namespace); err != nil {
+			return err
+		}
 		secret.CreateIndex = index
 	}
 	secret.ModifyIndex = index

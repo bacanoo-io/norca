@@ -18,6 +18,7 @@ import (
 func TestStateStore_UpsertServiceRegistrations(t *testing.T) {
 	ci.Parallel(t)
 	testState := testStateStore(t)
+	testNamespaces(t, testState, "platform")
 
 	// SubTest Marker: This ensures new service registrations are inserted as
 	// expected with their correct indexes, along with an update to the index
@@ -150,6 +151,7 @@ func TestStateStore_UpsertServiceRegistrations(t *testing.T) {
 func TestStateStore_DeleteServiceRegistrationByID(t *testing.T) {
 	ci.Parallel(t)
 	testState := testStateStore(t)
+	testNamespaces(t, testState, "platform")
 
 	// Generate some test services that we will use and modify throughout.
 	services := mock.ServiceRegistrations()
@@ -223,6 +225,7 @@ func TestStateStore_DeleteServiceRegistrationByID(t *testing.T) {
 func TestStateStore_DeleteServiceRegistrationByNodeID(t *testing.T) {
 	ci.Parallel(t)
 	testState := testStateStore(t)
+	testNamespaces(t, testState, "platform")
 
 	// Generate some test services that we will use and modify throughout.
 	services := mock.ServiceRegistrations()
@@ -319,6 +322,7 @@ func TestStateStore_DeleteServiceRegistrationByNodeID(t *testing.T) {
 func TestStateStore_GetServiceRegistrations(t *testing.T) {
 	ci.Parallel(t)
 	testState := testStateStore(t)
+	testNamespaces(t, testState, "platform")
 
 	// Generate some test services and upsert them.
 	services := mock.ServiceRegistrations()
@@ -354,6 +358,7 @@ func TestStateStore_GetServiceRegistrations(t *testing.T) {
 func TestStateStore_GetServiceRegistrationsByNamespace(t *testing.T) {
 	ci.Parallel(t)
 	testState := testStateStore(t)
+	testNamespaces(t, testState, "platform")
 
 	// Generate some test services and upsert them.
 	services := mock.ServiceRegistrations()
@@ -407,6 +412,7 @@ func TestStateStore_GetServiceRegistrationsByNamespace(t *testing.T) {
 func TestStateStore_GetServiceRegistrationByName(t *testing.T) {
 	ci.Parallel(t)
 	testState := testStateStore(t)
+	testNamespaces(t, testState, "platform")
 
 	// Generate some test services and upsert them.
 	services := mock.ServiceRegistrations()
@@ -480,6 +486,7 @@ func TestStateStore_GetServiceRegistrationByName(t *testing.T) {
 func TestStateStore_GetServiceRegistrationByID(t *testing.T) {
 	ci.Parallel(t)
 	testState := testStateStore(t)
+	testNamespaces(t, testState, "platform")
 
 	// Generate some test services and upsert them.
 	services := mock.ServiceRegistrations()
@@ -506,6 +513,7 @@ func TestStateStore_GetServiceRegistrationByID(t *testing.T) {
 func TestStateStore_GetServiceRegistrationsByAllocID(t *testing.T) {
 	ci.Parallel(t)
 	testState := testStateStore(t)
+	testNamespaces(t, testState, "platform")
 
 	// Generate some test services and upsert them.
 	services := mock.ServiceRegistrations()
@@ -552,6 +560,7 @@ func TestStateStore_GetServiceRegistrationsByAllocID(t *testing.T) {
 func TestStateStore_GetServiceRegistrationsByJobID(t *testing.T) {
 	ci.Parallel(t)
 	testState := testStateStore(t)
+	testNamespaces(t, testState, "platform")
 
 	// Generate some test services and upsert them.
 	services := mock.ServiceRegistrations()
@@ -602,6 +611,7 @@ func TestStateStore_GetServiceRegistrationsByJobID(t *testing.T) {
 func TestStateStore_GetServiceRegistrationsByNodeID(t *testing.T) {
 	ci.Parallel(t)
 	testState := testStateStore(t)
+	testNamespaces(t, testState, "platform")
 
 	// Generate some test services and upsert them.
 	services := mock.ServiceRegistrations()

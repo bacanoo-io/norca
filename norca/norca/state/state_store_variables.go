@@ -219,6 +219,9 @@ func (s *StateStore) varSetTxn(tx WriteTxn, idx uint64, req *structs.VarApplySta
 		sv.ModifyIndex = idx
 		quotaChange = int64(len(sv.Data) - len(existing.Data))
 	} else {
+		if err := requireNamespaceTxn(tx, sv.Namespace); err != nil {
+			return req.ErrorResponse(idx, err)
+		}
 		sv.CreateIndex = idx
 		sv.ModifyIndex = idx
 		quotaChange = int64(len(sv.Data))

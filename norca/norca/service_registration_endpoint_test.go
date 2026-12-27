@@ -12,6 +12,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/testutil"
 	"github.com/hashicorp/go-memdb"
@@ -19,6 +20,13 @@ import (
 	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/require"
 )
+
+// createPlatformNamespace creates the namespace "platform", which the second service
+// of mock.ServiceRegistrations lies in.
+func createPlatformNamespace(t testing.TB, store *state.StateStore) {
+	t.Helper()
+	must.NoError(t, store.UpsertNamespaces(5, []*structs.Namespace{{Name: "platform"}}))
+}
 
 func TestServiceRegistration_Upsert(t *testing.T) {
 	ci.Parallel(t)
@@ -568,6 +576,7 @@ func TestServiceRegistration_List(t *testing.T) {
 
 				// Generate and upsert some service registrations.
 				services := mock.ServiceRegistrations()
+				createPlatformNamespace(t, s.State())
 				require.NoError(t, s.State().UpsertServiceRegistrations(structs.MsgTypeTestSetup, 10, services))
 
 				// Test a request without setting an ACL token.
@@ -613,6 +622,7 @@ func TestServiceRegistration_List(t *testing.T) {
 
 				// Generate and upsert some service registrations.
 				services := mock.ServiceRegistrations()
+				createPlatformNamespace(t, s.State())
 				require.NoError(t, s.State().UpsertServiceRegistrations(structs.MsgTypeTestSetup, 10, services))
 
 				// Test a request without setting an ACL token.
@@ -674,6 +684,7 @@ func TestServiceRegistration_List(t *testing.T) {
 
 				// Generate and upsert some service registrations.
 				services := mock.ServiceRegistrations()
+				createPlatformNamespace(t, s.State())
 				require.NoError(t, s.State().UpsertServiceRegistrations(structs.MsgTypeTestSetup, 10, services))
 
 				// Test a request without setting an ACL token.
@@ -701,6 +712,7 @@ func TestServiceRegistration_List(t *testing.T) {
 
 				// Generate and upsert some service registrations.
 				services := mock.ServiceRegistrations()
+				createPlatformNamespace(t, s.State())
 				require.NoError(t, s.State().UpsertServiceRegistrations(structs.MsgTypeTestSetup, 10, services))
 
 				// Test a request without setting an ACL token.
@@ -728,6 +740,7 @@ func TestServiceRegistration_List(t *testing.T) {
 
 				// Generate and upsert some service registrations.
 				services := mock.ServiceRegistrations()
+				createPlatformNamespace(t, s.State())
 				require.NoError(t, s.State().UpsertServiceRegistrations(structs.MsgTypeTestSetup, 10, services))
 
 				// Test a request without setting an ACL token.
@@ -773,6 +786,7 @@ func TestServiceRegistration_List(t *testing.T) {
 
 				// Generate and upsert some service registrations.
 				services := mock.ServiceRegistrations()
+				createPlatformNamespace(t, s.State())
 				require.NoError(t, s.State().UpsertServiceRegistrations(structs.MsgTypeTestSetup, 10, services))
 
 				// Test a request without setting an ACL token.
@@ -815,6 +829,7 @@ func TestServiceRegistration_List(t *testing.T) {
 
 				// Generate and upsert some service registrations.
 				services := mock.ServiceRegistrations()
+				createPlatformNamespace(t, s.State())
 				require.NoError(t, s.State().UpsertServiceRegistrations(structs.MsgTypeTestSetup, 10, services))
 
 				// Test a request without setting an ACL token.
@@ -868,6 +883,7 @@ func TestServiceRegistration_List(t *testing.T) {
 
 				// Generate and upsert some service registrations.
 				services := mock.ServiceRegistrations()
+				createPlatformNamespace(t, s.State())
 				require.NoError(t, s.State().UpsertServiceRegistrations(structs.MsgTypeTestSetup, 20, services))
 
 				// Test a request without setting an ACL token.
@@ -921,6 +937,7 @@ func TestServiceRegistration_List(t *testing.T) {
 
 				// Generate and upsert some service registrations.
 				services := mock.ServiceRegistrations()
+				createPlatformNamespace(t, s.State())
 				require.NoError(t, s.State().UpsertServiceRegistrations(structs.MsgTypeTestSetup, 20, services))
 
 				// Test a request without setting an ACL token.
@@ -978,6 +995,7 @@ func TestServiceRegistration_List(t *testing.T) {
 
 				// Generate and upsert some service registrations.
 				services := mock.ServiceRegistrations()
+				createPlatformNamespace(t, s.State())
 				require.NoError(t, s.State().UpsertServiceRegistrations(structs.MsgTypeTestSetup, 20, services))
 
 				// Test a request while setting the auth token to the node
@@ -1064,6 +1082,7 @@ func TestServiceRegistration_List(t *testing.T) {
 
 				// Generate and upsert some service registrations.
 				services := mock.ServiceRegistrations()
+				createPlatformNamespace(t, s.State())
 				require.NoError(t, s.State().UpsertServiceRegistrations(
 					structs.MsgTypeTestSetup, 20, services))
 
@@ -1124,9 +1143,11 @@ func TestServiceRegistration_GetService(t *testing.T) {
 				// Generate mock services then upsert them individually using different indexes.
 				services := mock.ServiceRegistrations()
 
+				createPlatformNamespace(t, s.fsm.State())
 				require.NoError(t, s.fsm.State().UpsertServiceRegistrations(
 					structs.MsgTypeTestSetup, 10, []*structs.ServiceRegistration{services[0]}))
 
+				createPlatformNamespace(t, s.fsm.State())
 				require.NoError(t, s.fsm.State().UpsertServiceRegistrations(
 					structs.MsgTypeTestSetup, 20, []*structs.ServiceRegistration{services[1]}))
 
@@ -1187,9 +1208,11 @@ func TestServiceRegistration_GetService(t *testing.T) {
 				// Generate mock services then upsert them individually using different indexes.
 				services := mock.ServiceRegistrations()
 
+				createPlatformNamespace(t, s.fsm.State())
 				require.NoError(t, s.fsm.State().UpsertServiceRegistrations(
 					structs.MsgTypeTestSetup, 10, []*structs.ServiceRegistration{services[0]}))
 
+				createPlatformNamespace(t, s.fsm.State())
 				require.NoError(t, s.fsm.State().UpsertServiceRegistrations(
 					structs.MsgTypeTestSetup, 20, []*structs.ServiceRegistration{services[1]}))
 
@@ -1268,9 +1291,11 @@ func TestServiceRegistration_GetService(t *testing.T) {
 				// Generate mock services then upsert them individually using different indexes.
 				services := mock.ServiceRegistrations()
 
+				createPlatformNamespace(t, s.fsm.State())
 				require.NoError(t, s.fsm.State().UpsertServiceRegistrations(
 					structs.MsgTypeTestSetup, 10, []*structs.ServiceRegistration{services[0]}))
 
+				createPlatformNamespace(t, s.fsm.State())
 				require.NoError(t, s.fsm.State().UpsertServiceRegistrations(
 					structs.MsgTypeTestSetup, 20, []*structs.ServiceRegistration{services[1]}))
 
@@ -1320,9 +1345,11 @@ func TestServiceRegistration_GetService(t *testing.T) {
 				// Generate mock services then upsert them individually using different indexes.
 				services := mock.ServiceRegistrations()
 
+				createPlatformNamespace(t, s.fsm.State())
 				require.NoError(t, s.fsm.State().UpsertServiceRegistrations(
 					structs.MsgTypeTestSetup, 10, []*structs.ServiceRegistration{services[0]}))
 
+				createPlatformNamespace(t, s.fsm.State())
 				require.NoError(t, s.fsm.State().UpsertServiceRegistrations(
 					structs.MsgTypeTestSetup, 20, []*structs.ServiceRegistration{services[1]}))
 
@@ -1364,6 +1391,7 @@ func TestServiceRegistration_GetService(t *testing.T) {
 
 				// Generate mock services then upsert them individually using different indexes.
 				services := mock.ServiceRegistrations()
+				createPlatformNamespace(t, s.fsm.State())
 				require.NoError(t, s.fsm.State().UpsertServiceRegistrations(
 					structs.MsgTypeTestSetup, 10, services))
 
@@ -1375,6 +1403,7 @@ func TestServiceRegistration_GetService(t *testing.T) {
 				nextServices[0].Datacenter = "dc2"
 				nextServices[1].ID += "_next"
 				nextServices[1].Datacenter = "dc1"
+				createPlatformNamespace(t, s.fsm.State())
 				require.NoError(t, s.fsm.State().UpsertServiceRegistrations(
 					structs.MsgTypeTestSetup, 20, nextServices))
 
@@ -1509,6 +1538,7 @@ func TestServiceRegistration_GetService(t *testing.T) {
 						ModifyIndex: 103,
 					},
 				}
+				createPlatformNamespace(t, s.fsm.State())
 				must.NoError(t, s.fsm.State().UpsertServiceRegistrations(structs.MsgTypeTestSetup, 10, services))
 
 				serviceRegReq := &structs.ServiceRegistrationByNameRequest{
@@ -1573,6 +1603,7 @@ func TestServiceRegistration_GetService(t *testing.T) {
 						ModifyIndex: 202,
 					},
 				}
+				createPlatformNamespace(t, s.fsm.State())
 				must.NoError(t, s.fsm.State().UpsertServiceRegistrations(structs.MsgTypeTestSetup, 10, services))
 
 				serviceRegReq := &structs.ServiceRegistrationByNameRequest{

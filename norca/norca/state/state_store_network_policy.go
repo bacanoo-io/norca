@@ -160,6 +160,9 @@ func (s *StateStore) UpsertNetworkPoliciesExpected(msgType structs.MessageType, 
 		if existing != nil {
 			policy.CreateIndex = existing.(*structs.NetworkPolicy).CreateIndex
 		} else {
+			if err := requireNamespaceTxn(txn, policy.Namespace); err != nil {
+				return err
+			}
 			policy.CreateIndex = index
 		}
 		policy.ModifyIndex = index

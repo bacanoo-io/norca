@@ -879,6 +879,7 @@ func TestStackCheck_Events(t *testing.T) {
 	must.NoError(t, err)
 	t.Cleanup(allSub.Unsubscribe)
 
+	must.NoError(t, c.r.s.State().UpsertNamespaces(1003, []*structs.Namespace{{Name: "other"}}))
 	c.writeRecord(&structs.RiggerStackRecord{Namespace: "other", Stack: "hidden", Operation: "o1", Succeeded: true})
 	c.writeRecord(&structs.RiggerStackRecord{
 		Namespace: structs.DefaultNamespace, Stack: "shown", Operation: "o2", Succeeded: true,

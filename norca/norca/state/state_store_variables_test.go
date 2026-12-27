@@ -741,6 +741,7 @@ func TestStateStore_VariablesQuota_NamespacesThatDifferInCase(t *testing.T) {
 	ci.Parallel(t)
 
 	s := testStateStore(t)
+	testNamespaces(t, s, "Dev", "dev")
 	sizes := map[string]int64{"Dev": 100, "dev": 200}
 	index := uint64(10)
 	for namespace, size := range sizes {

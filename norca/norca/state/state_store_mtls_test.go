@@ -64,6 +64,7 @@ func TestStateStore_MTLSRoots(t *testing.T) {
 func TestStateStore_ServiceIntentions(t *testing.T) {
 	ci.Parallel(t)
 	store := testStateStore(t)
+	testNamespaces(t, store, "prod")
 
 	a := &structs.ServiceIntention{Namespace: "default", Destination: "api", SourceNamespace: "default", Source: "web", Action: "allow"}
 	b := &structs.ServiceIntention{Namespace: "default", Destination: "api", SourceNamespace: "*", Source: "*", Action: "deny"}

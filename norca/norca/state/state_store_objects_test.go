@@ -100,6 +100,7 @@ func TestStateStore_ObjectKinds(t *testing.T) {
 func TestStateStore_CustomObjects(t *testing.T) {
 	ci.Parallel(t)
 	store := testStateStore(t)
+	testNamespaces(t, store, "prod")
 
 	// The kind must exist.
 	must.ErrorContains(t, store.UpsertCustomObject(structs.MsgTypeTestSetup, 9, testCustomObject("db.example.com", "Postgres", "default", "a"), 0), "not found")

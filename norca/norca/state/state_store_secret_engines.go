@@ -139,6 +139,11 @@ func (s *StateStore) ApplySecretEngine(msgType structs.MessageType, index uint64
 	if current != req.ExpectedIndex {
 		return structs.ErrSecretConflict
 	}
+	if raw == nil {
+		if err := requireNamespaceTxn(txn, engine.Namespace); err != nil {
+			return err
+		}
+	}
 	engine.ModifyIndex = index
 	if err := txn.Insert(TableSecretEngines, engine); err != nil {
 		return fmt.Errorf("secret engine insert failed: %w", err)

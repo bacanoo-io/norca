@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"reflect"
 	"sort"
 	"strings"
@@ -1930,7 +1931,7 @@ func (s *StateStore) UpsertJobTxn(index uint64, sub *structs.JobSubmission, job 
 // does not tell, as a changed job that a client has read before has one too.
 func (s *StateStore) upsertJobImpl(index uint64, sub *structs.JobSubmission, job *structs.Job, keepVersion, rerun bool, txn *txn) error {
 	// Assert the namespace exists
-	if exists, err := s.namespaceExists(txn, job.Namespace); err != nil {
+	if exists, err := namespaceExistsTxn(txn, job.Namespace); err != nil {
 		return err
 	} else if !exists {
 		return fmt.Errorf("job %q is in nonexistent namespace %q", job.ID, job.Namespace)
@@ -2657,7 +2658,7 @@ func (s *StateStore) UpsertCSIVolumeExpected(index uint64, volumes []*structs.CS
 	defer txn.Abort()
 
 	for _, v := range volumes {
-		if exists, err := s.namespaceExists(txn, v.Namespace); err != nil {
+		if exists, err := namespaceExistsTxn(txn, v.Namespace); err != nil {
 			return err
 		} else if !exists {
 			return fmt.Errorf("volume %s is in nonexistent namespace %s", v.ID, v.Namespace)
@@ -7121,8 +7122,8 @@ func (s *StateStore) namespaceByNameImpl(ws memdb.WatchSet, txn *txn, name strin
 	return nil, nil
 }
 
-// namespaceExists returns whether a namespace exists
-func (s *StateStore) namespaceExists(txn *txn, namespace string) (bool, error) {
+// namespaceExistsTxn returns whether a namespace exists
+func namespaceExistsTxn(txn ReadTxn, namespace string) (bool, error) {
 	if namespace == structs.DefaultNamespace {
 		return true, nil
 	}
@@ -7133,6 +7134,18 @@ func (s *StateStore) namespaceExists(txn *txn, namespace string) (bool, error) {
 	}
 
 	return existing != nil, nil
+}
+
+// requireNamespaceTxn returns an error if the namespace does not exist (Norca). Who
+// writes a new row into a namespace calls it: the endpoint looked in a snapshot, and
+// the namespace can be deleted since. The change of a row that is there does not need
+// it, so a controller can always take away its finalizer.
+func requireNamespaceTxn(txn ReadTxn, namespace string) error {
+	exists, err := namespaceExistsTxn(txn, namespace)
+	if err == nil && !exists {
+		err = structs.NewErrRPCCodedf(http.StatusBadRequest, "namespace %q does not exist", namespace)
+	}
+	return err
 }
 
 // NamespacesByNamePrefix is used to lookup namespaces by prefix

@@ -26,6 +26,7 @@ func testStateNetworkPolicy(namespace, name string, selector map[string]string) 
 func TestStateStore_NetworkPolicies(t *testing.T) {
 	ci.Parallel(t)
 	store := testStateStore(t)
+	testNamespaces(t, store, "prod", "dev")
 
 	ws := memdb.NewWatchSet()
 	_, err := store.NetworkPolicyByName(ws, "prod", "a")
