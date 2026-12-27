@@ -358,7 +358,7 @@ func TestBusServer_Disabled(t *testing.T) {
 }
 
 // TestBusServer_TLSRoutes checks the TLS of the bus: routes need the
-// certificate of a server of the region, clients need none.
+// certificate of a server of the region, clients need none with ACLs.
 func TestBusServer_TLSRoutes(t *testing.T) {
 	ci.Parallel(t)
 
@@ -373,7 +373,7 @@ func TestBusServer_TLSRoutes(t *testing.T) {
 		}
 	}
 	start := func(name, cert string) (*bus.Server, string) {
-		clientTLS, clusterTLS, err := busTLS(tlsFor(cert), "global")
+		clientTLS, clusterTLS, err := busTLS(tlsFor(cert), "global", true)
 		must.NoError(t, err)
 		cfg := bus.DefaultConfig()
 		cfg.Enabled = true
@@ -458,7 +458,7 @@ func TestBusServer_TLSRoutes(t *testing.T) {
 
 	// The TLS of a clustered bus is reloaded in place; turning it off
 	// needs a restart (review finding MUK-2).
-	clientTLS, clusterTLS, err := busTLS(tlsFor("global-server-norca"), "global")
+	clientTLS, clusterTLS, err := busTLS(tlsFor("global-server-norca"), "global", true)
 	must.NoError(t, err)
 	must.NoError(t, s1.ReloadTLS(clientTLS, clusterTLS))
 	must.ErrorIs(t, s1.ReloadTLS(nil, nil), bus.ErrTLSNeedsRestart)
@@ -512,7 +512,8 @@ func TestBusServer_ReloadTLS(t *testing.T) {
 		}
 		return err
 	}
-	must.NoError(t, connect(dir+"norca-agent-ca.pem", nil))
+	old := &config.TLSConfig{CertFile: dir + "global-client-norca.pem", KeyFile: dir + "global-client-norca-key.pem"}
+	must.NoError(t, connect(dir+"norca-agent-ca.pem", old))
 
 	// The CA and the certificate of the servers are replaced.
 	pki := newBusPKI(t)
@@ -521,8 +522,67 @@ func TestBusServer_ReloadTLS(t *testing.T) {
 	client := pki.agent("client", "client.global.norca", nodeCA, "")
 	must.NoError(t, s1.reloadTLSConnections(server))
 
-	must.NoError(t, connect(server.CAFile, nil), must.Sprint("the bus kept the certificate of before the reload"))
-	// A client certificate of the new CA is verified with the new CA.
-	must.NoError(t, connect(server.CAFile, client), must.Sprint("the bus kept the CA of before the reload"))
-	must.Error(t, connect(dir+"norca-agent-ca.pem", nil))
+	// The new certificate of the server, and a client certificate of the new CA.
+	must.NoError(t, connect(server.CAFile, client), must.Sprint("the bus kept the TLS of before the reload"))
+	must.Error(t, connect(server.CAFile, old), must.Sprint("the bus kept the CA of before the reload"))
+	must.Error(t, connect(server.CAFile, nil))
+	must.Error(t, connect(dir+"norca-agent-ca.pem", client))
+}
+
+// Who may connect without a certificate of the CA to a bus with TLS: with ACLs a
+// client that logs in, without ACLs nobody, since everybody has all rights then.
+func TestBusServer_ClientCertificate(t *testing.T) {
+	ci.Parallel(t)
+
+	const dir = "../helper/tlsutil/testdata/"
+	withTLS := func(c *Config) {
+		enableBus(t)(c)
+		c.TLSConfig = &config.TLSConfig{
+			EnableRPC:            true,
+			VerifyServerHostname: true,
+			CAFile:               dir + "norca-agent-ca.pem",
+			CertFile:             dir + "global-server-norca.pem",
+			KeyFile:              dir + "global-server-norca-key.pem",
+		}
+	}
+	connect := func(s *Server, cert string, opts ...nats.Option) error {
+		pem, err := os.ReadFile(dir + "norca-agent-ca.pem")
+		must.NoError(t, err)
+		conf := &tls.Config{RootCAs: x509.NewCertPool(), ServerName: "server.global.norca"}
+		must.True(t, conf.RootCAs.AppendCertsFromPEM(pem))
+		if cert != "" {
+			pair, err := tls.LoadX509KeyPair(dir+cert+".pem", dir+cert+"-key.pem")
+			must.NoError(t, err)
+			conf.Certificates = []tls.Certificate{pair}
+		}
+		nc, err := nats.Connect(busURL(s), append(opts, nats.Secure(conf))...)
+		if err == nil {
+			nc.Close()
+		}
+		return err
+	}
+
+	open, cleanup := TestServer(t, withTLS)
+	defer cleanup()
+	testutil.WaitForLeader(t, open.RPC)
+	node := mock.Node()
+	must.NoError(t, open.fsm.State().UpsertNode(structs.MsgTypeTestSetup, 100, node))
+	must.Error(t, connect(open, ""))
+	must.Error(t, connect(open, "", nats.UserInfo(node.ID, node.SecretID)))
+	must.Error(t, connect(open, "bad-agent-ca"))
+	must.NoError(t, connect(open, "global-client-norca"))
+	must.NoError(t, connect(open, "global-client-norca", nats.UserInfo(node.ID, node.SecretID)))
+	must.NoError(t, func() error {
+		own, err := open.bus.Connect()
+		if err == nil {
+			own.Close()
+		}
+		return err
+	}())
+
+	secured, root, cleanupACL := TestACLServer(t, withTLS)
+	defer cleanupACL()
+	testutil.WaitForLeader(t, secured.RPC)
+	must.NoError(t, connect(secured, "", nats.Token(root.SecretID)))
+	must.Error(t, connect(secured, "", nats.Token("wrong")))
 }

@@ -145,7 +145,7 @@ func (p *busPKI) distrust(seq int, cas ...*busNodeCA) string {
 // routeTLS returns the TLS configuration of the routes of a server.
 func routeTLS(t *testing.T, conf *config.TLSConfig) *tls.Config {
 	t.Helper()
-	_, clusterTLS, err := busTLS(conf, "global")
+	_, clusterTLS, err := busTLS(conf, "global", true)
 	must.NoError(t, err)
 	return clusterTLS
 }
@@ -286,7 +286,7 @@ func startTLSBus(t *testing.T, name string, conf *config.TLSConfig) (*bus.Server
 // startTLSBusAuth is startTLSBus with an authorizer.
 func startTLSBusAuth(t *testing.T, name string, conf *config.TLSConfig, authz bus.Authorizer) (*bus.Server, string) {
 	t.Helper()
-	clientTLS, clusterTLS, err := busTLS(conf, "global")
+	clientTLS, clusterTLS, err := busTLS(conf, "global", true)
 	must.NoError(t, err)
 	cfg := bus.DefaultConfig()
 	cfg.Enabled = true
@@ -453,7 +453,7 @@ func TestBusServer_ReloadTLSDistrustedCA(t *testing.T) {
 
 	// The CA of s2 is distrusted, and s1 reloads its TLS configuration.
 	p.distrust(1, stolen)
-	clientTLS, clusterTLS, err := busTLS(conf1, "global")
+	clientTLS, clusterTLS, err := busTLS(conf1, "global", true)
 	must.NoError(t, err)
 	must.NoError(t, s1.ReloadTLS(clientTLS, clusterTLS))
 
@@ -514,7 +514,7 @@ func TestBusServer_ReloadTLSDuringConnect(t *testing.T) {
 	<-asked
 
 	p.distrust(1, stolen)
-	clientTLS, clusterTLS, err := busTLS(conf, "global")
+	clientTLS, clusterTLS, err := busTLS(conf, "global", true)
 	must.NoError(t, err)
 	reloaded := make(chan error, 1)
 	go func() { reloaded <- s1.ReloadTLS(clientTLS, clusterTLS) }()
@@ -546,7 +546,7 @@ func TestBusServer_ReloadTLSLateRoute(t *testing.T) {
 	<-proxy.holding
 
 	p.distrust(1, stolen)
-	clientTLS, clusterTLS, err := busTLS(conf, "global")
+	clientTLS, clusterTLS, err := busTLS(conf, "global", true)
 	must.NoError(t, err)
 	must.NoError(t, s1.ReloadTLS(clientTLS, clusterTLS))
 	must.SliceEmpty(t, busRouteNames(t, s1))
@@ -573,7 +573,7 @@ func TestBusServer_ReloadTLSLearnedRoute(t *testing.T) {
 	})
 
 	p.distrust(1, stolen)
-	clientTLS, clusterTLS, err := busTLS(conf, "global")
+	clientTLS, clusterTLS, err := busTLS(conf, "global", true)
 	must.NoError(t, err)
 	must.NoError(t, s1.ReloadTLS(clientTLS, clusterTLS))
 	waitNoRoute(t, s1, s3)

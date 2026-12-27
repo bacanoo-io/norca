@@ -73,7 +73,7 @@ func (s *Server) setupBus() error {
 	}
 
 	if s.config.TLSConfig != nil && s.config.TLSConfig.EnableRPC {
-		clientTLS, clusterTLS, err := busTLS(s.config.TLSConfig, s.config.Region)
+		clientTLS, clusterTLS, err := busTLS(s.config.TLSConfig, s.config.Region, s.config.ACLEnabled)
 		if err != nil {
 			return err
 		}
@@ -188,7 +188,7 @@ func (s *Server) reloadBusTLS(conf *config.TLSConfig) error {
 	var clientTLS, clusterTLS *tls.Config
 	if conf != nil && conf.EnableRPC {
 		var err error
-		if clientTLS, clusterTLS, err = busTLS(conf, s.config.Region); err != nil {
+		if clientTLS, clusterTLS, err = busTLS(conf, s.config.Region, s.config.ACLEnabled); err != nil {
 			return err
 		}
 	}
@@ -201,11 +201,12 @@ func (s *Server) reloadBusTLS(conf *config.TLSConfig) error {
 }
 
 // busTLS returns the TLS configurations of the bus listeners from the agent
-// TLS configuration. Client connections need not present a certificate:
-// they authenticate with node secrets or ACL tokens. Routes require the
-// certificate of a server of the region, in both directions. The distrusted
-// CAs of the configuration hold for both.
-func busTLS(conf *config.TLSConfig, region string) (*tls.Config, *tls.Config, error) {
+// TLS configuration. With ACLs a client need not present a certificate: it
+// authenticates with a node secret or an ACL token. Without ACLs everyone who
+// connects has all rights, so the certificate of the CA is what is left, as for
+// the RPC port. Routes require the certificate of a server of the region, in both
+// directions. The distrusted CAs of the configuration hold for both.
+func busTLS(conf *config.TLSConfig, region string, aclEnabled bool) (*tls.Config, *tls.Config, error) {
 	tlsConf, err := tlsutil.NewTLSConfiguration(conf, true, true)
 	if err != nil {
 		return nil, nil, err
@@ -219,8 +220,11 @@ func busTLS(conf *config.TLSConfig, region string) (*tls.Config, *tls.Config, er
 		return nil, nil, err
 	}
 
+	// The incoming configuration requires a certificate of the CA.
 	clientTLS := incoming.Clone()
-	clientTLS.ClientAuth = tls.VerifyClientCertIfGiven
+	if aclEnabled {
+		clientTLS.ClientAuth = tls.VerifyClientCertIfGiven
+	}
 
 	pool := incoming.ClientCAs
 	clusterTLS := incoming.Clone()
