@@ -14,6 +14,7 @@
 //	issued lease=<id> ref=<ref> task=<job>/<group>/<task>
 //	renewed ref=<ref>
 //	revoked ref=<ref>
+//	ended ref=<ref>
 package main
 
 import (
@@ -23,6 +24,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"os/signal"
 	"sync"
@@ -35,13 +37,19 @@ import (
 // backend is the target system: the users that exist.
 type backend struct {
 	lock    sync.Mutex
-	byLease map[string]*secrets.Credential
-	config  map[string]map[string]string
-	refs    map[string]string
+	byLease map[string]*credential
+	refs    map[string]string // the lease of each user
+}
+
+// credential is a user with the lease that it belongs to.
+type credential struct {
+	secrets.Credential
+	config map[string]string
+	end    time.Time
 }
 
 func newBackend() *backend {
-	return &backend{byLease: map[string]*secrets.Credential{}, config: map[string]map[string]string{}, refs: map[string]string{}}
+	return &backend{byLease: map[string]*credential{}, refs: map[string]string{}}
 }
 
 func randomHex() string {
@@ -59,39 +67,67 @@ func (b *backend) Issue(_ context.Context, req *secrets.IssueRequest) (*secrets.
 	}
 	b.lock.Lock()
 	defer b.lock.Unlock()
+	b.endExpired()
 	if cred, ok := b.byLease[req.LeaseID]; ok {
-		return cred, nil
+		return cred.answer(), nil
 	}
-	user := "v-" + req.Role + "-" + req.LeaseID[:min(len(req.LeaseID), 8)]
-	cred := &secrets.Credential{
-		Items: map[string]string{"username": user, "password": randomHex(), "generation": "1"},
-		Ref:   user,
-	}
+	// The whole lease ID: two leases can begin with the same characters.
+	user := "v-" + req.Role + "-" + req.LeaseID
+	cred := &credential{config: req.Config, end: req.MaxExpire}
+	cred.Items = map[string]string{"username": user, "password": randomHex(), "generation": "1"}
+	cred.Ref = user
 	if req.Config["renewable"] == "false" {
 		no := false
 		cred.Renewable = &no
 	}
 	b.byLease[req.LeaseID] = cred
-	b.config[req.LeaseID] = req.Config
 	b.refs[user] = req.LeaseID
 	fmt.Printf("issued lease=%s ref=%s task=%s/%s/%s\n", req.LeaseID, user, req.JobID, req.TaskGroup, req.Task)
-	return cred, nil
+	return cred.answer(), nil
+}
+
+// answer returns a copy: the caller encodes it while the next call may change
+// the credential.
+func (c *credential) answer() *secrets.Credential {
+	out := c.Credential
+	out.Items = maps.Clone(c.Items)
+	return &out
+}
+
+// endExpired removes the users whose lease has reached its maximum life: the
+// leader does not name them to Revoke any more. A real operator calls this
+// periodically, and gives the target system the end of the user too if it can.
+func (b *backend) endExpired() {
+	now := time.Now()
+	for lease, cred := range b.byLease {
+		if !cred.end.IsZero() && now.After(cred.end) {
+			b.remove(lease, cred)
+			fmt.Printf("ended ref=%s\n", cred.Ref)
+		}
+	}
+}
+
+func (b *backend) remove(lease string, cred *credential) {
+	delete(b.refs, cred.Ref)
+	delete(b.byLease, lease)
 }
 
 // Renew extends a credential, or replaces it with the "replace" config.
 func (b *backend) Renew(_ context.Context, req *secrets.RenewRequest) (*secrets.Renewal, error) {
 	b.lock.Lock()
 	defer b.lock.Unlock()
+	b.endExpired()
 	fmt.Printf("renewed ref=%s\n", req.Ref)
 	cred, ok := b.byLease[req.LeaseID]
-	if !ok || b.config[req.LeaseID]["renew"] != "replace" {
+	if !ok || cred.config["renew"] != "replace" {
 		return &secrets.Renewal{}, nil
 	}
 	generation := 0
 	_, _ = fmt.Sscan(cred.Items["generation"], &generation)
 	cred.Items = map[string]string{"username": cred.Items["username"], "password": randomHex(),
 		"generation": fmt.Sprint(generation + 1)}
-	return &secrets.Renewal{Items: cred.Items, Expires: time.Now().Add(time.Hour)}, nil
+	cred.end = time.Now().Add(time.Hour)
+	return &secrets.Renewal{Items: maps.Clone(cred.Items), Expires: cred.end}, nil
 }
 
 // Revoke removes the users of the list; unknown ones are ignored. A
@@ -100,19 +136,18 @@ func (b *backend) Renew(_ context.Context, req *secrets.RenewRequest) (*secrets.
 func (b *backend) Revoke(_ context.Context, req *secrets.RevokeRequest) error {
 	b.lock.Lock()
 	defer b.lock.Unlock()
+	b.endExpired()
 	for ref := range req.Revoked {
-		lease, ok := b.refs[ref]
-		if !ok {
-			cred, issued := b.byLease[ref]
-			if !issued {
-				continue
-			}
-			lease, ref = ref, cred.Ref
+		lease := ref
+		if l, ok := b.refs[ref]; ok {
+			lease = l
 		}
-		delete(b.refs, ref)
-		delete(b.byLease, lease)
-		delete(b.config, lease)
-		fmt.Printf("revoked ref=%s\n", ref)
+		cred, ok := b.byLease[lease]
+		if !ok {
+			continue
+		}
+		b.remove(lease, cred)
+		fmt.Printf("revoked ref=%s\n", cred.Ref)
 	}
 	return nil
 }
