@@ -224,6 +224,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* external services: A client follows its external services after the servers were restored from a snapshot or built anew. It kept the services and checks from before until the servers had passed the index of that time, or the client was restarted.
+
 * dns: A service with thousands of instances is resolved. The answer over TCP was larger than a DNS message can be, and none was sent. An answer has 1000 records at most now, a random part of the instances, and fewer when the names are long.
 
 * client: A client whose DNS server starts and whose Consul-compatible API does not, such as for a port in use, exits with the error. It could hang without a message.
