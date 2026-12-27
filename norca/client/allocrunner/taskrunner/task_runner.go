@@ -1383,9 +1383,20 @@ func (tr *TaskRunner) buildTaskConfig() *drivers.TaskConfig {
 	}
 }
 
-// Restore task runner state. Called by AllocRunner.Restore after NewTaskRunner
-// but before Run so no locks need to be acquired.
+// Restore task runner state. Called after NewTaskRunner but before Run so no
+// locks need to be acquired.
 func (tr *TaskRunner) Restore() error {
+	if err := tr.ReadState(); err != nil {
+		return err
+	}
+	tr.Reattach()
+	return nil
+}
+
+// ReadState is the first half of Restore: it reads the stored state of the
+// task and does nothing else. AllocRunner.Restore reads that of all tasks before
+// it reattaches to the first.
+func (tr *TaskRunner) ReadState() error {
 	ls, ts, err := tr.stateDB.GetTaskRunnerState(tr.allocID, tr.taskName)
 	if err != nil {
 		return err
@@ -1400,7 +1411,12 @@ func (tr *TaskRunner) Restore() error {
 		ts.Canonicalize()
 		tr.state = ts
 	}
+	return nil
+}
 
+// Reattach is the second half of Restore: it takes back what the task runner
+// of the state had, the running task before all.
+func (tr *TaskRunner) Reattach() {
 	// The client restarted while it killed the task: Run goes on with it (Norca).
 	if tr.localState.KillAsked {
 		tr.killRestored = tr.state.State != structs.TaskStateDead
@@ -1428,14 +1444,14 @@ func (tr *TaskRunner) Restore() error {
 				tr.restartRestored = true
 				tr.restartTracker.SetRestartTriggered(false)
 			}
-			return nil
+			return
 		}
 		tr.localState.RestartAsked = false // it runs again anyway
 
 		alloc := tr.Alloc()
 		if tr.state.State == structs.TaskStateDead || alloc.TerminalStatus() || alloc.Job.Type == structs.JobTypeSystem ||
 			tr.localState.KillAsked {
-			return nil
+			return
 		}
 
 		tr.logger.Trace("failed to reattach to task; will not run until server is contacted")
@@ -1445,8 +1461,6 @@ func (tr *TaskRunner) Restore() error {
 			SetDisplayMessage("failed to restore task; will not run until server is contacted")
 		tr.UpdateState(structs.TaskStatePending, ev)
 	}
-
-	return nil
 }
 
 // HasDriverHandle reports whether the task runner holds the handle of a

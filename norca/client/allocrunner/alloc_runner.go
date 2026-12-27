@@ -306,15 +306,25 @@ func NewAllocRunner(config *config.AllocRunnerConfig) (interfaces.AllocRunner, e
 
 	// Initialize the runners hooks.
 	if err := ar.initRunnerHooks(config.ClientConfig); err != nil {
+		ar.abandon()
 		return nil, err
 	}
 
 	// Create the TaskRunners
 	if err := ar.initTaskRunners(tg.Tasks); err != nil {
+		ar.abandon()
 		return nil, err
 	}
 
 	return ar, nil
+}
+
+// abandon ends what a runner has that will never run: the goroutines that wait
+// for the end of Run. The tasks and the stored state are not touched.
+func (ar *allocRunner) abandon() {
+	ar.shutdownDelayCancelFn()
+	ar.prerunCancel()
+	close(ar.waitCh)
 }
 
 // initTaskRunners creates task runners but does *not* run them.
@@ -511,7 +521,19 @@ func (ar *allocRunner) GetAllocDir() *allocdir.AllocDir {
 
 // Restore state from database. Must be called after NewAllocRunner but before
 // Run.
+//
+// It fails when an entry of the state does not read, before it reattaches to
+// anything. The runner is of no use then: it must not run, and needs no destroy,
+// which would wait for a Run that never comes.
 func (ar *allocRunner) Restore() error {
+	if err := ar.restore(); err != nil {
+		ar.abandon()
+		return err
+	}
+	return nil
+}
+
+func (ar *allocRunner) restore() error {
 	ar.restored = true
 
 	// Retrieve deployment status to avoid reseting it across agent
@@ -519,12 +541,18 @@ func (ar *allocRunner) Restore() error {
 	// alloc health, so we must persist deployment state across restarts.
 	ds, err := ar.stateDB.GetDeploymentStatus(ar.id)
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to read the deployment status: %w", err)
 	}
 
 	ns, err := ar.stateDB.GetNetworkStatus(ar.id)
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to read the network status: %w", err)
+	}
+
+	for name, tr := range ar.tasks {
+		if err := tr.ReadState(); err != nil {
+			return fmt.Errorf("failed to read the state of task %q: %w", name, err)
+		}
 	}
 
 	ar.stateLock.Lock()
@@ -536,9 +564,7 @@ func (ar *allocRunner) Restore() error {
 
 	// Restore task runners
 	for _, tr := range ar.tasks {
-		if err := tr.Restore(); err != nil {
-			return err
-		}
+		tr.Reattach()
 		states[tr.Task().Name] = tr.TaskState()
 	}
 

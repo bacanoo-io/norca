@@ -252,6 +252,8 @@ BUG FIXES:
 
 * jobs: Constraints and affinities on attributes of devices compare numbers with units exactly, also very large ones and those of different units. A value that is not a number (`NaN`) is compared as a text, and a device plugin that reports one gets an error.
 
+* client: When a part of the stored state of an allocation cannot be read at a start of the client, the log names the allocation and the part, and the state stays as it is. Before, the client deleted the state of such an allocation, with what it needs to find its running tasks again, or kept goroutines that waited for ever.
+
 * client: The client keeps the whole allocation in its state when it reconnects to the servers after a time as disconnected or unknown. Before, it stored it without its job, so the next restart of the client could not restore it, and its tasks were left without a client that looks after them. A disk that is full at that moment no longer keeps the client from telling the servers of the allocation.
 
 * client: A reload of the agent takes the CNI networks of the node from the files that are in `cni_config_dir` then. Before, a reload added the networks to the node a second time, and one whose file was gone stayed until the agent was restarted. The node has all CNI networks in its `NodeNetworks` now, not only the last one.

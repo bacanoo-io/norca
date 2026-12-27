@@ -1419,13 +1419,10 @@ func (c *Client) restoreState() error {
 			continue
 		}
 
-		// Restore state
+		// Restore state. What does not read stays in the state store, and the
+		// tasks go on as they are: nothing here says that they have ended.
 		if err := ar.Restore(); err != nil {
 			c.logger.Error("error restoring alloc", "error", err, "alloc_id", alloc.ID)
-			// Override the status of the alloc to failed
-			ar.SetClientStatus(structs.AllocClientStatusFailed)
-			// Destroy the alloc runner since this is a failed restore
-			ar.Destroy()
 			continue
 		}
 
@@ -1499,8 +1496,9 @@ func (c *Client) hasLocalState(alloc *structs.Allocation) bool {
 	}
 
 	for _, task := range tg.Tasks {
-		ls, tr, _ := c.stateDB.GetTaskRunnerState(alloc.ID, task.Name)
-		if ls != nil || tr != nil {
+		// State that does not read is state too: Restore tells the error
+		ls, tr, err := c.stateDB.GetTaskRunnerState(alloc.ID, task.Name)
+		if err != nil || ls != nil || tr != nil {
 			return true
 		}
 	}
