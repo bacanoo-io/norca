@@ -106,7 +106,7 @@ func (d *Driver) buildFingerprint() *drivers.Fingerprint {
 		return fp
 	}
 
-	dockerClient, err := d.getDockerClient()
+	dockerClient, err := d.getFingerprintClient()
 	if err != nil {
 		if d.fingerprintSuccessful() {
 			d.logger.Info("failed to initialize client", "error", err)
@@ -180,13 +180,11 @@ func (d *Driver) buildFingerprint() *drivers.Fingerprint {
 	} else {
 		runtimeNames := make([]string, 0, len(dockerInfo.Runtimes))
 		for name := range dockerInfo.Runtimes {
-			if d.config.GPURuntimeName == name {
-				// Nvidia runtime is detected by Docker.
-				// It makes possible to run GPU workloads using Docker driver on this host.
-				d.gpuRuntime = true
-			}
 			runtimeNames = append(runtimeNames, name)
 		}
+		// It makes possible to run GPU workloads using Docker driver on this host.
+		_, hasGPURuntime := dockerInfo.Runtimes[d.config.GPURuntimeName]
+		d.gpuRuntime.Store(hasGPURuntime)
 		sort.Strings(runtimeNames)
 		d.cgroupDriver.set(dockerInfo.CgroupDriver)
 

@@ -1067,7 +1067,7 @@ func TestDockerDriver_CreateContainerConfig_RuntimeConflict(t *testing.T) {
 
 	dh := dockerDriverHarness(t, nil)
 	driver := dh.Impl().(*Driver)
-	driver.gpuRuntime = true
+	driver.gpuRuntime.Store(true)
 
 	// Should error if a runtime was explicitly set that doesn't match gpu runtime
 	cfg.Runtime = "nvidia"
@@ -1086,7 +1086,7 @@ func TestDockerDriver_CreateContainerConfig_ChecksAllowRuntimes(t *testing.T) {
 
 	dh := dockerDriverHarness(t, nil)
 	driver := dh.Impl().(*Driver)
-	driver.gpuRuntime = true
+	driver.gpuRuntime.Store(true)
 	driver.config.allowRuntimes = map[string]struct{}{
 		"runc":   {},
 		"custom": {},
@@ -1375,7 +1375,7 @@ func TestDockerDriver_CreateContainerConfigWithRuntimes(t *testing.T) {
 			})
 			driver := dh.Impl().(*Driver)
 
-			driver.gpuRuntime = testCase.gpuRuntimeSet
+			driver.gpuRuntime.Store(testCase.gpuRuntimeSet)
 			driver.config.GPURuntimeName = testCase.expectedRuntime
 			if testCase.nvidiaDevicesProvided {
 				task.DeviceEnv["NVIDIA_VISIBLE_DEVICES"] = "GPU_UUID_1"

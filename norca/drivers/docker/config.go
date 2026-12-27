@@ -37,6 +37,9 @@ const (
 	// fingerprintPeriod is the interval at which the driver will send fingerprint responses
 	fingerprintPeriod = 30 * time.Second
 
+	// fingerprintTimeout is the longest time that a call of the fingerprint may take.
+	fingerprintTimeout = 10 * time.Second
+
 	// dockerTimeout is the length of time a request can be outstanding before
 	// it is timed out.
 	dockerTimeout = 5 * time.Minute
@@ -815,6 +818,7 @@ func (d *Driver) TaskConfigSchema() (*hclspec.Spec, error) {
 // Capabilities is returned by the Capabilities RPC and indicates what optional
 // features this driver supports.
 func (d *Driver) Capabilities() (*drivers.Capabilities, error) {
-	driverCapabilities.DisableLogCollection = d.config != nil && d.config.DisableLogCollection
-	return driverCapabilities, nil
+	capabilities := *driverCapabilities
+	capabilities.DisableLogCollection = d.config != nil && d.config.DisableLogCollection
+	return &capabilities, nil
 }

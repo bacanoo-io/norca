@@ -1552,6 +1552,8 @@ BUG FIXES:
 
 * docker: A task with a `kill_signal` is stopped also when the signal could not be sent, for example because the Docker daemon is slow.
 
+* docker: A Docker daemon that takes connections but does not answer makes the driver unhealthy after 10 seconds instead of 5 minutes. A GPU runtime that Docker does not have any more is not used until the client is restarted.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

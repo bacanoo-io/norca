@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/client/lib/cgutil"
@@ -142,7 +143,7 @@ type Driver struct {
 	logger hclog.Logger
 
 	// gpuRuntime indicates nvidia-docker runtime availability
-	gpuRuntime bool
+	gpuRuntime atomic.Bool
 
 	// A tri-state boolean to know if the fingerprinting has happened and
 	// whether it has been successful
@@ -154,9 +155,10 @@ type Driver struct {
 	detected     bool
 	detectedLock sync.RWMutex
 
-	dockerClientLock sync.Mutex
-	dockerClient     *docker.Client // for most docker api calls (use getDockerClient())
-	infinityClient   *docker.Client // for wait and stop calls (use getInfinityClient())
+	dockerClientLock  sync.Mutex
+	dockerClient      *docker.Client // for most docker api calls (use getDockerClient())
+	infinityClient    *docker.Client // for wait and stop calls (use getInfinityClient())
+	fingerprintClient *docker.Client // for the fingerprint (use getFingerprintClient())
 
 	danglingReconciler *containerReconciler
 	cpusetFixer        CpusetFixer
@@ -1005,7 +1007,7 @@ func (d *Driver) createContainerConfig(task *drivers.TaskConfig, driverConfig *T
 
 	containerRuntime := driverConfig.Runtime
 	if _, ok := task.DeviceEnv[nvidiaVisibleDevices]; ok {
-		if !d.gpuRuntime {
+		if !d.gpuRuntime.Load() {
 			return c, fmt.Errorf("requested docker runtime %q was not found", d.config.GPURuntimeName)
 		}
 		if containerRuntime != "" && containerRuntime != d.config.GPURuntimeName {
@@ -1900,17 +1902,17 @@ func (d *Driver) getOrCreateClient(timeout time.Duration) (*docker.Client, error
 	)
 
 	helper.WithLock(&d.dockerClientLock, func() {
-		if timeout == 0 {
-			if d.infinityClient == nil {
-				d.infinityClient, err = d.newDockerClient(0)
-			}
-			client = d.infinityClient
-		} else {
-			if d.dockerClient == nil {
-				d.dockerClient, err = d.newDockerClient(timeout)
-			}
-			client = d.dockerClient
+		target := &d.dockerClient
+		switch timeout {
+		case 0:
+			target = &d.infinityClient
+		case fingerprintTimeout:
+			target = &d.fingerprintClient
 		}
+		if *target == nil {
+			*target, err = d.newDockerClient(timeout)
+		}
+		client = *target
 	})
 
 	return client, err
@@ -1924,6 +1926,12 @@ func (d *Driver) getInfinityClient() (*docker.Client, error) {
 // getDockerClient creates a docker API client with a hard-coded timeout.
 func (d *Driver) getDockerClient() (*docker.Client, error) {
 	return d.getOrCreateClient(dockerTimeout)
+}
+
+// getFingerprintClient creates a docker API client for the fingerprint: a daemon that
+// takes that long to answer does not start a task either (Norca).
+func (d *Driver) getFingerprintClient() (*docker.Client, error) {
+	return d.getOrCreateClient(fingerprintTimeout)
 }
 
 // newDockerClient creates a new *docker.Client with a configurable timeout
