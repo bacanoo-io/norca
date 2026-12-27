@@ -250,10 +250,7 @@ func (r *RestartTracker) getDelay() time.Duration {
 // jitter returns the delay time plus a jitter.
 func (r *RestartTracker) jitter() time.Duration {
 	// Get the delay and ensure it is valid.
-	d := r.policy.Delay.Nanoseconds()
-	if d == 0 {
-		d = 1
-	}
+	d := max(r.policy.Delay.Nanoseconds(), 1)
 
 	j := float64(r.rand.Int63n(d)) * jitter
 	return time.Duration(d + int64(j))

@@ -318,3 +318,16 @@ func TestClient_RestartTracker_Lifecycle(t *testing.T) {
 		})
 	}
 }
+
+// A policy with a negative delay is refused by the servers. A client that has
+// one of a stored job restarts the task without a delay.
+func TestClient_RestartTracker_NegativeDelay(t *testing.T) {
+	ci.Parallel(t)
+
+	p := testPolicy(true, structs.RestartPolicyModeFail)
+	p.Delay = -time.Second
+	state, when := NewRestartTracker(p, structs.JobTypeService, nil).SetExitResult(testExitResult(1)).GetState()
+	require.Equal(t, structs.TaskRestarting, state)
+	require.GreaterOrEqual(t, when, time.Duration(0))
+	require.Less(t, when, time.Millisecond)
+}

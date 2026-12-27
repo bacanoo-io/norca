@@ -6919,7 +6919,10 @@ func (r *RestartPolicy) Validate() error {
 	if r.Interval.Nanoseconds() < RestartPolicyMinInterval.Nanoseconds() {
 		_ = multierror.Append(&mErr, fmt.Errorf("Interval can not be less than %v (got %v)", RestartPolicyMinInterval, r.Interval))
 	}
-	if time.Duration(r.Attempts)*r.Delay > r.Interval {
+	if err := r.validateSigns(); err != nil {
+		_ = multierror.Append(&mErr, err)
+	}
+	if attemptsTime(r.Attempts, r.Delay) > r.Interval {
 		_ = multierror.Append(&mErr,
 			fmt.Errorf("Norca can't restart the TaskGroup %v times in an interval of %v with a delay of %v", r.Attempts, r.Interval, r.Delay))
 	}
@@ -7094,72 +7097,6 @@ func (r *ReschedulePolicy) validateDelayParams() error {
 	}
 	_ = multierror.Append(&mErr, fmt.Errorf("Set the interval to at least %v to accommodate %v attempts", recommendedInterval.Round(time.Second), r.Attempts))
 	return mErr.ErrorOrNil()
-}
-
-func (r *ReschedulePolicy) viableAttempts() (bool, int, time.Duration) {
-	var possibleAttempts int
-	var recommendedInterval time.Duration
-	valid := true
-	switch r.DelayFunction {
-	case "constant":
-		recommendedInterval = time.Duration(r.Attempts) * r.Delay
-		if r.Interval < recommendedInterval {
-			possibleAttempts = int(r.Interval / r.Delay)
-			valid = false
-		}
-	case "exponential":
-		for i := 0; i < r.Attempts; i++ {
-			nextDelay := time.Duration(math.Pow(2, float64(i))) * r.Delay
-			if nextDelay > r.MaxDelay {
-				nextDelay = r.MaxDelay
-				recommendedInterval += nextDelay
-			} else {
-				recommendedInterval = nextDelay
-			}
-			if recommendedInterval <= r.Interval {
-				possibleAttempts++
-			}
-		}
-		if possibleAttempts < r.Attempts {
-			valid = false
-		}
-	case "fibonacci":
-		var slots []time.Duration
-		slots = append(slots, r.Delay)
-		slots = append(slots, r.Delay)
-		reachedCeiling := false
-		for i := 2; i < r.Attempts; i++ {
-			var nextDelay time.Duration
-			if reachedCeiling {
-				//switch to linear
-				nextDelay = slots[i-1] + r.MaxDelay
-			} else {
-				nextDelay = slots[i-1] + slots[i-2]
-				if nextDelay > r.MaxDelay {
-					nextDelay = r.MaxDelay
-					reachedCeiling = true
-				}
-			}
-			slots = append(slots, nextDelay)
-		}
-		recommendedInterval = slots[len(slots)-1]
-		if r.Interval < recommendedInterval {
-			valid = false
-			// calculate possible attempts
-			for i := 0; i < len(slots); i++ {
-				if slots[i] > r.Interval {
-					possibleAttempts = i
-					break
-				}
-			}
-		}
-	default:
-		return false, 0, 0
-	}
-	if possibleAttempts < 0 { // can happen if delay is bigger than interval
-		possibleAttempts = 0
-	}
-	return valid, possibleAttempts, recommendedInterval
 }
 
 func NewReschedulePolicy(jobType string) *ReschedulePolicy {
@@ -8569,6 +8506,12 @@ func (t *Task) Validate(jobType string, tg *TaskGroup) error {
 		mErr.Errors = append(mErr.Errors, errors.New("Missing task resources"))
 	} else if err := t.Resources.Validate(); err != nil {
 		mErr.Errors = append(mErr.Errors, err)
+	}
+
+	if t.RestartPolicy != nil {
+		if err := t.RestartPolicy.validateSigns(); err != nil {
+			mErr.Errors = append(mErr.Errors, err)
+		}
 	}
 
 	// Validate the log config
