@@ -3,11 +3,7 @@
 
 package api
 
-import (
-	"time"
-
-	"github.com/mitchellh/mapstructure"
-)
+import "time"
 
 const (
 	// TopicScaling is the event stream topic of the decisions of the
@@ -61,7 +57,7 @@ type ScalingDecisionEvent struct {
 // ScalingDecision returns the payload of an event of the Scaling topic.
 func (e *Event) ScalingDecision() (*ScalingDecisionEvent, error) {
 	var out ScalingDecisionEvent
-	if err := mapstructure.Decode(e.Payload, &out); err != nil {
+	if err := e.decodePayload(&out); err != nil {
 		return nil, err
 	}
 	return &out, nil

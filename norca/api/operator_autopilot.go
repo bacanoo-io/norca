@@ -87,13 +87,16 @@ func (u *AutopilotConfiguration) MarshalJSON() ([]byte, error) {
 	})
 }
 
+// UnmarshalJSON decodes the configuration, each duration from a duration text,
+// as the endpoint of the operators sends it, or from nanoseconds, as an event
+// does.
 func (u *AutopilotConfiguration) UnmarshalJSON(data []byte) error {
 	type Alias AutopilotConfiguration
 	aux := &struct {
-		LastContactThreshold    string
-		ServerStabilizationTime string
-		StandbyFailoverAfter    string
-		StandbyCooldown         string
+		LastContactThreshold    json.RawMessage
+		ServerStabilizationTime json.RawMessage
+		StandbyFailoverAfter    json.RawMessage
+		StandbyCooldown         json.RawMessage
 		*Alias
 	}{
 		Alias: (*Alias)(u),
@@ -101,26 +104,23 @@ func (u *AutopilotConfiguration) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &aux); err != nil {
 		return err
 	}
-	var err error
-	if aux.LastContactThreshold != "" {
-		if u.LastContactThreshold, err = time.ParseDuration(aux.LastContactThreshold); err != nil {
+	for _, d := range []struct {
+		raw json.RawMessage
+		to  *time.Duration
+	}{
+		{aux.LastContactThreshold, &u.LastContactThreshold},
+		{aux.ServerStabilizationTime, &u.ServerStabilizationTime},
+		{aux.StandbyFailoverAfter, &u.StandbyFailoverAfter},
+		{aux.StandbyCooldown, &u.StandbyCooldown},
+	} {
+		if len(d.raw) == 0 || string(d.raw) == `""` {
+			continue // not named: keep what is there
+		}
+		v, err := decodeDuration(d.raw)
+		if err != nil {
 			return err
 		}
-	}
-	if aux.ServerStabilizationTime != "" {
-		if u.ServerStabilizationTime, err = time.ParseDuration(aux.ServerStabilizationTime); err != nil {
-			return err
-		}
-	}
-	if aux.StandbyFailoverAfter != "" {
-		if u.StandbyFailoverAfter, err = time.ParseDuration(aux.StandbyFailoverAfter); err != nil {
-			return err
-		}
-	}
-	if aux.StandbyCooldown != "" {
-		if u.StandbyCooldown, err = time.ParseDuration(aux.StandbyCooldown); err != nil {
-			return err
-		}
+		*d.to = v
 	}
 	return nil
 }

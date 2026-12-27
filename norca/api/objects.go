@@ -648,7 +648,7 @@ type CustomObjectEvent struct {
 // events.
 func (e *Event) CustomObject() (*CustomObject, error) {
 	var out CustomObjectEvent
-	if err := mapstructure.Decode(e.Payload, &out); err != nil {
+	if err := e.decodePayload(&out); err != nil {
 		return nil, err
 	}
 	return out.Object, nil
@@ -658,7 +658,7 @@ func (e *Event) CustomObject() (*CustomObject, error) {
 // event, or nil for object events.
 func (e *Event) ObjectKind() (*ObjectKind, error) {
 	var out ObjectKindEvent
-	if err := mapstructure.Decode(e.Payload, &out); err != nil {
+	if err := e.decodePayload(&out); err != nil {
 		return nil, err
 	}
 	return out.ObjectKind, nil

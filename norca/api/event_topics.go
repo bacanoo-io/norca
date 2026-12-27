@@ -3,12 +3,6 @@
 
 package api
 
-import (
-	"time"
-
-	"github.com/mitchellh/mapstructure"
-)
-
 const (
 	// TopicSchedulerConfig is the event stream topic of the scheduler
 	// configuration of the region; subscribing needs operator read.
@@ -100,7 +94,7 @@ type ConsulKVChange struct {
 // for the events of other topics.
 func (e *Event) ConsulKVChange() (*ConsulKVChange, error) {
 	var out ConsulKVEvent
-	if err := decodeEventPayload(e.Payload, &out); err != nil {
+	if err := e.decodePayload(&out); err != nil {
 		return nil, err
 	}
 	return out.ConsulKV, nil
@@ -155,7 +149,7 @@ type RiggerStackSecret struct {
 // RiggerStackRecordDeleted event, nil for the events of other topics.
 func (e *Event) RiggerStackRecord() (*RiggerStackRecord, error) {
 	var out RiggerStackEvent
-	if err := decodeEventPayload(e.Payload, &out); err != nil {
+	if err := e.decodePayload(&out); err != nil {
 		return nil, err
 	}
 	return out.Record, nil
@@ -188,7 +182,7 @@ type CSIVolumeEvent struct {
 // event, nil for the events of other topics.
 func (e *Event) SchedulerConfig() (*SchedulerConfiguration, error) {
 	var out SchedulerConfigEvent
-	if err := decodeEventPayload(e.Payload, &out); err != nil {
+	if err := e.decodePayload(&out); err != nil {
 		return nil, err
 	}
 	return out.SchedulerConfig, nil
@@ -198,7 +192,7 @@ func (e *Event) SchedulerConfig() (*SchedulerConfiguration, error) {
 // event, nil for the events of other topics.
 func (e *Event) AutopilotConfig() (*AutopilotConfiguration, error) {
 	var out AutopilotConfigEvent
-	if err := decodeEventPayload(e.Payload, &out); err != nil {
+	if err := e.decodePayload(&out); err != nil {
 		return nil, err
 	}
 	return out.AutopilotConfig, nil
@@ -210,7 +204,7 @@ func (e *Event) AutopilotConfig() (*AutopilotConfiguration, error) {
 // in.)
 func (e *Event) NamespaceObject() (*Namespace, error) {
 	var out NamespaceEvent
-	if err := decodeEventPayload(e.Payload, &out); err != nil {
+	if err := e.decodePayload(&out); err != nil {
 		return nil, err
 	}
 	return out.Namespace, nil
@@ -220,24 +214,8 @@ func (e *Event) NamespaceObject() (*Namespace, error) {
 // VolumeDeregistered event, nil for the other events.
 func (e *Event) CSIVolume() (*CSIVolumeListStub, error) {
 	var out CSIVolumeEvent
-	if err := decodeEventPayload(e.Payload, &out); err != nil {
+	if err := e.decodePayload(&out); err != nil {
 		return nil, err
 	}
 	return out.Volume, nil
-}
-
-// decodeEventPayload decodes the payload of an event into out, with the
-// conversions decodePayload makes (RFC 3339 times, base64 byte slices).
-func decodeEventPayload(payload map[string]any, out any) error {
-	dec, err := mapstructure.NewDecoder(&mapstructure.DecoderConfig{
-		Result: out,
-		DecodeHook: mapstructure.ComposeDecodeHookFunc(
-			mapstructure.StringToTimeHookFunc(time.RFC3339),
-			base64ToBytesHookFunc(),
-		),
-	})
-	if err != nil {
-		return err
-	}
-	return dec.Decode(payload)
 }

@@ -6,16 +6,11 @@ package api
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"reflect"
 	"strconv"
-	"time"
-
-	"github.com/mitchellh/mapstructure"
 )
 
 const (
@@ -80,6 +75,11 @@ func (t Topic) String() string { return string(t) }
 
 // Event holds information related to an event that occurred in Nomad.
 // The Payload is a hydrated object related to the Topic
+//
+// The methods that return the object of the payload with its type, such as Job,
+// read what the server sent: a change of Payload does not change what they
+// return. An event that did not come from a server has only Payload, and they
+// use that.
 type Event struct {
 	Topic      Topic
 	Type       string
@@ -88,13 +88,46 @@ type Event struct {
 	FilterKeys []string
 	Index      uint64
 	Payload    map[string]interface{}
+
+	// raw is the payload as the server sent it. The numbers of Payload are
+	// float64 values, which cannot hold a time in nanoseconds.
+	raw json.RawMessage
+}
+
+func (e *Event) UnmarshalJSON(data []byte) error {
+	type plain Event
+	aux := struct {
+		*plain
+		Payload json.RawMessage
+	}{plain: (*plain)(e)}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	e.Payload, e.raw = nil, aux.Payload
+	if e.raw == nil {
+		return nil
+	}
+	return json.Unmarshal(e.raw, &e.Payload)
+}
+
+// decodePayload decodes the payload into out, which has a field for each object
+// of it, the way the answers of the other endpoints are decoded.
+func (e *Event) decodePayload(out any) error {
+	raw := e.raw
+	if raw == nil {
+		var err error
+		if raw, err = json.Marshal(e.Payload); err != nil {
+			return err
+		}
+	}
+	return json.Unmarshal(raw, out)
 }
 
 // Deployment returns a Deployment struct from a given event payload. If the
 // Event Topic is Deployment this will return a valid Deployment
 func (e *Event) Deployment() (*Deployment, error) {
-	out, err := e.decodePayload()
-	if err != nil {
+	var out eventPayload
+	if err := e.decodePayload(&out); err != nil {
 		return nil, err
 	}
 	return out.Deployment, nil
@@ -103,8 +136,8 @@ func (e *Event) Deployment() (*Deployment, error) {
 // Evaluation returns a Evaluation struct from a given event payload. If the
 // Event Topic is Evaluation this will return a valid Evaluation
 func (e *Event) Evaluation() (*Evaluation, error) {
-	out, err := e.decodePayload()
-	if err != nil {
+	var out eventPayload
+	if err := e.decodePayload(&out); err != nil {
 		return nil, err
 	}
 	return out.Evaluation, nil
@@ -113,8 +146,8 @@ func (e *Event) Evaluation() (*Evaluation, error) {
 // Allocation returns a Allocation struct from a given event payload. If the
 // Event Topic is Allocation this will return a valid Allocation.
 func (e *Event) Allocation() (*Allocation, error) {
-	out, err := e.decodePayload()
-	if err != nil {
+	var out eventPayload
+	if err := e.decodePayload(&out); err != nil {
 		return nil, err
 	}
 	return out.Allocation, nil
@@ -123,8 +156,8 @@ func (e *Event) Allocation() (*Allocation, error) {
 // Job returns a Job struct from a given event payload. If the
 // Event Topic is Job this will return a valid Job.
 func (e *Event) Job() (*Job, error) {
-	out, err := e.decodePayload()
-	if err != nil {
+	var out eventPayload
+	if err := e.decodePayload(&out); err != nil {
 		return nil, err
 	}
 	return out.Job, nil
@@ -133,8 +166,8 @@ func (e *Event) Job() (*Job, error) {
 // Node returns a Node struct from a given event payload. If the
 // Event Topic is Node this will return a valid Node.
 func (e *Event) Node() (*Node, error) {
-	out, err := e.decodePayload()
-	if err != nil {
+	var out eventPayload
+	if err := e.decodePayload(&out); err != nil {
 		return nil, err
 	}
 	return out.Node, nil
@@ -143,8 +176,8 @@ func (e *Event) Node() (*Node, error) {
 // NodePool returns a NodePool struct from a given event payload. If the Event
 // Topic is NodePool this will return a valid NodePool.
 func (e *Event) NodePool() (*NodePool, error) {
-	out, err := e.decodePayload()
-	if err != nil {
+	var out eventPayload
+	if err := e.decodePayload(&out); err != nil {
 		return nil, err
 	}
 	return out.NodePool, nil
@@ -153,8 +186,8 @@ func (e *Event) NodePool() (*NodePool, error) {
 // Service returns a ServiceRegistration struct from a given event payload. If
 // the Event Topic is Service this will return a valid ServiceRegistration.
 func (e *Event) Service() (*ServiceRegistration, error) {
-	out, err := e.decodePayload()
-	if err != nil {
+	var out eventPayload
+	if err := e.decodePayload(&out); err != nil {
 		return nil, err
 	}
 	return out.Service, nil
@@ -164,8 +197,8 @@ func (e *Event) Service() (*ServiceRegistration, error) {
 // payload. If the Event Topic is Variables this will return valid metadata.
 // Variable events never carry the variable items.
 func (e *Event) Variable() (*VariableMetadata, error) {
-	out, err := e.decodePayload()
-	if err != nil {
+	var out eventPayload
+	if err := e.decodePayload(&out); err != nil {
 		return nil, err
 	}
 	return out.Variable, nil
@@ -175,8 +208,8 @@ func (e *Event) Variable() (*VariableMetadata, error) {
 // Event Topic is Quota and the Type is QuotaSpecUpserted or QuotaSpecDeleted
 // this will return a valid QuotaSpec.
 func (e *Event) QuotaSpec() (*QuotaSpec, error) {
-	out, err := e.decodePayload()
-	if err != nil {
+	var out eventPayload
+	if err := e.decodePayload(&out); err != nil {
 		return nil, err
 	}
 	return out.QuotaSpec, nil
@@ -186,47 +219,25 @@ func (e *Event) QuotaSpec() (*QuotaSpec, error) {
 // given event payload. If the Event Topic is Quota and the Type is
 // QuotaExhausted or QuotaFreed this will return a valid QuotaUsage.
 func (e *Event) QuotaUsage() (*QuotaUsage, []string, error) {
-	out, err := e.decodePayload()
-	if err != nil {
+	var out eventPayload
+	if err := e.decodePayload(&out); err != nil {
 		return nil, nil, err
 	}
 	return out.QuotaUsage, out.Dimensions, nil
 }
 
 type eventPayload struct {
-	Allocation *Allocation          `mapstructure:"Allocation"`
-	Deployment *Deployment          `mapstructure:"Deployment"`
-	Evaluation *Evaluation          `mapstructure:"Evaluation"`
-	Job        *Job                 `mapstructure:"Job"`
-	Node       *Node                `mapstructure:"Node"`
-	NodePool   *NodePool            `mapstructure:"NodePool"`
-	Service    *ServiceRegistration `mapstructure:"Service"`
-	Variable   *VariableMetadata    `mapstructure:"Variable"`
-	QuotaSpec  *QuotaSpec           `mapstructure:"QuotaSpec"`
-	QuotaUsage *QuotaUsage          `mapstructure:"QuotaUsage"`
-	Dimensions []string             `mapstructure:"Dimensions"`
-}
-
-func (e *Event) decodePayload() (*eventPayload, error) {
-	var out eventPayload
-	cfg := &mapstructure.DecoderConfig{
-		Result: &out,
-		DecodeHook: mapstructure.ComposeDecodeHookFunc(
-			mapstructure.StringToTimeHookFunc(time.RFC3339),
-			base64ToBytesHookFunc(),
-		),
-	}
-
-	dec, err := mapstructure.NewDecoder(cfg)
-	if err != nil {
-		return nil, err
-	}
-
-	if err := dec.Decode(e.Payload); err != nil {
-		return nil, err
-	}
-
-	return &out, nil
+	Allocation *Allocation
+	Deployment *Deployment
+	Evaluation *Evaluation
+	Job        *Job
+	Node       *Node
+	NodePool   *NodePool
+	Service    *ServiceRegistration
+	Variable   *VariableMetadata
+	QuotaSpec  *QuotaSpec
+	QuotaUsage *QuotaUsage
+	Dimensions []string
 }
 
 // IsHeartbeat specifies if the event is an empty heartbeat used to
@@ -326,15 +337,4 @@ func (e *EventStream) stream(ctx context.Context, topics map[Topic][]string, ind
 	}()
 
 	return eventsCh, nil
-}
-
-// base64ToBytesHookFunc decodes base64 strings into byte slices, the way
-// encoding/json encodes []byte fields such as quota hashes.
-func base64ToBytesHookFunc() mapstructure.DecodeHookFuncType {
-	return func(f reflect.Type, t reflect.Type, data interface{}) (interface{}, error) {
-		if f.Kind() != reflect.String || t != reflect.TypeOf([]byte(nil)) {
-			return data, nil
-		}
-		return base64.StdEncoding.DecodeString(data.(string))
-	}
 }

@@ -192,6 +192,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* api: The methods of `Event` in the Go client that return the object of an event (`Job`, `Node`, `Allocation` and the others) return what a read of the object returns. Before, many fields were left empty without an error, the drain strategy of a node and most blocks of a job among them, times in nanoseconds were rounded, and `AutopilotConfig` always failed.
+
 * api: `Nodes.MonitorDrain` of the Go client ends its two queries with its context. Before, each went on for as long as it waited for a change, five minutes by default.
 
 * api: `Allocations.GC`, `Nodes.GC` and `Nodes.GcAlloc` of the Go client no longer return an error after a garbage collection that worked, and `Allocations.GC` uses its options (region, token, context).

@@ -3,11 +3,7 @@
 
 package api
 
-import (
-	"errors"
-
-	"github.com/mitchellh/mapstructure"
-)
+import "errors"
 
 // Lifecycle of custom objects: finalizers, deletion modes, owner
 // references, the object event log and the scale subresource.
@@ -109,7 +105,7 @@ type CustomObjectEventsEvent struct {
 // event.
 func (e *Event) CustomObjectEvents() (*CustomObjectEventsEvent, error) {
 	var out CustomObjectEventsEvent
-	if err := mapstructure.Decode(e.Payload, &out); err != nil {
+	if err := e.decodePayload(&out); err != nil {
 		return nil, err
 	}
 	return &out, nil
