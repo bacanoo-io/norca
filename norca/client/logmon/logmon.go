@@ -5,6 +5,7 @@
 package logmon
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -268,7 +269,7 @@ func (l *logRotatorWrapper) start(openFn func() (io.ReadCloser, error)) {
 		l.processOutReader = reader
 		close(l.openCompleted)
 
-		_, err = io.Copy(l.rotatorWriter, reader)
+		_, err = io.Copy(dropWriter{l.rotatorWriter}, reader)
 		if err != nil {
 			l.logger.Warn("failed to read from log fifo", "error", err)
 			// Close reader to propagate io error across pipe.
@@ -281,6 +282,18 @@ func (l *logRotatorWrapper) start(openFn func() (io.ReadCloser, error)) {
 			reader.Close()
 		}
 	}()
+}
+
+// dropWriter goes on after a write that failed, so that a full disk does not end the
+// reader of the pipe and, with its next line, the task (Norca). The rotator counts and logs
+// what it could not write.
+type dropWriter struct{ w io.Writer }
+
+func (d dropWriter) Write(p []byte) (int, error) {
+	if _, err := d.w.Write(p); errors.Is(err, logging.ErrClosed) {
+		return 0, err
+	}
+	return len(p), nil
 }
 
 // waitCopied waits up to the close tolerance until all output is copied. A task that

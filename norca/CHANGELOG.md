@@ -1410,6 +1410,8 @@ REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.
 
+* logs: A task runs on when its log files cannot be written, as on a full disk. Its output is dropped until they can be written again, and the log of the agent says that it is, and how many bytes are missing. Before, the client stopped to read the output, so the task stopped at its next write, or got an error from it.
+
 ## 1.6.5 (December 13, 2023)
 
 BUG FIXES:
