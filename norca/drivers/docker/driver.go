@@ -8,10 +8,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,7 +40,6 @@ import (
 	plugin "github.com/hashicorp/go-plugin"
 	"github.com/hashicorp/go-set"
 	"github.com/ryanuber/go-glob"
-	"golang.org/x/exp/slices"
 )
 
 var (
@@ -1374,7 +1375,7 @@ func (d *Driver) createContainerConfig(task *drivers.TaskConfig, driverConfig *T
 		if len(driverConfig.Args) != 0 {
 			cmd = append(cmd, driverConfig.Args...)
 		}
-		logger.Debug("setting container startup command", "command", strings.Join(cmd, " "))
+		logger.Debug("setting container startup command", "command", driverConfig.Command, "arg_count", len(driverConfig.Args))
 		config.Cmd = cmd
 	} else if len(driverConfig.Args) != 0 {
 		config.Cmd = driverConfig.Args
@@ -1418,7 +1419,8 @@ func (d *Driver) createContainerConfig(task *drivers.TaskConfig, driverConfig *T
 	}
 
 	config.Labels = labels
-	logger.Debug("applied labels on the container", "labels", config.Labels)
+	// Not their values: a job can fill in secrets there
+	logger.Debug("applied labels on the container", "labels", slices.Sorted(maps.Keys(labels)))
 
 	config.Env = task.EnvList()
 	if !choosesGPUs {
