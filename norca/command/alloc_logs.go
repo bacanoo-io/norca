@@ -345,7 +345,7 @@ func (l *AllocLogsCommand) followFile(client *api.Client, alloc *api.Allocation,
 
 // tailMultipleFiles will follow both stdout and stderr log files of the passed
 // allocation. Each stream will be output to the users console via stout and
-// stderr until the user cancels it.
+// stderr until the user cancels it, or both have ended.
 func (l *AllocLogsCommand) tailMultipleFiles(client *api.Client, alloc *api.Allocation) error {
 
 	// Use a single cancel channel for both log streams, so we only have to
@@ -390,25 +390,31 @@ func (l *AllocLogsCommand) tailMultipleFiles(client *api.Client, alloc *api.Allo
 	// signal. Any error at this point will result in the stream being ended,
 	// therefore should result in this command exiting. Otherwise, we would
 	// just be printing a single stream, which might be hard to notice for the
-	// user.
-	for {
+	// user. A stream that has ended without an error is not read again, and
+	// there is nothing left to follow after both.
+	for stdoutFrames != nil || stderrFrames != nil {
 		select {
 		case <-signalCh:
 			return nil
 		case stdoutErr := <-stdoutErrCh:
 			return fmt.Errorf("received an error from stdout log stream: %v", stdoutErr)
-		case stdoutFrame := <-stdoutFrames:
-			if stdoutFrame != nil {
-				logUI.Output(string(stdoutFrame.Data))
+		case stdoutFrame, ok := <-stdoutFrames:
+			if !ok {
+				stdoutFrames = nil
+				continue
 			}
+			logUI.Output(string(stdoutFrame.Data))
 		case stderrErr := <-stderrErrCh:
 			return fmt.Errorf("received an error from stderr log stream: %v", stderrErr)
-		case stderrFrame := <-stderrFrames:
-			if stderrFrame != nil {
-				logUI.Warn(string(stderrFrame.Data))
+		case stderrFrame, ok := <-stderrFrames:
+			if !ok {
+				stderrFrames = nil
+				continue
 			}
+			logUI.Warn(string(stderrFrame.Data))
 		}
 	}
+	return nil
 }
 
 func lookupAllocTask(alloc *api.Allocation) (string, error) {

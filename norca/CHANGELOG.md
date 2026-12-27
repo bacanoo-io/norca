@@ -288,6 +288,10 @@ BUG FIXES:
 * backups: A server that runs a pre-release refuses to restore a backup that a later pre-release of its version, or the final version, took, as it does for a later version.
 
 * build: The container image has the CA certificates of Mozilla, so Norca reaches HTTPS servers with a public certificate from it, and the Linux binaries have the time zones, so a periodic job with a `time_zone` is accepted where the system has none, as in the image. Before, both failed in the image.
+* cli: `alloc logs -f` without a flag for the stream ends when both streams have ended, as when the agent stops. Before, it went on for good and used a whole CPU.
+
+* cli: `operator debug` no longer ends with a panic when the event stream ends before the capture does.
+
 * jobs: A new version of a job that is registered without its source has none. Before, a job that a client had read, changed and registered again got the source of the version it had read, so the UI and `/v1/job/:id/submission` showed a source that was not the one of the job. A revert, by hand or by a failed deployment, and a stop keep the source of their version.
 
 * api: Every endpoint, the Task API and the Consul API of the clients answer a token that is not valid, not known or expired, and the workload identity of an ended allocation, with status 403. Before, many answered 500, and the agent logged each such request as an error.

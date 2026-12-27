@@ -794,8 +794,10 @@ func (c *OperatorDebugCommand) startMonitor(path, idKey, nodeID string, client *
 	outCh, errCh := client.Agent().Monitor(c.ctx.Done(), &qo)
 	for {
 		select {
-		case out := <-outCh:
-			if out == nil {
+		case out, ok := <-outCh:
+			if !ok {
+				// The error that ended the stream follows.
+				outCh = nil
 				continue
 			}
 			fh.Write(out.Data)
@@ -862,9 +864,18 @@ func (c *OperatorDebugCommand) captureEventStream(client *api.Client) error {
 
 	var mErrs *multierror.Error
 
+	finish := func() error {
+		c.verboseOutf("Event stream captured %d events, %d frames, %d heartbeats, %d errors", eventCount, channelEventCount, heartbeatCount, errCount)
+		return mErrs.ErrorOrNil()
+	}
+
 	for {
 		select {
-		case event := <-eventCh:
+		case event, ok := <-eventCh:
+			if !ok {
+				// The stream has ended, after an error or with the capture.
+				return finish()
+			}
 			channelEventCount++
 			if event.Err != nil {
 				errCount++
@@ -901,8 +912,7 @@ func (c *OperatorDebugCommand) captureEventStream(client *api.Client) error {
 				}
 			}
 		case <-c.ctx.Done():
-			c.verboseOutf("Event stream captured %d events, %d frames, %d heartbeats, %d errors", eventCount, channelEventCount, heartbeatCount, errCount)
-			return mErrs.ErrorOrNil()
+			return finish()
 		}
 	}
 }
