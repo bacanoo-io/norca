@@ -192,6 +192,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* api: `Allocations.Stop` of the Go client sends the parameters of its options. `alloc stop -no-shutdown-delay` and `job restart -no-shutdown-delay` waited for the `shutdown_delay` all the same.
+
 * api: The reader of a stream (`FrameReader`), which `alloc fs -f`, `alloc fs -tail`, `alloc logs` and `monitor` use, returns everything that was received before the stream ended, and then the error if there was one. Before, the end of a short file could be missing, and a broken stream could look like one that ended.
 
 * api: `AllocFS.Stream`, `AllocFS.Logs` and `Agent.Monitor` of the Go client end when the caller stops them or ends their context, also while nobody reads them or no data comes, and close their channel then. Before, a goroutine and a connection stayed for each such call. The error of a log stream that breaks wraps the cause.

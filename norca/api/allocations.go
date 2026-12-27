@@ -182,7 +182,8 @@ func (a *Allocations) RestartAllTasks(alloc *Allocation, q *QueryOptions) error 
 	return err
 }
 
-// Stop stops an allocation.
+// Stop stops an allocation. The parameter no_shutdown_delay=true in the Params
+// of the options skips the shutdown_delay of the group and of the task.
 //
 // Note: for cluster topologies where API consumers don't have network access to
 // Nomad clients, set api.ClientConnTimeout to a small value (ex 1ms) to avoid
@@ -191,23 +192,11 @@ func (a *Allocations) RestartAllTasks(alloc *Allocation, q *QueryOptions) error 
 // BREAKING: This method will have the following signature in 1.6.0
 // func (a *Allocations) Stop(allocID string, w *WriteOptions) (*AllocStopResponse, error) {
 func (a *Allocations) Stop(alloc *Allocation, q *QueryOptions) (*AllocStopResponse, error) {
-	// COMPAT: Remove in 1.6.0
-	var w *WriteOptions
-	if q != nil {
-		w = &WriteOptions{
-			Region:    q.Region,
-			Namespace: q.Namespace,
-			AuthToken: q.AuthToken,
-			Headers:   q.Headers,
-			ctx:       q.ctx,
-		}
-	}
-
 	var resp AllocStopResponse
-	wm, err := a.client.put("/v1/allocation/"+url.PathEscape(alloc.ID)+"/stop", nil, &resp, w)
-	if wm != nil {
-		resp.LastIndex = wm.LastIndex
-		resp.RequestTime = wm.RequestTime
+	qm, err := a.client.putQuery("/v1/allocation/"+url.PathEscape(alloc.ID)+"/stop", nil, &resp, q)
+	if qm != nil {
+		resp.LastIndex = qm.LastIndex
+		resp.RequestTime = qm.RequestTime
 	}
 
 	return &resp, err
