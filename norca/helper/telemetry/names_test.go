@@ -27,7 +27,7 @@ import (
 // not emitted by the module's code and are checked end to end by the
 // agent's OTLP export test.
 var metricFamilies = map[string][]string{
-	"server":     {"norca/", "lib/auth/jwt/", "secretstore/"},
+	"server":     {"norca/", "helper/panics/", "lib/auth/jwt/", "secretstore/"},
 	"client":     {"client/", "command/agent/consul/"},
 	"raft":       {"norca/"},
 	"state":      {"norca/"},
