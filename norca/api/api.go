@@ -237,10 +237,16 @@ func (c *Config) ClientConfig(region, address string, tlsEnabled bool) *Config {
 
 	// Update the tls server name for connecting to a client
 	if tlsEnabled && config.TLSConfig != nil {
-		config.TLSConfig.TLSServerName = fmt.Sprintf("client.%s.norca", region)
+		config.TLSConfig.TLSServerName = nodeServerName(region)
 	}
 
 	return config
+}
+
+// nodeServerName is the name that the TLS certificate of a client node of the
+// region has.
+func nodeServerName(region string) string {
+	return fmt.Sprintf("client.%s.norca", region)
 }
 
 // TLSConfig contains the parameters needed to configure TLS on the HTTP client
@@ -362,54 +368,38 @@ func DefaultConfig() *Config {
 	return config
 }
 
-// cloneWithTimeout returns a cloned httpClient with set timeout if positive;
-// otherwise, returns the same client
-func cloneWithTimeout(httpClient *http.Client, t time.Duration) (*http.Client, error) {
+// nodeHTTPClient returns a copy of httpClient for the connection to a node.
+// timeout is that for making the connection, negative for none of its own.
+// serverName is the name in the certificate of the node, empty without TLS.
+func nodeHTTPClient(httpClient *http.Client, timeout time.Duration, serverName string) (*http.Client, error) {
 	if httpClient == nil {
 		return nil, errors.New("nil HTTP client")
 	} else if httpClient.Transport == nil {
 		return nil, errors.New("nil HTTP client transport")
 	}
-
-	if t.Nanoseconds() < 0 {
-		return httpClient, nil
-	}
-
 	tr, ok := httpClient.Transport.(*http.Transport)
 	if !ok {
 		return nil, fmt.Errorf("unexpected HTTP transport: %T", httpClient.Transport)
 	}
 
-	// copy all public fields, to avoid copying transient state and locks
-	ntr := &http.Transport{
-		Proxy:                  tr.Proxy,
-		DialContext:            tr.DialContext,
-		Dial:                   tr.Dial,
-		DialTLS:                tr.DialTLS,
-		TLSClientConfig:        tr.TLSClientConfig,
-		TLSHandshakeTimeout:    tr.TLSHandshakeTimeout,
-		DisableKeepAlives:      tr.DisableKeepAlives,
-		DisableCompression:     tr.DisableCompression,
-		MaxIdleConns:           tr.MaxIdleConns,
-		MaxIdleConnsPerHost:    tr.MaxIdleConnsPerHost,
-		MaxConnsPerHost:        tr.MaxConnsPerHost,
-		IdleConnTimeout:        tr.IdleConnTimeout,
-		ResponseHeaderTimeout:  tr.ResponseHeaderTimeout,
-		ExpectContinueTimeout:  tr.ExpectContinueTimeout,
-		TLSNextProto:           tr.TLSNextProto,
-		ProxyConnectHeader:     tr.ProxyConnectHeader,
-		MaxResponseHeaderBytes: tr.MaxResponseHeaderBytes,
+	// Clone copies the TLS configuration too, so the name is not changed for the
+	// connections to the agent.
+	tr = tr.Clone()
+	if timeout >= 0 {
+		tr.DialContext = (&net.Dialer{
+			Timeout:   timeout,
+			KeepAlive: 30 * time.Second,
+		}).DialContext
+	}
+	if serverName != "" {
+		if tr.TLSClientConfig == nil {
+			tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+		}
+		tr.TLSClientConfig.ServerName = serverName
 	}
 
-	// apply timeout
-	ntr.DialContext = (&net.Dialer{
-		Timeout:   t,
-		KeepAlive: 30 * time.Second,
-	}).DialContext
-
-	// clone http client with new transport
 	nc := *httpClient
-	nc.Transport = ntr
+	nc.Transport = tr
 	return &nc, nil
 }
 
@@ -589,8 +579,15 @@ func (c *Client) getNodeClientImpl(nodeID string, timeout time.Duration, q *Quer
 	// Get an API client for the node
 	conf := c.config.ClientConfig(region, node.HTTPAddr, node.TLSEnabled)
 
+	// NewClient does not use the TLS configuration of conf, as conf has an HTTP
+	// client: the name goes into this one.
+	var serverName string
+	if node.TLSEnabled {
+		serverName = nodeServerName(region)
+	}
+
 	// set timeout - preserve old behavior where errors are ignored and use untimed one
-	httpClient, err := cloneWithTimeout(c.httpClient, timeout)
+	httpClient, err := nodeHTTPClient(c.httpClient, timeout, serverName)
 	// on error, fallback to using current http client
 	if err != nil {
 		httpClient = c.httpClient

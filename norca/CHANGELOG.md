@@ -192,6 +192,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* api: The Go client and the CLI expect the name `client.<region>.norca` in the certificate of a node that they connect to directly, as for `alloc fs`, `alloc logs` and `alloc exec`. Before, they expected the name of the agent (`tls_server_name`) or the address, so the connection failed and each of these calls went through the servers after a failed try.
+
 * api: A redirect that would turn a write into a read (status 301, 302 or 303, as from a proxy that sends `http` to `https`) is an error in the Go client and the CLI, and the error names the target. Before, a job that was stopped through such an address ran on, and the command reported success.
 
 * api: No call of the Go client changes the `QueryOptions` or `WriteOptions` that it gets, so a program can use one value for several calls, also at the same time. Before, the prefix, path or node of one call stayed in the options and went with the next ones, and the secrets of a CSI volume too. `Client.ACLOIDC()` returns a value that works.

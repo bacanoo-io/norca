@@ -511,14 +511,14 @@ func TestCloneHttpClient(t *testing.T) {
 	}
 
 	t.Run("closing with negative timeout", func(t *testing.T) {
-		clone, err := cloneWithTimeout(client, -1)
+		clone, err := nodeHTTPClient(client, -1, "")
 		must.True(t, originalTransport == client.Transport, must.Sprint("original transport changed"))
 		must.NoError(t, err)
-		must.True(t, client == clone)
+		must.True(t, client != clone)
 	})
 
 	t.Run("closing with positive timeout", func(t *testing.T) {
-		clone, err := cloneWithTimeout(client, 1*time.Second)
+		clone, err := nodeHTTPClient(client, 1*time.Second, "")
 		must.True(t, originalTransport == client.Transport, must.Sprint("original transport changed"))
 		must.NoError(t, err)
 		must.True(t, client != clone)
