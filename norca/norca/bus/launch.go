@@ -50,6 +50,7 @@ var (
 // launch is an embedded server on its way to run, with what it was made from.
 type launch struct {
 	ns        *natsserver.Server
+	listener  *clientListener
 	opts      *natsserver.Options
 	logger    *natsLogger
 	clustered bool
@@ -123,12 +124,12 @@ func (s *Server) launchOnce() error {
 	close(started)
 	// Start returns once the listeners are open, or after a fatal error,
 	// which NATS only logs.
-	for deadline := time.Now().Add(startTimeout); !l.ns.ReadyForConnections(100 * time.Millisecond); {
+	for deadline := time.Now().Add(startTimeout); !l.listener.ready(l.ns, 100*time.Millisecond); {
 		fatal := l.logger.fatal.Load()
 		if fatal == nil && time.Now().Before(deadline) && !s.stopped() {
 			continue
 		}
-		stop(l.ns)
+		l.listener.stopFailed(l.ns)
 		if fatal != nil {
 			return fmt.Errorf("bus: %s", *fatal)
 		}

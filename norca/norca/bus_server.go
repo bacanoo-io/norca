@@ -53,6 +53,7 @@ func (s *Server) setupBus() error {
 
 	cfg.ServerName = fmt.Sprintf("%s.%s", s.config.NodeName, s.config.Region)
 	cfg.Region = s.config.Region
+	cfg.MaxConnectionsPerClient = s.config.RPCMaxConnsPerClient
 	if s.config.RPCAddr != nil {
 		cfg.BindAddr = s.config.RPCAddr.IP.String()
 	}

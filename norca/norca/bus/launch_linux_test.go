@@ -4,8 +4,11 @@
 package bus
 
 import (
+	"errors"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -67,6 +70,15 @@ func TestBus_SlowStart(t *testing.T) {
 	_, err = s.Connect()
 	must.ErrorIs(t, err, ErrStarting)
 
+	// A client is turned away at once and can go to the next server.
+	conn, err := net.Dial("tcp", net.JoinHostPort(c.BindAddr, strconv.Itoa(c.Port)))
+	must.NoError(t, err)
+	must.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+	_, err = conn.Read(make([]byte, 1))
+	must.Error(t, err)
+	must.False(t, errors.Is(err, os.ErrDeadlineExceeded))
+	must.NoError(t, conn.Close())
+
 	// A second server joins while the first one still opens its store.
 	begin := time.Now()
 	must.NoError(t, s.SetRoutes(unreachable))
@@ -80,6 +92,8 @@ func TestBus_SlowStart(t *testing.T) {
 	must.True(t, st.Clustered)
 	must.Len(t, 1, asideStores(t, s))
 	must.Len(t, 2, s.opts.Routes)
+	_, line := dialSilent(t, s)
+	must.StrHasPrefix(t, "INFO ", line)
 }
 
 // A bus that is stopped while it opens its store stops once that is done, and

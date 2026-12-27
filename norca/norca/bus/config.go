@@ -32,8 +32,11 @@ const (
 	// DefaultMaxPayload is the largest message a connection may publish.
 	DefaultMaxPayload = 1 << 20
 
-	// DefaultMaxConnections bounds the client connections of a server.
-	DefaultMaxConnections = 10000
+	// DefaultMaxConnections bounds the client connections of a server. The
+	// 10,000 nodes of a very large region may all be on one server; the rest is
+	// for the readers, and for nodes that connect again while their old
+	// connection is still open.
+	DefaultMaxConnections = 20000
 
 	// DefaultReaderCompactThreshold is how many retired reader accounts a
 	// server has at least before it drops them (ReaderCompactThreshold). A
@@ -127,8 +130,14 @@ type Config struct {
 	// MaxPayload bounds the size of a message in bytes.
 	MaxPayload int32
 
-	// MaxConnections bounds the client connections.
+	// MaxConnections bounds the client connections. Those of the server to
+	// itself do not count.
 	MaxConnections int
+
+	// MaxConnectionsPerClient bounds the client connections per address, or
+	// per /64 of IPv6, 0 for no limit. The Norca server sets it to the limit
+	// of its RPC port.
+	MaxConnectionsPerClient int
 
 	// ReaderCompactThreshold is how many retired reader accounts there must
 	// be at least before the server drops them; they must also be more than

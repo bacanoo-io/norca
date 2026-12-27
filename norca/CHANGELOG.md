@@ -79,6 +79,8 @@ SECURITY:
 
 * bus: Without ACLs, a client of the system bus needs a certificate of the CA when the agents use TLS for RPC (`tls { rpc = true }`), as a client of the RPC port does. The clients of Norca have one. Before, the certificate was only asked for. With ACLs nothing changes: a reader logs in with its token.
 
+* bus: The system bus takes at most `limits.rpc_max_conns_per_client` connections of clients from one address, 100 by default, as the RPC port does. Connections of the server to its own bus no longer count against `bus.max_connections`, whose default is 20000 now. Before, the connections of clients could keep out the server itself.
+
 * csi: The capability `csi-write-volume` is needed in the namespace of each volume that is registered or created. Before, it was checked for the namespace of the request only, and a volume could name another one.
 
 * csi: A client node claims a volume only for an allocation of its own whose job asks for that volume in those modes, and releases only its own claims. It cannot read a volume with its node secret ID otherwise. Before, the servers took such requests for every allocation and volume, and the answer to a claim has the secrets of the volume.

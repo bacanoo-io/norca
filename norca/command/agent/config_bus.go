@@ -26,7 +26,7 @@ import (
 //	  max_memory      = "256MiB"
 //	  max_storage     = "4GiB"
 //	  max_payload     = "1MiB"
-//	  max_connections = 10000
+//	  max_connections = 20000
 //
 //	  consul_kv_max_bytes      = "256MiB"
 //	  rigger_logs_max_bytes    = "256MiB"

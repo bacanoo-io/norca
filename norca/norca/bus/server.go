@@ -208,10 +208,11 @@ func (s *Server) newLaunch() (*launch, error) {
 	}
 	auth := &clientAuth{s: s}
 	opts := &natsserver.Options{
-		ServerName:                 config.ServerName,
-		Host:                       config.BindAddr,
-		Port:                       config.Port,
-		MaxConn:                    config.MaxConnections,
+		ServerName: config.ServerName,
+		Host:       config.BindAddr,
+		Port:       config.Port,
+		// The listener limits the connections from outside (listenClients).
+		MaxConn:                    config.MaxConnections + ownConnections,
 		MaxPayload:                 config.MaxPayload,
 		JetStream:                  true,
 		StoreDir:                   config.StoreDir,
@@ -263,8 +264,13 @@ func (s *Server) newLaunch() (*launch, error) {
 	auth.ns = ns
 	logger := &natsLogger{logger: s.logger}
 	ns.SetLoggerV2(logger, false, false, false)
+	listener, err := listenClients(config, s.logger, ns)
+	if err != nil {
+		stop(ns)
+		return nil, fmt.Errorf("bus: opening the listener for the clients: %w", err)
+	}
 	return &launch{
-		ns: ns, opts: opts, logger: logger, clustered: clustered, routes: s.routes,
+		ns: ns, listener: listener, opts: opts, logger: logger, clustered: clustered, routes: s.routes,
 		clientTLS: config.ClientTLS, clusterTLS: config.ClusterTLS,
 	}, nil
 }

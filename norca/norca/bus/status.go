@@ -93,7 +93,7 @@ func (s *Server) Status() (*structs.BusStatus, error) {
 		st.JetStream = js
 	}
 
-	connz, err := ns.Connz(&natsserver.ConnzOptions{Username: true, Limit: s.config.MaxConnections + 100})
+	connz, err := ns.Connz(&natsserver.ConnzOptions{Username: true, Limit: s.config.MaxConnections + ownConnections})
 	if err != nil {
 		return nil, err
 	}
