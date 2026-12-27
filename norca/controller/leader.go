@@ -363,7 +363,14 @@ func (le *LeaderElector) renewedAt() time.Time {
 // tryAcquireOrRenew makes one attempt. It returns true if this candidate
 // holds the lease afterwards, false with a nil error if another candidate
 // holds it.
+//
+// An attempt gets half of the renew deadline: a server that takes the request
+// and never answers must not hold a candidate for ever, and it leaves a leader
+// the time for a second attempt, which another server may answer.
 func (le *LeaderElector) tryAcquireOrRenew(ctx context.Context) (bool, error) {
+	ctx, cancel := context.WithTimeoutCause(ctx, le.cfg.RenewDeadline/2, errNoAnswer)
+	defer cancel()
+
 	now := le.now()
 	desired := LeaseRecord{
 		Holder:        le.cfg.Identity,

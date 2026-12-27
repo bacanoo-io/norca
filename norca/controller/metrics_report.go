@@ -139,6 +139,8 @@ func (c *Controller) ReportMetricsShare(ctx context.Context, target MetricsTarge
 }
 
 func (b *apiBackend) ReportMetrics(ctx context.Context, r *api.MetricsReport) error {
+	ctx, cancel := b.limit(ctx, 0)
+	defer cancel()
 	w := (&api.WriteOptions{Namespace: r.Namespace}).WithContext(ctx)
 	_, err := b.client.Metrics().Report(r, w)
 	if IsThrottled(err) {

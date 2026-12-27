@@ -241,6 +241,8 @@ BUG FIXES:
 * secrets: A read of a secret while it is written returns one of its versions. Before, it could fail with a version that is not found.
 
 * releases: The resources of a release have at most 8 MiB before they are compressed. An apply with more is refused with the size and the limit, before anything is written. Before, a release above 64 MiB was applied, but no server could read its revision, so it could not be changed or removed. `norca release uninstall` removes a release with a revision that can't be read by the list of its resources, without its hooks, and warns of what may be left.
+* controllers: A server that takes a request and never answers it no longer stops a controller for ever. An attempt of the leader election takes half of the renew deadline at most, so a leader has the time for a second one. The other requests of the SDK, and the subscription to the events, end after 2 minutes, a blocking query after the time that the servers may take for it and 2 minutes.
+
 * controllers: A controller with `OwnsJobs` whose token may not subscribe to the event stream learns of the changes of its jobs by polling, as it does for its objects. Before, only the periodic resynchronization showed them.
 
 * controllers: A controller reconciles the owner of each job that it finds, also when the object was deleted while no controller ran. Before, nothing cleaned up the jobs of such an object of the Variables storage.

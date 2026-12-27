@@ -142,11 +142,39 @@ type Backend interface {
 
 // NewBackend returns a Backend that uses the Nomad API client.
 func NewBackend(client *api.Client) Backend {
-	return &apiBackend{client: client}
+	return &apiBackend{client: client, requestTimeout: requestTimeout, waitTimeout: waitTimeout}
 }
+
+const (
+	// requestTimeout is the time in which a server has to answer a request.
+	// The API client has no limit of its own, so a server or a load balancer
+	// that takes the connection and never answers would hold a watch or a
+	// reconcile for ever.
+	requestTimeout = 2 * time.Minute
+
+	// waitTimeout is what a blocking query may take on top of it: the servers
+	// answer one after 5 minutes at the latest, plus up to a sixteenth.
+	waitTimeout = 5*time.Minute + 5*time.Minute/16
+)
+
+// errNoAnswer is the reason why a request was given up.
+var errNoAnswer = errors.New("the server did not answer in time")
 
 type apiBackend struct {
 	client *api.Client
+
+	requestTimeout time.Duration
+	waitTimeout    time.Duration
+}
+
+// limit returns the context of a request, with the time it may take: that of a
+// blocking query if waitIndex is set.
+func (b *apiBackend) limit(ctx context.Context, waitIndex uint64) (context.Context, context.CancelFunc) {
+	timeout := b.requestTimeout
+	if waitIndex > 0 {
+		timeout += b.waitTimeout
+	}
+	return context.WithTimeoutCause(ctx, timeout, errNoAnswer)
 }
 
 // StatusError is an error with an HTTP status code. The API client returns
@@ -180,6 +208,8 @@ func statusCode(err error) int {
 }
 
 func (b *apiBackend) ListVariables(ctx context.Context, namespace, prefix string, waitIndex uint64) ([]*api.VariableMetadata, uint64, error) {
+	ctx, cancel := b.limit(ctx, waitIndex)
+	defer cancel()
 	q := (&api.QueryOptions{Namespace: namespace, Prefix: prefix, WaitIndex: waitIndex}).WithContext(ctx)
 	vars, qm, err := b.client.Variables().List(q)
 	if err != nil {
@@ -189,6 +219,8 @@ func (b *apiBackend) ListVariables(ctx context.Context, namespace, prefix string
 }
 
 func (b *apiBackend) ReadVariable(ctx context.Context, namespace, path string) (*api.Variable, error) {
+	ctx, cancel := b.limit(ctx, 0)
+	defer cancel()
 	// Variables.Read reports a permission error as an error wrapping
 	// api.ErrVariablePermissionDenied, never as ErrVariablePathNotFound.
 	q := (&api.QueryOptions{Namespace: namespace}).WithContext(ctx)
@@ -203,6 +235,8 @@ func (b *apiBackend) ReadVariable(ctx context.Context, namespace, path string) (
 }
 
 func (b *apiBackend) WriteVariable(ctx context.Context, v *api.Variable) (*api.Variable, error) {
+	ctx, cancel := b.limit(ctx, 0)
+	defer cancel()
 	w := (&api.WriteOptions{Namespace: v.Namespace}).WithContext(ctx)
 	var (
 		out *api.Variable
@@ -221,6 +255,8 @@ func (b *apiBackend) WriteVariable(ctx context.Context, v *api.Variable) (*api.V
 }
 
 func (b *apiBackend) DeleteVariable(ctx context.Context, namespace, path string, modifyIndex uint64) error {
+	ctx, cancel := b.limit(ctx, 0)
+	defer cancel()
 	w := (&api.WriteOptions{Namespace: namespace}).WithContext(ctx)
 	if modifyIndex == 0 {
 		_, err := b.client.Variables().Delete(path, w)
@@ -242,6 +278,8 @@ func (b *apiBackend) DeleteVariable(ctx context.Context, namespace, path string,
 }
 
 func (b *apiBackend) ListObjects(ctx context.Context, kind Kind, namespace string, waitIndex uint64) ([]*api.CustomObject, uint64, error) {
+	ctx, cancel := b.limit(ctx, waitIndex)
+	defer cancel()
 	q := (&api.QueryOptions{Namespace: namespace, WaitIndex: waitIndex}).WithContext(ctx)
 	objs, qm, err := b.client.Objects().List(kind.Group, kind.Kind, nil, q)
 	if err != nil {
@@ -251,6 +289,8 @@ func (b *apiBackend) ListObjects(ctx context.Context, kind Kind, namespace strin
 }
 
 func (b *apiBackend) ReadObject(ctx context.Context, kind Kind, namespace, name string) (*api.CustomObject, error) {
+	ctx, cancel := b.limit(ctx, 0)
+	defer cancel()
 	q := (&api.QueryOptions{Namespace: namespace}).WithContext(ctx)
 	obj, _, err := b.client.Objects().Get(kind.Group, kind.Kind, name, q)
 	if err != nil {
@@ -284,6 +324,8 @@ func IsThrottled(err error) bool {
 }
 
 func (b *apiBackend) ApplyObject(ctx context.Context, obj *api.CustomObject, cas uint64) (*api.CustomObject, error) {
+	ctx, cancel := b.limit(ctx, 0)
+	defer cancel()
 	w := (&api.WriteOptions{Namespace: obj.Namespace}).WithContext(ctx)
 	out, _, err := b.client.Objects().Apply(obj, &api.ObjectWriteOptions{CAS: api.CASIndex(cas)}, w)
 	if err != nil {
@@ -293,6 +335,8 @@ func (b *apiBackend) ApplyObject(ctx context.Context, obj *api.CustomObject, cas
 }
 
 func (b *apiBackend) UpdateObjectStatus(ctx context.Context, kind Kind, namespace, name string, status map[string]any, cas uint64) (*api.CustomObject, error) {
+	ctx, cancel := b.limit(ctx, 0)
+	defer cancel()
 	w := (&api.WriteOptions{Namespace: namespace}).WithContext(ctx)
 	opts := &api.ObjectWriteOptions{}
 	if cas != 0 {
@@ -306,6 +350,8 @@ func (b *apiBackend) UpdateObjectStatus(ctx context.Context, kind Kind, namespac
 }
 
 func (b *apiBackend) DeleteObject(ctx context.Context, kind Kind, namespace, name string, cas uint64) error {
+	ctx, cancel := b.limit(ctx, 0)
+	defer cancel()
 	w := (&api.WriteOptions{Namespace: namespace}).WithContext(ctx)
 	opts := &api.ObjectWriteOptions{}
 	if cas != 0 {
@@ -320,6 +366,8 @@ func (b *apiBackend) DeleteObject(ctx context.Context, kind Kind, namespace, nam
 }
 
 func (b *apiBackend) UpdateObjectFinalizers(ctx context.Context, kind Kind, namespace, name string, add, remove []string, cas uint64) (*api.CustomObject, error) {
+	ctx, cancel := b.limit(ctx, 0)
+	defer cancel()
 	w := (&api.WriteOptions{Namespace: namespace}).WithContext(ctx)
 	opts := &api.ObjectWriteOptions{}
 	if cas != 0 {
@@ -333,12 +381,16 @@ func (b *apiBackend) UpdateObjectFinalizers(ctx context.Context, kind Kind, name
 }
 
 func (b *apiBackend) RecordObjectEvents(ctx context.Context, kind Kind, namespace, name string, events []*api.ObjectEvent) error {
+	ctx, cancel := b.limit(ctx, 0)
+	defer cancel()
 	w := (&api.WriteOptions{Namespace: namespace}).WithContext(ctx)
 	_, err := b.client.Objects().RecordEvents(kind.Group, kind.Kind, name, events, w)
 	return objectError(kind, namespace, name, err)
 }
 
 func (b *apiBackend) ListObjectEvents(ctx context.Context, kind Kind, namespace, name string) ([]*api.ObjectEvent, error) {
+	ctx, cancel := b.limit(ctx, 0)
+	defer cancel()
 	q := (&api.QueryOptions{Namespace: namespace}).WithContext(ctx)
 	events, _, err := b.client.Objects().Events(kind.Group, kind.Kind, name, q)
 	if err != nil {
@@ -348,14 +400,26 @@ func (b *apiBackend) ListObjectEvents(ctx context.Context, kind Kind, namespace,
 }
 
 func (b *apiBackend) Stream(ctx context.Context, namespace string, topics map[api.Topic][]string, index uint64, exact bool) (<-chan *api.Events, error) {
-	q := &api.QueryOptions{Namespace: namespace}
+	// The time limit is that of the subscription, not of the stream.
+	ctx, cancel := context.WithCancelCause(ctx)
+	limit := time.AfterFunc(b.requestTimeout, func() { cancel(errNoAnswer) })
+	defer limit.Stop()
+
+	subscribe := b.client.EventStream().Stream
 	if exact {
-		return b.client.EventStream().StreamExact(ctx, topics, index, q)
+		subscribe = b.client.EventStream().StreamExact
 	}
-	return b.client.EventStream().Stream(ctx, topics, index, q)
+	events, err := subscribe(ctx, topics, index, &api.QueryOptions{Namespace: namespace})
+	if err != nil {
+		cancel(nil)
+		return nil, err
+	}
+	return events, nil
 }
 
 func (b *apiBackend) ListJobs(ctx context.Context, namespace string, waitIndex uint64) ([]*api.JobListStub, uint64, error) {
+	ctx, cancel := b.limit(ctx, waitIndex)
+	defer cancel()
 	q := (&api.QueryOptions{Namespace: namespace, WaitIndex: waitIndex}).WithContext(ctx)
 	jobs, qm, err := b.client.Jobs().ListOptions(&api.JobListOptions{Fields: &api.JobListFields{Meta: true}}, q)
 	if err != nil {
@@ -365,6 +429,8 @@ func (b *apiBackend) ListJobs(ctx context.Context, namespace string, waitIndex u
 }
 
 func (b *apiBackend) ReadJob(ctx context.Context, namespace, id string) (*api.Job, error) {
+	ctx, cancel := b.limit(ctx, 0)
+	defer cancel()
 	q := (&api.QueryOptions{Namespace: namespace}).WithContext(ctx)
 	job, _, err := b.client.Jobs().Info(id, q)
 	if err != nil {
@@ -377,6 +443,8 @@ func (b *apiBackend) ReadJob(ctx context.Context, namespace, id string) (*api.Jo
 }
 
 func (b *apiBackend) RegisterJob(ctx context.Context, job *api.Job) error {
+	ctx, cancel := b.limit(ctx, 0)
+	defer cancel()
 	ns := ""
 	if job.Namespace != nil {
 		ns = *job.Namespace
@@ -387,6 +455,8 @@ func (b *apiBackend) RegisterJob(ctx context.Context, job *api.Job) error {
 }
 
 func (b *apiBackend) EnforceRegisterJob(ctx context.Context, job *api.Job, modifyIndex uint64) error {
+	ctx, cancel := b.limit(ctx, 0)
+	defer cancel()
 	ns := ""
 	if job.Namespace != nil {
 		ns = *job.Namespace
@@ -402,6 +472,8 @@ func (b *apiBackend) EnforceRegisterJob(ctx context.Context, job *api.Job, modif
 }
 
 func (b *apiBackend) DeregisterJob(ctx context.Context, namespace, id string, purge bool) error {
+	ctx, cancel := b.limit(ctx, 0)
+	defer cancel()
 	w := (&api.WriteOptions{Namespace: namespace}).WithContext(ctx)
 	_, _, err := b.client.Jobs().Deregister(id, purge, w)
 	if statusCode(err) == http.StatusNotFound {

@@ -8,10 +8,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/shoenig/test/must"
@@ -146,4 +148,90 @@ func TestAPIBackend_EnforceRegisterJob(t *testing.T) {
 	must.Error(t, err)
 	must.False(t, errors.Is(err, ErrConflict))
 	must.Eq(t, http.StatusForbidden, statusCode(err))
+}
+
+// A server that takes a request and never answers does not hold the caller for
+// ever: every request ends in time, a blocking query later than the others.
+func TestAPIBackend_UnansweredRequest(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		// The server notices that the client went only after it read the body.
+		_, _ = io.Copy(io.Discard, r.Body)
+		<-r.Context().Done()
+	}))
+	defer ts.Close()
+	client, err := api.NewClient(&api.Config{Address: ts.URL})
+	must.NoError(t, err)
+	const request, wait = 100 * time.Millisecond, 400 * time.Millisecond
+	b := &apiBackend{client: client, requestTimeout: request, waitTimeout: wait}
+	kind := Kind{Group: "example.com", Kind: "Widget"}
+	id := "j"
+
+	for name, call := range map[string]func(ctx context.Context) error{
+		"list variables": func(ctx context.Context) error {
+			_, _, err := b.ListVariables(ctx, "default", "crd/", 0)
+			return err
+		},
+		"write variable": func(ctx context.Context) error {
+			_, err := b.WriteVariable(ctx, &api.Variable{Namespace: "default", Path: "x"})
+			return err
+		},
+		"list objects": func(ctx context.Context) error {
+			_, _, err := b.ListObjects(ctx, kind, "default", 0)
+			return err
+		},
+		"list jobs": func(ctx context.Context) error {
+			_, _, err := b.ListJobs(ctx, "default", 0)
+			return err
+		},
+		"register job": func(ctx context.Context) error {
+			return b.RegisterJob(ctx, &api.Job{ID: &id})
+		},
+		"report metrics": func(ctx context.Context) error {
+			return b.ReportMetrics(ctx, &api.MetricsReport{Namespace: "default"})
+		},
+		"subscribe": func(ctx context.Context) error {
+			_, err := b.Stream(ctx, "default", map[api.Topic][]string{api.TopicJob: {"*"}}, 1, true)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			must.Error(t, call(ctx))
+			must.NoError(t, ctx.Err(), must.Sprint("the request had no time limit of its own"))
+		})
+	}
+
+	t.Run("blocking query", func(t *testing.T) {
+		start := time.Now()
+		_, _, err := b.ListJobs(t.Context(), "default", 7)
+		must.Error(t, err)
+		must.GreaterEq(t, request+wait, time.Since(start))
+	})
+}
+
+// The time limit of a subscription ends with the answer of the server: the
+// stream itself has none.
+func TestAPIBackend_StreamOutlivesTheTimeLimit(t *testing.T) {
+	const request = 100 * time.Millisecond
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintln(w, "{}")
+		_ = http.NewResponseController(w).Flush()
+		select {
+		case <-time.After(3 * request):
+			_, _ = fmt.Fprintln(w, `{"Index":7,"Events":[{"Topic":"Job","Type":"JobRegistered","Key":"j"}]}`)
+		case <-r.Context().Done():
+		}
+	}))
+	defer ts.Close()
+	client, err := api.NewClient(&api.Config{Address: ts.URL})
+	must.NoError(t, err)
+	b := &apiBackend{client: client, requestTimeout: request}
+
+	ch, err := b.Stream(t.Context(), "default", map[api.Topic][]string{api.TopicJob: {"*"}}, 0, false)
+	must.NoError(t, err)
+	events := <-ch
+	must.NotNil(t, events)
+	must.NoError(t, events.Err)
+	must.Eq(t, uint64(7), events.Index)
 }

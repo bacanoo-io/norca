@@ -263,6 +263,46 @@ func TestLeaderElection_HangingRenewalNoTwoLeaders(t *testing.T) {
 	}
 }
 
+// hangsOnce wraps a backend that takes one read of the lease and never answers
+// it, like a frozen server; the caller has to give up.
+type hangsOnce struct {
+	controller.VariablesAPI
+	armed atomic.Bool
+	hung  atomic.Int32
+}
+
+func (h *hangsOnce) ReadVariable(ctx context.Context, ns, path string) (*api.Variable, error) {
+	if h.armed.CompareAndSwap(true, false) {
+		h.hung.Add(1)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return h.VariablesAPI.ReadVariable(ctx, ns, path)
+}
+
+// A request that is never answered costs one attempt: a candidate goes on
+// trying to acquire the lease, and a leader renews in time and keeps it.
+func TestLeaderElection_UnansweredRequest(t *testing.T) {
+	cfg := controller.LeaderElectionConfig{
+		Path:          "controller-lease/test",
+		Identity:      "a",
+		LeaseDuration: 3 * time.Second,
+		RenewDeadline: 2 * time.Second,
+		RetryPeriod:   200 * time.Millisecond,
+	}
+	h := &hangsOnce{VariablesAPI: fake.New()}
+	h.armed.Store(true)
+	a := startCandidateWith(t, h, cfg)
+	waitFor(t, "a leads", a.leading.Load)
+	must.Eq(t, 1, h.hung.Load())
+
+	h.armed.Store(true)
+	waitFor(t, "a renewal hangs", func() bool { return h.hung.Load() == 2 })
+	time.Sleep(cfg.RenewDeadline + 500*time.Millisecond)
+	must.True(t, a.leading.Load())
+	must.Eq(t, 1, a.terms.Load())
+}
+
 // lateWrites wraps a backend whose lease writes are committed at once but
 // answered only after delay, like a write that waits in the raft log, for
 // the writes slow selects (numbered from 1).
