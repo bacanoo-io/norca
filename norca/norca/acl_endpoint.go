@@ -676,7 +676,7 @@ func (a *ACL) upsertTokens(
 
 			// An update that does not name the expiration keeps it, or the
 			// token would be valid for good.
-			if token.ExpirationTime == nil {
+			if !token.HasExpirationTime() {
 				token.ExpirationTime = existingToken.ExpirationTime
 			}
 			if token.ExpirationTTL == 0 {

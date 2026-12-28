@@ -1554,6 +1554,14 @@ func TestACLEndpoint_UpsertTokens_KeepsExpiration(t *testing.T) {
 			must.Eq(t, created.ExpirationTime.UTC(), got.ExpirationTime.UTC())
 			must.Eq(t, created.ExpirationTTL, got.ExpirationTTL)
 
+			// the zero time does not name one either
+			zero := update()
+			zero.ExpirationTime = &time.Time{}
+			got, err = upsert(zero)
+			must.NoError(t, err)
+			must.True(t, got.HasExpirationTime())
+			must.Eq(t, created.ExpirationTime.UTC(), got.ExpirationTime.UTC())
+
 			// another time or TTL is refused
 			other := update()
 			other.ExpirationTime = pointer.Of(created.ExpirationTime.Add(time.Minute))
@@ -1565,6 +1573,15 @@ func TestACLEndpoint_UpsertTokens_KeepsExpiration(t *testing.T) {
 			must.ErrorContains(t, err, "cannot update expiration TTL")
 		})
 	}
+
+	t.Run("none", func(t *testing.T) {
+		created, err := upsert(&structs.ACLToken{Name: "none", Type: structs.ACLClientToken, Policies: []string{"read"}})
+		must.NoError(t, err)
+		must.Nil(t, created.ExpirationTime)
+		created.ExpirationTime = pointer.Of(time.Now().Add(time.Hour).UTC())
+		_, err = upsert(created)
+		must.ErrorContains(t, err, "cannot update expiration time")
+	})
 }
 
 func TestACLEndpoint_UpsertTokens(t *testing.T) {

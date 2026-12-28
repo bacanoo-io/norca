@@ -87,6 +87,20 @@ func TestACLToken_Canonicalize(t *testing.T) {
 	}
 }
 
+func TestACLToken_Canonicalize_ZeroExpirationTime(t *testing.T) {
+	ci.Parallel(t)
+
+	// The zero time is no time: the TTL holds.
+	token := &ACLToken{ExpirationTTL: time.Hour, ExpirationTime: &time.Time{}}
+	token.Canonicalize()
+	must.NotNil(t, token.ExpirationTime)
+	must.Eq(t, token.CreateTime.Add(time.Hour), *token.ExpirationTime)
+
+	token = &ACLToken{ExpirationTime: &time.Time{}}
+	token.Canonicalize()
+	must.Nil(t, token.ExpirationTime)
+}
+
 func TestACLTokenValidate(t *testing.T) {
 	ci.Parallel(t)
 
@@ -169,6 +183,29 @@ func TestACLTokenValidate(t *testing.T) {
 			},
 			inputExistingACLToken: nil,
 			expectedErrorContains: "expiration time cannot be more than",
+		},
+		{
+			name: "expiration time for a token that has none",
+			inputACLToken: &ACLToken{
+				Type:           ACLClientToken,
+				Policies:       []string{"foo"},
+				ExpirationTime: pointer.Of(time.Now().Add(time.Hour).UTC()),
+			},
+			inputExistingACLToken: &ACLToken{Type: ACLClientToken, Policies: []string{"foo"}},
+			expectedErrorContains: "cannot update expiration time",
+		},
+		{
+			name: "expiration time taken away",
+			inputACLToken: &ACLToken{
+				Type:     ACLClientToken,
+				Policies: []string{"foo"},
+			},
+			inputExistingACLToken: &ACLToken{
+				Type:           ACLClientToken,
+				Policies:       []string{"foo"},
+				ExpirationTime: pointer.Of(time.Now().Add(time.Hour).UTC()),
+			},
+			expectedErrorContains: "cannot update expiration time",
 		},
 		{
 			name: "valid management",

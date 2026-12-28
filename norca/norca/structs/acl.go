@@ -264,6 +264,11 @@ type ACLTokenRoleLink struct {
 // function.
 func (a *ACLToken) Canonicalize() {
 
+	// The zero time stands for no expiration time.
+	if !a.HasExpirationTime() {
+		a.ExpirationTime = nil
+	}
+
 	// If the accessor ID is empty, it means this is creation of a new token,
 	// therefore we need to generate base information.
 	if a.AccessorID == "" {
@@ -338,12 +343,10 @@ func (a *ACLToken) Validate(minTTL, maxTTL time.Duration, existing *ACLToken) er
 		if existing.ExpirationTTL != a.ExpirationTTL {
 			mErr.Errors = append(mErr.Errors, errors.New("cannot update expiration TTL"))
 		}
-		if a.ExpirationTime != nil {
-			if !existing.ExpirationTime.Equal(*a.ExpirationTime) {
-				mErr.Errors = append(mErr.Errors, errors.New("cannot update expiration time"))
-			}
+		if a.HasExpirationTime() != existing.HasExpirationTime() ||
+			a.HasExpirationTime() && !existing.ExpirationTime.Equal(*a.ExpirationTime) {
+			mErr.Errors = append(mErr.Errors, errors.New("cannot update expiration time"))
 		}
-
 	}
 
 	return mErr.ErrorOrNil()
