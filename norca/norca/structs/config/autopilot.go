@@ -5,6 +5,7 @@
 package config
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
@@ -18,21 +19,21 @@ type AutopilotConfig struct {
 	// ServerStabilizationTime is the minimum amount of time a server must be
 	// in a stable, healthy state before it can be added to the cluster. Only
 	// applicable with Raft protocol version 3 or higher.
-	ServerStabilizationTime    time.Duration
+	ServerStabilizationTime    *time.Duration
 	ServerStabilizationTimeHCL string `hcl:"server_stabilization_time" json:"-"`
 
 	// LastContactThreshold is the limit on the amount of time a server can go
 	// without leader contact before being considered unhealthy.
-	LastContactThreshold    time.Duration
+	LastContactThreshold    *time.Duration
 	LastContactThresholdHCL string `hcl:"last_contact_threshold" json:"-"`
 
 	// MaxTrailingLogs is the amount of entries in the Raft Log that a server can
 	// be behind before being considered unhealthy.
-	MaxTrailingLogs int `hcl:"max_trailing_logs"`
+	MaxTrailingLogs *int `hcl:"max_trailing_logs"`
 
 	// MinQuorum sets the minimum number of servers required in a cluster
 	// before autopilot can prune dead servers.
-	MinQuorum int `hcl:"min_quorum"`
+	MinQuorum *int `hcl:"min_quorum"`
 
 	// (Enterprise-only) EnableRedundancyZones specifies whether to enable redundancy zones.
 	EnableRedundancyZones *bool `hcl:"enable_redundancy_zones"`
@@ -48,16 +49,16 @@ type AutopilotConfig struct {
 
 	// TargetVoters is the number of voters autopilot keeps with standby
 	// servers; 0 (the default): standbys are never promoted.
-	TargetVoters int `hcl:"target_voters"`
+	TargetVoters *int `hcl:"target_voters"`
 
 	// StandbyFailoverAfter is how long a voter must be unhealthy before a
 	// standby replaces it.
-	StandbyFailoverAfter    time.Duration
+	StandbyFailoverAfter    *time.Duration
 	StandbyFailoverAfterHCL string `hcl:"standby_failover_after" json:"-"`
 
 	// StandbyCooldown is the minimum time between two changes of the voter
 	// set made for standbys.
-	StandbyCooldown    time.Duration
+	StandbyCooldown    *time.Duration
 	StandbyCooldownHCL string `hcl:"standby_cooldown" json:"-"`
 
 	// ExtraKeysHCL is used by hcl to surface unexpected keys
@@ -68,9 +69,9 @@ type AutopilotConfig struct {
 // `autopilot` configuration.
 func DefaultAutopilotConfig() *AutopilotConfig {
 	return &AutopilotConfig{
-		LastContactThreshold:    200 * time.Millisecond,
-		MaxTrailingLogs:         250,
-		ServerStabilizationTime: 10 * time.Second,
+		LastContactThreshold:    pointer.Of(200 * time.Millisecond),
+		MaxTrailingLogs:         pointer.Of(250),
+		ServerStabilizationTime: pointer.Of(10 * time.Second),
 	}
 }
 
@@ -80,24 +81,16 @@ func (a *AutopilotConfig) Merge(b *AutopilotConfig) *AutopilotConfig {
 	if b.CleanupDeadServers != nil {
 		result.CleanupDeadServers = pointer.Of(*b.CleanupDeadServers)
 	}
-	if b.ServerStabilizationTime != 0 {
-		result.ServerStabilizationTime = b.ServerStabilizationTime
-	}
+	result.ServerStabilizationTime = pointer.Merge(a.ServerStabilizationTime, b.ServerStabilizationTime)
 	if b.ServerStabilizationTimeHCL != "" {
 		result.ServerStabilizationTimeHCL = b.ServerStabilizationTimeHCL
 	}
-	if b.LastContactThreshold != 0 {
-		result.LastContactThreshold = b.LastContactThreshold
-	}
+	result.LastContactThreshold = pointer.Merge(a.LastContactThreshold, b.LastContactThreshold)
 	if b.LastContactThresholdHCL != "" {
 		result.LastContactThresholdHCL = b.LastContactThresholdHCL
 	}
-	if b.MaxTrailingLogs != 0 {
-		result.MaxTrailingLogs = b.MaxTrailingLogs
-	}
-	if b.MinQuorum != 0 {
-		result.MinQuorum = b.MinQuorum
-	}
+	result.MaxTrailingLogs = pointer.Merge(a.MaxTrailingLogs, b.MaxTrailingLogs)
+	result.MinQuorum = pointer.Merge(a.MinQuorum, b.MinQuorum)
 	if b.EnableRedundancyZones != nil {
 		result.EnableRedundancyZones = b.EnableRedundancyZones
 	}
@@ -107,18 +100,12 @@ func (a *AutopilotConfig) Merge(b *AutopilotConfig) *AutopilotConfig {
 	if b.EnableCustomUpgrades != nil {
 		result.EnableCustomUpgrades = b.EnableCustomUpgrades
 	}
-	if b.TargetVoters != 0 {
-		result.TargetVoters = b.TargetVoters
-	}
-	if b.StandbyFailoverAfter != 0 {
-		result.StandbyFailoverAfter = b.StandbyFailoverAfter
-	}
+	result.TargetVoters = pointer.Merge(a.TargetVoters, b.TargetVoters)
+	result.StandbyFailoverAfter = pointer.Merge(a.StandbyFailoverAfter, b.StandbyFailoverAfter)
 	if b.StandbyFailoverAfterHCL != "" {
 		result.StandbyFailoverAfterHCL = b.StandbyFailoverAfterHCL
 	}
-	if b.StandbyCooldown != 0 {
-		result.StandbyCooldown = b.StandbyCooldown
-	}
+	result.StandbyCooldown = pointer.Merge(a.StandbyCooldown, b.StandbyCooldown)
 	if b.StandbyCooldownHCL != "" {
 		result.StandbyCooldownHCL = b.StandbyCooldownHCL
 	}
@@ -135,19 +122,55 @@ func (a *AutopilotConfig) Copy() *AutopilotConfig {
 	nc := new(AutopilotConfig)
 	*nc = *a
 
-	// Copy the bools
-	if a.CleanupDeadServers != nil {
-		nc.CleanupDeadServers = pointer.Of(*a.CleanupDeadServers)
-	}
-	if a.EnableRedundancyZones != nil {
-		nc.EnableRedundancyZones = pointer.Of(*a.EnableRedundancyZones)
-	}
-	if a.DisableUpgradeMigration != nil {
-		nc.DisableUpgradeMigration = pointer.Of(*a.DisableUpgradeMigration)
-	}
-	if a.EnableCustomUpgrades != nil {
-		nc.EnableCustomUpgrades = pointer.Of(*a.EnableCustomUpgrades)
-	}
+	nc.CleanupDeadServers = pointer.Copy(a.CleanupDeadServers)
+	nc.ServerStabilizationTime = pointer.Copy(a.ServerStabilizationTime)
+	nc.LastContactThreshold = pointer.Copy(a.LastContactThreshold)
+	nc.MaxTrailingLogs = pointer.Copy(a.MaxTrailingLogs)
+	nc.MinQuorum = pointer.Copy(a.MinQuorum)
+	nc.EnableRedundancyZones = pointer.Copy(a.EnableRedundancyZones)
+	nc.DisableUpgradeMigration = pointer.Copy(a.DisableUpgradeMigration)
+	nc.EnableCustomUpgrades = pointer.Copy(a.EnableCustomUpgrades)
+	nc.TargetVoters = pointer.Copy(a.TargetVoters)
+	nc.StandbyFailoverAfter = pointer.Copy(a.StandbyFailoverAfter)
+	nc.StandbyCooldown = pointer.Copy(a.StandbyCooldown)
 
 	return nc
+}
+
+// Validate checks the values that are set. With a limit of zero or less no
+// server would ever be healthy, and none would become a voter.
+func (a *AutopilotConfig) Validate() error {
+	if a == nil {
+		return nil
+	}
+	if d := a.LastContactThreshold; d != nil && *d <= 0 {
+		return fmt.Errorf("autopilot.last_contact_threshold must be positive, not %s; leave it out for the default", *d)
+	}
+	if n := a.MaxTrailingLogs; n != nil && *n <= 0 {
+		return fmt.Errorf("autopilot.max_trailing_logs must be positive, not %d; leave it out for the default", *n)
+	}
+	for _, v := range []struct {
+		name  string
+		value *time.Duration
+	}{
+		{"server_stabilization_time", a.ServerStabilizationTime},
+		{"standby_failover_after", a.StandbyFailoverAfter},
+		{"standby_cooldown", a.StandbyCooldown},
+	} {
+		if v.value != nil && *v.value < 0 {
+			return fmt.Errorf("autopilot.%s must not be negative, but is %s", v.name, *v.value)
+		}
+	}
+	for _, v := range []struct {
+		name  string
+		value *int
+	}{
+		{"min_quorum", a.MinQuorum},
+		{"target_voters", a.TargetVoters},
+	} {
+		if v.value != nil && *v.value < 0 {
+			return fmt.Errorf("autopilot.%s must not be negative, but is %d", v.name, *v.value)
+		}
+	}
+	return nil
 }

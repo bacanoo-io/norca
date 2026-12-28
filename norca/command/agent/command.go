@@ -482,6 +482,17 @@ func (c *Command) IsValidConfig(config, cmdConfig *Config) bool {
 		return false
 	}
 
+	if err := config.Consul.Validate(); err != nil {
+		c.Ui.Error(err.Error())
+		return false
+	}
+	if config.Server.Enabled {
+		if err := config.Autopilot.Validate(); err != nil {
+			c.Ui.Error(err.Error())
+			return false
+		}
+	}
+
 	// The values of the Norca blocks (keyring, backup, autoscaler, mtls,
 	// admission, secrets, dns, consul_compat), checked as the agent checks
 	// them when it starts.

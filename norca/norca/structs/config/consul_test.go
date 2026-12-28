@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	consulapi "github.com/hashicorp/consul/api"
 	sockaddr "github.com/hashicorp/go-sockaddr"
 	"github.com/stretchr/testify/assert"
@@ -51,7 +52,7 @@ func TestConsulConfig_Merge(t *testing.T) {
 		ChecksUseAdvertise:   &no,
 		Addr:                 "1",
 		GRPCAddr:             "1",
-		Timeout:              time.Duration(1),
+		Timeout:              pointer.Of(time.Duration(1)),
 		TimeoutHCL:           "1",
 		Token:                "1",
 		AllowUnauthenticated: &no,
@@ -79,7 +80,7 @@ func TestConsulConfig_Merge(t *testing.T) {
 		ChecksUseAdvertise:   &yes,
 		Addr:                 "2",
 		GRPCAddr:             "2",
-		Timeout:              time.Duration(2),
+		Timeout:              pointer.Of(time.Duration(2)),
 		TimeoutHCL:           "2",
 		Token:                "2",
 		AllowUnauthenticated: &yes,
@@ -107,7 +108,7 @@ func TestConsulConfig_Merge(t *testing.T) {
 		ChecksUseAdvertise:   &yes,
 		Addr:                 "2",
 		GRPCAddr:             "2",
-		Timeout:              time.Duration(2),
+		Timeout:              pointer.Of(time.Duration(2)),
 		TimeoutHCL:           "2",
 		Token:                "2",
 		AllowUnauthenticated: &yes,

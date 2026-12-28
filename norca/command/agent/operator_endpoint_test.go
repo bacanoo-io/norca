@@ -265,12 +265,18 @@ func TestOperator_ServerHealth_Clock(t *testing.T) {
 
 func TestOperator_ServerHealth_Unhealthy(t *testing.T) {
 	ci.Parallel(t)
-	httpTest(t, func(c *Config) {
-		c.Autopilot.LastContactThreshold = -1 * time.Second
-	}, func(s *TestAgent) {
+	httpTest(t, nil, func(s *TestAgent) {
 		body := bytes.NewBuffer(nil)
 		req, _ := http.NewRequest(http.MethodGet, "/v1/operator/autopilot/health", body)
 		f := func() error {
+			// No server meets this limit, which the configuration of the
+			// agent refuses. The leader may still write its defaults, so
+			// each try sets it.
+			conf := s.server.GetConfig().AutopilotConfig.Copy()
+			conf.LastContactThreshold = -1 * time.Second
+			if err := s.server.State().AutopilotSetConfig(1000, conf); err != nil {
+				return err
+			}
 			resp := httptest.NewRecorder()
 			obj, err := s.Server.OperatorServerHealth(resp, req)
 			if err != nil {

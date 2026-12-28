@@ -74,8 +74,8 @@ type ConsulConfig struct {
 	GRPCAddr string `hcl:"grpc_address"`
 
 	// Timeout is used by Consul HTTP Client
-	Timeout    time.Duration `hcl:"-"`
-	TimeoutHCL string        `hcl:"timeout" json:"-"`
+	Timeout    *time.Duration `hcl:"-"`
+	TimeoutHCL string         `hcl:"timeout" json:"-"`
 
 	// Token is used to provide a per-request ACL token. This options overrides
 	// the agent's default token
@@ -155,7 +155,7 @@ func DefaultConsulConfig() *ConsulConfig {
 		ServerAutoJoin:       pointer.Of(true),
 		ClientAutoJoin:       pointer.Of(true),
 		AllowUnauthenticated: pointer.Of(true),
-		Timeout:              5 * time.Second,
+		Timeout:              pointer.Of(5 * time.Second),
 
 		// From Consul api package defaults
 		Addr:      def.Address,
@@ -207,9 +207,7 @@ func (c *ConsulConfig) Merge(b *ConsulConfig) *ConsulConfig {
 	if b.GRPCAddr != "" {
 		result.GRPCAddr = b.GRPCAddr
 	}
-	if b.Timeout != 0 {
-		result.Timeout = b.Timeout
-	}
+	result.Timeout = pointer.Merge(c.Timeout, b.Timeout)
 	if b.TimeoutHCL != "" {
 		result.TimeoutHCL = b.TimeoutHCL
 	}
@@ -258,6 +256,14 @@ func (c *ConsulConfig) Merge(b *ConsulConfig) *ConsulConfig {
 	return result
 }
 
+// Validate checks the values that the agent takes as they are.
+func (c *ConsulConfig) Validate() error {
+	if c != nil && c.Timeout != nil && *c.Timeout <= 0 {
+		return fmt.Errorf("consul.timeout must be positive, not %s; leave it out for the default", *c.Timeout)
+	}
+	return nil
+}
+
 // ApiConfig returns a usable Consul config that can be passed directly to
 // hashicorp/consul/api.  NOTE: datacenter is not set
 func (c *ConsulConfig) ApiConfig() (*consul.Config, error) {
@@ -274,12 +280,12 @@ func (c *ConsulConfig) ApiConfig() (*consul.Config, error) {
 	if c.Token != "" {
 		config.Token = c.Token
 	}
-	if c.Timeout != 0 {
+	if c.Timeout != nil {
 		// Create a custom Client to set the timeout
 		if config.HttpClient == nil {
 			config.HttpClient = &http.Client{}
 		}
-		config.HttpClient.Timeout = c.Timeout
+		config.HttpClient.Timeout = *c.Timeout
 		config.HttpClient.Transport = config.Transport
 	}
 	if c.Auth != "" {
@@ -328,6 +334,7 @@ func (c *ConsulConfig) Copy() *ConsulConfig {
 
 	nc := new(ConsulConfig)
 	*nc = *c
+	nc.Timeout = pointer.Copy(c.Timeout)
 
 	// Copy the bools
 	if nc.AutoAdvertise != nil {

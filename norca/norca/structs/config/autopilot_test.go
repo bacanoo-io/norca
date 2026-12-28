@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
 )
 
 func TestAutopilotConfig_Merge(t *testing.T) {
@@ -19,10 +20,10 @@ func TestAutopilotConfig_Merge(t *testing.T) {
 
 	c1 := &AutopilotConfig{
 		CleanupDeadServers:      &falseValue,
-		ServerStabilizationTime: 1 * time.Second,
-		LastContactThreshold:    1 * time.Second,
-		MaxTrailingLogs:         1,
-		MinQuorum:               1,
+		ServerStabilizationTime: pointer.Of(1 * time.Second),
+		LastContactThreshold:    pointer.Of(1 * time.Second),
+		MaxTrailingLogs:         pointer.Of(1),
+		MinQuorum:               pointer.Of(1),
 		EnableRedundancyZones:   &trueValue,
 		DisableUpgradeMigration: &falseValue,
 		EnableCustomUpgrades:    &trueValue,
@@ -30,10 +31,10 @@ func TestAutopilotConfig_Merge(t *testing.T) {
 
 	c2 := &AutopilotConfig{
 		CleanupDeadServers:      &trueValue,
-		ServerStabilizationTime: 2 * time.Second,
-		LastContactThreshold:    2 * time.Second,
-		MaxTrailingLogs:         2,
-		MinQuorum:               2,
+		ServerStabilizationTime: pointer.Of(2 * time.Second),
+		LastContactThreshold:    pointer.Of(2 * time.Second),
+		MaxTrailingLogs:         pointer.Of(2),
+		MinQuorum:               pointer.Of(2),
 		EnableRedundancyZones:   nil,
 		DisableUpgradeMigration: nil,
 		EnableCustomUpgrades:    nil,
@@ -41,10 +42,10 @@ func TestAutopilotConfig_Merge(t *testing.T) {
 
 	e := &AutopilotConfig{
 		CleanupDeadServers:      &trueValue,
-		ServerStabilizationTime: 2 * time.Second,
-		LastContactThreshold:    2 * time.Second,
-		MaxTrailingLogs:         2,
-		MinQuorum:               2,
+		ServerStabilizationTime: pointer.Of(2 * time.Second),
+		LastContactThreshold:    pointer.Of(2 * time.Second),
+		MaxTrailingLogs:         pointer.Of(2),
+		MinQuorum:               pointer.Of(2),
 		EnableRedundancyZones:   &trueValue,
 		DisableUpgradeMigration: &falseValue,
 		EnableCustomUpgrades:    &trueValue,

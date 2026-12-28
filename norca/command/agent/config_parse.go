@@ -87,11 +87,31 @@ func ParseConfigFile(path string) (*Config, error) {
 			},
 		},
 		{"server.server_join.retry_interval", &c.Server.ServerJoin.RetryInterval, &c.Server.ServerJoin.RetryIntervalHCL, nil},
-		{"consul.timeout", &c.Consul.Timeout, &c.Consul.TimeoutHCL, nil},
-		{"autopilot.server_stabilization_time", &c.Autopilot.ServerStabilizationTime, &c.Autopilot.ServerStabilizationTimeHCL, nil},
-		{"autopilot.last_contact_threshold", &c.Autopilot.LastContactThreshold, &c.Autopilot.LastContactThresholdHCL, nil},
-		{"autopilot.standby_failover_after", &c.Autopilot.StandbyFailoverAfter, &c.Autopilot.StandbyFailoverAfterHCL, nil},
-		{"autopilot.standby_cooldown", &c.Autopilot.StandbyCooldown, &c.Autopilot.StandbyCooldownHCL, nil},
+		{"consul.timeout", nil, &c.Consul.TimeoutHCL,
+			func(d *time.Duration) {
+				c.Consul.Timeout = d
+			},
+		},
+		{"autopilot.server_stabilization_time", nil, &c.Autopilot.ServerStabilizationTimeHCL,
+			func(d *time.Duration) {
+				c.Autopilot.ServerStabilizationTime = d
+			},
+		},
+		{"autopilot.last_contact_threshold", nil, &c.Autopilot.LastContactThresholdHCL,
+			func(d *time.Duration) {
+				c.Autopilot.LastContactThreshold = d
+			},
+		},
+		{"autopilot.standby_failover_after", nil, &c.Autopilot.StandbyFailoverAfterHCL,
+			func(d *time.Duration) {
+				c.Autopilot.StandbyFailoverAfter = d
+			},
+		},
+		{"autopilot.standby_cooldown", nil, &c.Autopilot.StandbyCooldownHCL,
+			func(d *time.Duration) {
+				c.Autopilot.StandbyCooldown = d
+			},
+		},
 		{"telemetry.collection_interval", &c.Telemetry.collectionInterval, &c.Telemetry.CollectionInterval, nil},
 		{"client.template.block_query_wait", nil, &c.Client.TemplateConfig.BlockQueryWaitTimeHCL,
 			func(d *time.Duration) {

@@ -335,20 +335,23 @@ func convertServerConfig(agentConfig *Config) (*norca.Config, error) {
 		conf.EventBufferSize = int64(*agentConfig.Server.EventBufferSize)
 	}
 	if agentConfig.Autopilot != nil {
+		if err := agentConfig.Autopilot.Validate(); err != nil {
+			return nil, err
+		}
 		if agentConfig.Autopilot.CleanupDeadServers != nil {
 			conf.AutopilotConfig.CleanupDeadServers = *agentConfig.Autopilot.CleanupDeadServers
 		}
-		if agentConfig.Autopilot.ServerStabilizationTime != 0 {
-			conf.AutopilotConfig.ServerStabilizationTime = agentConfig.Autopilot.ServerStabilizationTime
+		if agentConfig.Autopilot.ServerStabilizationTime != nil {
+			conf.AutopilotConfig.ServerStabilizationTime = *agentConfig.Autopilot.ServerStabilizationTime
 		}
-		if agentConfig.Autopilot.LastContactThreshold != 0 {
-			conf.AutopilotConfig.LastContactThreshold = agentConfig.Autopilot.LastContactThreshold
+		if agentConfig.Autopilot.LastContactThreshold != nil {
+			conf.AutopilotConfig.LastContactThreshold = *agentConfig.Autopilot.LastContactThreshold
 		}
-		if agentConfig.Autopilot.MaxTrailingLogs != 0 {
-			conf.AutopilotConfig.MaxTrailingLogs = uint64(agentConfig.Autopilot.MaxTrailingLogs)
+		if agentConfig.Autopilot.MaxTrailingLogs != nil {
+			conf.AutopilotConfig.MaxTrailingLogs = uint64(*agentConfig.Autopilot.MaxTrailingLogs)
 		}
-		if agentConfig.Autopilot.MinQuorum != 0 {
-			conf.AutopilotConfig.MinQuorum = uint(agentConfig.Autopilot.MinQuorum)
+		if agentConfig.Autopilot.MinQuorum != nil {
+			conf.AutopilotConfig.MinQuorum = uint(*agentConfig.Autopilot.MinQuorum)
 		}
 		if agentConfig.Autopilot.EnableRedundancyZones != nil {
 			conf.AutopilotConfig.EnableRedundancyZones = *agentConfig.Autopilot.EnableRedundancyZones
@@ -359,15 +362,14 @@ func convertServerConfig(agentConfig *Config) (*norca.Config, error) {
 		if agentConfig.Autopilot.EnableCustomUpgrades != nil {
 			conf.AutopilotConfig.EnableCustomUpgrades = *agentConfig.Autopilot.EnableCustomUpgrades
 		}
-		if agentConfig.Autopilot.TargetVoters < 0 {
-			return nil, fmt.Errorf("autopilot target_voters must not be negative")
+		if agentConfig.Autopilot.TargetVoters != nil {
+			conf.AutopilotConfig.TargetVoters = uint(*agentConfig.Autopilot.TargetVoters)
 		}
-		conf.AutopilotConfig.TargetVoters = uint(agentConfig.Autopilot.TargetVoters)
-		if agentConfig.Autopilot.StandbyFailoverAfter != 0 {
-			conf.AutopilotConfig.StandbyFailoverAfter = agentConfig.Autopilot.StandbyFailoverAfter
+		if agentConfig.Autopilot.StandbyFailoverAfter != nil {
+			conf.AutopilotConfig.StandbyFailoverAfter = *agentConfig.Autopilot.StandbyFailoverAfter
 		}
-		if agentConfig.Autopilot.StandbyCooldown != 0 {
-			conf.AutopilotConfig.StandbyCooldown = agentConfig.Autopilot.StandbyCooldown
+		if agentConfig.Autopilot.StandbyCooldown != nil {
+			conf.AutopilotConfig.StandbyCooldown = *agentConfig.Autopilot.StandbyCooldown
 		}
 		if err := conf.AutopilotConfig.ValidateStandby(); err != nil {
 			return nil, err

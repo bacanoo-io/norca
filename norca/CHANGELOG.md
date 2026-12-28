@@ -382,6 +382,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* agent: A wrong value of `last_contact_threshold`, `max_trailing_logs`, `server_stabilization_time`, `min_quorum`, `target_voters`, `standby_failover_after` and `standby_cooldown` of the `autopilot` block, and of `timeout` of the `consul` block, is refused at the start with the name of the setting. With a negative limit no server was healthy, and none became a voter. `server_stabilization_time = "0s"` is now taken: it was ignored, and 10 seconds were used. A `min_quorum` or `target_voters` of 0 in a later file replaces the value of an earlier one. Leave out `last_contact_threshold`, `max_trailing_logs` and `timeout` for their defaults, instead of a 0.
+
 * agent: The host data of a node, which `norca operator debug` collects, waits 5 seconds at most for the usage of the disks, and a mount that does not answer is left out. A mount of a file server that is gone held the request for ever.
 
 * client: On Windows, the end of a task whose process never opened its log pipe does not wait for ever for it.

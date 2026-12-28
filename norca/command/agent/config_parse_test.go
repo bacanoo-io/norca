@@ -16,8 +16,11 @@ import (
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/helper/telemetry"
+	"github.com/bacanoo-io/norca/norca/norca"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/norca/structs/config"
+	"github.com/mitchellh/cli"
+	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/require"
 )
 
@@ -291,7 +294,7 @@ var basicConfig = &Config{
 		ClientAutoJoin:       &trueValue,
 		AutoAdvertise:        &trueValue,
 		ChecksUseAdvertise:   &trueValue,
-		Timeout:              5 * time.Second,
+		Timeout:              pointer.Of(5 * time.Second),
 		TimeoutHCL:           "5s",
 	},
 	Vault: &config.VaultConfig{
@@ -327,19 +330,19 @@ var basicConfig = &Config{
 	Sentinel: &UnsupportedBlock{},
 	Autopilot: &config.AutopilotConfig{
 		CleanupDeadServers:         &trueValue,
-		ServerStabilizationTime:    23057 * time.Second,
+		ServerStabilizationTime:    pointer.Of(23057 * time.Second),
 		ServerStabilizationTimeHCL: "23057s",
-		LastContactThreshold:       12705 * time.Second,
+		LastContactThreshold:       pointer.Of(12705 * time.Second),
 		LastContactThresholdHCL:    "12705s",
-		MaxTrailingLogs:            17849,
-		MinQuorum:                  3,
+		MaxTrailingLogs:            pointer.Of(17849),
+		MinQuorum:                  pointer.Of(3),
 		EnableRedundancyZones:      &trueValue,
 		DisableUpgradeMigration:    &trueValue,
 		EnableCustomUpgrades:       &trueValue,
-		TargetVoters:               3,
-		StandbyFailoverAfter:       90 * time.Second,
+		TargetVoters:               pointer.Of(3),
+		StandbyFailoverAfter:       pointer.Of(90 * time.Second),
 		StandbyFailoverAfterHCL:    "90s",
-		StandbyCooldown:            10 * time.Minute,
+		StandbyCooldown:            pointer.Of(10 * time.Minute),
 		StandbyCooldownHCL:         "10m",
 	},
 	Plugins: []*config.PluginConfig{
@@ -978,6 +981,86 @@ func TestAgentConfig_AuthoritativeRegionRefused(t *testing.T) {
 
 			_, err := ParseConfigFile(path)
 			require.EqualError(t, err, want)
+		})
+	}
+}
+
+// A value that is set to zero is told from one that is not set, and a wrong one is
+// refused with its name.
+func TestConfig_ZeroAndNegativeValues(t *testing.T) {
+	ci.Parallel(t)
+
+	const first = `
+data_dir = "/tmp/norca"
+server { enabled = true }
+autopilot {
+  server_stabilization_time = "30s"
+  min_quorum                = 3
+  target_voters             = 3
+  standby_cooldown          = "1m"
+}`
+	for _, tc := range []struct {
+		name, second string
+		err          string
+		check        func(t *testing.T, c *norca.Config)
+	}{
+		{name: "not set", check: func(t *testing.T, c *norca.Config) {
+			must.Eq(t, 30*time.Second, c.AutopilotConfig.ServerStabilizationTime)
+			must.Eq(t, 200*time.Millisecond, c.AutopilotConfig.LastContactThreshold)
+			must.Eq(t, 250, c.AutopilotConfig.MaxTrailingLogs)
+			must.Eq(t, 3, c.AutopilotConfig.MinQuorum)
+			must.Eq(t, 3, c.AutopilotConfig.TargetVoters)
+			must.Eq(t, time.Minute, c.AutopilotConfig.StandbyCooldown)
+			must.Eq(t, structs.DefaultStandbyFailoverAfter, c.AutopilotConfig.StandbyFailoverAfter)
+		}},
+		{
+			name: "zero",
+			second: `autopilot {
+  server_stabilization_time = "0s"
+  min_quorum                = 0
+  target_voters             = 0
+  standby_cooldown          = "0s"
+}`,
+			check: func(t *testing.T, c *norca.Config) {
+				must.Eq(t, 0, c.AutopilotConfig.ServerStabilizationTime)
+				must.Eq(t, 0, c.AutopilotConfig.MinQuorum)
+				must.Eq(t, 0, c.AutopilotConfig.TargetVoters)
+				must.Eq(t, structs.DefaultStandbyCooldown, c.AutopilotConfig.StandbyCooldownOrDefault())
+			},
+		},
+		{name: "stabilization time", second: `autopilot { server_stabilization_time = "-1s" }`, err: "autopilot.server_stabilization_time"},
+		{name: "contact, negative", second: `autopilot { last_contact_threshold = "-5s" }`, err: "autopilot.last_contact_threshold"},
+		{name: "contact, zero", second: `autopilot { last_contact_threshold = "0s" }`, err: "autopilot.last_contact_threshold"},
+		{name: "trailing logs, negative", second: `autopilot { max_trailing_logs = -3 }`, err: "autopilot.max_trailing_logs"},
+		{name: "trailing logs, zero", second: `autopilot { max_trailing_logs = 0 }`, err: "autopilot.max_trailing_logs"},
+		{name: "quorum", second: `autopilot { min_quorum = -1 }`, err: "autopilot.min_quorum"},
+		{name: "voters", second: `autopilot { target_voters = -1 }`, err: "autopilot.target_voters"},
+		{name: "failover", second: `autopilot { standby_failover_after = "-1s" }`, err: "autopilot.standby_failover_after"},
+		{name: "cooldown", second: `autopilot { standby_cooldown = "-1s" }`, err: "autopilot.standby_cooldown"},
+		{name: "consul, negative", second: `consul { timeout = "-5s" }`, err: "consul.timeout"},
+		{name: "consul, zero", second: `consul { timeout = "0s" }`, err: "consul.timeout"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conf := DefaultConfig()
+			for i, content := range []string{first, tc.second} {
+				path := filepath.Join(t.TempDir(), fmt.Sprintf("%d.hcl", i))
+				must.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+				file, err := ParseConfigFile(path)
+				must.NoError(t, err)
+				conf = conf.Merge(file)
+			}
+			ui := cli.NewMockUi()
+			valid := (&Command{Ui: ui}).IsValidConfig(conf, DefaultConfig())
+			if tc.err != "" {
+				must.False(t, valid)
+				must.StrContains(t, ui.ErrorWriter.String(), tc.err)
+				return
+			}
+			must.True(t, valid, must.Sprint(ui.ErrorWriter.String()))
+			must.NoError(t, conf.normalizeAddrs())
+			got, err := convertServerConfig(conf)
+			must.NoError(t, err)
+			tc.check(t, got)
 		})
 	}
 }
