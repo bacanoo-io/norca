@@ -441,6 +441,22 @@ func isAllowedAccelerator(accelerator string) bool {
 	return true
 }
 
+// kvmDevice is the device that QEMU opens for the accelerator kvm.
+const kvmDevice = "/dev/kvm"
+
+// acceleratorDevices returns the devices that the cgroup of the VM has to allow for its
+// accelerator, beside those that every task can use. On a host without KVM there is none: QEMU
+// says so itself, or takes the next accelerator of the list.
+func acceleratorDevices(accelerator, kvm string) []*drivers.DeviceConfig {
+	if !slices.Contains(strings.Split(accelerator, ":"), "kvm") {
+		return nil
+	}
+	if _, err := os.Stat(kvm); err != nil {
+		return nil
+	}
+	return []*drivers.DeviceConfig{{HostPath: kvm, Permissions: "rw"}}
+}
+
 // optionValue returns s as a part of an option of QEMU: a comma in it does not end that part.
 func optionValue(s string) string {
 	return strings.ReplaceAll(s, ",", ",,")
@@ -731,6 +747,7 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 	}
 	if execCmd.BasicProcessCgroup {
 		execCmd.Resources = executor.CgroupResources(cfg)
+		execCmd.Devices = acceleratorDevices(accelerator, kvmDevice)
 	}
 	ps, err := execImpl.Launch(execCmd)
 	if err != nil {

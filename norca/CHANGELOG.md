@@ -394,6 +394,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* driver/qemu: A VM with `accelerator = "kvm"` starts on a node with cgroups v2 whose client runs as root. The cgroup of the task did not allow the device `/dev/kvm`, so QEMU ended with `Could not access KVM kernel module: Operation not permitted`, and with `kvm:tcg` it ran without KVM.
+
 * client: An agent outside every cloud starts in a few seconds. It asked the metadata services of four clouds one after the other and waited up to 20 seconds for answers that never come. The servers could count the node as down in that time, so a restart of the agent stopped its tasks and started them again. All are asked at the same time now, and the start waits 3 seconds at most. One that answers later still counts.
 
 * cli: `norca job stop` ends with exit code 0 when it stops a job whose deployment still runs. The stop cancels the deployment, and the command took that for its own failure and ended with 1.

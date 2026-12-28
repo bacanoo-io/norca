@@ -323,6 +323,25 @@ func TestIsAllowedDriveInterface(t *testing.T) {
 	}
 }
 
+func TestAcceleratorDevices(t *testing.T) {
+	ci.Parallel(t)
+
+	kvm := filepath.Join(t.TempDir(), "kvm")
+	require.Empty(t, acceleratorDevices("kvm", kvm), "a host without KVM")
+	require.NoError(t, os.WriteFile(kvm, nil, 0o600))
+
+	device := []*drivers.DeviceConfig{{HostPath: kvm, Permissions: "rw"}}
+	for accelerator, want := range map[string][]*drivers.DeviceConfig{
+		"kvm":     device,
+		"kvm:tcg": device,
+		"tcg:kvm": device,
+		"tcg":     nil,
+		"xen":     nil,
+	} {
+		require.Equal(t, want, acceleratorDevices(accelerator, kvm), accelerator)
+	}
+}
+
 func TestIsAllowedImagePath(t *testing.T) {
 	ci.Parallel(t)
 
