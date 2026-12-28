@@ -826,6 +826,13 @@ func TestSidecarTask_MergeIntoTask(t *testing.T) {
 	sTask.MergeIntoTask(task)
 	require.Exactly(t, expected, task)
 
+	// Logs that are turned off, with the sizes left as they are
+	sTask.LogConfig = &LogConfig{Disabled: true}
+	expected.LogConfig.Disabled = true
+
+	sTask.MergeIntoTask(task)
+	require.Exactly(t, expected, task)
+
 	// Check that changing just driver config doesn't replace map
 	sTask.Config["abc"] = 123
 	expected.Config["abc"] = 123
