@@ -284,6 +284,21 @@ func (o *CSIMountOptions) Merge(p *CSIMountOptions) {
 // API or in Nomad's logs.
 type CSISecrets map[string]string
 
+// String returns the names of the secrets without their values, so that these
+// don't get into a log or an error.
+func (s CSISecrets) String() string {
+	redacted := make(map[string]string, len(s))
+	for k := range s {
+		redacted[k] = "[REDACTED]"
+	}
+	return fmt.Sprintf("csi.CSISecrets(%v)", redacted)
+}
+
+// GoString returns the same as String.
+func (s CSISecrets) GoString() string {
+	return s.String()
+}
+
 // csiSecretsHeader is the header that carries the CSISecrets of a request.
 const csiSecretsHeader = "X-Nomad-CSI-Secrets"
 

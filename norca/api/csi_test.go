@@ -5,6 +5,8 @@
 package api
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -107,4 +109,24 @@ func TestCSISecrets_Header(t *testing.T) {
 	} {
 		must.Eq(t, want, secrets.header())
 	}
+}
+
+// The secrets are not in the text of a volume, of a request or of an error.
+func TestCSISecrets_Hidden(t *testing.T) {
+	testutil.Parallel(t)
+
+	secrets := CSISecrets{"password": "hunter2"}
+	for _, v := range []any{
+		secrets, &CSIVolume{Secrets: secrets}, CSISnapshot{Secrets: secrets},
+	} {
+		for _, format := range []string{"%v", "%+v", "%#v", "%s"} {
+			must.StrNotContains(t, fmt.Sprintf(format, v), "hunter2")
+		}
+	}
+	must.StrContains(t, secrets.String(), "password")
+
+	// What is sent has them.
+	body, err := json.Marshal(CSIVolume{Secrets: secrets})
+	must.NoError(t, err)
+	must.StrContains(t, string(body), "hunter2")
 }

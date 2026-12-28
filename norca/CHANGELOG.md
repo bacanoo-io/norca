@@ -388,6 +388,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* api: The text of `CSISecrets` has the names of the secrets, not their values, so these do not get into a log.
+
 * drivers: An external driver that adds a text to an error of a start keeps whether the start can be tried again. Before, the task failed for good.
 
 * autopilot: `operator autopilot set-config`, the API and a release refuse a negative `last_contact_threshold` and `server_stabilization_time`, as the configuration of the agent does. With such a limit no server is healthy.
