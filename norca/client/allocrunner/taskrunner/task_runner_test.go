@@ -379,6 +379,85 @@ func TestTaskRunner_Restore_Running(t *testing.T) {
 	assert.Equal(t, 1, started)
 }
 
+// TestTaskRunner_Restore_NoCgroup: a restored task that runs needs no cgroup to be made. When
+// there is none, the end of the task is reported all the same.
+func TestTaskRunner_Restore_NoCgroup(t *testing.T) {
+	ci.Parallel(t)
+
+	alloc := mock.BatchAlloc()
+	task := alloc.Job.TaskGroups[0].Tasks[0]
+	task.Driver = "mock_driver"
+	task.Config = map[string]any{"run_for": "2s"}
+	conf, cleanup := testTaskRunnerConfig(t, alloc, task.Name)
+	defer cleanup()
+	conf.StateDB = cstate.NewMemDB(conf.Logger)
+
+	origTR, err := NewTaskRunner(conf)
+	must.NoError(t, err)
+	go origTR.Run()
+	defer func() { _ = origTR.Kill(context.Background(), structs.NewTaskEvent("cleanup")) }()
+	testWaitForTaskToStart(t, origTR)
+	origTR.Shutdown()
+
+	conf.CpusetCgroupPathGetter = noCgroup
+	newTR, err := NewTaskRunner(conf)
+	must.NoError(t, err)
+	must.NoError(t, newTR.Restore())
+	go newTR.Run()
+	defer func() { _ = newTR.Kill(context.Background(), structs.NewTaskEvent("cleanup")) }()
+
+	testWaitForTaskToDie(t, newTR)
+	must.False(t, newTR.TaskState().Failed)
+}
+
+// TestTaskRunner_Shutdown_NoCgroup: the shutdown of the client does not wait for a task that
+// waits for its cgroup, and the task has not failed by that.
+func TestTaskRunner_Shutdown_NoCgroup(t *testing.T) {
+	ci.Parallel(t)
+
+	alloc := mock.BatchAlloc()
+	task := alloc.Job.TaskGroups[0].Tasks[0]
+	task.Driver = "mock_driver"
+	task.Config = map[string]any{"run_for": "2s"}
+	conf, cleanup := testTaskRunnerConfig(t, alloc, task.Name)
+	defer cleanup()
+	waits := make(chan struct{})
+	conf.CpusetCgroupPathGetter = func(ctx context.Context) (string, error) {
+		close(waits)
+		return noCgroup(ctx)
+	}
+
+	tr, err := NewTaskRunner(conf)
+	must.NoError(t, err)
+	go tr.Run()
+	defer func() { _ = tr.Kill(context.Background(), structs.NewTaskEvent("cleanup")) }()
+	mustClose(t, waits, "the task does not wait for its cgroup")
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		tr.Shutdown()
+	}()
+	mustClose(t, done, "the shutdown waits for the cgroup")
+	must.Eq(t, structs.TaskStatePending, tr.TaskState().State)
+	must.False(t, tr.TaskState().Failed)
+}
+
+func mustClose(t *testing.T, ch <-chan struct{}, otherwise string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(20 * time.Second):
+		t.Fatal(otherwise)
+	}
+}
+
+// noCgroup is the wait for a cgroup that nobody makes.
+func noCgroup(ctx context.Context) (string, error) {
+	<-ctx.Done()
+	return "", ctx.Err()
+}
+
 // TestTaskRunner_Restore_Dead asserts that restoring a dead task will place it
 // back in the correct state. If the task was waiting for an alloc restart it
 // must be able to be restarted after restore, otherwise a restart must fail.

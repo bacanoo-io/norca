@@ -477,6 +477,8 @@ func (ar *allocRunner) Run() {
 			go restartInNewNamespace(ar.logger, tasks)
 		}
 		ar.startTasksTrace(startCtx, startSpan)
+	} else if mayRun {
+		ar.trackCgroups()
 	}
 
 	// Run the runners (blocks until they exit)
@@ -493,6 +495,21 @@ func (ar *allocRunner) Run() {
 		ar.logger.Error("postrun failed", "error", err)
 	}
 
+}
+
+// trackCgroups makes the cgroups of an allocation that is to stop, whose prerun hooks do not run,
+// when a task of it has not ended. The client can start again before a poststop task has started
+// or ended: without this, the task would wait for its cgroup for ever (Norca).
+func (ar *allocRunner) trackCgroups() {
+	if ar.cpusetManager == nil {
+		return
+	}
+	for _, tr := range ar.tasks {
+		if tr.TaskState().State != structs.TaskStateDead {
+			ar.cpusetManager.AddAlloc(ar.Alloc()) // the cgroup hook removes it after the tasks
+			return
+		}
+	}
 }
 
 // shouldRun returns true if the alloc is in a state that the alloc runner

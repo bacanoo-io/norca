@@ -770,7 +770,10 @@ MAIN:
 		}
 
 		// Run the task
-		if err := tr.runDriver(); err != nil {
+		if err := tr.runDriver(); errors.Is(err, errShutdown) {
+			endStart(nil)
+			return
+		} else if err != nil {
 			telemetry.LogWith(tr.logger, startCtx).Error("running driver failed", "error", err)
 			tr.restartTracker.SetStartError(err)
 			endStart(err)
@@ -1028,14 +1031,49 @@ func (tr *TaskRunner) shouldRestart() (bool, time.Duration) {
 	}
 }
 
+// errShutdown is the end of a wait by the shutdown of the client.
+var errShutdown = errors.New("the client shuts down")
+
+// waitForCgroup waits until the task has its cgroup, and returns its path. A shutdown of the
+// client ends the wait with errShutdown (Norca).
+func (tr *TaskRunner) waitForCgroup() (string, error) {
+	ctx, cancel := context.WithCancel(tr.killCtx)
+	defer cancel()
+	defer context.AfterFunc(tr.shutdownCtx, cancel)()
+
+	path, err := tr.cpusetCgroupPathGetter(ctx)
+	if err != nil && tr.killCtx.Err() == nil && tr.shutdownCtx.Err() != nil {
+		return "", errShutdown
+	}
+	return path, err
+}
+
 // runDriver runs the driver and waits for it to exit
 // runDriver emits an appropriate task event on success/failure
 func (tr *TaskRunner) runDriver() error {
 
+	// If there's already a task handle (eg from a Restore) there's nothing
+	// to do except update state. This comes before the wait for the cgroup,
+	// which only a start needs: the task can end, and its cgroup go (Norca).
+	if tr.getDriverHandle() != nil {
+		// Ensure running state is persisted but do *not* append a new
+		// task event as restoring is a client event and not relevant
+		// to a task's lifecycle. updateStateImpl needs the state lock,
+		// like in UpdateState (Norca).
+		tr.stateLock.Lock()
+		err := tr.updateStateImpl(structs.TaskStateRunning)
+		tr.stateLock.Unlock()
+		if err != nil {
+			//TODO return error and destroy task to avoid an orphaned task?
+			tr.logger.Warn("error persisting task state", "error", err)
+		}
+		return nil
+	}
+
 	taskConfig := tr.buildTaskConfig()
 	if tr.cpusetCgroupPathGetter != nil {
 		tr.logger.Trace("waiting for cgroup to exist for", "alloc_id", tr.allocID, "task", tr.taskName)
-		cpusetCgroupPath, err := tr.cpusetCgroupPathGetter(tr.killCtx)
+		cpusetCgroupPath, err := tr.waitForCgroup()
 		if err != nil {
 			return err
 		}
@@ -1074,23 +1112,6 @@ func (tr *TaskRunner) runDriver() error {
 		encodeErr := fmt.Errorf("failed to encode driver config: %v", err)
 		tr.EmitEvent(structs.NewTaskEvent(structs.TaskFailedValidation).SetValidationError(encodeErr))
 		return encodeErr
-	}
-
-	// If there's already a task handle (eg from a Restore) there's nothing
-	// to do except update state.
-	if tr.getDriverHandle() != nil {
-		// Ensure running state is persisted but do *not* append a new
-		// task event as restoring is a client event and not relevant
-		// to a task's lifecycle. updateStateImpl needs the state lock,
-		// like in UpdateState (Norca).
-		tr.stateLock.Lock()
-		err := tr.updateStateImpl(structs.TaskStateRunning)
-		tr.stateLock.Unlock()
-		if err != nil {
-			//TODO return error and destroy task to avoid an orphaned task?
-			tr.logger.Warn("error persisting task state", "error", err)
-		}
-		return nil
 	}
 
 	if names := tr.envBuilder.Build().Refused(); len(names) > 0 {

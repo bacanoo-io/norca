@@ -394,6 +394,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* client: On cgroups v2, a task of a stopped allocation could stay `running` for ever when the agent started again before the allocation had ended, as while a `poststop` task ran: the client waited for a cgroup that nobody made. The allocation never ended, its resources stayed taken, and the agent did not shut down in time.
+
 * rigger: A task template may wait for a service that its own group registers when another group of the job registers the service too, without a wait for it. Norca takes such a job, but Rigger refused it.
 
 * docker: `norca alloc exec` into a container always ends with the exit code of its command. Now and then, a session whose input was still open at the end ended with the error `failed to start exec: io: read/write on closed pipe` instead.
