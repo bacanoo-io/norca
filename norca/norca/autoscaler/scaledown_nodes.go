@@ -64,7 +64,7 @@ type stay struct {
 var errLookIsLate = errors.New("the check of another node group took too long")
 
 // errUnheard says that a node may go, or its work have another place, only when nodes are there of
-// which this leader has not heard yet. The next look says more.
+// which this leader, or the operator, has not heard yet. The next look says more.
 var errUnheard = errors.New("the leader has not heard yet of the nodes that would go or take the work")
 
 // downCheck is what the checks of a group found, kept for the next ones.
@@ -369,4 +369,20 @@ func withCondition(list []any, c map[string]any, now time.Time) []any {
 func followsList(status map[string]any) bool {
 	list, _ := status[supportsKey].([]any)
 	return slices.Contains(list, any(scaleDownNodesKey))
+}
+
+// nodesWithMachine returns the IDs of the nodes in status.nodes, where the operator has an
+// entry for each of its machines. It is nil when there are no entries.
+func nodesWithMachine(status map[string]any) map[string]bool {
+	list, _ := status["nodes"].([]any)
+	if len(list) == 0 {
+		return nil
+	}
+	ids := make(map[string]bool, len(list))
+	for _, raw := range list {
+		if id := asString(asMap(raw)["node"]); id != "" {
+			ids[id] = true
+		}
+	}
+	return ids
 }

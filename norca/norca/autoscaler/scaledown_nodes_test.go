@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/shoenig/test/must"
@@ -120,6 +121,36 @@ func TestScaleDown_NodesLetGo(t *testing.T) {
 	}
 	must.Eq(t, []string{"n7", "n8", "n9"}, names)
 	must.Eq(t, any("False"), heldOf(scaler)["status"])
+}
+
+// A node whose machine was deleted looks ready until its heartbeat is missed. The operator can't
+// take it again, so it is no node that may go.
+func TestScaleDown_NodesLetGo_MachineIsGone(t *testing.T) {
+	ci.Parallel(t)
+	c, scaler, _ := heldCluster(t, 12, knowsList)
+	records := make([]any, len(c.nodes))
+	for i, node := range c.nodes {
+		records[i] = map[string]any{"instance": "i-" + node.Name, "node": node.ID, "ready": true, "state": "running"}
+	}
+	scaler.setStatus("workers-a", map[string]any{"nodes": records})
+
+	gone := c.nodes[0].Copy()
+	gone.ID, gone.Name, gone.SecretID = uuid.Generate(), "gone", uuid.Generate()
+	gone.SchedulingEligibility = structs.NodeSchedulingIneligible
+	c.index++
+	must.NoError(t, c.h.store.UpsertNode(structs.MsgTypeTestSetup, c.index, gone))
+
+	c.look(40)
+	must.MapEmpty(t, scaledTo(scaler.fakeObjectScaler))
+	must.Eq(t, any("True"), heldOf(scaler)["status"])
+
+	// The operator has not seen yet which nodes its machines are.
+	for _, raw := range records {
+		delete(asMap(raw), "node")
+	}
+	scaler.setStatus("workers-a", map[string]any{"nodes": records})
+	c.look(40)
+	must.MapEmpty(t, scaledTo(scaler.fakeObjectScaler))
 }
 
 // An operator that does not know the list takes the first node, so that one counts.

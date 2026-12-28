@@ -278,6 +278,10 @@ type demandGroup struct {
 	followsList bool
 	letGo       []*structs.Node
 	heldMsg     string
+
+	// hasMachine are the IDs of the nodes that the operator has a machine of, nil when its
+	// status does not list its machines.
+	hasMachine map[string]bool
 }
 
 // vnode is a virtual node: the room that is left on it, whether any work was
@@ -450,6 +454,7 @@ func (r *runner) readDemandGroups(now time.Time) ([]*demandGroup, error) {
 		g.down = down
 		g.veto, g.vetoUntil, g.vetoMsg = scaleDownVeto(status)
 		g.followsList, g.heldMsg = followsList(status), heldMessage(status)
+		g.hasMachine = nodesWithMachine(status)
 
 		if v, ok := status["replicas"]; ok {
 			g.ready = asInt(v)

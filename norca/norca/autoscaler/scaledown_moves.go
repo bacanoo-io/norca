@@ -131,14 +131,24 @@ type leaver struct {
 
 // leavers returns the nodes of the group in the order in which the operator takes them, those
 // that count as missing too when it does not take one of the list: it can be one of them.
+//
+// An operator that takes one of the list has to have its machine. A node whose machine was
+// deleted looks ready until its heartbeat is missed, and has no work then, so it would come
+// first. When no ready node is known to have a machine the operator has yet to look, and
+// errUnheard is returned.
 func (m *mover) leavers(g *demandGroup) ([]leaver, error) {
 	nodes := g.members
 	if !g.followsList {
 		nodes = slices.Concat(nodes, g.missing)
 	}
 	var out []leaver
+	isWithoutMachine := false
 	for _, node := range nodes {
 		if node.Status != structs.NodeStatusReady || node.Meta[metaProtect] == "true" {
+			continue
+		}
+		if g.followsList && g.hasMachine != nil && !g.hasMachine[node.ID] {
+			isWithoutMachine = true
 			continue
 		}
 		allocs, err := m.plan.Allocs(node.ID)
@@ -146,6 +156,9 @@ func (m *mover) leavers(g *demandGroup) ([]leaver, error) {
 			return nil, err
 		}
 		out = append(out, leaver{node: node, allocs: allocs})
+	}
+	if len(out) == 0 && isWithoutMachine {
+		return nil, errUnheard
 	}
 	slices.SortFunc(out, func(a, b leaver) int {
 		return cmp.Or(cmp.Compare(len(a.allocs), len(b.allocs)), cmp.Compare(a.node.CreateIndex, b.node.CreateIndex))
