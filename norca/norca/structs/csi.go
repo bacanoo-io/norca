@@ -231,11 +231,12 @@ func (o *CSIMountOptions) Equal(p *CSIMountOptions) bool {
 }
 
 // CSIMountOptions implements the Stringer and GoStringer interfaces to prevent
-// accidental leakage of sensitive mount flags via logs.
-var _ fmt.Stringer = &CSIMountOptions{}
-var _ fmt.GoStringer = &CSIMountOptions{}
+// accidental leakage of sensitive mount flags via logs. The methods are on the
+// value, so that they hold for a value and for a pointer.
+var _ fmt.Stringer = CSIMountOptions{}
+var _ fmt.GoStringer = CSIMountOptions{}
 
-func (o *CSIMountOptions) String() string {
+func (o CSIMountOptions) String() string {
 	mountFlagsString := "nil"
 	if len(o.MountFlags) != 0 {
 		mountFlagsString = "[REDACTED]"
@@ -244,7 +245,7 @@ func (o *CSIMountOptions) String() string {
 	return fmt.Sprintf("csi.CSIOptions(FSType: %s, MountFlags: %s)", o.FSType, mountFlagsString)
 }
 
-func (o *CSIMountOptions) GoString() string {
+func (o CSIMountOptions) GoString() string {
 	return o.String()
 }
 
@@ -253,19 +254,20 @@ func (o *CSIMountOptions) GoString() string {
 type CSISecrets map[string]string
 
 // CSISecrets implements the Stringer and GoStringer interfaces to prevent
-// accidental leakage of secrets via logs.
-var _ fmt.Stringer = &CSISecrets{}
-var _ fmt.GoStringer = &CSISecrets{}
+// accidental leakage of secrets via logs. The methods are on the value, so that
+// they hold for the field of a volume or a request too.
+var _ fmt.Stringer = CSISecrets{}
+var _ fmt.GoStringer = CSISecrets{}
 
-func (s *CSISecrets) String() string {
+func (s CSISecrets) String() string {
 	redacted := map[string]string{}
-	for k := range *s {
+	for k := range s {
 		redacted[k] = "[REDACTED]"
 	}
 	return fmt.Sprintf("csi.CSISecrets(%v)", redacted)
 }
 
-func (s *CSISecrets) GoString() string {
+func (s CSISecrets) GoString() string {
 	return s.String()
 }
 

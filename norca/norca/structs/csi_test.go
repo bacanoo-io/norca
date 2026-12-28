@@ -48,6 +48,32 @@ func TestCSIMountOptions_Equal(t *testing.T) {
 }
 
 // TestCSIVolumeClaim ensures that a volume claim workflows work as expected.
+// Nothing that is printed or logged shows the secrets of a volume, whether a
+// pointer or a value is given.
+func TestCSIVolume_FormatHidesSecrets(t *testing.T) {
+	ci.Parallel(t)
+
+	secrets := CSISecrets{"key": "hidden-value"}
+	options := CSIMountOptions{FSType: "ext4", MountFlags: []string{"password=hidden-value"}}
+	volume := CSIVolume{ID: "data", Secrets: secrets, MountOptions: &options}
+	for name, value := range map[string]any{
+		"secrets":                secrets,
+		"pointer to secrets":     &secrets,
+		"options":                options,
+		"pointer to options":     &options,
+		"volume":                 volume,
+		"pointer to volume":      &volume,
+		"delete request":         CSIVolumeDeleteRequest{Secrets: secrets},
+		"pointer to the request": &CSIVolumeDeleteRequest{Secrets: secrets},
+	} {
+		for _, format := range []string{"%v", "%+v", "%#v", "%s"} {
+			must.StrNotContains(t, fmt.Sprintf(format, value), "hidden-value", must.Sprintf("%s, format %s", name, format[1:]))
+		}
+	}
+	must.Eq(t, "csi.CSISecrets(map[key:[REDACTED]])", fmt.Sprint(secrets))
+	must.Eq(t, "<nil>", fmt.Sprint((*CSIMountOptions)(nil)))
+}
+
 func TestCSIVolumeClaim(t *testing.T) {
 	ci.Parallel(t)
 
