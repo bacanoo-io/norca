@@ -89,6 +89,11 @@ const (
 	CertificateDefaultValidity = 90 * 24 * time.Hour
 	CertificateMaxValidity     = 365 * 24 * time.Hour
 
+	// CertificateMinHeldPart is the part of the validity, one in so many, for
+	// which a certificate is held before it is renewed, whatever the spec or
+	// the issuer asks for.
+	CertificateMinHeldPart = 10
+
 	// CertificateDefaultKeyType is the key type of a certificate that names
 	// none.
 	CertificateDefaultKeyType = "ecdsa-p256"
@@ -630,8 +635,8 @@ func (s *CertificateSpec) Validate() error {
 	if err != nil {
 		return err
 	}
-	if renewBefore >= validity {
-		return fmt.Errorf("renew_before %q is not shorter than the validity", s.RenewBefore)
+	if renewBefore > validity-validity/CertificateMinHeldPart {
+		return fmt.Errorf("renew_before %q leaves less than a tenth of the validity, %s, before the certificate is renewed", s.RenewBefore, validity)
 	}
 	if len(s.DNSNames) == 0 && len(s.IPAddresses) == 0 {
 		return errors.New("a certificate needs a DNS name or an IP address")

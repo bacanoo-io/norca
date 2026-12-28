@@ -982,6 +982,40 @@ func (ca *testCA) sign(t *testing.T, pub crypto.PublicKey, names []string, chang
 	return encodeCertificatePEM(der)
 }
 
+func TestCertificateRenewAt(t *testing.T) {
+	ci.Parallel(t)
+
+	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	in := func(d time.Duration) string { return now.Add(d).Format(time.RFC3339) }
+	tests := []struct {
+		name        string
+		validity    time.Duration
+		renewBefore string
+		suggested   string
+		expected    time.Duration
+	}{
+		{name: "two thirds of the validity", validity: 30 * time.Hour, expected: 20 * time.Hour},
+		{name: "renew_before", validity: 30 * time.Hour, renewBefore: "5h", expected: 25 * time.Hour},
+		{name: "the issuer suggests a time", validity: 30 * time.Hour, renewBefore: "5h", suggested: in(4 * time.Hour), expected: 4 * time.Hour},
+		{name: "a suggestion after the end", validity: 30 * time.Hour, suggested: in(31 * time.Hour), expected: 20 * time.Hour},
+		{name: "renew_before longer than the validity of the issuer", validity: 30 * time.Hour, renewBefore: "720h", expected: 20 * time.Hour},
+		{name: "renew_before close to the validity of the issuer", validity: 30 * time.Hour, renewBefore: "29h59m59s", expected: 3 * time.Hour},
+		{name: "the issuer suggests to renew at once", validity: 30 * time.Hour, suggested: in(time.Second), expected: 3 * time.Hour},
+		{name: "a certificate that ends in a moment", validity: 3 * time.Second, expected: operatorsRetry},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cert := &x509.Certificate{NotBefore: now, NotAfter: now.Add(tt.validity)}
+			spec := &structs.CertificateSpec{RenewBefore: tt.renewBefore}
+			must.Eq(t, now.Add(tt.expected), certificateRenewAt(cert, spec, tt.suggested, now))
+		})
+	}
+
+	// A certificate that was issued long ago, or by a clock that is behind.
+	old := &x509.Certificate{NotBefore: now.Add(-27 * time.Hour), NotAfter: now.Add(3 * time.Hour)}
+	must.Eq(t, now.Add(18*time.Minute), certificateRenewAt(old, &structs.CertificateSpec{}, "", now))
+}
+
 func TestCheckOrderChain(t *testing.T) {
 	ci.Parallel(t)
 
@@ -1242,7 +1276,7 @@ func TestCertificate_ExternalIssuerChain(t *testing.T) {
 	}
 
 	ordered := c.waitFor("default", "web-tls", "an order", func(_ *structs.CustomObject, st *structs.CertificateStatus) bool { return st.Order != "" })
-	suggested := time.Now().Add(2 * time.Hour).UTC().Truncate(time.Second)
+	suggested := time.Now().Add(6 * time.Hour).UTC().Truncate(time.Second)
 	leaf := fulfil(ordered.Order, suggested.Format(time.RFC3339))
 	issued := c.waitFor("default", "web-tls", "issued", certReady)
 	must.Eq(t, certificateSerial(leaf), issued.Serial)

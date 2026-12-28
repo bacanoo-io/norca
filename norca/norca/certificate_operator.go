@@ -1220,14 +1220,24 @@ func (o *certificateOperator) issuanceNeeded(p *certificatePass, spec *structs.C
 // certificateRenewAt returns when a certificate is renewed: the time the
 // issuer suggests, else renew_before ahead of the end of the validity, else
 // at two thirds of the validity.
-func certificateRenewAt(cert *x509.Certificate, spec *structs.CertificateSpec, suggested string) time.Time {
+//
+// It is never sooner than a tenth of what is left of the validity at now, the
+// time of the issue. The validity is what the issuer gives, not always what
+// the spec asks for: a renewal that is due right after the issue would repeat
+// without end, each time with a new version of the secret for the tasks and,
+// at an external issuer, a new order.
+func certificateRenewAt(cert *x509.Certificate, spec *structs.CertificateSpec, suggested string, now time.Time) time.Time {
+	renewAt := cert.NotBefore.Add(cert.NotAfter.Sub(cert.NotBefore) * 2 / 3)
 	if t, err := time.Parse(time.RFC3339, suggested); err == nil && t.After(cert.NotBefore) && t.Before(cert.NotAfter) {
-		return t
+		renewAt = t
+	} else if before, err := spec.RenewBeforeDuration(); err == nil && before > 0 && before < cert.NotAfter.Sub(cert.NotBefore) {
+		renewAt = cert.NotAfter.Add(-before)
 	}
-	if before, err := spec.RenewBeforeDuration(); err == nil && before > 0 && before < cert.NotAfter.Sub(cert.NotBefore) {
-		return cert.NotAfter.Add(-before)
+	earliest := now.Add(max(operatorsRetry, cert.NotAfter.Sub(now)/structs.CertificateMinHeldPart))
+	if renewAt.Before(earliest) {
+		return earliest
 	}
-	return cert.NotBefore.Add(cert.NotAfter.Sub(cert.NotBefore) * 2 / 3)
+	return renewAt
 }
 
 // fail records a failed attempt: the next one waits, longer every time.
@@ -1336,12 +1346,7 @@ func (o *certificateOperator) appendEarlier(obj *structs.CustomObject, list []*s
 func (o *certificateOperator) issued(p *certificatePass, obj *structs.CustomObject, spec *structs.CertificateSpec,
 	st *structs.CertificateStatus, out *certificateOutcome, cert *x509.Certificate, authority, suggestedRenewal string, version uint64, renewal bool) {
 
-	renewAt := certificateRenewAt(cert, spec, suggestedRenewal)
-	// Never due at once, whatever the certificate says: the renewal would
-	// repeat on every run of the operator.
-	if earliest := p.now.Add(operatorsRetry); renewAt.Before(earliest) {
-		renewAt = earliest
-	}
+	renewAt := certificateRenewAt(cert, spec, suggestedRenewal, p.now)
 	*st = structs.CertificateStatus{
 		Issuer:        spec.Issuer,
 		Authority:     authority,

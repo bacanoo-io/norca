@@ -89,7 +89,9 @@ func TestCertificateSpec_Validate(t *testing.T) {
 		{name: "invalid secret path", change: func(s *CertificateSpec) { s.SecretPath = "/certs" }, expected: "invalid secret path"},
 		{name: "validity too long", change: func(s *CertificateSpec) { s.Validity = "9000h" }, expected: "longer than the maximum"},
 		{name: "validity too short", change: func(s *CertificateSpec) { s.Validity = "10m" }, expected: "shorter than an hour"},
-		{name: "renew_before not shorter than the validity", change: func(s *CertificateSpec) { s.Validity, s.RenewBefore = "24h", "24h" }, expected: "not shorter"},
+		{name: "renew_before not shorter than the validity", change: func(s *CertificateSpec) { s.Validity, s.RenewBefore = "24h", "24h" }, expected: "leaves less than a tenth of the validity"},
+		{name: "renew_before that leaves a second", change: func(s *CertificateSpec) { s.Validity, s.RenewBefore = "1h", "59m59s" }, expected: "leaves less than a tenth of the validity"},
+		{name: "renew_before of nine tenths", change: func(s *CertificateSpec) { s.Validity, s.RenewBefore = "10h", "9h" }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
