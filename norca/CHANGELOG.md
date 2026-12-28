@@ -408,6 +408,8 @@ BUG FIXES:
 
 * client: On cgroups v2, a task of a stopped allocation could stay `running` for ever when the agent started again before the allocation had ended, as while a `poststop` task ran: the client waited for a cgroup that nobody made. The allocation never ended, its resources stayed taken, and the agent did not shut down in time.
 
+* server: When a write into the Raft store fails, as on a disk error, the store shows none of its entries, and deletes them before the next write. Before, some of them could stay in the store although Raft counted them as not written. After a later write and a restart, such a server could have old entries at the end of its log, and vote for a server that lacked committed ones.
+
 * server: A server that loses the leadership and gets it back at once does not answer reads before its state has caught up again. Before, a read could miss writes that another server had taken as the leader in between, also a consistent one (`?consistent`).
 
 * rigger: A task template may wait for a service that its own group registers when another group of the job registers the service too, without a wait for it. Norca takes such a job, but Rigger refused it.

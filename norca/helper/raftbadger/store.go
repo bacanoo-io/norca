@@ -17,6 +17,9 @@
 // transaction, so a batch costs one sync. The value log garbage collection
 // runs in a background loop, never in the write path; appends wait only for the
 // short first part of reclaim.
+//
+// Raft counts a batch whose StoreLogs failed as not written, but Badger can
+// have some or all of it (failed_write.go).
 package raftbadger
 
 import (
@@ -24,6 +27,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"time"
 
@@ -75,6 +79,12 @@ type Store struct {
 	closeOnce   sync.Once
 	reclaimDone chan struct{}
 
+	// failed are the entries of failed writes that are still to be deleted.
+	failed failedWrites
+
+	// commit commits a transaction; tests replace it to make a write fail.
+	commit func(*badger.Txn) error
+
 	// partialDelete, set by tests, is called after each transaction of a
 	// DeleteRange but the last; an error stops the deletion there, as a
 	// crash would.
@@ -93,6 +103,7 @@ func Open(opts Options) (*Store, error) {
 	}
 	s := &Store{
 		db:          db,
+		commit:      (*badger.Txn).Commit,
 		deleted:     make(chan struct{}, 1),
 		stop:        make(chan struct{}),
 		reclaimDone: make(chan struct{}),
@@ -109,6 +120,9 @@ func Open(opts Options) (*Store, error) {
 func (s *Store) Close() error {
 	s.closeOnce.Do(func() { close(s.stop) })
 	<-s.reclaimDone
+	if err := s.deleteFailed(); err != nil {
+		s.db.Logger.Warn("entries of a failed write stay in the raft log", "error", err)
+	}
 	return s.db.Close()
 }
 
@@ -153,13 +167,23 @@ func (s *Store) LastIndex() (uint64, error) {
 }
 
 func (s *Store) edgeIndex(last bool) (uint64, error) {
+	hidden := s.failed.first()
+	if hidden == 0 {
+		return s.storedEdge(last, math.MaxUint64)
+	}
+	return s.storedEdge(last, hidden-1)
+}
+
+// storedEdge returns the first or the last index in the database up to max, 0
+// for none.
+func (s *Store) storedEdge(last bool, max uint64) (uint64, error) {
 	var idx uint64
 	err := s.db.View(func(txn *badger.Txn) error {
 		it := txn.NewIterator(badger.IteratorOptions{PrefetchValues: false, Reverse: last, Prefix: prefixLog})
 		defer it.Close()
 		seek := prefixLog
 		if last {
-			seek = append(append([]byte{}, prefixLog...), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff)
+			seek = logKey(max)
 		}
 		it.Seek(seek)
 		if it.ValidForPrefix(prefixLog) {
@@ -167,11 +191,17 @@ func (s *Store) edgeIndex(last bool) (uint64, error) {
 		}
 		return nil
 	})
+	if idx > max {
+		idx = 0
+	}
 	return idx, err
 }
 
 // GetLog gets the log entry at index.
 func (s *Store) GetLog(index uint64, log *raft.Log) error {
+	if hidden := s.failed.first(); hidden != 0 && index >= hidden {
+		return raft.ErrLogNotFound
+	}
 	return s.db.View(func(txn *badger.Txn) error {
 		item, err := txn.Get(logKey(index))
 		if errors.Is(err, badger.ErrKeyNotFound) {
@@ -190,11 +220,23 @@ func (s *Store) StoreLog(log *raft.Log) error {
 }
 
 // StoreLogs stores the entries and the staged commit index in one
-// transaction (one sync); a batch too big for one transaction is split.
+// transaction (one sync); a batch too big for one transaction is split. When it
+// fails, the store shows none of the entries.
 func (s *Store) StoreLogs(logs []*raft.Log) error {
 	start := time.Now()
 	defer func() { s.db.MeasureSince("store_logs", start) }()
 
+	if err := s.deleteFailed(); err != nil {
+		return err
+	}
+	err := s.storeLogs(logs)
+	if err != nil && len(logs) > 0 {
+		s.writeFailed(logs[0].Index, logs[len(logs)-1].Index)
+	}
+	return err
+}
+
+func (s *Store) storeLogs(logs []*raft.Log) error {
 	s.writeLock.RLock()
 	defer s.writeLock.RUnlock()
 
@@ -207,7 +249,7 @@ func (s *Store) StoreLogs(logs []*raft.Log) error {
 	set := func(k, v []byte) error {
 		err := txn.Set(k, v)
 		if errors.Is(err, badger.ErrTxnTooBig) {
-			if err := txn.Commit(); err != nil {
+			if err := s.commit(txn); err != nil {
 				return err
 			}
 			txn = s.db.NewTransaction(true)
@@ -229,7 +271,7 @@ func (s *Store) StoreLogs(logs []*raft.Log) error {
 			return err
 		}
 	}
-	return txn.Commit()
+	return s.commit(txn)
 }
 
 // DeleteRange deletes the entries from min to max, both included, in
@@ -251,6 +293,10 @@ func (s *Store) DeleteRange(min, max uint64) error {
 
 	if min > max {
 		return nil
+	}
+	// First, or a deletion of the tail would leave them behind a hole.
+	if err := s.deleteFailed(); err != nil {
+		return err
 	}
 	last, err := s.LastIndex()
 	if err != nil {
@@ -328,7 +374,7 @@ func (s *Store) deleteIndexes(indexes []uint64) error {
 		key := logKey(idx)
 		err := txn.Delete(key)
 		if errors.Is(err, badger.ErrTxnTooBig) {
-			if err := txn.Commit(); err != nil {
+			if err := s.commit(txn); err != nil {
 				return err
 			}
 			if s.partialDelete != nil {
@@ -343,7 +389,7 @@ func (s *Store) deleteIndexes(indexes []uint64) error {
 			return err
 		}
 	}
-	return txn.Commit()
+	return s.commit(txn)
 }
 
 // --- CommitTrackingLogStore ------------------------------------------------------
