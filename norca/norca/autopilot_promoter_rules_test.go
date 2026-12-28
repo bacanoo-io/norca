@@ -29,6 +29,32 @@ func rulePromoter(now *time.Time) *rolePromoter {
 	return p
 }
 
+// StableSince is the time of the last change of the health, in both directions, and a
+// new leadership takes the state as it is.
+func TestRolePromoter_StableSince(t *testing.T) {
+	ci.Parallel(t)
+
+	now := testPromoterNow
+	first := now.Add(-time.Hour)
+	p := rulePromoter(&now)
+	round := func(healthy bool, since time.Time) time.Time {
+		srv := &autopilot.ServerState{Health: autopilot.ServerHealth{Healthy: healthy, StableSince: since}}
+		p.GetStateExt(nil, &autopilot.State{Servers: map[raft.ServerID]*autopilot.ServerState{"b": srv}})
+		now = now.Add(time.Second)
+		return srv.Health.StableSince
+	}
+	must.Eq(t, first, round(true, first))
+	must.Eq(t, first, round(true, first))
+	failed := now
+	must.Eq(t, failed, round(false, first))
+	must.Eq(t, failed, round(false, failed))
+	back := now
+	must.Eq(t, back, round(true, failed))
+
+	p.reset()
+	must.Eq(t, first, round(false, first))
+}
+
 // A manual failover does not wait for the failover time: a person has
 // decided that the voter is lost. Autopilot alone still waits.
 func TestRolePromoter_ManualSkipsFailoverTime(t *testing.T) {
@@ -182,14 +208,16 @@ func TestRolePromoter_FilterFailedServerRemovals(t *testing.T) {
 	state := standbyState("a", ruleLeader, ruleStandby,
 		standbyServer{id: "new", state: autopilot.RaftVoter, role: "voter", unhealthyFor: 10 * time.Second},
 		standbyServer{id: "old", state: autopilot.RaftVoter, role: "voter", unhealthyFor: 2 * time.Minute},
-		standbyServer{id: "obs", state: autopilot.RaftNonVoter, role: "observer", unhealthyFor: time.Second})
+		standbyServer{id: "obs", state: autopilot.RaftNonVoter, role: "observer", unhealthyFor: time.Second},
+		// Serf says that it failed, and the state is from the moment before.
+		standbyServer{id: "just", state: autopilot.RaftVoter, role: "voter"})
 	server := func(id string) *autopilot.Server { return &state.Servers[raft.ServerID(id)].Server }
 	failed := func() *autopilot.FailedServers {
 		return &autopilot.FailedServers{
 			StaleNonVoters:  []raft.ServerID{"gone-nonvoter"},
-			StaleVoters:     []raft.ServerID{"new", "old", "gone-voter"},
+			StaleVoters:     []raft.ServerID{"new", "old", "just", "unknown"},
 			FailedNonVoters: []*autopilot.Server{server("obs")},
-			FailedVoters:    []*autopilot.Server{server("new"), server("old")},
+			FailedVoters:    []*autopilot.Server{server("new"), server("old"), server("just")},
 		}
 	}
 	now := testPromoterNow
@@ -205,7 +233,7 @@ func TestRolePromoter_FilterFailedServerRemovals(t *testing.T) {
 		out := p.FilterFailedServerRemovals(standbyConf(3), state, in)
 		must.Eq(t, []raft.ServerID{"gone-nonvoter"}, out.StaleNonVoters)
 		must.Eq(t, []*autopilot.Server{server("obs")}, out.FailedNonVoters)
-		must.Eq(t, []raft.ServerID{"old", "gone-voter"}, out.StaleVoters)
+		must.Eq(t, []raft.ServerID{"old"}, out.StaleVoters)
 		must.Eq(t, []*autopilot.Server{server("old")}, out.FailedVoters)
 		// What autopilot handed in is not changed.
 		must.Eq(t, failed(), in)
@@ -215,8 +243,8 @@ func TestRolePromoter_FilterFailedServerRemovals(t *testing.T) {
 		now = testPromoterNow.Add(time.Minute)
 		defer func() { now = testPromoterNow }()
 		out := p.FilterFailedServerRemovals(standbyConf(3), state, failed())
-		must.Eq(t, failed().FailedVoters, out.FailedVoters)
-		must.Eq(t, failed().StaleVoters, out.StaleVoters)
+		must.Eq(t, []*autopilot.Server{server("new"), server("old")}, out.FailedVoters)
+		must.Eq(t, []raft.ServerID{"new", "old"}, out.StaleVoters)
 	})
 
 	t.Run("nothing to filter", func(t *testing.T) {

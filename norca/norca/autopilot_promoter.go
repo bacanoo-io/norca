@@ -77,6 +77,9 @@ type rolePromoter struct {
 	lastWait string
 	lastHold string
 
+	// healthy is the health of the servers in the last state (GetStateExt).
+	healthy map[raft.ServerID]bool
+
 	// promotions and demotions count the standby changes seen by this
 	// server while it was the leader.
 	promotions uint64
@@ -133,8 +136,23 @@ func (*rolePromoter) GetServerExt(*autopilot.Config, *autopilot.ServerState) int
 	return nil
 }
 
-// GetStateExt keeps no extended state.
-func (*rolePromoter) GetStateExt(*autopilot.Config, *autopilot.State) interface{} {
+// GetStateExt sets since when each server is healthy or unhealthy, and keeps no
+// extended state. raft-autopilot compares the health of a server that it knows
+// with itself, so StableSince would stay the time when the leader saw the
+// server first: a voter would be replaced as soon as it is unhealthy, and a
+// server that is just back would count as stable. It calls this before anyone
+// sees the new state, and copies the time to the next one.
+func (p *rolePromoter) GetStateExt(_ *autopilot.Config, s *autopilot.State) interface{} {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	healthy := make(map[raft.ServerID]bool, len(s.Servers))
+	for id, srv := range s.Servers {
+		if before, known := p.healthy[id]; known && before != srv.Health.Healthy {
+			srv.Health.StableSince = p.now()
+		}
+		healthy[id] = srv.Health.Healthy
+	}
+	p.healthy = healthy
 	return nil
 }
 
@@ -161,14 +179,11 @@ func (p *rolePromoter) FilterFailedServerRemovals(c *autopilot.Config, s *autopi
 		return failed
 	}
 	now := p.now()
-	// due: unknown to the state or healthy there (autopilot decides), or
-	// unhealthy for the failover time.
+	// The state can be older than what Serf says: a voter that it does not have
+	// yet, or that is healthy there, waits for the next one.
 	due := func(id raft.ServerID) bool {
 		srv, ok := s.Servers[id]
-		if !ok || srv.Health.Healthy {
-			return true
-		}
-		return now.Sub(srv.Health.StableSince) >= sc.failoverAfter
+		return ok && !srv.Health.Healthy && now.Sub(srv.Health.StableSince) >= sc.failoverAfter
 	}
 
 	out := *failed
@@ -611,6 +626,7 @@ func (p *rolePromoter) reset() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.voting = nil
+	p.healthy = nil
 	p.reasons = nil
 	p.lastWait = ""
 	p.lastHold = ""

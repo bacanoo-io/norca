@@ -410,6 +410,10 @@ BUG FIXES:
 
 * drivers: An external driver that adds a text to an error of a start keeps whether the start can be tried again. Before, the task failed for good.
 
+* autopilot: `standby_failover_after` counts from the moment when a voter became unhealthy, and `server_stabilization_time` from the moment when a server became healthy. Before, both counted from the moment when the leader saw the server first, so a standby replaced a voter after an outage of a few seconds, and a server that was just back got its vote at once. `StableSince` in the health of autopilot was wrong in the same way.
+
+* autopilot: With `target_voters`, `cleanup_dead_servers` leaves a voter in the Raft configuration for `standby_failover_after` in every case. Before, it could take the voter out at once when it ran in the seconds between the failure and the next look at the health of the servers.
+
 * autopilot: `operator autopilot set-config`, the API and a release refuse a negative `last_contact_threshold` and `server_stabilization_time`, as the configuration of the agent does. With such a limit no server is healthy.
 
 * cli: When the OIDC provider refuses a login, the page in the browser says so, and `norca login` ends with the reason of the provider. Before, the page said that the login succeeded, and the command showed an error about a missing code. A callback address with the port 0 works.

@@ -540,6 +540,35 @@ func TestAutopilot_StandbyFailover(t *testing.T) {
 	}, func(err error) { must.NoError(t, err) })
 }
 
+// TestAutopilot_StandbyFailoverWaits checks that the failover time counts from the moment
+// when the voter became unhealthy, not from the moment when the leader saw it first.
+func TestAutopilot_StandbyFailoverWaits(t *testing.T) {
+	ci.Parallel(t)
+
+	const failoverAfter = 6 * time.Second
+	voters, standby := standbyTestCluster(t, func(c *structs.AutopilotConfig) { c.StandbyFailoverAfter = failoverAfter })
+	leader, voter := voters[0], voters[2]
+	id := raft.ServerID(voter.config.NodeID)
+	testutil.WaitForResultUntil(30*time.Second, func() (bool, error) {
+		h := leader.autopilot.GetServerHealth(id)
+		if h == nil || !h.Healthy || time.Since(h.StableSince) < failoverAfter {
+			return false, fmt.Errorf("the voter is not healthy for %s yet: %+v", failoverAfter, h)
+		}
+		return true, nil
+	}, func(err error) { must.NoError(t, err) })
+
+	stopped := time.Now()
+	must.NoError(t, voter.Shutdown())
+	testutil.WaitForResultUntil(30*time.Second, func() (bool, error) {
+		h := leader.autopilot.GetServerHealth(id)
+		return h != nil && !h.Healthy, fmt.Errorf("the voter is still healthy: %+v", h)
+	}, func(err error) { must.NoError(t, err) })
+	must.True(t, leader.autopilot.GetServerHealth(id).StableSince.After(stopped))
+
+	waitForSuffrage(t, leader, map[*Server]raft.ServerSuffrage{standby: raft.Voter})
+	must.GreaterEq(t, failoverAfter, time.Since(stopped))
+}
+
 // refusingRaft is a Raft that does not apply the first promotions autopilot
 // asks for: AddVoter answers with an error, as when the leader cannot take
 // a configuration change, and the configuration stays as it was.
