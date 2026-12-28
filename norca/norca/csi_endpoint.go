@@ -635,8 +635,10 @@ func (v *CSIVolume) controllerPublishVolume(req *structs.CSIVolumeClaimRequest, 
 
 	// Some plugins support controllers for create/snapshot but not attach. So
 	// if there's no plugin or the plugin doesn't attach volumes, then we can
-	// skip the controller publish workflow and return nil.
-	if plug == nil || !plug.HasControllerCapability(structs.CSIControllerSupportsAttachDetach) {
+	// skip the controller publish workflow and return nil. While two versions of
+	// the plugin run, one that attaches is enough: a request that fails is sent
+	// again, but a volume that was not attached is not found out here.
+	if plug == nil || !plug.AnyControllerHasCapability(structs.CSIControllerSupportsAttachDetach) {
 		return nil
 	}
 
@@ -1020,7 +1022,8 @@ func (v *CSIVolume) controllerUnpublishVolume(vol *structs.CSIVolume, claim *str
 		return fmt.Errorf("no such plugin: %q", vol.PluginID)
 	}
 
-	if !plugin.HasControllerCapability(structs.CSIControllerSupportsAttachDetach) {
+	// As at the attachment, one version of the plugin that detaches is enough.
+	if !plugin.AnyControllerHasCapability(structs.CSIControllerSupportsAttachDetach) {
 		claim.State = structs.CSIVolumeClaimStateReadyToFree
 		return nil
 	}

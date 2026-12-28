@@ -859,37 +859,6 @@ func (v *CSIVolume) claimRelease(claim *CSIVolumeClaim) error {
 	return nil
 }
 
-// Equal checks equality by value.
-func (v *CSIVolume) Equal(o *CSIVolume) bool {
-	if v == nil || o == nil {
-		return v == o
-	}
-
-	// Omit the plugin health fields, their values are controlled by plugin jobs
-	if v.ID == o.ID &&
-		v.Namespace == o.Namespace &&
-		v.AccessMode == o.AccessMode &&
-		v.AttachmentMode == o.AttachmentMode &&
-		v.PluginID == o.PluginID {
-		// Setwise equality of topologies
-		var ok bool
-		for _, t := range v.Topologies {
-			ok = false
-			for _, u := range o.Topologies {
-				if t.Equal(u) {
-					ok = true
-					break
-				}
-			}
-			if !ok {
-				return false
-			}
-		}
-		return true
-	}
-	return false
-}
-
 // validateCSIID checks the ID of a volume or a plugin. It may have slashes, but it must
 // not look like a path that leads elsewhere.
 func validateCSIID(id string) error {
@@ -1486,66 +1455,73 @@ const (
 	CSINodeSupportsCondition CSINodeCapability = 3
 )
 
+// HasControllerCapability reports whether every controller of the plugin that
+// may get a request has a capability. While two versions of a plugin run side
+// by side a request goes to any of them.
 func (p *CSIPlugin) HasControllerCapability(cap CSIControllerCapability) bool {
-	if len(p.Controllers) < 1 {
-		return false
-	}
-	// we're picking the first controller because they should be uniform
-	// across the same version of the plugin
-	for _, c := range p.Controllers {
-		switch cap {
-		case CSIControllerSupportsCreateDelete:
-			return c.ControllerInfo.SupportsCreateDelete
-		case CSIControllerSupportsAttachDetach:
-			return c.ControllerInfo.SupportsAttachDetach
-		case CSIControllerSupportsListVolumes:
-			return c.ControllerInfo.SupportsListVolumes
-		case CSIControllerSupportsGetCapacity:
-			return c.ControllerInfo.SupportsGetCapacity
-		case CSIControllerSupportsCreateDeleteSnapshot:
-			return c.ControllerInfo.SupportsCreateDeleteSnapshot
-		case CSIControllerSupportsListSnapshots:
-			return c.ControllerInfo.SupportsListSnapshots
-		case CSIControllerSupportsClone:
-			return c.ControllerInfo.SupportsClone
-		case CSIControllerSupportsReadOnlyAttach:
-			return c.ControllerInfo.SupportsReadOnlyAttach
-		case CSIControllerSupportsExpand:
-			return c.ControllerInfo.SupportsExpand
-		case CSIControllerSupportsListVolumesAttachedNodes:
-			return c.ControllerInfo.SupportsListVolumesAttachedNodes
-		case CSIControllerSupportsCondition:
-			return c.ControllerInfo.SupportsCondition
-		case CSIControllerSupportsGet:
-			return c.ControllerInfo.SupportsGet
-		default:
-			return false
-		}
-	}
-	return false
+	controllers := p.controllersInUse()
+	return len(controllers) > 0 && !slices.ContainsFunc(controllers, func(c *CSIInfo) bool {
+		return !c.ControllerInfo.has(cap)
+	})
 }
 
-func (p *CSIPlugin) HasNodeCapability(cap CSINodeCapability) bool {
-	if len(p.Nodes) < 1 {
-		return false
-	}
-	// we're picking the first node because they should be uniform
-	// across the same version of the plugin
-	for _, c := range p.Nodes {
-		switch cap {
-		case CSINodeSupportsStageVolume:
-			return c.NodeInfo.RequiresNodeStageVolume
-		case CSINodeSupportsStats:
-			return c.NodeInfo.SupportsStats
-		case CSINodeSupportsExpand:
-			return c.NodeInfo.SupportsExpand
-		case CSINodeSupportsCondition:
-			return c.NodeInfo.SupportsCondition
-		default:
-			return false
+// AnyControllerHasCapability reports whether one of the controllers of the
+// plugin that may get a request has a capability.
+func (p *CSIPlugin) AnyControllerHasCapability(cap CSIControllerCapability) bool {
+	return slices.ContainsFunc(p.controllersInUse(), func(c *CSIInfo) bool {
+		return c.ControllerInfo.has(cap)
+	})
+}
+
+// controllersInUse returns the healthy controllers of the plugin, which get
+// the requests, or all of them when none is healthy. One that does not answer
+// may report no capabilities.
+func (p *CSIPlugin) controllersInUse() []*CSIInfo {
+	var healthy, all []*CSIInfo
+	for _, c := range p.Controllers {
+		all = append(all, c)
+		if c.Healthy {
+			healthy = append(healthy, c)
 		}
 	}
-	return false
+	if len(healthy) > 0 {
+		return healthy
+	}
+	return all
+}
+
+func (c *CSIControllerInfo) has(cap CSIControllerCapability) bool {
+	if c == nil {
+		return false
+	}
+	switch cap {
+	case CSIControllerSupportsCreateDelete:
+		return c.SupportsCreateDelete
+	case CSIControllerSupportsAttachDetach:
+		return c.SupportsAttachDetach
+	case CSIControllerSupportsListVolumes:
+		return c.SupportsListVolumes
+	case CSIControllerSupportsGetCapacity:
+		return c.SupportsGetCapacity
+	case CSIControllerSupportsCreateDeleteSnapshot:
+		return c.SupportsCreateDeleteSnapshot
+	case CSIControllerSupportsListSnapshots:
+		return c.SupportsListSnapshots
+	case CSIControllerSupportsClone:
+		return c.SupportsClone
+	case CSIControllerSupportsReadOnlyAttach:
+		return c.SupportsReadOnlyAttach
+	case CSIControllerSupportsExpand:
+		return c.SupportsExpand
+	case CSIControllerSupportsListVolumesAttachedNodes:
+		return c.SupportsListVolumesAttachedNodes
+	case CSIControllerSupportsCondition:
+		return c.SupportsCondition
+	case CSIControllerSupportsGet:
+		return c.SupportsGet
+	default:
+		return false
+	}
 }
 
 // AddPlugin adds a single plugin running on the node. Called from state.NodeUpdate in a
@@ -1688,56 +1664,51 @@ func (p *CSIPlugin) DeleteJob(job *Job, summary *JobSummary) {
 	p.UpdateExpectedWithJob(job, summary, true)
 }
 
-// UpdateExpectedWithJob maintains the expected instance count
+// UpdateExpectedWithJob maintains the expected instance count, the sum of the
+// task groups of the job that have the plugin.
 // we use the summary to add non-allocation expected counts
 func (p *CSIPlugin) UpdateExpectedWithJob(job *Job, summary *JobSummary, terminal bool) {
-	var count int
-
-	for _, tg := range job.TaskGroups {
-		if job.Type == JobTypeSystem {
+	update := func(jobs JobDescriptions, kind CSIPluginType) {
+		found, count := false, 0
+		for _, tg := range job.TaskGroups {
+			if !tg.runsCSIPlugin(p.ID, kind) {
+				continue
+			}
+			if job.Type != JobTypeSystem {
+				found = true
+				count += tg.Count
+				continue
+			}
 			if summary == nil {
 				continue
 			}
-
-			s, ok := summary.Summary[tg.Name]
-			if !ok {
-				continue
+			if s, ok := summary.Summary[tg.Name]; ok {
+				found = true
+				count += s.Running + s.Queued + s.Starting
 			}
-
-			count = s.Running + s.Queued + s.Starting
-		} else {
-			count = tg.Count
 		}
-
-		for _, t := range tg.Tasks {
-			if t.CSIPluginConfig == nil ||
-				t.CSIPluginConfig.ID != p.ID {
-				continue
-			}
-
-			// Change the correct plugin expected, monolith should change both
-			if t.CSIPluginConfig.Type == CSIPluginTypeController ||
-				t.CSIPluginConfig.Type == CSIPluginTypeMonolith {
-				if terminal {
-					p.ControllerJobs.Delete(job)
-				} else {
-					p.ControllerJobs.Add(job, count)
-				}
-			}
-
-			if t.CSIPluginConfig.Type == CSIPluginTypeNode ||
-				t.CSIPluginConfig.Type == CSIPluginTypeMonolith {
-				if terminal {
-					p.NodeJobs.Delete(job)
-				} else {
-					p.NodeJobs.Add(job, count)
-				}
-			}
+		switch {
+		case !found:
+		case terminal:
+			jobs.Delete(job)
+		default:
+			jobs.Add(job, count)
 		}
 	}
+	update(p.ControllerJobs, CSIPluginTypeController)
+	update(p.NodeJobs, CSIPluginTypeNode)
 
 	p.ControllersExpected = p.ControllerJobs.Count()
 	p.NodesExpected = p.NodeJobs.Count()
+}
+
+// runsCSIPlugin reports whether a task of the group is the plugin, of the kind
+// (controller or node) or of both.
+func (tg *TaskGroup) runsCSIPlugin(id string, kind CSIPluginType) bool {
+	return slices.ContainsFunc(tg.Tasks, func(t *Task) bool {
+		c := t.CSIPluginConfig
+		return c != nil && c.ID == id && (c.Type == kind || c.Type == CSIPluginTypeMonolith)
+	})
 }
 
 // JobDescription records Job identification and the count of expected plugin instances

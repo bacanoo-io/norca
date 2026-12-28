@@ -758,6 +758,57 @@ func TestCSIVolumeEndpoint_Unpublish(t *testing.T) {
 
 }
 
+// While two versions of a plugin run side by side, volumes are attached and
+// detached as long as one of them does it.
+func TestCSIVolumeEndpoint_TwoVersionsOfAPlugin(t *testing.T) {
+	ci.Parallel(t)
+	srv, shutdown := TestServer(t, func(c *Config) { c.NumSchedulers = 0 })
+	defer shutdown()
+	testutil.WaitForLeader(t, srv.RPC)
+	store := srv.fsm.State()
+
+	var nodes []*structs.Node
+	for i, attaches := range []bool{true, false, false, false} {
+		node := mock.Node()
+		node.Attributes["nomad.version"] = "0.11.0"
+		node.CSINodePlugins = map[string]*structs.CSIInfo{
+			"minnie": {PluginID: "minnie", Healthy: true, NodeInfo: &structs.CSINodeInfo{}},
+		}
+		node.CSIControllerPlugins = map[string]*structs.CSIInfo{
+			"minnie": {PluginID: "minnie", Healthy: true, RequiresControllerPlugin: true,
+				ControllerInfo: &structs.CSIControllerInfo{SupportsAttachDetach: attaches}},
+		}
+		must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, uint64(1000+i), node))
+		nodes = append(nodes, node)
+	}
+
+	alloc := mock.BatchAlloc()
+	alloc.NodeID = nodes[0].ID
+	alloc.ClientStatus = structs.AllocClientStatusComplete
+	must.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, 1010, []*structs.Allocation{alloc}))
+	must.NoError(t, store.UpsertCSIVolume(1011, []*structs.CSIVolume{{
+		ID: "data", Namespace: structs.DefaultNamespace, PluginID: "minnie", ControllerRequired: true,
+		RequestedCapabilities: []*structs.CSIVolumeCapability{{
+			AccessMode:     structs.CSIVolumeAccessModeMultiNodeSingleWriter,
+			AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem,
+		}},
+	}}))
+	vol, err := store.CSIVolumeByID(nil, structs.DefaultNamespace, "data")
+	must.NoError(t, err)
+
+	claim := &structs.CSIVolumeClaim{AllocationID: alloc.ID, NodeID: alloc.NodeID, ExternalNodeID: "i-example",
+		State: structs.CSIVolumeClaimStateNodeDetached}
+	err = NewCSIVolumeEndpoint(srv, nil).controllerUnpublishVolume(vol.Copy(), claim)
+	must.ErrorContains(t, err, "No path to node") // the request to the plugin was sent
+	must.Eq(t, structs.CSIVolumeClaimStateNodeDetached, claim.State)
+
+	err = NewCSIVolumeEndpoint(srv, nil).controllerPublishVolume(&structs.CSIVolumeClaimRequest{
+		VolumeID: "data", AllocationID: alloc.ID, ExternalNodeID: "i-example",
+		WriteRequest: structs.WriteRequest{Region: "global", Namespace: structs.DefaultNamespace},
+	}, &structs.CSIVolumeClaimResponse{})
+	must.ErrorContains(t, err, "No path to node")
+}
+
 func TestCSIVolumeEndpoint_List(t *testing.T) {
 	ci.Parallel(t)
 	srv, shutdown := TestServer(t, func(c *Config) {

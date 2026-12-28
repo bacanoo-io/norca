@@ -629,6 +629,76 @@ func TestCSIPluginJobs(t *testing.T) {
 	require.Empty(t, plug.ControllerJobs[""])
 }
 
+// Several groups of a job run one plugin, as for two kinds of nodes.
+func TestCSIPlugin_ExpectedOfSeveralGroups(t *testing.T) {
+	ci.Parallel(t)
+
+	group := func(name string, count int, kinds ...CSIPluginType) *TaskGroup {
+		tg := &TaskGroup{Name: name, Count: count}
+		for _, kind := range kinds {
+			tg.Tasks = append(tg.Tasks, &Task{CSIPluginConfig: &TaskCSIPluginConfig{ID: "foo", Type: kind}})
+		}
+		return tg
+	}
+	job := &Job{ID: "job", Type: JobTypeService, TaskGroups: []*TaskGroup{
+		group("large", 5, CSIPluginTypeNode),
+		group("small", 1, CSIPluginTypeMonolith),
+		group("controller", 2, CSIPluginTypeController),
+		group("else", 7),
+	}}
+	plug := NewCSIPlugin("foo", 1000)
+	plug.AddJob(job, nil)
+	must.Eq(t, 6, plug.NodesExpected)
+	must.Eq(t, 3, plug.ControllersExpected)
+
+	system := job.Copy()
+	system.ID, system.Type = "system", JobTypeSystem
+	plug.AddJob(system, &JobSummary{Summary: map[string]TaskGroupSummary{
+		"large": {Running: 3, Starting: 1}, "small": {Queued: 1}, "else": {Running: 9},
+	}})
+	must.Eq(t, 6+5, plug.NodesExpected)
+	must.Eq(t, 3+1, plug.ControllersExpected)
+
+	plug.DeleteJob(job, nil)
+	must.Eq(t, 5, plug.NodesExpected)
+	must.Eq(t, 1, plug.ControllersExpected)
+}
+
+// Two versions of a plugin run side by side, or a controller does not answer:
+// one that does not answer reports no capabilities.
+func TestCSIPlugin_HasControllerCapability(t *testing.T) {
+	ci.Parallel(t)
+
+	controller := func(healthy, attaches bool) *CSIInfo {
+		return &CSIInfo{Healthy: healthy, ControllerInfo: &CSIControllerInfo{SupportsAttachDetach: attaches}}
+	}
+	for _, tc := range []struct {
+		name        string
+		controllers []*CSIInfo
+		all, some   bool
+	}{
+		{"none", nil, false, false},
+		{"all have it", []*CSIInfo{controller(true, true), controller(true, true)}, true, true},
+		{"one has it not", []*CSIInfo{controller(true, true), controller(true, false)}, false, true},
+		{"the unhealthy one has it not", []*CSIInfo{controller(true, true), controller(false, false)}, true, true},
+		{"only the unhealthy one has it", []*CSIInfo{controller(true, false), controller(false, true)}, false, false},
+		{"none is healthy, all have it", []*CSIInfo{controller(false, true), controller(false, true)}, true, true},
+		{"none is healthy, one has it", []*CSIInfo{controller(false, true), controller(false, false)}, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plug := NewCSIPlugin("foo", 1000)
+			for i, info := range tc.controllers {
+				plug.Controllers[fmt.Sprintf("node%d", i)] = info
+			}
+			for range 20 { // the order of a map changes
+				must.Eq(t, tc.all, plug.HasControllerCapability(CSIControllerSupportsAttachDetach))
+				must.Eq(t, tc.some, plug.AnyControllerHasCapability(CSIControllerSupportsAttachDetach))
+			}
+			must.False(t, plug.HasControllerCapability(CSIControllerSupportsClone))
+		})
+	}
+}
+
 func TestCSIPluginCleanup(t *testing.T) {
 	ci.Parallel(t)
 
