@@ -215,3 +215,61 @@ func TestConsulConfig_IpTemplateParse(t *testing.T) {
 		})
 	}
 }
+
+// The ssl of the file wins over CONSUL_HTTP_SSL, both ways.
+func TestConsulConfig_ApiConfig_SSL(t *testing.T) {
+	for _, tc := range []struct {
+		env  string
+		file *bool
+		want string
+	}{
+		{env: "", want: "http"},
+		{env: "true", want: "https"},
+		{env: "true", file: pointer.Of(false), want: "http"},
+		{env: "false", file: pointer.Of(true), want: "https"},
+	} {
+		t.Run(fmt.Sprintf("env %q file %v", tc.env, tc.file != nil), func(t *testing.T) {
+			t.Setenv("CONSUL_HTTP_SSL", tc.env)
+			got, err := DefaultConsulConfig().Merge(&ConsulConfig{EnableSSL: tc.file}).ApiConfig()
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got.Scheme)
+		})
+	}
+}
+
+// What the file does not set stays as the environment says.
+func TestConsulConfig_ApiConfig_TLSEnvironment(t *testing.T) {
+	const dir = "../../../helper/tlsutil/testdata/"
+	const (
+		envCert, envKey   = dir + "regionFoo-client-norca.pem", dir + "regionFoo-client-norca-key.pem"
+		fileCert, fileKey = dir + "regionFoo-server-norca.pem", dir + "regionFoo-server-norca-key.pem"
+	)
+	t.Setenv("CONSUL_CLIENT_CERT", envCert)
+	t.Setenv("CONSUL_CLIENT_KEY", envKey)
+	t.Setenv("CONSUL_CAPATH", t.TempDir())
+	t.Setenv("CONSUL_TLS_SERVER_NAME", "consul.example.com")
+	t.Setenv("CONSUL_HTTP_SSL_VERIFY", "false")
+
+	c := DefaultConsulConfig().Merge(&ConsulConfig{EnableSSL: pointer.Of(true)})
+	got, err := c.ApiConfig()
+	require.NoError(t, err)
+	require.Equal(t, envCert, got.TLSConfig.CertFile)
+	require.Equal(t, envKey, got.TLSConfig.KeyFile)
+	require.Equal(t, os.Getenv("CONSUL_CAPATH"), got.TLSConfig.CAPath)
+	require.Equal(t, "consul.example.com", got.Transport.TLSClientConfig.ServerName)
+	require.Len(t, got.Transport.TLSClientConfig.Certificates, 1)
+	require.True(t, got.Transport.TLSClientConfig.InsecureSkipVerify)
+
+	got, err = c.Merge(&ConsulConfig{
+		CertFile: fileCert, KeyFile: fileKey, CAFile: dir + "norca-agent-ca.pem", VerifySSL: pointer.Of(true),
+	}).ApiConfig()
+	require.NoError(t, err)
+	require.Equal(t, fileCert, got.TLSConfig.CertFile)
+	require.Equal(t, fileKey, got.TLSConfig.KeyFile)
+	require.Equal(t, dir+"norca-agent-ca.pem", got.TLSConfig.CAFile)
+	require.False(t, got.Transport.TLSClientConfig.InsecureSkipVerify)
+
+	// the two files of a pair are never taken from two places
+	_, err = c.Merge(&ConsulConfig{CertFile: fileCert}).ApiConfig()
+	require.ErrorContains(t, err, "both client cert and client key")
+}

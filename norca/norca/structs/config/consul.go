@@ -303,13 +303,21 @@ func (c *ConsulConfig) ApiConfig() (*consul.Config, error) {
 			Password: password,
 		}
 	}
+	// The defaults have the values of the environment: what is set here replaces
+	// them, and the others stay.
+	if c.EnableSSL != nil && !*c.EnableSSL {
+		config.Scheme = "http"
+	}
 	if c.EnableSSL != nil && *c.EnableSSL {
 		config.Scheme = "https"
-		config.TLSConfig = consul.TLSConfig{
-			Address:  config.Address,
-			CAFile:   c.CAFile,
-			CertFile: c.CertFile,
-			KeyFile:  c.KeyFile,
+		if config.TLSConfig.Address == "" {
+			config.TLSConfig.Address = config.Address
+		}
+		if c.CAFile != "" {
+			config.TLSConfig.CAFile = c.CAFile
+		}
+		if c.CertFile != "" || c.KeyFile != "" {
+			config.TLSConfig.CertFile, config.TLSConfig.KeyFile = c.CertFile, c.KeyFile
 		}
 		if c.VerifySSL != nil {
 			config.TLSConfig.InsecureSkipVerify = !*c.VerifySSL
