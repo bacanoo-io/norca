@@ -576,7 +576,7 @@ func (h *mtlsHook) newRBACWriter(dir string, services []mtlsproxy.RBACService) *
 		NodeSecret: func() string { return h.nodeKey },
 		Region:     h.region,
 		Namespace:  h.alloc.Namespace,
-		Writer:     &mtlsproxy.Writer{Dir: dir, AllocDir: mtlsAllocDir(dir), User: h.user()},
+		Writer:     &mtlsproxy.Writer{Dir: dir, AllocDir: mtlsAllocDir(dir), User: h.user(), Logger: h.logger},
 		Services:   services,
 	})
 }

@@ -155,3 +155,26 @@ func TestCache_mock_miss(t *testing.T) {
 	must.Eq(t, 2, lookupCount)
 	must.Eq(t, 3, clockCount)
 }
+
+// The failures are kept for a minute, and not as long as the agent runs when
+// nobody asks for the name again.
+func TestCache_dropsOldFailures(t *testing.T) {
+	ci.Parallel(t)
+
+	c := newCache()
+	c.lookupUser = func(string) (*user.User, error) { return nil, errors.New("lookup error") }
+	now := time.Now()
+	c.clock = libtimetest.NewClockMock(t).NowMock.Set(func() time.Time { return now })
+
+	for _, name := range []string{"a", "b", "c"} {
+		_, err := c.GetUser(name)
+		must.Error(t, err)
+	}
+	must.MapLen(t, 3, c.userFailures)
+
+	now = now.Add(61 * time.Second)
+	_, err := c.GetUser("d")
+	must.Error(t, err)
+	must.MapLen(t, 1, c.userFailures)
+	must.MapContainsKey(t, c.userFailures, "d")
+}

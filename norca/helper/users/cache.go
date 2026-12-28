@@ -5,6 +5,7 @@
 package users
 
 import (
+	"maps"
 	"os/user"
 	"sync"
 	"time"
@@ -77,8 +78,12 @@ func (c *cache) GetUser(username string) (*user.User, error) {
 	// need to perform an OS lookup
 	u, err := c.lookupUser(username)
 
-	// lookup was a failure, populate the failure cache
+	// lookup was a failure, populate the failure cache. The names come from the
+	// jobs, and most are never asked for again: drop the old ones here.
 	if err != nil {
+		maps.DeleteFunc(c.userFailures, func(_ string, e *entry[error]) bool {
+			return e.expired(now, failureTTL)
+		})
 		c.userFailures[username] = &entry[error]{err, now}
 		return nil, err
 	}

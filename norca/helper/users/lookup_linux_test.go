@@ -7,6 +7,7 @@
 package users
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -14,9 +15,11 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/helper/taskfs"
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
+	"github.com/hashicorp/go-hclog"
 	"github.com/shoenig/test/must"
 	"golang.org/x/sys/unix"
 )
@@ -62,7 +65,7 @@ func TestWriteFileFor_Linux(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "secret.txt")
 	contents := []byte("TOO MANY SECRETS")
 
-	must.NoError(t, WriteFileFor(openDir(t, path), filepath.Base(path), contents, "nobody"))
+	must.NoError(t, WriteFileFor(testlog.HCLogger(t), openDir(t, path), filepath.Base(path), contents, "nobody"))
 
 	stat, err := os.Lstat(path)
 	must.NoError(t, err)
@@ -146,7 +149,7 @@ func TestWriteFileFor_Links(t *testing.T) {
 				path := filepath.Join(dir, "norca_token")
 				must.NoError(t, tc.link(host, path))
 
-				must.NoError(t, WriteFileFor(openDir(t, path), "norca_token", []byte("token"), username))
+				must.NoError(t, WriteFileFor(testlog.HCLogger(t), openDir(t, path), "norca_token", []byte("token"), username))
 				b, err := os.ReadFile(path)
 				must.NoError(t, err)
 				must.Eq(t, "token", string(b))
@@ -173,7 +176,46 @@ func TestWriteFileFor_Links(t *testing.T) {
 func TestWriteFileFor_BothErrors(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "secret.txt")
 	must.NoError(t, os.MkdirAll(filepath.Join(path, "sub"), 0o755))
-	err := WriteFileFor(openDir(t, path), "secret.txt", []byte("x"), "doesnotexist")
+	err := WriteFileFor(testlog.HCLogger(t), openDir(t, path), "secret.txt", []byte("x"), "doesnotexist")
 	must.ErrorContains(t, err, "doesnotexist")
 	must.ErrorContains(t, err, "secret.txt")
+}
+
+// A file that does not get its owner is readable for everyone on the node, and
+// the log says so, with a warning when it should have worked.
+func TestWriteFileFor_LogsFallback(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root")
+	}
+	// a user that the node knows, and to whom no file can be given
+	globalCache.lock.Lock()
+	globalCache.users["brokenid"] = &entry[*user.User]{&user.User{Username: "brokenid", Uid: "x"}, time.Now()}
+	globalCache.lock.Unlock()
+
+	for _, tc := range []struct {
+		username string
+		want     string
+	}{
+		{username: "nobody"},
+		{username: ""},
+		{username: "doesnotexist", want: "[DEBUG] file is readable for all users"},
+		{username: "brokenid", want: "[WARN]  file is readable for all users"},
+	} {
+		t.Run(tc.username, func(t *testing.T) {
+			var out bytes.Buffer
+			logger := hclog.New(&hclog.LoggerOptions{Output: &out, Level: hclog.Debug})
+			path := filepath.Join(t.TempDir(), "secret.txt")
+			must.NoError(t, WriteFileFor(logger, openDir(t, path), "secret.txt", []byte("SECRET"), tc.username))
+			fi, err := os.Stat(path)
+			must.NoError(t, err)
+			if tc.want == "" {
+				must.Eq(t, "", out.String())
+				return
+			}
+			must.Eq(t, 0o004, fi.Mode().Perm()&0o004)
+			must.StrContains(t, out.String(), tc.want)
+			must.StrContains(t, out.String(), path)
+			must.StrNotContains(t, out.String(), "SECRET")
+		})
+	}
 }

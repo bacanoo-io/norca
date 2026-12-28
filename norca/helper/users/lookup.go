@@ -5,8 +5,10 @@
 package users
 
 import (
+	"errors"
 	"fmt"
 	"net"
+	"os"
 	"os/user"
 	"strconv"
 	"strings"
@@ -112,7 +114,7 @@ func UIDforUser(username string) (int, error) {
 // 0o600.
 //
 // If chowning fails (either due to OS or Nomad being unprivileged), the file
-// will be left world readable (0o666).
+// will be left world readable (0o666), and the reason is logged.
 //
 // The task can write such a directory while the client works there with more
 // rights, so (Norca) what had the name is replaced and never written to:
@@ -122,7 +124,7 @@ func UIDforUser(username string) (int, error) {
 // returned.
 //
 // See SocketFileFor if writing a unix socket file.
-func WriteFileFor(dir *taskfs.Dir, name string, contents []byte, username string) error {
+func WriteFileFor(logger hclog.Logger, dir *taskfs.Dir, name string, contents []byte, username string) error {
 	// Don't even bother trying to chown to an empty username
 	var origErr error
 	if username != "" {
@@ -145,7 +147,22 @@ func WriteFileFor(dir *taskfs.Dir, name string, contents []byte, username string
 		}
 	}
 
+	if origErr != nil {
+		logger.Log(fallbackLevel(origErr), "file is readable for all users of the node, its owner could not be set",
+			"path", dir.Path(name), "user", username, "error", origErr)
+	}
 	return nil
+}
+
+// fallbackLevel is the level at which a file that did not get its owner is
+// logged. That is normal without root, and for a user that only the image of the
+// task has.
+func fallbackLevel(err error) hclog.Level {
+	var unknown user.UnknownUserError
+	if os.Geteuid() != 0 || errors.As(err, &unknown) {
+		return hclog.Debug
+	}
+	return hclog.Warn
 }
 
 func writeFileFor(dir *taskfs.Dir, name string, contents []byte, username string) error {

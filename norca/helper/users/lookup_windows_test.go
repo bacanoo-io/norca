@@ -55,7 +55,7 @@ func TestWriteFileFor_Windows(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "secret.txt")
 	contents := []byte("TOO MANY SECRETS")
 
-	must.NoError(t, WriteFileFor(openDir(t, path), filepath.Base(path), contents, "Administrator"))
+	must.NoError(t, WriteFileFor(testlog.HCLogger(t), openDir(t, path), filepath.Base(path), contents, "Administrator"))
 	stat, err := os.Lstat(path)
 	must.NoError(t, err)
 	must.True(t, stat.Mode().IsRegular(),

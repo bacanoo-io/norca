@@ -12,6 +12,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/helper/taskfs"
 	"github.com/bacanoo-io/norca/norca/helper/users"
+	"github.com/hashicorp/go-hclog"
 )
 
 // Writer writes configuration files into a directory. A file is only
@@ -30,6 +31,9 @@ type Writer struct {
 
 	// User owns the files, like the other files of the secrets directory.
 	User string
+
+	// Logger may be nil.
+	Logger hclog.Logger
 
 	// PruneEndpoints removes the EDS and upstream SDS files (IsEndpointsFile)
 	// that a write doesn't include. Only a directory the writer owns may be
@@ -95,7 +99,7 @@ func (w *Writer) Write(files map[string][]byte) (bool, error) {
 			w.written[name] = prev
 			continue
 		}
-		if err := users.WriteFileFor(dir, name, content, w.User); err != nil {
+		if err := users.WriteFileFor(loggerOrNull(w.Logger), dir, name, content, w.User); err != nil {
 			return changed, fmt.Errorf("failed to write %s: %w", name, err)
 		}
 		w.written[name] = content

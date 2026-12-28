@@ -380,6 +380,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* client: The log says when the file of a task with its identity token or its certificate could not be given to the user of the task and is therefore readable for all users of the node: a warning when the client runs as root and the node knows the user, else a line at the level `debug`. Before, nothing said so.
+
 * client: An event of a file in a stream of the file system API, such as `file deleted` or `file truncated`, comes once. The client sent it a second time, in a frame without data.
 
 * exec, java, raw_exec, qemu: A task whose executor does not answer any more, but still runs, is stopped nevertheless: one minute after the `kill_timeout` the client kills the executor and stops the processes of the task. Before, the stop waited for ever, and the allocation never ended.

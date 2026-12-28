@@ -232,7 +232,7 @@ func (w *FileSetWriter) fill(dir, vdir *taskfs.Dir, user string, files []File) e
 		return err
 	}
 	for _, f := range files {
-		if err := users.WriteFileFor(vdir, f.Name, f.Contents, user); err != nil {
+		if err := users.WriteFileFor(w.logger(), vdir, f.Name, f.Contents, user); err != nil {
 			return fmt.Errorf("failed to write %s: %w", f.Name, err)
 		}
 	}
@@ -333,7 +333,7 @@ func (w *FileSetWriter) WriteFile(name, user string, contents []byte) error {
 }
 
 func (w *FileSetWriter) writeFile(dir *taskfs.Dir, name, user string, contents []byte) error {
-	if err := users.WriteFileFor(dir, name, contents, user); err != nil {
+	if err := users.WriteFileFor(w.logger(), dir, name, contents, user); err != nil {
 		return fmt.Errorf("failed to write %s: %w", name, err)
 	}
 	w.afterMove(name)
@@ -347,10 +347,14 @@ func (w *FileSetWriter) afterMove(name string) {
 }
 
 func (w *FileSetWriter) logger() hclog.Logger {
-	if w.Logger == nil {
+	return loggerOrNull(w.Logger)
+}
+
+func loggerOrNull(l hclog.Logger) hclog.Logger {
+	if l == nil {
 		return hclog.NewNullLogger()
 	}
-	return w.Logger
+	return l
 }
 
 // ReadFileSet reads files of dir that a FileSetWriter wrote as a set, all of
