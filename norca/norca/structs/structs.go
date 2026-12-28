@@ -12682,13 +12682,6 @@ func (a *Allocation) ShouldMigrate() bool {
 	return tg.EphemeralDisk.Migrate
 }
 
-// SetEventDisplayMessages populates the display message if its not already set,
-// a temporary fix to handle old allocations that don't have it.
-// This method will be removed in a future release.
-func (a *Allocation) SetEventDisplayMessages() {
-	setDisplayMsg(a.TaskStates)
-}
-
 // ComparableResources returns the resources on the allocation
 // handling upgrade paths. After 0.11 calls to this should be replaced with:
 // alloc.AllocatedResources.Comparable()
@@ -12970,25 +12963,10 @@ type AllocListStub struct {
 	ModifyTime            int64
 }
 
-// SetEventDisplayMessages populates the display message if its not already
-// set, a temporary fix to handle old allocations that don't have it. This
-// method will be removed in a future release.
-func (a *AllocListStub) SetEventDisplayMessages() {
-	setDisplayMsg(a.TaskStates)
-}
-
 // RescheduleEligible returns if the allocation is eligible to be rescheduled according
 // to its ReschedulePolicy and the current state of its reschedule trackers
 func (a *AllocListStub) RescheduleEligible(reschedulePolicy *ReschedulePolicy, failTime time.Time) bool {
 	return a.RescheduleTracker.RescheduleEligible(reschedulePolicy, failTime)
-}
-
-func setDisplayMsg(taskStates map[string]*TaskState) {
-	for _, taskState := range taskStates {
-		for _, event := range taskState.Events {
-			event.PopulateEventDisplayMessage()
-		}
-	}
 }
 
 // AllocStubFields defines which fields are included in the AllocListStub.

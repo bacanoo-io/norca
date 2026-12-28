@@ -94,6 +94,7 @@ func TestHTTP_DeploymentAllocations(t *testing.T) {
 		a1.DeploymentID = d.ID
 
 		testEvent := structs.NewTaskEvent(structs.TaskSiblingFailed)
+		testEvent.PopulateEventDisplayMessage() // as the client does
 		var events1 []*structs.TaskEvent
 		events1 = append(events1, testEvent)
 		taskState := &structs.TaskState{Events: events1}
@@ -106,6 +107,7 @@ func TestHTTP_DeploymentAllocations(t *testing.T) {
 
 		// Create a test event
 		testEvent2 := structs.NewTaskEvent(structs.TaskSiblingFailed)
+		testEvent2.PopulateEventDisplayMessage() // as the client does
 		var events2 []*structs.TaskEvent
 		events2 = append(events2, testEvent2)
 		taskState2 := &structs.TaskState{Events: events2}

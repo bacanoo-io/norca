@@ -262,6 +262,7 @@ func TestHTTP_NodeAllocations(t *testing.T) {
 		}
 		// Create a test event for the allocation
 		testEvent := structs.NewTaskEvent(structs.TaskStarted)
+		testEvent.PopulateEventDisplayMessage() // as the client does
 		var events []*structs.TaskEvent
 		events = append(events, testEvent)
 		taskState := &structs.TaskState{Events: events}

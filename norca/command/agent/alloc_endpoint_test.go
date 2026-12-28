@@ -32,6 +32,7 @@ func TestHTTP_AllocsList(t *testing.T) {
 		state := s.Agent.server.State()
 		alloc1 := mock.Alloc()
 		testEvent := structs.NewTaskEvent(structs.TaskSiblingFailed)
+		testEvent.PopulateEventDisplayMessage() // as the client does
 		var events1 []*structs.TaskEvent
 		events1 = append(events1, testEvent)
 		taskState := &structs.TaskState{Events: events1}
@@ -86,6 +87,40 @@ func TestHTTP_AllocsList(t *testing.T) {
 	})
 }
 
+// The agent of a server gets the objects of the state store itself, and not a copy.
+func TestHTTP_Allocations_LeaveStateStore(t *testing.T) {
+	ci.Parallel(t)
+	httpTest(t, nil, func(s *TestAgent) {
+		state := s.Agent.server.State()
+		node, deployment, alloc := mock.Node(), mock.Deployment(), mock.Alloc()
+		deployment.JobID, alloc.DeploymentID, alloc.NodeID = alloc.JobID, deployment.ID, node.ID
+		event := structs.NewTaskEvent(structs.TaskSiblingFailed)
+		alloc.TaskStates = map[string]*structs.TaskState{"web": {Events: []*structs.TaskEvent{event}}}
+		must.NoError(t, state.UpsertNode(structs.MsgTypeTestSetup, 997, node))
+		must.NoError(t, state.UpsertJob(structs.MsgTypeTestSetup, 998, nil, alloc.Job))
+		must.NoError(t, state.UpsertDeployment(999, deployment))
+		must.NoError(t, state.UpsertAllocs(structs.MsgTypeTestSetup, 1000, []*structs.Allocation{alloc}))
+
+		stored, err := state.AllocByID(nil, alloc.ID)
+		must.NoError(t, err)
+		before := stored.Copy()
+		for path, handler := range map[string]func(http.ResponseWriter, *http.Request) (any, error){
+			"/v1/allocations":                             s.Server.AllocsRequest,
+			"/v1/allocation/" + alloc.ID:                  s.Server.AllocSpecificRequest,
+			"/v1/deployment/allocations/" + deployment.ID: s.Server.DeploymentSpecificRequest,
+			"/v1/job/" + alloc.JobID + "/allocations":     s.Server.JobSpecificRequest,
+			"/v1/node/" + node.ID + "/allocations":        s.Server.NodeSpecificRequest,
+		} {
+			req, err := http.NewRequest(http.MethodGet, path, nil)
+			must.NoError(t, err)
+			answer, err := handler(httptest.NewRecorder(), req)
+			must.NoError(t, err, must.Sprint(path))
+			must.NotNil(t, answer, must.Sprint(path))
+			must.Eq(t, before, stored, must.Sprint(path))
+		}
+	})
+}
+
 func TestHTTP_AllocsPrefixList(t *testing.T) {
 	ci.Parallel(t)
 	httpTest(t, nil, func(s *TestAgent) {
@@ -98,6 +133,7 @@ func TestHTTP_AllocsPrefixList(t *testing.T) {
 		alloc2.ID = "aaabbbbb-e8f7-fd38-c855-ab94ceb89706"
 
 		testEvent := structs.NewTaskEvent(structs.TaskSiblingFailed)
+		testEvent.PopulateEventDisplayMessage() // as the client does
 		var events1 []*structs.TaskEvent
 		events1 = append(events1, testEvent)
 		taskState := &structs.TaskState{Events: events1}

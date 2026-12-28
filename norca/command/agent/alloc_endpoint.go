@@ -71,9 +71,6 @@ func (s *HTTPServer) AllocsRequest(resp http.ResponseWriter, req *http.Request) 
 	if out.Allocations == nil {
 		out.Allocations = make([]*structs.AllocListStub, 0)
 	}
-	for _, alloc := range out.Allocations {
-		alloc.SetEventDisplayMessages()
-	}
 	return out.Allocations, nil
 }
 
@@ -139,7 +136,6 @@ func (s *HTTPServer) allocGet(allocID string, resp http.ResponseWriter, req *htt
 		alloc = alloc.Copy()
 		alloc.Job.Payload = decoded
 	}
-	alloc.SetEventDisplayMessages()
 
 	// Handle 0.12 ports upgrade path
 	alloc = alloc.Copy()

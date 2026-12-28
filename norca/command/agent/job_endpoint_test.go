@@ -1418,6 +1418,7 @@ func TestHTTP_JobAllocations(t *testing.T) {
 		// Directly manipulate the state
 		expectedDisplayMsg := "test message"
 		testEvent := structs.NewTaskEvent("test event").SetMessage(expectedDisplayMsg)
+		testEvent.PopulateEventDisplayMessage() // as the client does
 		var events []*structs.TaskEvent
 		events = append(events, testEvent)
 		taskState := &structs.TaskState{Events: events}
