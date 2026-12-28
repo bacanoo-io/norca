@@ -388,6 +388,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* drivers: An external driver that adds a text to an error of a start keeps whether the start can be tried again. Before, the task failed for good.
+
 * autopilot: `operator autopilot set-config`, the API and a release refuse a negative `last_contact_threshold` and `server_stabilization_time`, as the configuration of the agent does. With such a limit no server is healthy.
 
 * cli: When the OIDC provider refuses a login, the page in the browser says so, and `norca login` ends with the reason of the provider. Before, the page said that the login succeeded, and the command showed an error about a missing code. A callback address with the port 0 works.

@@ -126,8 +126,8 @@ func (b *driverPluginServer) RecoverTask(ctx context.Context, req *proto.Recover
 func (b *driverPluginServer) StartTask(ctx context.Context, req *proto.StartTaskRequest) (*proto.StartTaskResponse, error) {
 	handle, net, err := b.impl.StartTask(taskConfigFromProto(req.Task))
 	if err != nil {
-		if rec, ok := err.(structs.Recoverable); ok {
-			st := status.New(codes.FailedPrecondition, rec.Error())
+		if rec := structs.Recoverable(nil); errors.As(err, &rec) {
+			st := status.New(codes.FailedPrecondition, err.Error())
 			st, err := st.WithDetails(&sproto.RecoverableError{Recoverable: rec.IsRecoverable()})
 			if err != nil {
 				// If this error, it will always error
@@ -262,8 +262,8 @@ func (b *driverPluginServer) TaskStats(req *proto.TaskStatsRequest, srv proto.Dr
 
 	ch, err := b.impl.TaskStats(srv.Context(), req.TaskId, interval)
 	if err != nil {
-		if rec, ok := err.(structs.Recoverable); ok {
-			st := status.New(codes.FailedPrecondition, rec.Error())
+		if rec := structs.Recoverable(nil); errors.As(err, &rec) {
+			st := status.New(codes.FailedPrecondition, err.Error())
 			st, err := st.WithDetails(&sproto.RecoverableError{Recoverable: rec.IsRecoverable()})
 			if err != nil {
 				// If this error, it will always error

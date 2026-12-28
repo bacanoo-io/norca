@@ -6,6 +6,7 @@ package executor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"syscall"
 	"time"
@@ -109,8 +110,8 @@ func (s *grpcExecutorServer) Stats(req *proto.StatsRequest, stream proto.Executo
 
 	outCh, err := s.impl.Stats(stream.Context(), interval)
 	if err != nil {
-		if rec, ok := err.(structs.Recoverable); ok {
-			st := status.New(codes.FailedPrecondition, rec.Error())
+		if rec := structs.Recoverable(nil); errors.As(err, &rec) {
+			st := status.New(codes.FailedPrecondition, err.Error())
 			st, err := st.WithDetails(&sproto.RecoverableError{Recoverable: rec.IsRecoverable()})
 			if err != nil {
 				// If this error, it will always error
