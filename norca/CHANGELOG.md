@@ -406,6 +406,8 @@ BUG FIXES:
 
 * docker: `norca alloc exec` into a container always ends with the exit code of its command. Now and then, a session whose input was still open at the end ended with the error `failed to start exec: io: read/write on closed pipe` instead.
 
+* client, docker: The output of a container goes on after a restart of the client, also when the processes that collect it were replaced before. Before, `logmon` and the Docker logger ended with the first line that they logged after the client that started them was gone. A Docker logger that could not hand over a line for a moment then collected nothing more until the container ended.
+
 * docker: When the process that collects the output of a container ends while the container runs, the driver starts another one at once and the task gets an event. No output is missing, as Docker keeps it. Before, the output was lost until the client or the task started again. On Windows only the event is new.
 
 * client: When the process that collects the output of a task (`logmon`) ends while the task runs, the client starts another one at once and the task gets an event. Before, the output was lost until the task started again, and a task that wrote got an error or a signal. On Windows no other process can take the place: there only the event is new.

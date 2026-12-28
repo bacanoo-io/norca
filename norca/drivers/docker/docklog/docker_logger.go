@@ -126,15 +126,18 @@ func (d *dockerLogger) Start(opts *StartOpts) error {
 // got (Norca).
 func (d *dockerLogger) collect(ctx context.Context, client *docker.Client, opts *StartOpts, stdout, stderr io.Writer) {
 	var received atomic.Int64 // the time of the last output
-	note := func(w io.Writer) io.Writer { return &notingWriter{w: w, last: &received} }
 	since := opts.StartTime
 	backoff := 0.0
 	stopping := d.stopping
 
 	for {
 		before := received.Load()
+		// An output that cannot be handed over ends the request. The client would else
+		// read the answer to its end first, which comes with that of the container.
+		logsCtx, giveUp := context.WithCancelCause(ctx)
+		note := func(w io.Writer) io.Writer { return &notingWriter{w: w, last: &received, failed: giveUp} }
 		err := client.Logs(docker.LogsOptions{
-			Context:      ctx,
+			Context:      logsCtx,
 			Container:    opts.ContainerID,
 			OutputStream: note(stdout),
 			ErrorStream:  note(stderr),
@@ -148,6 +151,10 @@ func (d *dockerLogger) collect(ctx context.Context, client *docker.Client, opts 
 			// to interpret special stdout/stderr messages
 			RawTerminal: opts.TTY,
 		})
+		if err != nil && logsCtx.Err() != nil {
+			err = context.Cause(logsCtx)
+		}
+		giveUp(nil)
 		if ctx.Err() != nil {
 			// If context is terminated then we can safely break the loop
 			return
@@ -201,18 +208,22 @@ func (d *dockerLogger) collect(ctx context.Context, client *docker.Client, opts 
 	}
 }
 
-// notingWriter notes the time of the last write, as Unix time.
+// notingWriter notes the time of the last write, as Unix time, and tells of a write that
+// failed.
 type notingWriter struct {
-	w    io.Writer
-	last *atomic.Int64
+	w      io.Writer
+	last   *atomic.Int64
+	failed context.CancelCauseFunc
 }
 
 func (n *notingWriter) Write(p []byte) (int, error) {
 	written, err := n.w.Write(p)
-	if err == nil {
-		n.last.Store(time.Now().Unix())
+	if err != nil {
+		n.failed(err)
+		return written, err
 	}
-	return written, err
+	n.last.Store(time.Now().Unix())
+	return written, nil
 }
 
 func isRunning(ctx context.Context, client *docker.Client, id string) (bool, error) {

@@ -12,6 +12,7 @@ import (
 	hclog "github.com/hashicorp/go-hclog"
 	plugin "github.com/hashicorp/go-plugin"
 
+	"github.com/bacanoo-io/norca/norca/helper/pluginutils"
 	"github.com/bacanoo-io/norca/norca/helper/taskfs"
 	"github.com/bacanoo-io/norca/norca/plugins/base"
 )
@@ -47,7 +48,7 @@ func init() {
 			Output:     f,
 		})
 
-		ignoreBrokenPipe()
+		pluginutils.IgnoreBrokenPipe()
 
 		plugin.Serve(&plugin.ServeConfig{
 			HandshakeConfig: base.Handshake,
