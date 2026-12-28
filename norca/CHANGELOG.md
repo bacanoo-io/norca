@@ -380,6 +380,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* client: On Windows, the end of a task whose process never opened its log pipe does not wait for ever for it.
+
 * client: The output of the process that downloads the artifacts of a task is logged whole. A line of more than 64 KB ended it, and the rest was missing in the log and in the error.
 
 * client: A range of cores that ends before it starts, such as `cores = "7-4"` in the `reserved` block, is refused. Before, it reserved nothing, without a word.

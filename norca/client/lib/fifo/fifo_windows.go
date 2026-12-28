@@ -72,12 +72,15 @@ func (f *winFIFO) Write(p []byte) (n int, err error) {
 }
 
 func (f *winFIFO) Close() error {
+	// The listener first: a reader that waits for its writer holds the lock, and
+	// this ends its wait.
+	err := f.listener.Close()
 	f.connLock.Lock()
+	defer f.connLock.Unlock()
 	if f.conn != nil {
 		f.conn.Close()
 	}
-	f.connLock.Unlock()
-	return f.listener.Close()
+	return err
 }
 
 // CreateAndRead creates a fifo at the given path and returns an io.ReadCloser open for it.
