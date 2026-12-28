@@ -106,6 +106,8 @@ BREAKING CHANGES:
 
 SECURITY:
 
+* core: The evaluations that go on with a long rekey of the variables stay in the memory of the leader, as the other evaluations of the servers' own work do, and are not stored.
+
 * namespaces: A namespace that still has secrets, secret engines or external services is not deleted. They stayed on the servers when it was deleted. The service intentions and the network policies of a namespace are now deleted with it. The error says how many of each kind are left, in one message for everything that keeps the namespace, and has the status 409.
 
 * namespaces: `norca namespace delete -purge-secrets`, the parameter `purge_secrets` of `DELETE /v1/namespace/<name>` and `DeleteOpts` of the `api` package delete the secrets of a namespace, with all of their versions, and its secret engines, with their roles and configuration, together with it in one step. The command asks before, unless `-yes` is given. It needs a management token, as each deletion of a namespace. The revocations of the leases are sent to the backends of the engines first. A secret engine with a lease that is not revoked keeps its namespace.
@@ -1513,6 +1515,8 @@ BUG FIXES:
 * keyring: The old key of a full rotation becomes inactive once every variable is encrypted with the new key.
 
 * keyring: The follow-up evaluation of a rekey is created by the worker that runs it.
+
+* keyring: A rekey of many variables goes on at once when the time of one evaluation is over. Before, it could end with an error and went on only after a wait.
 
 * keyring: The periodic key rotation runs, and garbage collection thresholds above 72 hours take effect.
 

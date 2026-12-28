@@ -1202,9 +1202,12 @@ func (c *CoreScheduler) rotateVariables(iter memdb.ResultIterator, eval *structs
 			break
 		}
 
-		select {
-		case <-ctx.Done():
-			newEval := &structs.Evaluation{
+		// It fails at once when the time would run out during the wait
+		if limiter.Wait(ctx) != nil {
+			if c.evals == nil {
+				return false, fmt.Errorf("no worker to create the evaluation that goes on with the rekey")
+			}
+			return false, c.evals.CreateEval(&structs.Evaluation{
 				ID:          uuid.Generate(),
 				Namespace:   "-",
 				Priority:    structs.CoreJobPriority,
@@ -1216,13 +1219,7 @@ func (c *CoreScheduler) rotateVariables(iter memdb.ResultIterator, eval *structs
 				// Eval.Create accepts a child of the evaluation in progress
 				// only, created with its token
 				PreviousEval: eval.ID,
-			}
-			if c.evals == nil {
-				return false, fmt.Errorf("no worker to create the evaluation that goes on with the rekey")
-			}
-			return false, c.evals.CreateEval(newEval)
-
-		default:
+			})
 		}
 
 		ev := raw.(*structs.VariableEncrypted)
@@ -1240,10 +1237,6 @@ func (c *CoreScheduler) rotateVariables(iter memdb.ResultIterator, eval *structs
 		}
 		args.Var = dv
 		reply := &structs.VariablesApplyResponse{}
-
-		if err := limiter.Wait(ctx); err != nil {
-			return false, err
-		}
 
 		err = c.srv.RPC("Variables.Apply", args, reply)
 		if err != nil {

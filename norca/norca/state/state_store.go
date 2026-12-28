@@ -3579,6 +3579,10 @@ func (s *StateStore) nestedUpsertEval(txn *txn, index uint64, eval *structs.Eval
 	if !structs.ValidEvalStatus(eval.Status) {
 		return fmt.Errorf("evaluation %q has the invalid status %q", eval.ID, eval.Status)
 	}
+	// Who may read evaluations would get the rights of the leader with it
+	if eval.LeaderACL != "" {
+		return fmt.Errorf("evaluation %q has the token of the leader, which is not stored", eval.ID)
+	}
 
 	// Lookup the evaluation
 	existing, err := txn.First("evals", "id", eval.ID)

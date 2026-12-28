@@ -22,6 +22,7 @@ import (
 	memdb "github.com/hashicorp/go-memdb"
 	msgpackrpc "github.com/hashicorp/net-rpc-msgpackrpc"
 	"github.com/shoenig/test/must"
+	"github.com/shoenig/test/wait"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -3150,4 +3151,56 @@ func TestCoreScheduler_RotateVariables_FollowUp(t *testing.T) {
 	must.Len(t, 1, rec.evals)
 	must.Eq(t, eval.ID, rec.evals[0].PreviousEval)
 	must.Eq(t, structs.CoreJobVariablesRekey, rec.evals[0].JobID)
+}
+
+// A rekey that takes longer than the time of one evaluation goes on until every variable is
+// encrypted with the new key. The evaluations that go on carry the token of the leader, so none
+// of them is stored, where it could be read.
+func TestCoreScheduler_VariablesRekey_GoesOn(t *testing.T) {
+	ci.Parallel(t)
+
+	srv, cleanup := TestServer(t, func(c *Config) {
+		c.EvalNackTimeout = time.Second // half of it for each evaluation, at 100 variables a second
+	})
+	defer cleanup()
+	testutil.WaitForLeader(t, srv.RPC)
+	oldKey := waitForActiveRootKey(t, srv)
+
+	for range 300 {
+		req := &structs.VariablesApplyRequest{
+			Op:           structs.VarOpSet,
+			Var:          mock.Variable(),
+			WriteRequest: structs.WriteRequest{Region: srv.config.Region},
+		}
+		must.NoError(t, srv.RPC("Variables.Apply", req, &structs.VariablesApplyResponse{}))
+	}
+
+	rotateReq := &structs.KeyringRotateRootKeyRequest{
+		Full:         true,
+		WriteRequest: structs.WriteRequest{Region: srv.config.Region},
+	}
+	must.NoError(t, srv.RPC("Keyring.Rotate", rotateReq, &structs.KeyringRotateRootKeyResponse{}))
+
+	store, isStored := srv.fsm.State(), false
+	must.Wait(t, wait.InitialSuccess(wait.ErrorFunc(func() error {
+		iter, err := store.Evals(nil, state.SortDefault)
+		if err != nil {
+			return err
+		}
+		for raw := iter.Next(); raw != nil; raw = iter.Next() {
+			if eval := raw.(*structs.Evaluation); eval.Type == structs.JobTypeCore || eval.LeaderACL != "" {
+				isStored = true
+				return nil
+			}
+		}
+		meta, err := store.RootKeyMetaByID(nil, oldKey.KeyID)
+		if err != nil {
+			return err
+		}
+		if meta.State != structs.RootKeyStateInactive {
+			return fmt.Errorf("the old key is %q", meta.State)
+		}
+		return nil
+	}), wait.Timeout(15*time.Second), wait.Gap(20*time.Millisecond)))
+	must.False(t, isStored, must.Sprint("an evaluation of the core scheduler was stored"))
 }

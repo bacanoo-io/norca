@@ -382,6 +382,18 @@ func (e *Eval) Create(args *structs.EvalUpdateRequest,
 		return fmt.Errorf("evaluation already exists")
 	}
 
+	// One of the core scheduler has the token of this leader, and is of no use to the next one. It
+	// stays in memory, as those that the leader makes itself (coreJobEval).
+	if eval.Type == structs.JobTypeCore {
+		// It has to see what the evaluation before it wrote.
+		if eval.ModifyIndex, err = snap.LatestIndex(); err != nil {
+			return err
+		}
+		e.srv.evalBroker.Enqueue(eval)
+		reply.Index = eval.ModifyIndex
+		return nil
+	}
+
 	// Update via Raft
 	_, index, err := e.srv.raftApply(structs.EvalUpdateRequestType, args)
 	if err != nil {

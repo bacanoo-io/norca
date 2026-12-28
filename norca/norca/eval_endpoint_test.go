@@ -700,6 +700,51 @@ func TestEvalEndpoint_Create(t *testing.T) {
 	}
 }
 
+// An evaluation of the core scheduler carries the token of the leader, so the leader keeps it in
+// memory and does not store it.
+func TestEvalEndpoint_Create_Core(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, cleanupS1 := TestServer(t, func(c *Config) {
+		c.NumSchedulers = 0 // Prevent automatic dequeue
+	})
+	defer cleanupS1()
+	codec := rpcClient(t, s1)
+	testutil.WaitForLeader(t, s1.RPC)
+
+	core := []string{structs.JobTypeCore}
+	prev := s1.coreJobEval(structs.CoreJobVariablesRekey, 1)
+	s1.evalBroker.Enqueue(prev)
+	out, token, err := s1.evalBroker.Dequeue(core, 5*time.Second)
+	must.NoError(t, err)
+	must.NotNil(t, out)
+
+	// What the evaluation before wrote until now has to be there for the next one
+	must.NoError(t, s1.fsm.State().UpsertNode(structs.MsgTypeTestSetup, 1000, mock.Node()))
+	next := s1.coreJobEval(structs.CoreJobVariablesRekey, 0)
+	next.PreviousEval = prev.ID
+	req := &structs.EvalUpdateRequest{
+		Evals:        []*structs.Evaluation{next},
+		EvalToken:    token,
+		WriteRequest: structs.WriteRequest{Region: "global"},
+	}
+	var resp structs.GenericResponse
+	must.NoError(t, msgpackrpc.CallWithCodec(codec, "Eval.Create", req, &resp))
+
+	stored, err := s1.fsm.State().EvalByID(nil, next.ID)
+	must.NoError(t, err)
+	must.Nil(t, stored)
+
+	must.NoError(t, s1.evalBroker.Ack(prev.ID, token))
+	out, token, err = s1.evalBroker.Dequeue(core, 5*time.Second)
+	must.NoError(t, err)
+	must.NotNil(t, out)
+	must.Eq(t, next.ID, out.ID)
+	must.Eq(t, s1.getLeaderAcl(), out.LeaderACL)
+	must.GreaterEq(t, 1000, out.ModifyIndex)
+	must.NoError(t, s1.evalBroker.Ack(out.ID, token))
+}
+
 func TestEvalEndpoint_Reap(t *testing.T) {
 	ci.Parallel(t)
 

@@ -184,6 +184,7 @@ func (r requestFiller) fill(v reflect.Value, above ...reflect.Type) {
 		}
 		if eval, ok := v.Addr().Interface().(*structs.Evaluation); ok {
 			eval.Status = structs.EvalStatusPending
+			eval.LeaderACL = "" // the state store refuses it
 		}
 	case reflect.Slice:
 		n := max(1, r.entries)

@@ -5208,6 +5208,20 @@ func TestStateStore_LatestIndex(t *testing.T) {
 	}
 }
 
+// The token of the leader is never stored: who may read evaluations could use it.
+func TestStateStore_UpsertEvals_LeaderToken(t *testing.T) {
+	ci.Parallel(t)
+
+	state := testStateStore(t)
+	eval := mock.Eval()
+	eval.LeaderACL = uuid.Generate()
+	must.ErrorContains(t, state.UpsertEvals(structs.MsgTypeTestSetup, 1000, []*structs.Evaluation{eval}), "token of the leader")
+
+	out, err := state.EvalByID(nil, eval.ID)
+	must.NoError(t, err)
+	must.Nil(t, out)
+}
+
 func TestStateStore_UpsertEvals_Eval(t *testing.T) {
 	ci.Parallel(t)
 
