@@ -132,8 +132,16 @@ func TestBus_ClusteredStoreStartedAlone(t *testing.T) {
 	s2 := startServer(t, c2, newTestAuthz().authorize)
 	must.NoError(t, s1.SetRoutes([]string{net.JoinHostPort(c2.BindAddr, strconv.Itoa(c2.ClusterPort))}))
 	must.NoError(t, s2.SetRoutes([]string{net.JoinHostPort(c1.BindAddr, strconv.Itoa(c1.ClusterPort))}))
-	_, err := testBucket(t, s1, 2).Put(t.Context(), "key", []byte("value"))
-	must.NoError(t, err)
+	// The leader of the new stream can be the other server, and until s1 knows
+	// that, nobody answers.
+	kv := testBucket(t, s1, 2)
+	testutil.WaitForResult(func() (bool, error) {
+		_, err := kv.Put(t.Context(), "key", []byte("value"))
+		if err != nil && !errors.Is(err, jetstream.ErrNoStreamResponse) {
+			t.Fatal(err)
+		}
+		return err == nil, err
+	}, func(err error) { t.Fatal(err) })
 	testutil.WaitForResult(func() (bool, error) {
 		st, err := s1.Status()
 		if err != nil || st.JetStream == nil || len(st.JetStream.StreamDetails) != 1 {
