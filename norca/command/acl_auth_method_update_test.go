@@ -64,6 +64,7 @@ func TestACLAuthMethodUpdateCommand_Run(t *testing.T) {
 		MaxTokenTTL: ttl,
 		Config: &structs.ACLAuthMethodConfig{
 			OIDCDiscoveryURL: "http://example.com",
+			OIDCClientID:     "norca",
 		},
 	}
 	method.SetHash()
@@ -92,7 +93,7 @@ func TestACLAuthMethodUpdateCommand_Run(t *testing.T) {
 	defer os.Remove(configFile.Name())
 	must.Nil(t, err)
 
-	conf := map[string]interface{}{"OIDCDiscoveryURL": "http://example.com"}
+	conf := map[string]interface{}{"OIDCDiscoveryURL": "http://example.com", "OIDCClientID": "norca"}
 	jsonData, err := json.Marshal(conf)
 	must.Nil(t, err)
 

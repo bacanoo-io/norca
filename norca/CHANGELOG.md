@@ -406,6 +406,8 @@ BUG FIXES:
 
 * client: An event of a file in a stream of the file system API, such as `file deleted` or `file truncated`, comes once. The client sent it a second time, in a frame without data.
 
+* acl: An auth method without what each login needs is refused when it is written: every method needs a config, one of the type `OIDC` needs `OIDCDiscoveryURL` and `OIDCClientID`, and one of the type `JWT` needs `JWTValidationPubKeys`, `JWKSURL` or `OIDCDiscoveryURL`. Before, it was stored, and the logins with it failed. An auth method without a `MaxTokenTTL` that was read from the API can be sent back to it.
+
 * exec, java, raw_exec, qemu: A task whose executor does not answer any more, but still runs, is stopped nevertheless: one minute after the `kill_timeout` the client kills the executor and stops the processes of the task. Before, the stop waited for ever, and the allocation never ended.
 
 * cli: `norca job status -verbose` no longer crashes when an allocation waits to be rescheduled and its group is not in the current version of the job. It shows `<none>` as the policy.

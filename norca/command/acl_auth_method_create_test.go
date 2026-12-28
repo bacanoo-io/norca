@@ -74,7 +74,7 @@ func TestACLAuthMethodCreateCommand_Run(t *testing.T) {
 	args := []string{
 		"-address=" + url, "-token=" + rootACLToken.SecretID, "-name=acl-auth-method-cli-test",
 		"-type=OIDC", "-default=true", "-max-token-ttl=3600s",
-		"-config={\"OIDCDiscoveryURL\":\"http://example.com\", \"ExpirationLeeway\": \"1h\"}",
+		"-config={\"OIDCDiscoveryURL\":\"http://example.com\", \"OIDCClientID\":\"norca\", \"ExpirationLeeway\": \"1h\"}",
 	}
 	must.Eq(t, 0, cmd.Run(args))
 	s := ui.OutputWriter.String()
@@ -88,7 +88,7 @@ func TestACLAuthMethodCreateCommand_Run(t *testing.T) {
 	defer os.Remove(configFile.Name())
 	must.Nil(t, err)
 
-	conf := map[string]interface{}{"OIDCDiscoveryURL": "http://example.com"}
+	conf := map[string]interface{}{"OIDCDiscoveryURL": "http://example.com", "OIDCClientID": "norca"}
 	jsonData, err := json.Marshal(conf)
 	must.Nil(t, err)
 

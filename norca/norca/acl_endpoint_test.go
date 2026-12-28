@@ -2981,6 +2981,15 @@ func TestACLEndpoint_UpsertACLAuthMethods(t *testing.T) {
 	}
 	// We expect this to err since there's already a default method of the same type
 	must.Error(t, msgpackrpc.CallWithCodec(codec, structs.ACLUpsertAuthMethodsRPCMethod, req, &resp))
+
+	// A new method needs a config; an update without one keeps the config
+	noConfig := mock.ACLOIDCAuthMethod()
+	noConfig.Config = nil
+	req.AuthMethods = []*structs.ACLAuthMethod{noConfig}
+	must.ErrorContains(t, msgpackrpc.CallWithCodec(codec, structs.ACLUpsertAuthMethodsRPCMethod, req, &resp), "missing config")
+	noConfig.Name, noConfig.Default = am1.Name, true
+	must.NoError(t, msgpackrpc.CallWithCodec(codec, structs.ACLUpsertAuthMethodsRPCMethod, req, &resp))
+	must.Eq(t, am1.Config, resp.AuthMethods[0].Config)
 }
 
 func TestACL_UpsertBindingRules(t *testing.T) {

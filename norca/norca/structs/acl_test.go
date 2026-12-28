@@ -5,6 +5,7 @@
 package structs
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -1036,6 +1037,20 @@ func TestACLAuthMethod_Copy(t *testing.T) {
 	must.NotEq(t, am1, am3)
 }
 
+// What the API writes can be sent back to it, as an update does.
+func TestACLAuthMethod_JSON(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, ttl := range []time.Duration{0, 90 * time.Minute} {
+		method := &ACLAuthMethod{Name: "sso", Type: "JWT", MaxTokenTTL: ttl}
+		out, err := json.Marshal(method)
+		must.NoError(t, err)
+		var got ACLAuthMethod
+		must.NoError(t, json.Unmarshal(out, &got))
+		must.Eq(t, method, &got)
+	}
+}
+
 func TestACLAuthMethod_Validate(t *testing.T) {
 	ci.Parallel(t)
 
@@ -1049,14 +1064,54 @@ func TestACLAuthMethod_Validate(t *testing.T) {
 		errContains string
 	}{
 		{
-			"valid method",
+			"valid OIDC method",
 			&ACLAuthMethod{
 				Name:        "mock-auth-method",
 				Type:        "OIDC",
 				MaxTokenTTL: goodTTL,
+				Config:      &ACLAuthMethodConfig{OIDCDiscoveryURL: "https://sso.example.com", OIDCClientID: "norca"},
 			},
 			false,
 			"",
+		},
+		{
+			"no config",
+			&ACLAuthMethod{Name: "mock-auth-method", Type: "OIDC", MaxTokenTTL: goodTTL},
+			true,
+			"missing config",
+		},
+		{
+			"OIDC without a discovery URL",
+			&ACLAuthMethod{
+				Name:        "mock-auth-method",
+				Type:        "OIDC",
+				MaxTokenTTL: goodTTL,
+				Config:      &ACLAuthMethodConfig{OIDCClientID: "norca"},
+			},
+			true,
+			"OIDC needs OIDCDiscoveryURL",
+		},
+		{
+			"OIDC without a client ID",
+			&ACLAuthMethod{
+				Name:        "mock-auth-method",
+				Type:        "OIDC",
+				MaxTokenTTL: goodTTL,
+				Config:      &ACLAuthMethodConfig{OIDCDiscoveryURL: "https://sso.example.com"},
+			},
+			true,
+			"OIDC needs OIDCClientID",
+		},
+		{
+			"JWT without keys",
+			&ACLAuthMethod{
+				Name:        "mock-auth-method",
+				Type:        "JWT",
+				MaxTokenTTL: goodTTL,
+				Config:      &ACLAuthMethodConfig{BoundAudiences: []string{"norca"}},
+			},
+			true,
+			"JWT needs JWTValidationPubKeys, JWKSURL or OIDCDiscoveryURL",
 		},
 		{"invalid name", &ACLAuthMethod{Name: "is this name invalid?"}, true, "invalid name"},
 		{"invalid type", &ACLAuthMethod{Type: "groovy"}, true, "invalid token type"},
@@ -1068,6 +1123,7 @@ func TestACLAuthMethod_Validate(t *testing.T) {
 				Type:        "JWT",
 				MaxTokenTTL: goodTTL,
 				Config: &ACLAuthMethodConfig{
+					JWKSURL:           "https://sso.example.com/keys",
 					ClaimMappings:     map[string]string{"email": "user", "team": "group"},
 					ListClaimMappings: map[string]string{"groups": "group"},
 				},

@@ -817,8 +817,10 @@ func (a *ACLAuthMethod) UnmarshalJSON(data []byte) (err error) {
 	if aux.MaxTokenTTL != nil {
 		switch v := aux.MaxTokenTTL.(type) {
 		case string:
-			if a.MaxTokenTTL, err = time.ParseDuration(v); err != nil {
-				return err
+			if v != "" {
+				if a.MaxTokenTTL, err = time.ParseDuration(v); err != nil {
+					return err
+				}
 			}
 		case float64:
 			a.MaxTokenTTL = time.Duration(v)
@@ -920,12 +922,35 @@ func (a *ACLAuthMethod) Validate(minTTL, maxTTL time.Duration) error {
 			a.MaxTokenTTL.String(), minTTL.String(), maxTTL.String()))
 	}
 
-	if a.Config != nil {
-		mErr.Errors = append(mErr.Errors, validateClaimMappings("ClaimMappings", a.Config.ClaimMappings)...)
-		mErr.Errors = append(mErr.Errors, validateClaimMappings("ListClaimMappings", a.Config.ListClaimMappings)...)
-	}
+	mErr.Errors = append(mErr.Errors, a.validateConfig()...)
 
 	return mErr.ErrorOrNil()
+}
+
+// validateConfig returns an error for each part of the configuration that is
+// wrong, or that every login with a method of this type needs and is missing.
+func (a *ACLAuthMethod) validateConfig() []error {
+	c := a.Config
+	if c == nil {
+		return []error{errors.New("missing config")}
+	}
+	var errs []error
+	switch a.Type {
+	case ACLAuthMethodTypeOIDC:
+		if c.OIDCDiscoveryURL == "" {
+			errs = append(errs, errors.New("a method of type OIDC needs OIDCDiscoveryURL in its config"))
+		}
+		if c.OIDCClientID == "" {
+			errs = append(errs, errors.New("a method of type OIDC needs OIDCClientID in its config"))
+		}
+	case ACLAuthMethodTypeJWT:
+		if len(c.JWTValidationPubKeys) == 0 && c.JWKSURL == "" && c.OIDCDiscoveryURL == "" {
+			errs = append(errs, errors.New(
+				"a method of type JWT needs JWTValidationPubKeys, JWKSURL or OIDCDiscoveryURL in its config"))
+		}
+	}
+	errs = append(errs, validateClaimMappings("ClaimMappings", c.ClaimMappings)...)
+	return append(errs, validateClaimMappings("ListClaimMappings", c.ListClaimMappings)...)
 }
 
 // validateClaimMappings returns an error for each target that several claims
