@@ -586,6 +586,8 @@ BUG FIXES:
 
 * api: The Go client closes the answer to every request. After `Variables.Delete` and `CheckedDelete`, `Operator.Metrics` and the profiles of `Agent`, and after an answer whose compression is damaged, the connection stayed open and was not used again. An error of the client whose answer cannot be read has the text of its status, and a snapshot with a digest that the client does not know gives an error instead of a crash.
 
+* api: `ConfigureTLS` returns an error for an HTTP client whose transport is not an `*http.Transport`, and makes the TLS configuration of a transport that has none. Before, both ended in a crash.
+
 * api: No call of the Go client changes the `QueryOptions` or `WriteOptions` that it gets, so a program can use one value for several calls, also at the same time. Before, the prefix, path or node of one call stayed in the options and went with the next ones, and the secrets of a CSI volume too. `Client.ACLOIDC()` returns a value that works.
 
 * exec: An exec session ends with the connection of its user, with and without a terminal. It went on in the agent, the client and the driver until the task ended, with the command that it had started. The end of the input alone still does not end the command.

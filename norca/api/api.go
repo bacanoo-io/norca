@@ -404,7 +404,8 @@ func nodeHTTPClient(httpClient *http.Client, timeout time.Duration, serverName s
 	return &nc, nil
 }
 
-// ConfigureTLS applies a set of TLS configurations to the the HTTP client.
+// ConfigureTLS applies a set of TLS configurations to the HTTP client. The
+// Transport of the client must be an *http.Transport.
 func ConfigureTLS(httpClient *http.Client, tlsConfig *TLSConfig) error {
 	if tlsConfig == nil {
 		return nil
@@ -439,7 +440,14 @@ func ConfigureTLS(httpClient *http.Client, tlsConfig *TLSConfig) error {
 		}
 	}
 
-	clientTLSConfig := httpClient.Transport.(*http.Transport).TLSClientConfig
+	transport, ok := httpClient.Transport.(*http.Transport)
+	if !ok || transport == nil {
+		return fmt.Errorf("the HTTP client needs an *http.Transport for the TLS configuration, but has %T", httpClient.Transport)
+	}
+	if transport.TLSClientConfig == nil {
+		transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	}
+	clientTLSConfig := transport.TLSClientConfig
 	rootConfig := &rootcerts.Config{
 		CAFile:        tlsConfig.CACert,
 		CAPath:        tlsConfig.CAPath,
