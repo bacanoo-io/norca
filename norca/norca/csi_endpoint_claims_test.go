@@ -391,3 +391,40 @@ func TestCSIVolumeEndpoint_Unpublish_NoClaim(t *testing.T) {
 	must.Eq(t, before, c.volume().ModifyIndex)
 	must.MapEmpty(t, c.volume().PastClaims)
 }
+
+// The volume of a node that goes down is free for the replacement at once, not at the
+// next garbage collection of the claims: nobody else writes the volume.
+func TestCSIVolumeEndpoint_NodeDown(t *testing.T) {
+	ci.Parallel(t)
+	srv, shutdown := TestServer(t, nil)
+	t.Cleanup(shutdown)
+	testutil.WaitForLeader(t, srv.RPC)
+	store := srv.fsm.State()
+
+	node := mock.Node()
+	node.CSINodePlugins = map[string]*structs.CSIInfo{"minnie": {PluginID: "minnie", Healthy: true, NodeInfo: &structs.CSINodeInfo{ID: "ext"}}}
+	must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, 1000, node))
+	alloc := mock.Alloc()
+	alloc.NodeID, alloc.ClientStatus = node.ID, structs.AllocClientStatusRunning
+	must.NoError(t, store.UpsertJob(structs.MsgTypeTestSetup, 1001, nil, alloc.Job))
+	must.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, 1002, []*structs.Allocation{alloc}))
+
+	write := structs.WriteRequest{Region: "global", Namespace: "default"}
+	must.NoError(t, srv.RPC("CSIVolume.Register", &structs.CSIVolumeRegisterRequest{
+		Volumes:      []*structs.CSIVolume{{ID: "db", PluginID: "minnie", RequestedCapabilities: claimTestCapabilities()}},
+		WriteRequest: write}, &structs.CSIVolumeRegisterResponse{}))
+	must.NoError(t, srv.RPC("CSIVolume.Claim", &structs.CSIVolumeClaimRequest{VolumeID: "db", AllocationID: alloc.ID, NodeID: node.ID,
+		Claim: structs.CSIVolumeClaimWrite, AccessMode: claimTestAccess, AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem,
+		WriteRequest: write}, &structs.CSIVolumeClaimResponse{}))
+	inUse := func() bool {
+		vol, err := store.CSIVolumeByID(nil, "default", "db")
+		must.NoError(t, err)
+		return vol.InUse()
+	}
+	must.True(t, inUse())
+
+	must.NoError(t, srv.RPC("Node.UpdateStatus", &structs.NodeUpdateStatusRequest{NodeID: node.ID, Status: structs.NodeStatusDown,
+		WriteRequest: structs.WriteRequest{Region: "global"}}, &structs.NodeUpdateResponse{}))
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool { return !inUse() }),
+		wait.Timeout(30*time.Second), wait.Gap(50*time.Millisecond)))
+}

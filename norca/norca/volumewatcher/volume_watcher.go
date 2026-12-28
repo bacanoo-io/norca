@@ -6,6 +6,7 @@ package volumewatcher
 
 import (
 	"context"
+	"maps"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/helper"
@@ -53,6 +54,10 @@ type volumeWatcher struct {
 	// release (see Watcher)
 	releaseRetryMin, releaseRetryMax time.Duration
 
+	// settleTime is the pause before the changes of allocations and nodes are
+	// looked at (see Watcher)
+	settleTime time.Duration
+
 	// updateCh is triggered when there is an updated volume
 	updateCh chan *structs.CSIVolume
 }
@@ -72,6 +77,7 @@ func newVolumeWatcher(parent *Watcher, vol *structs.CSIVolume) *volumeWatcher {
 		quiescentTimeout: parent.quiescentTimeout,
 		releaseRetryMin:  parent.releaseRetryMin,
 		releaseRetryMax:  parent.releaseRetryMax,
+		settleTime:       parent.settleTime,
 	}
 	key := structs.NamespacedID{ID: vol.ID, Namespace: vol.Namespace}
 	w.removeFn = func() bool { return parent.remove(key, w) }
@@ -111,12 +117,25 @@ func (vw *volumeWatcher) Notify(v *structs.CSIVolume) {
 // until the volume has no more claims eligible to be reaped. A pass that fails
 // is made again after a pause, as a failed release writes nothing that would
 // wake the watcher.
+//
+// While the volume has claims in use, their allocations and nodes are watched
+// too: nothing writes the volume when a node is lost, and its client is not
+// there to release the claims. Such a change releases only the claims that no
+// client will release. The others are left to their clients, which are just
+// unmounting the volume.
 func (vw *volumeWatcher) watch() {
 	timer, stop := helper.NewSafeTimer(vw.quiescentTimeout)
 	defer stop()
 
 	var pause time.Duration // before the next try; 0 when the last pass worked
 	var failedAt uint64     // the volume as it was then
+
+	var inUse bool           // the volume has claims that are not released
+	var changed <-chan error // an allocation or a node of a claim changed
+	var settling bool        // it did, and the timer runs until the next pass
+	onlyLost := false        // the pass is for the claims without a client
+	var stopWatch context.CancelFunc = func() {}
+	defer func() { stopWatch() }()
 
 	for {
 		vol, again := vw.v, false
@@ -127,28 +146,53 @@ func (vw *volumeWatcher) watch() {
 			// the parent has already flushed its watch list
 			return
 		case vol = <-vw.updateCh:
+		case <-changed:
+			changed = nil // the next pass watches again
+			if pause == 0 {
+				settling = true
+				timer.Reset(vw.settleTime)
+			}
+			continue
 		case <-timer.C:
 			// Wait until the volume has "settled" before stopping this
 			// goroutine so that we can handle the burst of updates around
 			// freeing claims without having to spin it back up
-			again = pause > 0
+			again = pause > 0 || settling
 			if !again {
+				if inUse {
+					continue
+				}
 				if vw.removeFn() {
 					vw.logger.Trace("no more claims")
 					return
 				}
 				continue
 			}
+			if settling {
+				onlyLost = true
+			}
 		}
 
 		isOther := false // another volume changed
+		ws := memdb.NewWatchSet()
 		err := panics.Pass(vw.logger, "volume", func() error {
-			if vol = vw.getVolume(vol); vol == nil {
+			if vol = vw.getVolume(ws, vol); vol == nil {
 				return nil
 			}
 			if isOther = pause > 0 && !again && vol.ModifyIndex == failedAt; isOther {
 				return nil
 			}
+			if !again {
+				onlyLost = false
+			}
+			lost, err := vw.lostClaims(ws, vol)
+			if err != nil {
+				return err
+			}
+			if onlyLost {
+				maps.DeleteFunc(vol.PastClaims, func(id string, _ *structs.CSIVolumeClaim) bool { return !lost[id] })
+			}
+			inUse = hasOtherClaims(vol)
 			return vw.volumeReap(vol)
 		})
 		switch {
@@ -159,7 +203,12 @@ func (vw *volumeWatcher) watch() {
 			continue
 		case isOther:
 			continue
-		case err != nil:
+		}
+
+		stopWatch()
+		changed, stopWatch = vw.watchSet(ws)
+		settling = false
+		if err != nil {
 			pause, failedAt = min(max(2*pause, vw.releaseRetryMin), vw.releaseRetryMax), vol.ModifyIndex
 			timer.Reset(pause)
 			continue
@@ -169,13 +218,52 @@ func (vw *volumeWatcher) watch() {
 	}
 }
 
-// getVolume returns the tracked volume, fully populated with the current
-// state
-func (vw *volumeWatcher) getVolume(vol *structs.CSIVolume) *structs.CSIVolume {
-	var err error
-	ws := memdb.NewWatchSet()
+// watchSet returns a channel that gets a value when one of ws changes, until the
+// function is called.
+func (vw *volumeWatcher) watchSet(ws memdb.WatchSet) (<-chan error, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(vw.shutdownCtx)
+	return ws.WatchCh(ctx), cancel
+}
 
-	vol, err = vw.state.CSIVolumeByID(ws, vol.Namespace, vol.ID)
+// lostClaims returns the claims that no client will release: the allocation is
+// lost or gone, or its node is down or gone. ws gets what can change that.
+func (vw *volumeWatcher) lostClaims(ws memdb.WatchSet, vol *structs.CSIVolume) (map[string]bool, error) {
+	lost := map[string]bool{}
+	for _, mode := range []struct {
+		claims map[string]*structs.CSIVolumeClaim
+		allocs map[string]*structs.Allocation
+	}{{vol.ReadClaims, vol.ReadAllocs}, {vol.WriteClaims, vol.WriteAllocs}} {
+		for id, claim := range mode.claims {
+			node, err := vw.state.NodeByID(ws, claim.NodeID)
+			if err != nil {
+				vw.logger.Error("could not query the node of a claim", "node_id", claim.NodeID, "error", err)
+				return nil, err
+			}
+			alloc := mode.allocs[id]
+			lost[id] = alloc == nil || alloc.ClientStatus == structs.AllocClientStatusLost ||
+				node == nil || node.Status == structs.NodeStatusDown
+		}
+	}
+	return lost, nil
+}
+
+// hasOtherClaims returns whether the volume has claims beside the past ones.
+func hasOtherClaims(vol *structs.CSIVolume) bool {
+	for _, claims := range []map[string]*structs.CSIVolumeClaim{vol.ReadClaims, vol.WriteClaims} {
+		for id := range claims {
+			if vol.PastClaims[id] == nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// getVolume returns the tracked volume, fully populated with the current
+// state. ws gets its allocations, not the volume: Notify tells of its changes.
+func (vw *volumeWatcher) getVolume(ws memdb.WatchSet, vol *structs.CSIVolume) *structs.CSIVolume {
+	var err error
+	vol, err = vw.state.CSIVolumeByID(nil, vol.Namespace, vol.ID)
 	if err != nil {
 		vw.logger.Error("could not query for volume", "error", err)
 		return nil

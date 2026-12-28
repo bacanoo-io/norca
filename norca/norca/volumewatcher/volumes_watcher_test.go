@@ -18,6 +18,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	memdb "github.com/hashicorp/go-memdb"
 	"github.com/shoenig/test/must"
+	"github.com/shoenig/test/wait"
 	"github.com/stretchr/testify/require"
 )
 
@@ -187,12 +188,13 @@ func TestVolumeWatch_StartStop(t *testing.T) {
 	err = srv.State().UpsertCSIVolume(index, []*structs.CSIVolume{vol})
 	require.NoError(t, err)
 
-	// assert we get a watcher; there are no claims so it should immediately stop
-	require.Eventually(t, func() bool {
+	numWatchers := func() int {
 		watcher.wlock.RLock()
 		defer watcher.wlock.RUnlock()
-		return 0 == len(watcher.watchers)
-	}, time.Second*2, 10*time.Millisecond)
+		return len(watcher.watchers)
+	}
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool { return numWatchers() == 1 }),
+		wait.Timeout(5*time.Second), wait.Gap(10*time.Millisecond)))
 
 	// claim the volume for both allocs
 	claim := &structs.CSIVolumeClaim{
@@ -234,16 +236,20 @@ func TestVolumeWatch_StartStop(t *testing.T) {
 	err = srv.State().CSIVolumeClaim(index, vol.Namespace, vol.ID, claim)
 	require.NoError(t, err)
 
-	// watcher stops and 1 claim has been released
-	require.Eventually(t, func() bool {
-		watcher.wlock.RLock()
-		defer watcher.wlock.RUnlock()
-		return 0 == len(watcher.watchers)
-	}, time.Second*5, 10*time.Millisecond)
+	// 1 claim has been released, and the watcher stays for the other one
+	time.Sleep(5 * watcher.quiescentTimeout)
+	must.Eq(t, 1, numWatchers())
 
 	vol, _ = srv.State().CSIVolumeByID(ws, vol.Namespace, vol.ID)
 	must.Eq(t, 1, len(vol.ReadAllocs))
 	must.Eq(t, 0, len(vol.PastClaims))
+
+	// it stops when the last claim has been released
+	claim.AllocationID = alloc2.ID
+	index++
+	must.NoError(t, srv.State().CSIVolumeClaim(index, vol.Namespace, vol.ID, claim))
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool { return numWatchers() == 0 }),
+		wait.Timeout(5*time.Second), wait.Gap(10*time.Millisecond)))
 }
 
 // TestVolumeWatch_Delete tests the stop of the watcher when it receives

@@ -53,6 +53,10 @@ type Watcher struct {
 	// before the releases of a volume are tried again after one failed.
 	releaseRetryMin, releaseRetryMax time.Duration
 
+	// settleTime is how long a watcher collects the changes of the allocations
+	// and nodes that have claims before it looks at them.
+	settleTime time.Duration
+
 	// queryVolumes is the blocking query of the volumes (getVolumes), and
 	// retryInterval the wait after it failed; tests replace them.
 	queryVolumes  func(ctx context.Context, state *state.StateStore, minIndex uint64) ([]*structs.CSIVolume, uint64, error)
@@ -68,6 +72,8 @@ const (
 	defaultReleaseRetryMin = time.Second
 	defaultReleaseRetryMax = time.Minute
 )
+
+const defaultSettleTime = time.Second
 
 // NewVolumesWatcher returns a volumes watcher that is used to watch
 // volumes and trigger the scheduler as needed.
@@ -87,6 +93,7 @@ func NewVolumesWatcher(logger log.Logger, rpc CSIVolumeRPC, leaderAcl string) *W
 		quiescentTimeout: defaultQuiescentTimeout,
 		releaseRetryMin:  defaultReleaseRetryMin,
 		releaseRetryMax:  defaultReleaseRetryMax,
+		settleTime:       defaultSettleTime,
 		retryInterval:    getVolumesRetryInterval,
 	}
 	w.queryVolumes = w.getVolumes

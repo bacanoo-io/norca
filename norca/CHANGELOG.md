@@ -906,6 +906,8 @@ BUG FIXES:
 
 * csi: The servers try a release that failed again by themselves, after one second at first and after one minute at most. Before, it waited for the next garbage collection of the volume claims.
 
+* csi: The servers release the volumes of a node within seconds after it is down. Before, a volume for one writer stayed claimed until the next garbage collection of the volume claims, up to 5 minutes later and up to 10 for a new volume, and the replacement of the lost allocation waited as long.
+
 * csi: A client that stops while it tries to unmount a volume no longer reports the volume as unmounted.
 
 * csi: A volume that is registered again keeps its claims, also one that was made in the meantime.
