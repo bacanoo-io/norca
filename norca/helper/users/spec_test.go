@@ -37,9 +37,6 @@ func TestIsRootUser(t *testing.T) {
 }
 
 func TestNeedsGroup(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("a user has no such ID there")
-	}
 	for _, spec := range []string{"1000", "+1000", "1000:", "1000::x"} {
 		must.True(t, NeedsGroup(spec), must.Sprint(spec))
 	}

@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strconv"
 
@@ -125,7 +126,7 @@ func validateTask(task *structs.Task, taskEnv *taskenv.TaskEnv, conf *config.Con
 		} else if _, group := users.SplitSpec(task.User); users.IsRootGroup(group) && userDenied("root", unallowedUsers) {
 			// The files of root are often open to its group.
 			mErr.Errors = append(mErr.Errors, fmt.Errorf("running with the group %q is disallowed: it is the group of root", group))
-		} else if name, _ := users.SplitSpec(task.User); users.NeedsGroup(task.User) && userDenied("root", unallowedUsers) {
+		} else if name, _ := users.SplitSpec(task.User); runtime.GOOS != "windows" && users.NeedsGroup(task.User) && userDenied("root", unallowedUsers) {
 			if _, err := users.InRootGroup(name); errors.Is(err, users.ErrUnknown) {
 				mErr.Errors = append(mErr.Errors, fmt.Errorf("running as user %q without a group is disallowed: this node has no user "+
 					"with that ID, so the task would have the group of root; name a group too, as %q", task.User, name+":"+name))

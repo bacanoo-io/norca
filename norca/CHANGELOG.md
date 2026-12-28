@@ -388,6 +388,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* jobs: Servers on Windows warn too about a task of `exec` or `java` whose `user` is only a number.
+
 * api: The text of `CSISecrets` has the names of the secrets, not their values, so these do not get into a log.
 
 * drivers: An external driver that adds a text to an error of a start keeps whether the start can be tried again. Before, the task failed for good.

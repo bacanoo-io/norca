@@ -6,7 +6,6 @@ package users
 import (
 	"errors"
 	"os/user"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -57,11 +56,12 @@ func inRootGroup(name string, lookup, lookupID func(string) (*user.User, error),
 var ErrUnknown = errors.New("unknown user")
 
 // NeedsGroup returns whether the user of a task is an ID without a group. For an ID that is in
-// no passwd file, the drivers take the group with the ID 0. On Windows a user has no such ID.
+// no passwd file, the drivers take the group with the ID 0. A node with Windows has no such IDs:
+// the caller asks for that, as a server does not know where the task will run.
 func NeedsGroup(spec string) bool {
 	name, group := SplitSpec(spec)
 	_, err := strconv.Atoi(name)
-	return runtime.GOOS != "windows" && err == nil && !IsRootUser(name) && group == ""
+	return err == nil && !IsRootUser(name) && group == ""
 }
 
 // IsRootGroup returns whether a job that names this group, by its name or ID, gets the group
