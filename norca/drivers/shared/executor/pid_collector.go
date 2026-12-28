@@ -46,7 +46,7 @@ func newPidCollector(logger hclog.Logger) *pidCollector {
 }
 
 // collectPids collects the pids of the child processes that the executor is
-// running every 5 seconds
+// running every 5 seconds, without the executor itself
 func (c *pidCollector) collectPids(stopCh chan interface{}, pidGetter allPidGetter) {
 	// Fire the timer right away when the executor starts from there on the pids
 	// are collected every scan interval
@@ -59,6 +59,9 @@ func (c *pidCollector) collectPids(stopCh chan interface{}, pidGetter allPidGett
 			if err != nil {
 				c.logger.Debug("error collecting pids", "error", err)
 			}
+			// The executor is the parent of the task and in its cgroup, but its
+			// memory is not that of the task.
+			delete(pids, os.Getpid())
 			c.pidLock.Lock()
 
 			// Adding pids which are not being tracked
