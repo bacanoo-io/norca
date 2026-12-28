@@ -259,6 +259,48 @@ func TestProviders_MTLS(t *testing.T) {
 	})
 }
 
+// A client certificate renewed under the same name is used after a reload.
+func TestProviders_ReloadClientCertificate(t *testing.T) {
+	ci.Parallel(t)
+
+	certs, renewed := otlptest.NewCerts(t), otlptest.NewCerts(t)
+	replace := func(certFile, keyFile string) {
+		for from, to := range map[string]string{certFile: certs.ClientCertFile, keyFile: certs.ClientKeyFile} {
+			b, err := os.ReadFile(from)
+			must.NoError(t, err)
+			must.NoError(t, os.WriteFile(to, b, 0o600))
+		}
+	}
+	// the receiver takes the renewed certificate only
+	serverTLS := certs.ServerTLS(true)
+	serverTLS.ClientCAs = renewed.ServerTLS(true).ClientCAs
+	srv := otlptest.Start(t, otlptest.Options{TLS: serverTLS})
+	c := &OTLPConfig{
+		TargetConfig: TargetConfig{
+			Endpoint: srv.Addr,
+			TLS: &TLSConfig{
+				CAFile:   certs.CAFile,
+				CertFile: certs.ClientCertFile,
+				KeyFile:  certs.ClientKeyFile,
+			},
+		},
+		Traces: sampled(),
+	}
+	p, out := startProviders(t, c)
+
+	replace(renewed.ClientCertFile, renewed.ClientKeyFile)
+	must.NoError(t, p.Reload(c.Copy()))
+	must.SliceEmpty(t, out.lines("restart"))
+
+	// a broken file keeps the certificate
+	replace(renewed.CAFile, renewed.ClientKeyFile)
+	must.ErrorContains(t, p.Reload(c.Copy()), "tls.cert_file")
+
+	must.NoError(t, emit(t, p))
+	must.Len(t, 1, srv.Traces())
+	must.Eq(t, 1, srv.Traces()[0].ClientCertificates)
+}
+
 func TestProviders_SignalTargets(t *testing.T) {
 	ci.Parallel(t)
 

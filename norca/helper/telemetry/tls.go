@@ -15,15 +15,16 @@ import (
 // clientTLSConfig builds the TLS configuration of a target that does not
 // send in plaintext: the CA of the tls block or the system roots, the
 // client certificate for mTLS, and the server name. It reads the files, so
-// a missing CA file fails the startup.
-func clientTLSConfig(t Target) (*tls.Config, error) {
+// a missing CA file fails the startup. The loader has the client certificate,
+// to load it again; it is nil without one.
+func clientTLSConfig(t Target) (*tls.Config, *config.KeyLoader, error) {
 	tc := &tls.Config{
 		MinVersion: tls.VersionTLS12,
 		ServerName: t.Host,
 	}
 	b := t.TLS
 	if b == nil {
-		return tc, nil
+		return tc, nil, nil
 	}
 	if b.ServerName != "" {
 		tc.ServerName = b.ServerName
@@ -33,16 +34,26 @@ func clientTLSConfig(t Target) (*tls.Config, error) {
 	if b.CAFile != "" {
 		pool := x509.NewCertPool()
 		if err := (&tlsutil.Config{CAFile: b.CAFile}).AppendCA(pool); err != nil {
-			return nil, fmt.Errorf("tls.ca_file: %w", err)
+			return nil, nil, fmt.Errorf("tls.ca_file: %w", err)
 		}
 		tc.RootCAs = pool
 	}
-	if b.CertFile != "" {
-		loader := &config.KeyLoader{}
-		if _, err := loader.LoadKeyPair(b.CertFile, b.KeyFile); err != nil {
-			return nil, fmt.Errorf("tls.cert_file: %w", err)
-		}
-		tc.GetClientCertificate = loader.GetClientCertificate
+	if b.CertFile == "" {
+		return tc, nil, nil
 	}
-	return tc, nil
+	loader := &config.KeyLoader{}
+	if err := loadClientCert(loader, b); err != nil {
+		return nil, nil, err
+	}
+	tc.GetClientCertificate = loader.GetClientCertificate
+	return tc, loader, nil
+}
+
+// loadClientCert reads the client certificate and its key. With an error the
+// loader keeps what it has.
+func loadClientCert(loader *config.KeyLoader, b *TLSConfig) error {
+	if _, err := loader.LoadKeyPair(b.CertFile, b.KeyFile); err != nil {
+		return fmt.Errorf("tls.cert_file: %w", err)
+	}
+	return nil
 }

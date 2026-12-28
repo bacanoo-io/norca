@@ -421,8 +421,8 @@ func (p *Providers) ForceFlush(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// Reload applies a reloaded otlp block: the headers files are read again,
-// and traces.sample_ratio and logs.level take effect. Any other change
+// Reload applies a reloaded otlp block: the headers files and the client
+// certificates are read again, and traces.sample_ratio and logs.level take effect. Any other change
 // needs a restart, which is logged; so does enabling or disabling a signal
 // or the event export. An error leaves the running settings as they were.
 func (p *Providers) Reload(c *OTLPConfig) error {
@@ -441,7 +441,7 @@ func (p *Providers) Reload(c *OTLPConfig) error {
 		return err
 	}
 	if !sameExceptReloadable(p.settings, s) {
-		p.logger.Warn("changes of the otlp block other than the headers files, traces.sample_ratio and logs.level need a restart of the agent")
+		p.logger.Warn("changes of the otlp block other than the content of the headers and client certificate files, traces.sample_ratio and logs.level need a restart of the agent")
 	}
 	p.sampler.set(s.Traces.SampleRatio)
 	if p.logSink != nil {

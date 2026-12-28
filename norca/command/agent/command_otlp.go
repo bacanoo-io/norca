@@ -108,8 +108,8 @@ func (c *Command) shutdownOTLP(stderr io.Writer) {
 	}
 }
 
-// reloadOTLP applies a reloaded otlp block: the headers files are read
-// again, and traces.sample_ratio and logs.level change; the rest needs a
+// reloadOTLP applies a reloaded otlp block: the headers files and the client
+// certificates are read again, and traces.sample_ratio and logs.level change; the rest needs a
 // restart.
 func (c *Command) reloadOTLP(newConf *Config) {
 	var otlp *telemetry.OTLPConfig

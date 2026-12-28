@@ -17,7 +17,7 @@ func TestClientTLSConfig(t *testing.T) {
 	ci.Parallel(t)
 
 	t.Run("system roots", func(t *testing.T) {
-		tc, err := clientTLSConfig(Target{Host: "otlp.example.com"})
+		tc, _, err := clientTLSConfig(Target{Host: "otlp.example.com"})
 		must.NoError(t, err)
 		must.Nil(t, tc.RootCAs)
 		must.Eq(t, "otlp.example.com", tc.ServerName)
@@ -27,7 +27,7 @@ func TestClientTLSConfig(t *testing.T) {
 
 	certs := otlptest.NewCerts(t)
 	t.Run("ca, server name and client certificate", func(t *testing.T) {
-		tc, err := clientTLSConfig(Target{Host: "10.0.0.1", TLS: &TLSConfig{
+		tc, _, err := clientTLSConfig(Target{Host: "10.0.0.1", TLS: &TLSConfig{
 			CAFile:     certs.CAFile,
 			CertFile:   certs.ClientCertFile,
 			KeyFile:    certs.ClientKeyFile,
@@ -52,7 +52,7 @@ func TestClientTLSConfig(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := clientTLSConfig(Target{Host: "h", TLS: tt.tls})
+			_, _, err := clientTLSConfig(Target{Host: "h", TLS: tt.tls})
 			must.ErrorContains(t, err, tt.wantErr)
 		})
 	}
@@ -60,7 +60,7 @@ func TestClientTLSConfig(t *testing.T) {
 	t.Run("not pem", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "ca.pem")
 		must.NoError(t, os.WriteFile(path, []byte("not a certificate"), 0o600))
-		_, err := clientTLSConfig(Target{Host: "h", TLS: &TLSConfig{CAFile: path}})
+		_, _, err := clientTLSConfig(Target{Host: "h", TLS: &TLSConfig{CAFile: path}})
 		must.ErrorContains(t, err, "tls.ca_file")
 	})
 }

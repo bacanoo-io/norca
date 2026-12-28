@@ -5,9 +5,11 @@ package telemetry
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 
+	"github.com/bacanoo-io/norca/norca/norca/structs/config"
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
@@ -30,6 +32,9 @@ type connection struct {
 	headers *headerCredentials
 	conn    *grpc.ClientConn
 
+	// clientCert is nil without a client certificate.
+	clientCert *config.KeyLoader
+
 	// pin sets the resource of the logs export requests (resourcePin).
 	pin *resourcePin
 }
@@ -40,13 +45,15 @@ type connection struct {
 // startup, while a missing file does fail it.
 func newConnection(s *Settings, t Target, userAgent string) (*connection, error) {
 	var transport credentials.TransportCredentials
+	var clientCert *config.KeyLoader
 	if t.Plaintext {
 		transport = insecure.NewCredentials()
 	} else {
-		tc, err := clientTLSConfig(t)
+		tc, loader, err := clientTLSConfig(t)
 		if err != nil {
 			return nil, err
 		}
+		clientCert = loader
 		transport = credentials.NewTLS(tc)
 	}
 	headers, err := newHeaderCredentials(t)
@@ -67,7 +74,7 @@ func newConnection(s *Settings, t Target, userAgent string) (*connection, error)
 	if err != nil {
 		return nil, fmt.Errorf("endpoint %s: %w", t.Endpoint, err)
 	}
-	return &connection{target: t, headers: headers, conn: conn, pin: pin}, nil
+	return &connection{target: t, headers: headers, conn: conn, clientCert: clientCert, pin: pin}, nil
 }
 
 // connections creates the connections of the enabled signals, one per
@@ -101,15 +108,17 @@ func (cs *connections) pinResource(res *resource.Resource) {
 	}
 }
 
-// reload reads the headers files again.
+// reload reads the headers files and the client certificates again. A new
+// certificate is used from the next connection to the receiver on.
 func (cs *connections) reload() error {
-	var first error
+	var errs []error
 	for _, c := range cs.all {
-		if err := c.headers.reload(); err != nil && first == nil {
-			first = err
+		errs = append(errs, c.headers.reload())
+		if c.clientCert != nil {
+			errs = append(errs, loadClientCert(c.clientCert, c.target.TLS))
 		}
 	}
-	return first
+	return errors.Join(errs...)
 }
 
 func (cs *connections) close() error {

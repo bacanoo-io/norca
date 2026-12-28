@@ -382,6 +382,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* telemetry: A reload of the agent (`SIGHUP`) reads the client certificate and the key of the OTLP export (`cert_file` and `key_file`) again. Before, a renewed certificate needed a restart, and nothing said so. With a file that cannot be read, the export keeps the certificate it has, and the log has the error.
+
 * telemetry: An error in a log line that cannot be read, such as a nil pointer of an error type, no longer ends the agent when the logs go to OTLP.
 
 * client: `force = false` and `ignore_system_jobs = false` in `drain_on_shutdown` replace a `true` of an earlier configuration file. Before, they were ignored.
