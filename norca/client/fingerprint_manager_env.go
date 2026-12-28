@@ -30,9 +30,59 @@ var defaultEnvRetrySchedule = envRetrySchedule{
 	attempts: 6,
 }
 
+// defaultEnvStartLimit is longer than the time that a metadata service needs
+// for its answer, and much shorter than the 20 seconds after which the servers
+// can count the node as down.
+const defaultEnvStartLimit = 3 * time.Second
+
 // wait returns the delay before retry number attempt, counting from zero.
 func (s envRetrySchedule) wait(attempt int) time.Duration {
 	return helper.Backoff(s.base, s.limit, uint64(attempt))
+}
+
+// startEnvFingerprints asks all environments at the same time and returns the
+// name of the one that was detected, or "". It waits until one is detected or
+// all have answered, but not longer than envStartLimit: outside every cloud
+// nothing answers, and the timeouts of all of them, one after the other, took
+// about as long as the servers wait for a node. An environment is optional, so
+// an error does not stop the start, and one that is not detected is tried again
+// in the background, as its metadata service may not answer yet at boot.
+func (fm *FingerprintManager) startEnvFingerprints(environments map[string]fingerprint.Fingerprint) string {
+	if len(environments) == 0 {
+		return ""
+	}
+	found := make(chan string, len(environments))
+	for name, f := range environments {
+		go func() {
+			detected, err := fm.fingerprint(name, f)
+			if err != nil {
+				fm.logger.Debug("environment fingerprint failed, will retry", "fingerprinter", name, "error", err)
+			}
+			if detected {
+				found <- name
+				return
+			}
+			found <- ""
+			fm.retryEnvFingerprint(f, name)
+		}()
+	}
+
+	limit := time.NewTimer(fm.envStartLimit)
+	defer limit.Stop()
+	for range environments {
+		select {
+		case name := <-found:
+			if name != "" {
+				return name
+			}
+		case <-limit.C:
+			fm.logger.Debug("the start does not wait longer for the environment fingerprints")
+			return ""
+		case <-fm.shutdownCh:
+			return ""
+		}
+	}
+	return ""
 }
 
 // retryEnvFingerprint runs an environment fingerprinter again in the

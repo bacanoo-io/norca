@@ -394,6 +394,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* client: An agent outside every cloud starts in a few seconds. It asked the metadata services of four clouds one after the other and waited up to 20 seconds for answers that never come. The servers could count the node as down in that time, so a restart of the agent stopped its tasks and started them again. All are asked at the same time now, and the start waits 3 seconds at most. One that answers later still counts.
+
 * cli: `norca job stop` ends with exit code 0 when it stops a job whose deployment still runs. The stop cancels the deployment, and the command took that for its own failure and ended with 1.
 
 * driver/raw_exec: The memory of a task no longer has that of the executor, the process of Norca that starts it and waits for it. A task of 64 MiB showed about 150 MiB in `norca alloc status -stats`, in the metrics and in the history.

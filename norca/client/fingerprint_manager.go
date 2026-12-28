@@ -37,6 +37,10 @@ type FingerprintManager struct {
 	// fingerprinter that did not detect its environment at start.
 	envRetry envRetrySchedule
 
+	// envStartLimit is how long the start waits for the answers of the
+	// environment fingerprinters.
+	envStartLimit time.Duration
+
 	logger log.Logger
 }
 
@@ -60,14 +64,8 @@ func NewFingerprintManager(
 		reloadableFps:        make(map[string]fingerprint.ReloadableFingerprint),
 		newFingerprint:       fingerprint.NewFingerprint,
 		envRetry:             defaultEnvRetrySchedule,
+		envStartLimit:        defaultEnvStartLimit,
 	}
-}
-
-// setNode updates the current client node
-func (fm *FingerprintManager) setNode(node *structs.Node) {
-	fm.nodeLock.Lock()
-	defer fm.nodeLock.Unlock()
-	fm.node = node
 }
 
 // getNode returns the current client node
@@ -136,6 +134,7 @@ func (fm *FingerprintManager) Reload() {
 // supported
 func (fm *FingerprintManager) setupFingerprinters(fingerprints []string) error {
 	var appliedFingerprints []string
+	environments := map[string]fingerprint.Fingerprint{}
 
 	for _, name := range fingerprints {
 		f, err := fm.newFingerprint(name, fm.logger)
@@ -145,17 +144,13 @@ func (fm *FingerprintManager) setupFingerprinters(fingerprints []string) error {
 			return err
 		}
 
-		detected, err := fm.fingerprint(name, f)
-		if fingerprint.IsEnvironmentFingerprint(name) && (err != nil || !detected) {
-			// The metadata service of a cloud may not answer yet at boot.
-			// An environment fingerprinter is optional, so it does not stop
-			// the start; it is tried again in the background.
-			if err != nil {
-				fm.logger.Debug("environment fingerprint failed, will retry", "fingerprinter", name, "error", err)
-			}
-			go fm.retryEnvFingerprint(f, name)
+		// They add to what the others found, so they come after them.
+		if fingerprint.IsEnvironmentFingerprint(name) {
+			environments[name] = f
 			continue
 		}
+
+		detected, err := fm.fingerprint(name, f)
 		if err != nil {
 			return err
 		}
@@ -173,6 +168,10 @@ func (fm *FingerprintManager) setupFingerprinters(fingerprints []string) error {
 		if rfp, ok := f.(fingerprint.ReloadableFingerprint); ok {
 			fm.reloadableFps[name] = rfp
 		}
+	}
+
+	if name := fm.startEnvFingerprints(environments); name != "" {
+		appliedFingerprints = append(appliedFingerprints, name)
 	}
 
 	fm.logger.Debug("detected fingerprints", "node_attrs", appliedFingerprints)
@@ -210,17 +209,19 @@ func (fm *FingerprintManager) runFingerprint(f fingerprint.Fingerprint, name str
 func (fm *FingerprintManager) fingerprint(name string, f fingerprint.Fingerprint) (bool, error) {
 	var response fingerprint.FingerprintResponse
 
-	fm.nodeLock.Lock()
-	request := &fingerprint.FingerprintRequest{Config: fm.getConfig(), Node: fm.node}
-	err := f.Fingerprint(request, &response)
-	fm.nodeLock.Unlock()
-
-	if err != nil {
+	// Without the lock: one that waits for a service of the network must not
+	// hold back the others. A node is replaced, never changed in place.
+	request := &fingerprint.FingerprintRequest{Config: fm.getConfig(), Node: fm.getNode()}
+	if err := f.Fingerprint(request, &response); err != nil {
 		return false, err
 	}
 
+	// The update and the node that it gives belong together, or an older node
+	// could take the place of a newer one.
+	fm.nodeLock.Lock()
+	defer fm.nodeLock.Unlock()
 	if node := fm.updateNodeAttributes(&response); node != nil {
-		fm.setNode(node)
+		fm.node = node
 	}
 
 	return response.Detected, nil

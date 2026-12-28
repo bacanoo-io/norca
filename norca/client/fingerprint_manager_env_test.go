@@ -5,6 +5,7 @@ package client
 
 import (
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -130,6 +131,108 @@ func TestFingerprintManager_EnvRetry(t *testing.T) {
 			wait.Timeout(5*time.Second), wait.Gap(10*time.Millisecond)))
 		time.Sleep(200 * time.Millisecond)
 		must.Eq(t, 5, fp.callCount())
+	})
+}
+
+// heldCloudFingerprint is a cloud fingerprinter whose metadata service gives
+// no answer until answer is closed.
+type heldCloudFingerprint struct {
+	fingerprint.StaticFingerprinter
+
+	started chan struct{} // gets a value when a call begins
+	answer  chan struct{}
+	attr    string // set on detection, "" for never detected
+}
+
+func (f *heldCloudFingerprint) Fingerprint(_ *fingerprint.FingerprintRequest, resp *fingerprint.FingerprintResponse) error {
+	f.started <- struct{}{}
+	<-f.answer
+	if f.attr != "" {
+		resp.AddAttribute(f.attr, "yes")
+		resp.Detected = true
+	}
+	return nil
+}
+
+// The servers count a node as down after about 20 seconds without a heartbeat,
+// so the start of an agent on a machine outside every cloud cannot wait for
+// one metadata service after the other.
+func TestFingerprintManager_EnvStart(t *testing.T) {
+	ci.Parallel(t)
+
+	clouds := []string{"env_aws", "env_azure", "env_digitalocean", "env_gce"}
+	setup := func(t *testing.T, attrOf map[string]string) (*FingerprintManager, map[string]*heldCloudFingerprint, func() map[string]string) {
+		fm, attrs := newEnvTestManager(t, nil)
+		fm.getConfig().Options["fingerprint.allowlist"] = strings.Join(clouds, ",")
+		fps := map[string]*heldCloudFingerprint{}
+		for _, name := range clouds {
+			fps[name] = &heldCloudFingerprint{started: make(chan struct{}, 10), answer: make(chan struct{}), attr: attrOf[name]}
+		}
+		fm.newFingerprint = func(name string, _ log.Logger) (fingerprint.Fingerprint, error) { return fps[name], nil }
+		t.Cleanup(func() {
+			for _, fp := range fps {
+				select {
+				case <-fp.answer:
+				default:
+					close(fp.answer)
+				}
+			}
+		})
+		return fm, fps, attrs
+	}
+	run := func(fm *FingerprintManager) chan error {
+		done := make(chan error, 1)
+		go func() { done <- fm.Run() }()
+		return done
+	}
+	receive := func(t *testing.T, what string, ch <-chan struct{}) {
+		t.Helper()
+		select {
+		case <-ch:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: nothing after 5 seconds", what)
+		}
+	}
+	ended := func(t *testing.T, done chan error) {
+		t.Helper()
+		select {
+		case err := <-done:
+			must.NoError(t, err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("the start still waits after 5 seconds")
+		}
+	}
+
+	t.Run("all are asked at once, and none holds the start", func(t *testing.T) {
+		fm, fps, attrs := setup(t, map[string]string{"env_gce": "platform.gce.id"})
+		fm.envStartLimit = 50 * time.Millisecond
+		done := run(fm)
+		for _, name := range clouds {
+			receive(t, name, fps[name].started)
+		}
+		ended(t, done)
+		must.MapEmpty(t, attrs())
+
+		// an answer after the start still counts
+		close(fps["env_gce"].answer)
+		must.Wait(t, wait.InitialSuccess(
+			wait.BoolFunc(func() bool { return attrs()["platform.gce.id"] == "yes" }),
+			wait.Timeout(5*time.Second), wait.Gap(10*time.Millisecond)))
+	})
+
+	t.Run("the start waits for the answer of its cloud, not for the others", func(t *testing.T) {
+		fm, fps, attrs := setup(t, map[string]string{"env_azure": "platform.azure.id"})
+		fm.envStartLimit = time.Minute
+		done := run(fm)
+		receive(t, "env_azure", fps["env_azure"].started)
+		select {
+		case <-done:
+			t.Fatal("the start did not wait for an answer")
+		case <-time.After(50 * time.Millisecond):
+		}
+		close(fps["env_azure"].answer)
+		ended(t, done)
+		must.Eq(t, "yes", attrs()["platform.azure.id"])
 	})
 }
 
