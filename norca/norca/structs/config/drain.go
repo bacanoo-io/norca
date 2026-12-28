@@ -31,6 +31,9 @@ func (d *DrainConfig) Copy() *DrainConfig {
 
 	nd := new(DrainConfig)
 	*nd = *d
+	nd.Deadline = pointer.Copy(d.Deadline)
+	nd.IgnoreSystemJobs = pointer.Copy(d.IgnoreSystemJobs)
+	nd.Force = pointer.Copy(d.Force)
 	return nd
 }
 
@@ -42,15 +45,9 @@ func (d *DrainConfig) Merge(o *DrainConfig) *DrainConfig {
 		return d.Copy()
 	default:
 		nd := d.Copy()
-		if o.Deadline != nil {
-			nd.Deadline = pointer.Copy(o.Deadline)
-		}
-		if o.IgnoreSystemJobs != nil && *o.IgnoreSystemJobs {
-			nd.IgnoreSystemJobs = pointer.Of(true)
-		}
-		if o.Force != nil && *o.Force {
-			nd.Force = pointer.Of(true)
-		}
+		nd.Deadline = pointer.Merge(d.Deadline, o.Deadline)
+		nd.IgnoreSystemJobs = pointer.Merge(d.IgnoreSystemJobs, o.IgnoreSystemJobs)
+		nd.Force = pointer.Merge(d.Force, o.Force)
 		return nd
 	}
 }

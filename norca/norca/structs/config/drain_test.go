@@ -127,6 +127,23 @@ func TestDrainConfig_Merge(t *testing.T) {
 				Force:            pointer.Of(true),
 			},
 		},
+		{
+			name: "false over true",
+			inputDrainConfig: &DrainConfig{
+				Deadline:         pointer.Of("5m"),
+				IgnoreSystemJobs: pointer.Of(true),
+				Force:            pointer.Of(true),
+			},
+			mergeDrainConfig: &DrainConfig{
+				IgnoreSystemJobs: pointer.Of(false),
+				Force:            pointer.Of(false),
+			},
+			expectedOutput: &DrainConfig{
+				Deadline:         pointer.Of("5m"),
+				IgnoreSystemJobs: pointer.Of(false),
+				Force:            pointer.Of(false),
+			},
+		},
 	}
 
 	for _, tc := range testCases {
