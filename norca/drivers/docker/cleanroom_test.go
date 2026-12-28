@@ -243,3 +243,58 @@ type discard struct{}
 
 func (discard) Write(p []byte) (int, error) { return len(p), nil }
 func (discard) Close() error                { return nil }
+
+type writeCloser struct{ io.Writer }
+
+func (writeCloser) Close() error { return nil }
+
+// The exit code of a command arrives also when its input is still open at its end,
+// as in every session with a terminal.
+func TestDriver_ExecTaskStreaming_OpenInput(t *testing.T) {
+	ci.Parallel(t)
+
+	daemon := newFakeDaemon(t, func(w http.ResponseWriter, r *http.Request, _ string) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/exec"):
+			w.WriteHeader(http.StatusCreated)
+			fmt.Fprint(w, `{"Id":"e1"}`)
+		case strings.HasSuffix(r.URL.Path, "/json"):
+			fmt.Fprint(w, `{"ID":"e1","Running":false,"ExitCode":7}`)
+		default:
+			conn, _, err := http.NewResponseController(w).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			fmt.Fprint(conn, "HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\ndone")
+			conn.Close()
+		}
+	})
+	d := daemon.driver(t)
+	d.tasks.Set("task", &taskHandle{containerID: "c1"})
+
+	pipe, input := io.Pipe()
+	var out strings.Builder
+	res, err := d.ExecTaskStreaming(context.Background(), "task", &drivers.ExecOptions{
+		Command: []string{"true"},
+		Tty:     true,
+		Stdin:   slowClose{pipe},
+		Stdout:  writeCloser{&out},
+		Stderr:  discard{},
+	})
+	must.NoError(t, err)
+	must.Eq(t, 7, res.ExitCode)
+	must.Eq(t, "done", out.String())
+
+	// nobody waits for the input any more
+	_, err = input.Write([]byte("x"))
+	must.ErrorIs(t, err, io.ErrClosedPipe)
+}
+
+// slowClose is an input whose reader has its error before Close returns.
+type slowClose struct{ *io.PipeReader }
+
+func (s slowClose) Close() error {
+	defer time.Sleep(100 * time.Millisecond)
+	return s.PipeReader.Close()
+}

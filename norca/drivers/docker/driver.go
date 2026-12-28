@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net"
 	"os"
@@ -1915,7 +1916,10 @@ func (d *Driver) ExecTaskStreaming(ctx context.Context, taskID string, opts *dri
 		Tty:         opts.Tty,
 		RawTerminal: opts.Tty,
 
-		InputStream:  opts.Stdin,
+		// Without its Close: the library closes the input at the end of the
+		// output, and could then take the error of its own read from it for
+		// the result of the session.
+		InputStream:  struct{ io.Reader }{opts.Stdin},
 		OutputStream: opts.Stdout,
 		ErrorStream:  opts.Stderr,
 		Context:      ctx,
