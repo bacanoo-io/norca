@@ -1697,6 +1697,36 @@ func TestServiceRegistration_GetService(t *testing.T) {
 // reads the services of its own namespace (template lookups) and of the
 // namespaces its policies give read-job in, not those of every namespace
 // (review finding JOG-10).
+// During an update of a job the health of an old instance changes after the new
+// one registered. The service has the settings of the new one.
+func TestServiceRegistration_GetService_DiscoveryDuringUpdate(t *testing.T) {
+	ci.Parallel(t)
+
+	s, cleanup := TestServer(t, nil)
+	defer cleanup()
+	codec := rpcClient(t, s)
+	testutil.WaitForLeader(t, s.RPC)
+
+	register := func(index uint64, id, prefer, health string) {
+		reg := mock.ServiceRegistrations()[0]
+		reg.Namespace = structs.DefaultNamespace
+		reg.ID, reg.Health = id, health
+		reg.Discovery = &structs.ServiceDiscovery{Prefer: prefer}
+		must.NoError(t, s.State().UpsertServiceRegistrations(structs.MsgTypeTestSetup, index, []*structs.ServiceRegistration{reg}))
+	}
+	register(1000, "before", structs.DiscoveryPreferNone, structs.ServiceHealthPassing)
+	register(1001, "after", structs.DiscoveryPreferDatacenter, structs.ServiceHealthPassing)
+	register(1002, "before", structs.DiscoveryPreferNone, structs.ServiceHealthCritical)
+
+	var reply structs.ServiceRegistrationByNameResponse
+	must.NoError(t, msgpackrpc.CallWithCodec(codec, structs.ServiceRegistrationGetServiceRPCMethod, &structs.ServiceRegistrationByNameRequest{
+		ServiceName:  mock.ServiceRegistrations()[0].ServiceName,
+		QueryOptions: structs.QueryOptions{Namespace: structs.DefaultNamespace, Region: s.Region()},
+	}, &reply))
+	must.Len(t, 2, reply.Services)
+	must.Eq(t, structs.DiscoveryPreferDatacenter, reply.Discovery.Prefer)
+}
+
 func TestServiceRegistration_WorkloadIdentityNamespace(t *testing.T) {
 	ci.Parallel(t)
 

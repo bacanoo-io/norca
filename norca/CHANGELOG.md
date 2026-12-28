@@ -410,6 +410,8 @@ BUG FIXES:
 
 * client: An event of a file in a stream of the file system API, such as `file deleted` or `file truncated`, comes once. The client sent it a second time, in a frame without data.
 
+* services: While old and new instances of a service run side by side, its `discovery` settings are those of the instance that was registered last. Before, each change of the health of an old instance brought the old settings back.
+
 * jobs: The plan of a job shows `shutdown_delay`, `stop_after_client_disconnect`, `max_client_disconnect` and `preemptible` of a group that is new or removed, and the `connect_timeout` of a gateway that is.
 
 * csi: The expected number of controllers and nodes of a plugin is the sum of all groups of its job. Before, only the last group counted. While two versions of a plugin run side by side, what the plugin can do no longer changes from request to request: it needs all of its healthy controllers for that, and volumes are attached and detached as long as one of them does it.

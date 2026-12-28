@@ -4,6 +4,7 @@
 package structs
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"sort"
@@ -237,15 +238,18 @@ func serviceDiscoveryDiff(old, new *ServiceDiscovery, contextual bool) *ObjectDi
 // EffectiveDiscovery returns the discovery settings that apply to the given
 // registrations of one service. Registrations of the same service normally
 // carry the same settings; if they differ (e.g. several jobs register the same
-// name, or during a job update), the settings of the most recently modified
-// registration win.
+// name, or during a job update), the settings of the newest registration win,
+// and of several of the same age those of the one that changed last. The
+// modify index alone says little: the health of an old instance raises it too.
 func EffectiveDiscovery(regs []*ServiceRegistration) *ServiceDiscovery {
 	var newest *ServiceRegistration
 	for _, reg := range regs {
 		if reg.Discovery == nil {
 			continue
 		}
-		if newest == nil || reg.ModifyIndex > newest.ModifyIndex {
+		if newest == nil || cmp.Or(
+			cmp.Compare(reg.CreateIndex, newest.CreateIndex),
+			cmp.Compare(reg.ModifyIndex, newest.ModifyIndex)) > 0 {
 			newest = reg
 		}
 	}

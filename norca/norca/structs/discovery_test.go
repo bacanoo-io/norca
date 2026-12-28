@@ -256,4 +256,15 @@ func TestEffectiveDiscovery(t *testing.T) {
 		{ModifyIndex: 12},
 	}
 	must.Eq(t, "datacenter", EffectiveDiscovery(regs).Prefer)
+
+	// During an update an old instance changes later than the new one, as its
+	// health does. The settings of the new one stay.
+	before := &ServiceRegistration{CreateIndex: 10, ModifyIndex: 30, Discovery: &ServiceDiscovery{Prefer: "none"}}
+	after := &ServiceRegistration{CreateIndex: 20, ModifyIndex: 20, Discovery: &ServiceDiscovery{Prefer: "datacenter"}}
+	must.Eq(t, "datacenter", EffectiveDiscovery([]*ServiceRegistration{before, after}).Prefer)
+	must.Eq(t, "datacenter", EffectiveDiscovery([]*ServiceRegistration{after, before}).Prefer)
+
+	// Of two of the same time the one that changed last.
+	before.CreateIndex = after.CreateIndex
+	must.Eq(t, "none", EffectiveDiscovery([]*ServiceRegistration{before, after}).Prefer)
 }
