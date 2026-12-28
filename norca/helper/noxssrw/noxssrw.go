@@ -26,6 +26,7 @@ var (
 		"text/html":      "text/plain",
 		"text/xhtml":     "text/plain",
 		"text/xhtml+xml": "text/plain",
+		"text/xml":       "text/plain",
 	}
 
 	// DefaultHeaders contain CORS headers meant to prevent the execution
@@ -157,7 +158,7 @@ func (w *NoXSSResponseWriter) Write(p []byte) (int, error) {
 	if err != nil {
 		// Throw away part of buffer written successfully and
 		// inform caller p was not written at all
-		w.buf = w.buf[:n]
+		w.buf = w.buf[n:]
 		return 0, err
 	}
 
