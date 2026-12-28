@@ -388,6 +388,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* client: When the process that collects the output of a task (`logmon`) ends while the task runs, the client starts another one at once and the task gets an event. Before, the output was lost until the task started again, and a task that wrote got an error or a signal. On Windows no other process can take the place: there only the event is new.
+
 * jobs: Servers on Windows warn too about a task of `exec` or `java` whose `user` is only a number.
 
 * api: The text of `CSISecrets` has the names of the secrets, not their values, so these do not get into a log.

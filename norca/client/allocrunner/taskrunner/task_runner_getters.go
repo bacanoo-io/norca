@@ -177,3 +177,17 @@ func (tr *TaskRunner) hookState(name string) *state.HookState {
 	}
 	return s
 }
+
+// setHookData stores and persists new data of a hook while the task runs (Norca). The
+// hook must not be in its Prestart, whose data is stored after it.
+func (tr *TaskRunner) setHookData(name string, data map[string]string) error {
+	tr.stateLock.Lock()
+	hookState := tr.localState.Hooks[name].Copy()
+	if hookState == nil {
+		hookState = &state.HookState{}
+	}
+	hookState.Data = data
+	tr.localState.Hooks[name] = hookState
+	tr.stateLock.Unlock()
+	return tr.persistLocalState()
+}

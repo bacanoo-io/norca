@@ -49,8 +49,17 @@ type logmonHook struct {
 	limits  *logLimits
 	applied logLimits
 
-	// lock guards logmon, its client, limits and applied: updates come while the task
-	// starts, restarts or ends. It is not held in the pause between two attempts.
+	// startConfig is what logmon was started with, for the one that takes its place
+	// (Norca).
+	startConfig *logmon.LogConfig
+
+	// unwatch ends the watch over the logmon of the running task, nil when there is
+	// none (Norca).
+	unwatch func()
+
+	// lock guards logmon, its client, limits, applied, startConfig and unwatch: updates
+	// come while the task starts, restarts or ends. It is not held in the pause between
+	// two attempts.
 	lock sync.Mutex
 
 	logger hclog.Logger
@@ -161,15 +170,20 @@ func (h *logmonHook) Prestart(ctx context.Context,
 		}
 
 		h.lock.Lock()
-		rCfg := pstructs.ReattachConfigFromGoPlugin(h.logmonPluginClient.ReattachConfig())
+		resp.State, err = h.reattachData()
 		h.lock.Unlock()
-		jsonCfg, err := json.Marshal(rCfg)
-		if err != nil {
-			return err
-		}
-		resp.State = map[string]string{logmonReattachKey: string(jsonCfg)}
-		return nil
+		return err
 	}
+}
+
+// reattachData is the data of the hook, by which a later client finds logmon.
+func (h *logmonHook) reattachData() (map[string]string, error) {
+	rCfg := pstructs.ReattachConfigFromGoPlugin(h.logmonPluginClient.ReattachConfig())
+	jsonCfg, err := json.Marshal(rCfg)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]string{logmonReattachKey: string(jsonCfg)}, nil
 }
 
 func (h *logmonHook) isLoggingDisabled() bool {
@@ -211,6 +225,14 @@ func (h *logmonHook) prestartOneLoop(ctx context.Context, req *interfaces.TaskPr
 			}
 		}
 
+		// The former client can have ended between the start of a new logmon and the
+		// record of it. That one reads the pipes too, and would take a part of the lines
+		// (Norca).
+		if h.logmonPluginClient == nil && req.PreviousState[logmonReattachKey] != "" {
+			if err := logmon.StopLeftover(ctx, h.logger, h.config.logDir, h.runner.taskName); err != nil {
+				h.logger.Warn("failed to look for another logmon of the task", "error", err)
+			}
+		}
 	}
 
 	// create a new client in initial starts, failed reattachment, or if we detect exits
@@ -227,7 +249,7 @@ func (h *logmonHook) prestartOneLoop(ctx context.Context, req *interfaces.TaskPr
 	if h.limits != nil {
 		limits = *h.limits
 	}
-	err := h.logmon.Start(&logmon.LogConfig{
+	h.startConfig = &logmon.LogConfig{
 		LogDir:        h.config.logDir,
 		StdoutLogFile: fmt.Sprintf("%s.stdout", req.Task.Name),
 		StderrLogFile: fmt.Sprintf("%s.stderr", req.Task.Name),
@@ -235,8 +257,8 @@ func (h *logmonHook) prestartOneLoop(ctx context.Context, req *interfaces.TaskPr
 		StderrFifo:    h.config.stderrFifo,
 		MaxFiles:      limits.maxFiles,
 		MaxFileSizeMB: limits.maxFileSizeMB,
-	})
-	if err != nil {
+	}
+	if err := h.logmon.Start(h.startConfig); err != nil {
 		h.logger.Error("failed to start logmon", "error", err)
 		return err
 	}
@@ -275,6 +297,7 @@ func (h *logmonHook) Stop(_ context.Context, req *interfaces.TaskStopRequest, _ 
 		return nil
 	}
 
+	h.stopWatch()
 	h.lock.Lock()
 	defer h.lock.Unlock()
 
