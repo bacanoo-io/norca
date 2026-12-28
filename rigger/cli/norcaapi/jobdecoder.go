@@ -97,15 +97,27 @@ func (JobDecoder) DecodeJob(ctx context.Context, spec host.JobSpec) (host.Job, h
 // and a lookup of it names none (runref InNamespace). region is that of the
 // job: a lookup reads only the services of it.
 func encodeJob(job *api.Job, namespace, region string) ([]byte, error) {
+	var gates []templateGate
+
 	for _, tg := range job.TaskGroups {
 		for _, task := range tg.Tasks {
-			if err := placeTemplates(tg, task, namespace, region); err != nil {
+			placed, err := placeTemplates(tg, task, namespace, region)
+			if err != nil {
 				return nil, err
 			}
+
+			gates = append(gates, placed...)
 
 			if err := (taskLookups{task: task, region: region}).place(); err != nil {
 				return nil, err
 			}
+		}
+	}
+
+	// When all are known: a gate can be met by a group that comes later.
+	for _, g := range gates {
+		if err := g.checkOwnGroup(job, namespace); err != nil {
+			return nil, err
 		}
 	}
 
@@ -147,9 +159,10 @@ func encodeJob(job *api.Job, namespace, region string) ([]byte, error) {
 // service with a gate (runref Part.Gate: a service_ref, wait = true or a
 // lookup option) also adds its lookup to the task, which the template does
 // not read: the task waits for the instances before its first render
-// (design service-lookups 15). A gate on a service that tg registers is
-// refused (checkOwnGroupGate).
-func placeTemplates(tg *api.TaskGroup, task *api.Task, namespace, region string) error {
+// (design service-lookups 15). It returns these gates, for checkOwnGroup.
+func placeTemplates(tg *api.TaskGroup, task *api.Task, namespace, region string) ([]templateGate, error) {
+	var gates []templateGate
+
 	for _, tmpl := range task.Templates {
 		if tmpl.EmbeddedTmpl == nil {
 			continue
@@ -179,71 +192,99 @@ func placeTemplates(tg *api.TaskGroup, task *api.Task, namespace, region string)
 			// The gate is written as a job attribute writes the lookup, so
 			// that a lookup of both with the same options is one.
 			if spec, ok := p.Gate(); ok {
-				if err := checkOwnGroupGate(p, spec, tg, namespace); err != nil {
-					return "", err
-				}
-
 				sl, err := serviceLookup(p, spec)
 				if err != nil {
 					return "", err
 				}
 
 				task.AddServiceLookup(sl)
+
+				gates = append(gates, templateGate{part: p, spec: spec, group: tg, task: task})
 			}
 
 			return text, nil
 		})
 		if err != nil {
-			return fmt.Errorf("template of task %s: %w", task.Name, err)
+			return nil, fmt.Errorf("template of task %s: %w", task.Name, err)
 		}
 
 		tmpl.EmbeddedTmpl = &data
 	}
 
-	return nil
+	return gates, nil
 }
 
-// checkOwnGroupGate refuses spec, the gate of p in a task of tg in a job of
-// namespace, when it waits for a service of that namespace that tg
-// registers in a task or in a group service with checks: the service
-// registers only once the task runs, so the gate could never be met. It
-// mirrors Norca's rule (norca/structs Job.validateServiceLookupsMet and
-// TaskGroup.registersService) on the API job, so that the module author
-// gets an error that names the call and the way out instead of Norca's,
-// which names a generated label; keep the two in step. Norca also takes a
-// job whose other group brings the service up; that is not looked at here,
-// as the gates of the other groups are not all known yet.
-func checkOwnGroupGate(p runref.Part, spec runref.LookupSpec, tg *api.TaskGroup, namespace string) error {
-	if spec.Namespace != "" && spec.Namespace != namespace {
+// templateGate is the gate of a part in a template of task, a task of group.
+type templateGate struct {
+	part  runref.Part
+	spec  runref.LookupSpec
+	group *api.TaskGroup
+	task  *api.Task
+}
+
+// checkOwnGroup refuses a gate that waits for a service of namespace, that of
+// the job, that its own group registers in a task or in a group service with
+// checks: the service registers only once the task runs, so the gate could
+// never be met, unless another group of the job brings the service up. It
+// mirrors Norca's rule (norca/structs Job.validateServiceLookupsMet) on the
+// API job, so that the module author gets an error that names the call and the
+// way out instead of Norca's, which names a generated label; keep the two in
+// step.
+func (g templateGate) checkOwnGroup(job *api.Job, namespace string) error {
+	if g.spec.Namespace != "" && g.spec.Namespace != namespace {
 		return nil
 	}
 
-	registers := slices.ContainsFunc(tg.Services, func(s *api.Service) bool {
-		return s != nil && s.Name == spec.Service && len(s.Checks) > 0
-	})
-
-	for _, t := range tg.Tasks {
-		if registers || t == nil {
-			continue
-		}
-
-		registers = slices.ContainsFunc(t.Services, func(s *api.Service) bool {
-			return s != nil && s.Name == spec.Service
-		})
-	}
-
-	if !registers {
+	if !registersService(g.group, g.spec.Service) || bringsUpService(job, g.spec.Service, namespace) {
 		return nil
 	}
 
 	var group string
-	if tg.Name != nil {
-		group = *tg.Name
+	if g.group.Name != nil {
+		group = *g.group.Name
 	}
 
-	return fmt.Errorf("%s(): service %q is registered by group %q (in a task or in a group service with checks), "+
-		"so the task cannot wait for it before it starts; give wait = false to read it without waiting",
-		p.Function(), spec.Service, group)
+	return fmt.Errorf("template of task %s: %s(): service %q is registered by group %q "+
+		"(in a task or in a group service with checks), so the task cannot wait for it before it starts; "+
+		"give wait = false to read it without waiting", g.task.Name, g.part.Function(), g.spec.Service, group)
+}
+
+// registersService reports whether tg registers a service of that name in a
+// task or in a group service with checks, as TaskGroup.registersService of
+// norca/structs.
+func registersService(tg *api.TaskGroup, name string) bool {
+	return slices.ContainsFunc(tg.Services, func(s *api.Service) bool {
+		return s != nil && s.Name == name && len(s.Checks) > 0
+	}) || slices.ContainsFunc(tg.Tasks, func(t *api.Task) bool {
+		return t != nil && slices.ContainsFunc(t.Services, func(s *api.Service) bool {
+			return s != nil && s.Name == name
+		})
+	})
+}
+
+// bringsUpService reports whether a group of the job registers a service of
+// that name without a wait for the same service, as Job.bringsUpService of
+// norca/structs. The gates of the templates are lookups of their tasks by now.
+func bringsUpService(job *api.Job, name, namespace string) bool {
+	return slices.ContainsFunc(job.TaskGroups, func(tg *api.TaskGroup) bool {
+		if tg == nil {
+			return false
+		}
+
+		if slices.ContainsFunc(tg.Services, func(s *api.Service) bool {
+			return s != nil && s.Name == name && len(s.Checks) == 0
+		}) {
+			return true
+		}
+
+		waits := slices.ContainsFunc(tg.Tasks, func(t *api.Task) bool {
+			return t != nil && slices.ContainsFunc(t.ServiceLookups, func(l *api.ServiceLookup) bool {
+				return l != nil && l.Service == name && (l.Namespace == "" || l.Namespace == namespace)
+			})
+		})
+
+		return !waits && registersService(tg, name)
+	})
 }
 
 // errTaskOnly is the error of a service found where neither a lookup of a

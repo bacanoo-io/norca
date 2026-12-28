@@ -943,6 +943,57 @@ func TestEncodeJob_TemplateGateOwnGroup(t *testing.T) {
 	}
 }
 
+// Norca takes a gate on a service of the own group when another group of the
+// job brings the service up without a wait for it, and so does the job decoder,
+// wherever the other group is in the job.
+func TestEncodeJob_TemplateGateOtherGroup(t *testing.T) {
+	t.Parallel()
+
+	const (
+		service = "      service {\n        name = \"api\"\n      }\n"
+		waits   = "      template {\n        destination = \"local/env\"\n        data        = \"HOSTS=${rt}\"\n      }\n"
+		looksUp = "      service_lookup \"api\" {\n        service = \"api\"\n      }\n"
+		checked = "    service {\n      name = \"api\"\n\n      check {\n        type     = \"tcp\"\n" +
+			"        interval = \"10s\"\n        timeout  = \"2s\"\n      }\n    }\n"
+		plain = "    service {\n      name = \"api\"\n    }\n"
+	)
+
+	group := func(name, services, task string) string {
+		return "  group \"" + name + "\" {\n" + services + "    task \"" + name + "\" {\n      driver = \"docker\"\n\n" +
+			task + "    }\n  }\n"
+	}
+	web := group("web", "", waits+service)
+
+	tests := []struct {
+		name   string
+		groups string
+		err    bool
+	}{
+		{name: "a task of a later group", groups: web + group("api", "", service)},
+		{name: "a task of an earlier group", groups: group("api", "", service) + web},
+		{name: "a group service with checks", groups: web + group("api", checked, "")},
+		{name: "one that waits too, in a template", groups: web + group("api", "", waits+service), err: true},
+		{name: "one that waits too, in a lookup", groups: web + group("api", checked, looksUp), err: true},
+		{name: "one that waits, without checks", groups: web + group("api", plain, waits)},
+		{name: "one with another service", groups: web + group("api", "", ""), err: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := spec(t, "job \"web\" {\n"+tt.groups+"}\n")
+			s.EvalContext.Variables["rt"] = cty.StringVal(
+				runref.Part{Kind: runref.KindServices, Name: apiService, FromRef: true}.String())
+
+			_, diags := norcaapi.JobDecoder{}.DecodeJob(t.Context(), s)
+			if got := strings.Contains(diags.Error(), `service "api" is registered by group`); got != tt.err || diags.HasErrors() != tt.err {
+				t.Errorf("diagnostics = %q, want an error: %v", diags.Error(), tt.err)
+			}
+		})
+	}
+}
+
 // The gate of a template is written by the helper of a job attribute: a
 // timeout that is no duration fails as it does there.
 func TestEncodeJob_TemplateGateTimeout(t *testing.T) {

@@ -392,6 +392,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* rigger: A task template may wait for a service that its own group registers when another group of the job registers the service too, without a wait for it. Norca takes such a job, but Rigger refused it.
+
 * docker: When the process that collects the output of a container ends while the container runs, the driver starts another one at once and the task gets an event. No output is missing, as Docker keeps it. Before, the output was lost until the client or the task started again. On Windows only the event is new.
 
 * client: When the process that collects the output of a task (`logmon`) ends while the task runs, the client starts another one at once and the task gets an event. Before, the output was lost until the task started again, and a task that wrote got an error or a signal. On Windows no other process can take the place: there only the event is new.
