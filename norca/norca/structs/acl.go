@@ -585,6 +585,11 @@ func (a *ACLRole) Copy() *ACLRole {
 	*c = *a
 
 	c.Policies = slices.Clone(a.Policies)
+	for i, link := range c.Policies {
+		if link != nil {
+			c.Policies[i] = pointer.Of(*link)
+		}
+	}
 	c.Hash = slices.Clone(a.Hash)
 
 	return c
@@ -1052,6 +1057,8 @@ func (a *ACLAuthMethodConfig) Copy() *ACLAuthMethodConfig {
 	c.AllowedRedirectURIs = slices.Clone(a.AllowedRedirectURIs)
 	c.DiscoveryCaPem = slices.Clone(a.DiscoveryCaPem)
 	c.SigningAlgs = slices.Clone(a.SigningAlgs)
+	c.ClaimMappings = maps.Clone(a.ClaimMappings)
+	c.ListClaimMappings = maps.Clone(a.ListClaimMappings)
 
 	return c
 }

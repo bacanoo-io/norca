@@ -141,6 +141,14 @@ type CSIVolumeCapability struct {
 	AccessMode     CSIVolumeAccessMode
 }
 
+func (c *CSIVolumeCapability) Copy() *CSIVolumeCapability {
+	if c == nil {
+		return nil
+	}
+	out := *c
+	return &out
+}
+
 // CSIVolumeAttachmentMode chooses the type of storage api that will be used to
 // interact with the device.
 type CSIVolumeAttachmentMode string
@@ -632,7 +640,7 @@ func (v *CSIVolume) InUse() bool {
 		len(v.WriteAllocs) != 0
 }
 
-// Copy returns a copy of the volume, which shares only the Topologies slice
+// Copy returns a deep copy of the volume.
 func (v *CSIVolume) Copy() *CSIVolume {
 	out := new(CSIVolume)
 	*out = *v
@@ -641,8 +649,12 @@ func (v *CSIVolume) Copy() *CSIVolume {
 	for _, t := range v.Topologies {
 		out.Topologies = append(out.Topologies, t.Copy())
 	}
+	out.RequestedTopologies = v.RequestedTopologies.Copy()
+	out.RequestedCapabilities = helper.CopySlice(v.RequestedCapabilities)
+	out.NodeUsage = helper.CopySlice(v.NodeUsage)
+	out.ControllerState = v.ControllerState.Copy()
 	if v.MountOptions != nil {
-		*out.MountOptions = *v.MountOptions
+		out.MountOptions = v.MountOptions.Copy()
 	}
 	for k, v := range v.Secrets {
 		out.Secrets[k] = v
@@ -1365,6 +1377,9 @@ func (p *CSIPlugin) Copy() *CSIPlugin {
 	for k, v := range p.NodeJobs {
 		out.NodeJobs[k] = v.Copy()
 	}
+
+	out.Allocations = slices.Clone(p.Allocations)
+	out.Capacity = helper.CopySlice(p.Capacity)
 
 	return out
 }

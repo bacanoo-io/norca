@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"maps"
 	"net"
 	"reflect"
 	"regexp"
@@ -26,7 +27,6 @@ import (
 	"github.com/hashicorp/go-multierror"
 	"github.com/hashicorp/go-set"
 	"github.com/mitchellh/copystructure"
-	"golang.org/x/exp/maps"
 )
 
 const (
@@ -1597,11 +1597,16 @@ func (p *ConsulProxy) Copy() *ConsulProxy {
 		return nil
 	}
 
+	upstreams := slices.Clone(p.Upstreams)
+	for i := range upstreams {
+		upstreams[i].Config = maps.Clone(upstreams[i].Config)
+	}
+
 	return &ConsulProxy{
 		LocalServiceAddress: p.LocalServiceAddress,
 		LocalServicePort:    p.LocalServicePort,
 		Expose:              p.Expose.Copy(),
-		Upstreams:           slices.Clone(p.Upstreams),
+		Upstreams:           upstreams,
 		Config:              maps.Clone(p.Config),
 	}
 }
@@ -1972,7 +1977,7 @@ func (p *ConsulGatewayProxy) Copy() *ConsulGatewayProxy {
 	}
 
 	return &ConsulGatewayProxy{
-		ConnectTimeout:                  pointer.Of(*p.ConnectTimeout),
+		ConnectTimeout:                  pointer.Copy(p.ConnectTimeout),
 		EnvoyGatewayBindTaggedAddresses: p.EnvoyGatewayBindTaggedAddresses,
 		EnvoyGatewayBindAddresses:       p.copyBindAddresses(),
 		EnvoyGatewayNoDefaultBind:       p.EnvoyGatewayNoDefaultBind,

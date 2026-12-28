@@ -773,6 +773,9 @@ func TestConsulConnect_GatewayProxy_CopyEqual(t *testing.T) {
 	o := c.Copy()
 	require.Equal(t, c, o)
 	require.True(t, c.Equal(o))
+
+	// The timeout has its default only after the Connect admission hook
+	require.Nil(t, new(ConsulGatewayProxy).Copy().ConnectTimeout)
 }
 
 func TestSidecarTask_MergeIntoTask(t *testing.T) {

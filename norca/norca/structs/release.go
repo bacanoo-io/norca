@@ -13,7 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"slices"
 	"sort"
@@ -1174,19 +1173,9 @@ func (r *ReleaseResource) Copy() *ReleaseResource {
 	}
 	if r.ACLRole != nil {
 		nr.ACLRole = r.ACLRole.Copy()
-		for i, link := range nr.ACLRole.Policies {
-			if link != nil {
-				l := *link
-				nr.ACLRole.Policies[i] = &l
-			}
-		}
 	}
 	if r.ACLAuthMethod != nil {
 		nr.ACLAuthMethod = r.ACLAuthMethod.Copy()
-		if c := nr.ACLAuthMethod.Config; c != nil {
-			c.ClaimMappings = maps.Clone(c.ClaimMappings)
-			c.ListClaimMappings = maps.Clone(c.ListClaimMappings)
-		}
 	}
 	if r.ACLBindingRule != nil {
 		nr.ACLBindingRule = r.ACLBindingRule.Copy()

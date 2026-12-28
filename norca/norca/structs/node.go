@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/helper"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"golang.org/x/exp/maps"
 )
@@ -104,6 +105,16 @@ func (t *CSITopology) within(o *CSITopology) bool {
 type CSITopologyRequest struct {
 	Required  []*CSITopology
 	Preferred []*CSITopology
+}
+
+func (tr *CSITopologyRequest) Copy() *CSITopologyRequest {
+	if tr == nil {
+		return nil
+	}
+	return &CSITopologyRequest{
+		Required:  helper.CopySlice(tr.Required),
+		Preferred: helper.CopySlice(tr.Preferred),
+	}
 }
 
 func (tr *CSITopologyRequest) Equal(o *CSITopologyRequest) bool {
