@@ -5,7 +5,9 @@
 package host
 
 import (
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -39,6 +41,26 @@ func TestDiskUsage(t *testing.T) {
 	require.NoError(t, err)
 	require.Positive(t, du.UsedMB)
 	require.GreaterOrEqual(t, du.DiskMB, du.UsedMB)
+}
+
+// TestDiskUsages asserts that a disk that does not answer costs its own usage, and
+// neither the other ones nor the answer.
+func TestDiskUsages(t *testing.T) {
+	never := make(chan struct{})
+	defer close(never)
+	usage := func(path string) (DiskUsage, error) {
+		switch path {
+		case "/dead":
+			<-never
+		case "/none":
+			return DiskUsage{}, errors.New("no disk")
+		}
+		return DiskUsage{DiskMB: 2, UsedMB: 1}, nil
+	}
+
+	got := diskUsages([]string{"/dead", "/none", "/", "/data"}, 500*time.Millisecond, usage)
+	require.Equal(t, map[string]DiskUsage{"/": {DiskMB: 2, UsedMB: 1}, "/data": {DiskMB: 2, UsedMB: 1}}, got)
+	require.Empty(t, diskUsages(nil, time.Second, usage))
 }
 
 // TestEnvironment asserts that the host data has the names of all environment

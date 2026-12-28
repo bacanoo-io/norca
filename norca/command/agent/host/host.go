@@ -5,9 +5,9 @@
 package host
 
 import (
-	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/hashicorp/go-set"
 )
@@ -30,24 +30,51 @@ type DiskUsage struct {
 	UsedMB int64
 }
 
-func MakeHostData() (*HostData, error) {
-	du := make(map[string]DiskUsage)
-	for _, path := range mountedPaths() {
-		u, err := diskUsage(path)
-		if err != nil {
-			continue
-		}
-		du[path] = u
-	}
+// diskUsageTimeout is how long the host data waits for the usage of the disks.
+const diskUsageTimeout = 5 * time.Second
 
+func MakeHostData() (*HostData, error) {
 	return &HostData{
 		OS:          uname(),
 		Network:     network(),
 		ResolvConf:  resolvConf(),
 		Hosts:       etcHosts(),
 		Environment: environment(),
-		Disk:        du,
+		Disk:        diskUsages(mountedPaths(), diskUsageTimeout, diskUsage),
 	}, nil
+}
+
+// diskUsages returns the usage of the disks mounted at paths, without those that
+// have none and those that do not answer in time: a mount of a file server that is
+// gone may never do that, and the goroutine that asks stays until it does.
+func diskUsages(paths []string, timeout time.Duration, usage func(string) (DiskUsage, error)) map[string]DiskUsage {
+	type result struct {
+		path string
+		du   DiskUsage
+		err  error
+	}
+	results := make(chan result, len(paths))
+	for _, path := range paths {
+		go func() {
+			du, err := usage(path)
+			results <- result{path, du, err}
+		}()
+	}
+
+	disks := make(map[string]DiskUsage)
+	limit := time.NewTimer(timeout)
+	defer limit.Stop()
+	for range paths {
+		select {
+		case r := <-results:
+			if r.err == nil {
+				disks[r.path] = r.du
+			}
+		case <-limit.C:
+			return disks
+		}
+	}
+	return disks
 }
 
 // diskUsage calculates the DiskUsage
@@ -112,12 +139,7 @@ var DefaultEnvDenyList = []string{
 
 // slurp returns the file contents as a string, returning an error string
 func slurp(path string) string {
-	fh, err := os.Open(path)
-	if err != nil {
-		return err.Error()
-	}
-
-	bs, err := io.ReadAll(fh)
+	bs, err := os.ReadFile(path)
 	if err != nil {
 		return err.Error()
 	}

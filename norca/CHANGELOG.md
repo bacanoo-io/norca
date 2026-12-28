@@ -380,6 +380,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* agent: The host data of a node, which `norca operator debug` collects, waits 5 seconds at most for the usage of the disks, and a mount that does not answer is left out. A mount of a file server that is gone held the request for ever.
+
 * client: On Windows, the end of a task whose process never opened its log pipe does not wait for ever for it.
 
 * client: The output of the process that downloads the artifacts of a task is logged whole. A line of more than 64 KB ended it, and the rest was missing in the log and in the error.

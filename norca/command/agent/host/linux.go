@@ -1,4 +1,5 @@
 // Copyright (c) HashiCorp, Inc.
+// Modifications Copyright (c) 2026 Norca contributors
 // SPDX-License-Identifier: MPL-2.0
 
 //go:build linux
@@ -18,6 +19,7 @@ func mountedPaths() []string {
 	if err != nil {
 		return []string{err.Error()}
 	}
+	defer fh.Close()
 	rd := bufio.NewReader(fh)
 
 	var paths []string
