@@ -7,6 +7,7 @@ package subproc
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -53,14 +54,24 @@ func Print(format string, args ...any) {
 // r should be a buffer containing output (typically combined stdin + stdout)
 // f should be an HCLogger Print method (e.g. log.Debug)
 func Log(r io.Reader, f func(msg string, args ...any)) string {
-	scanner := bufio.NewScanner(r)
-	lines := ""
-	for scanner.Scan() {
-		line := scanner.Text()
-		lines += line + "\n"
-		f("sub-process", "OUTPUT", line)
+	// Not a bufio.Scanner, which stops at a line longer than its buffer: the
+	// output is in memory already, so its lines need no limit.
+	br := bufio.NewReader(r)
+	var lines strings.Builder
+	for {
+		line, err := br.ReadString('\n')
+		if line != "" {
+			line = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
+			lines.WriteString(line + "\n")
+			f("sub-process", "OUTPUT", line)
+		}
+		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				f("sub-process", "error", err)
+			}
+			return strings.TrimSpace(lines.String())
+		}
 	}
-	return strings.TrimSpace(lines)
 }
 
 // Context creates a context setup with the given timeout.

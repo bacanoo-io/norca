@@ -380,6 +380,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* client: The output of the process that downloads the artifacts of a task is logged whole. A line of more than 64 KB ended it, and the rest was missing in the log and in the error.
+
 * client: A range of cores that ends before it starts, such as `cores = "7-4"` in the `reserved` block, is refused. Before, it reserved nothing, without a word.
 
 * client: The log says when the file of a task with its identity token or its certificate could not be given to the user of the task and is therefore readable for all users of the node: a warning when the client runs as root and the node knows the user, else a line at the level `debug`. Before, nothing said so.
