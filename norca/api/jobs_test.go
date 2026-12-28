@@ -1796,9 +1796,6 @@ func TestJobs_Allocations(t *testing.T) {
 	must.NoError(t, err)
 	must.Zero(t, qm.LastIndex)
 	must.SliceEmpty(t, allocs)
-
-	// TODO: do something here to create some allocations for
-	// an existing job, lookup again.
 }
 
 func TestJobs_Evaluations(t *testing.T) {
@@ -2483,10 +2480,6 @@ func TestJobs_ScaleStatus(t *testing.T) {
 
 	// Check that the result is what we expect
 	must.Eq(t, groupCount, result.TaskGroups[groupName].Desired)
-}
-
-func TestJobs_Services(t *testing.T) {
-	// TODO(jrasell) add tests once registration process is in place.
 }
 
 // TestJobs_Parse asserts ParseHCL and ParseHCLOpts use the API to parse HCL.

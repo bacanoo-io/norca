@@ -79,7 +79,9 @@ func TestEvaluations_List(t *testing.T) {
 	results, _, err = e.List(&QueryOptions{
 		Filter: `TriggeredBy == "job-register"`,
 	})
-	must.Len(t, 1, result)
+	must.NoError(t, err)
+	must.Len(t, 1, results)
+	must.Eq(t, resp.EvalID, results[0].ID)
 }
 
 func TestEvaluations_PrefixList(t *testing.T) {

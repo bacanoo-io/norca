@@ -93,7 +93,7 @@ func TestAgent_Join(t *testing.T) {
 	// Attempting to join a nonexistent host returns error
 	n, err := a1.Join("nope")
 	must.Error(t, err)
-	must.Zero(t, 0, must.Sprint("should be zero errors"))
+	must.Zero(t, n)
 
 	// Returns correctly if join succeeds
 	n, err = a1.Join(s2.SerfAddr)

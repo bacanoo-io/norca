@@ -212,9 +212,7 @@ func TestEventStream_PayloadValue(t *testing.T) {
 
 	select {
 	case event := <-streamCh:
-		if event.Err != nil {
-			must.NoError(t, err)
-		}
+		must.NoError(t, event.Err)
 		for _, e := range event.Events {
 			// verify that we get a node
 			n, err := e.Node()

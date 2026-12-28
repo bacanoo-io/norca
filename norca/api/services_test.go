@@ -14,16 +14,32 @@ import (
 	"github.com/shoenig/test/must"
 )
 
-func TestServiceRegistrations_List(t *testing.T) {
-	// TODO(jrasell) add tests once registration process is in place.
-}
+func TestServiceRegistrations(t *testing.T) {
+	testutil.Parallel(t)
 
-func TestServiceRegistrations_Get(t *testing.T) {
-	// TODO(jrasell) add tests once registration process is in place.
-}
-
-func TestServiceRegistrations_Delete(t *testing.T) {
-	// TODO(jrasell) add tests once registration process is in place.
+	c, requests := recordingServer(t, `[{"ID":"s","ServiceName":"web/api"}]`)
+	stubs, _, err := c.Services().List(&QueryOptions{Namespace: "prod"})
+	must.NoError(t, err)
+	must.Len(t, 1, stubs)
+	for _, get := range []func() ([]*ServiceRegistration, *QueryMeta, error){
+		func() ([]*ServiceRegistration, *QueryMeta, error) { return c.Services().Get("web/api", nil) },
+		func() ([]*ServiceRegistration, *QueryMeta, error) { return c.Jobs().Services("a/b", nil) },
+		func() ([]*ServiceRegistration, *QueryMeta, error) { return c.Allocations().Services("a", nil) },
+	} {
+		services, _, err := get()
+		must.NoError(t, err)
+		must.Len(t, 1, services)
+		must.Eq(t, "s", services[0].ID)
+	}
+	_, err = c.Services().Delete("web/api", "s", nil)
+	must.NoError(t, err)
+	must.Eq(t, []string{
+		"GET /v1/services?namespace=prod",
+		"GET /v1/service/web%2Fapi",
+		"GET /v1/job/a%2Fb/services",
+		"GET /v1/allocation/a/services",
+		"DELETE /v1/service/web%2Fapi/s",
+	}, requests())
 }
 
 func TestService_Canonicalize(t *testing.T) {

@@ -60,47 +60,51 @@ func TestAllocations_List(t *testing.T) {
 	must.Nil(t, allocs[0].AllocatedResources)
 }
 
-func TestAllocations_PrefixList(t *testing.T) {
+// An allocation is found by the start of its ID, and by the job, the evaluation
+// and the node that it belongs to.
+func TestAllocations_Lookups(t *testing.T) {
+	testutil.RequireRoot(t)
 	testutil.Parallel(t)
 
-	c, s := makeClient(t, nil, nil)
+	c, s := makeClient(t, nil, func(c *testutil.TestServerConfig) {
+		c.DevMode = true
+	})
 	defer s.Stop()
-	a := c.Allocations()
 
-	// Querying when no allocs exist returns nothing
-	allocs, qm, err := a.PrefixList("")
+	allocs, _, err := c.Allocations().PrefixList("")
 	must.NoError(t, err)
-	must.Zero(t, qm.LastIndex)
-	must.Len(t, 0, allocs)
+	must.SliceEmpty(t, allocs)
 
-	// TODO: do something that causes an allocation to actually happen
-	// so we can query for them.
-	return
+	node := oneNodeFromNodeList(t, c.Nodes())
+	job := testJob()
+	resp, wm, err := c.Jobs().Register(job, nil)
+	must.NoError(t, err)
+	allocs, _, err = c.Allocations().List(&QueryOptions{WaitIndex: wm.LastIndex})
+	must.NoError(t, err)
+	must.Len(t, 1, allocs)
+	id := allocs[0].ID
 
-	//job := &Job{
-	//ID:   stringToPtr("job1"),
-	//Name: stringToPtr("Job #1"),
-	//Type: stringToPtr(JobTypeService),
-	//}
+	for name, list := range map[string]func() ([]*AllocationListStub, *QueryMeta, error){
+		"prefix": func() ([]*AllocationListStub, *QueryMeta, error) { return c.Allocations().PrefixList(id[:8]) },
+		"job":    func() ([]*AllocationListStub, *QueryMeta, error) { return c.Jobs().Allocations(*job.ID, true, nil) },
+		"evaluation": func() ([]*AllocationListStub, *QueryMeta, error) {
+			return c.Evaluations().Allocations(resp.EvalID, nil)
+		},
+	} {
+		found, _, err := list()
+		must.NoError(t, err, must.Sprint(name))
+		must.Len(t, 1, found, must.Sprint(name))
+		must.Eq(t, id, found[0].ID, must.Sprint(name))
+	}
+	onNode, _, err := c.Nodes().Allocations(node.ID, nil)
+	must.NoError(t, err)
+	must.Len(t, 1, onNode)
+	must.Eq(t, id, onNode[0].ID)
 
-	//eval, _, err := c.Jobs().Register(job, nil)
-	//if err != nil {
-	//t.Fatalf("err: %s", err)
-	//}
-
-	//// List the allocations by prefix
-	//allocs, qm, err = a.PrefixList("foobar")
-	//if err != nil {
-	//t.Fatalf("err: %s", err)
-	//}
-	//if qm.LastIndex == 0 {
-	//t.Fatalf("bad index: %d", qm.LastIndex)
-	//}
-
-	//// Check that we got the allocation back
-	//if len(allocs) == 0 || allocs[0].EvalID != eval {
-	//t.Fatalf("bad: %#v", allocs)
-	//}
+	// No ID begins with this.
+	allocs, _, err = c.Allocations().PrefixList("ffffffff-ffff")
+	must.NoError(t, err)
+	must.SliceEmpty(t, allocs)
 }
 
 func TestAllocations_List_Resources(t *testing.T) {
@@ -198,7 +202,7 @@ func TestAllocations_Info(t *testing.T) {
 	// Fetch alloc info.
 	qo.WaitIndex = qm.LastIndex
 	alloc, _, err := a.Info(allocs[0].ID, qo)
-
+	must.NoError(t, err)
 	must.NotNil(t, alloc.NetworkStatus)
 }
 
@@ -479,9 +483,4 @@ func TestAllocations_ShouldMigrate(t *testing.T) {
 	must.True(t, DesiredTransition{Migrate: pointerOf(true)}.ShouldMigrate())
 	must.False(t, DesiredTransition{}.ShouldMigrate())
 	must.False(t, DesiredTransition{Migrate: pointerOf(false)}.ShouldMigrate())
-}
-
-func TestAllocations_Services(t *testing.T) {
-	t.Skip("needs to be implemented")
-	// TODO(jrasell) add tests once registration process is in place.
 }
