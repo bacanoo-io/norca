@@ -85,7 +85,7 @@ type dockerLogger struct {
 	stdLock sync.Mutex // guards the pipes and cancelCtx
 
 	cancelCtx context.CancelFunc // set by Start
-	stopping  chan struct{} // closed by the first Stop
+	stopping  chan struct{}      // closed by the first Stop
 	stopOnce  sync.Once
 	doneCh    chan interface{} // closed when no more output comes
 }

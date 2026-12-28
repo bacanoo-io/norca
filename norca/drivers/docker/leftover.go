@@ -12,8 +12,6 @@ import (
 
 	docker "github.com/fsouza/go-dockerclient"
 
-	"github.com/bacanoo-io/norca/norca/drivers/docker/docklog"
-	"github.com/bacanoo-io/norca/norca/drivers/shared/leftover"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
 )
 
@@ -44,9 +42,7 @@ func (d *Driver) StopLeftover(ctx context.Context, start *drivers.TaskStart, tim
 	}
 
 	// It ends after the container, whose last lines it still collects
-	if _, err := (leftover.Search{Owner: func(args []string) bool {
-		return len(args) == 3 && args[1] == docklog.PluginName && args[2] == name
-	}}).Stop(ctx, logger, 0, ""); err != nil {
+	if err := stopLoggers(ctx, logger, name); err != nil {
 		return found, err
 	}
 

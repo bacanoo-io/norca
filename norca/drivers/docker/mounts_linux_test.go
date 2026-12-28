@@ -195,8 +195,10 @@ func TestDockerDriver_MountSource_Exchanged(t *testing.T) {
 		}
 	})
 
+	// A start fails in a few milliseconds when it meets the link, and which of them does
+	// not is chance
 	started := 0
-	for range 60 {
+	for begin := time.Now(); started < 8 && time.Since(begin) < 30*time.Second; {
 		task.ID = uuid.Generate()
 		if _, _, err := d.StartTask(task); err != nil {
 			continue
@@ -209,9 +211,6 @@ func TestDockerDriver_MountSource_Exchanged(t *testing.T) {
 		cancel()
 		must.NoError(t, d.DestroyTask(task.ID, true))
 		must.Zero(t, result.ExitCode, must.Sprint("the task saw the directory of the host"))
-		if started == 8 {
-			break
-		}
 	}
 	must.Positive(t, started)
 }

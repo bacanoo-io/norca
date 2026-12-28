@@ -53,6 +53,10 @@ type taskHandle struct {
 	removeContainerOnExit bool
 	net                   *drivers.DriverNetwork
 
+	// loggerWatch looks after the docker logger while the container runs, nil when
+	// nothing does. Until its end only the watch changes the docker logger (Norca).
+	loggerWatch *loggerWatch
+
 	// destroyed is closed when the driver gives up a container that it could not remove.
 	destroyed     chan struct{}
 	destroyedOnce sync.Once
@@ -277,6 +281,10 @@ func (h *taskHandle) stop(within time.Duration) error {
 func (h *taskHandle) shutdownLogger() {
 	if h.dlogger == nil {
 		return
+	}
+	if h.loggerWatch != nil {
+		h.loggerWatch.end()
+		defer h.loggerWatch.release()
 	}
 
 	if err := h.dlogger.Stop(); err != nil {

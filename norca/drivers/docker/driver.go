@@ -221,6 +221,24 @@ func (d *Driver) setupNewDockerLogger(container *docker.Container, cfg *drivers.
 	return dlogger, pluginClient, nil
 }
 
+// watchLogger watches the docker logger of a task from here on (Norca).
+func (d *Driver) watchLogger(h *taskHandle, container *docker.Container) {
+	if h.dloggerPluginClient == nil {
+		return
+	}
+	h.watchLogger(d.ctx, func(since time.Time) (docklog.DockerLogger, *plugin.Client, error) {
+		return d.setupNewDockerLogger(container, h.task, since)
+	}, func(message string) {
+		d.eventer.EmitEvent(&drivers.TaskEvent{
+			TaskID:    h.task.ID,
+			AllocID:   h.task.AllocID,
+			TaskName:  h.task.Name,
+			Timestamp: time.Now(),
+			Message:   message,
+		})
+	})
+}
+
 func (d *Driver) RecoverTask(handle *drivers.TaskHandle) error {
 	if _, ok := d.tasks.Get(handle.Config.ID); ok {
 		return nil
@@ -267,6 +285,12 @@ func (d *Driver) RecoverTask(handle *drivers.TaskHandle) error {
 		if err != nil {
 			d.logger.Warn("failed to reattach to docker logger process", "error", err)
 
+			// The former client may have started another one, which it could not record
+			// (Norca). Two of them would write each line twice.
+			if err := stopLoggers(d.ctx, h.logger, containerName(handle.Config.Name, handle.Config.AllocID)); err != nil {
+				d.logger.Warn("failed to look for another docker logger process of the task", "error", err)
+			}
+
 			h.dlogger, h.dloggerPluginClient, err = d.setupNewDockerLogger(container, handle.Config, takeOverFrom(handle.Config))
 			if err != nil {
 				if err := dockerClient.StopContainer(handleState.ContainerID, 0); err != nil {
@@ -289,6 +313,7 @@ func (d *Driver) RecoverTask(handle *drivers.TaskHandle) error {
 
 	d.tasks.Set(handle.Config.ID, h)
 
+	d.watchLogger(h, container)
 	go h.run()
 
 	return nil
@@ -517,6 +542,7 @@ CREATE:
 	}
 
 	d.tasks.Set(cfg.ID, h)
+	d.watchLogger(h, container)
 	go h.run()
 
 	started = true
