@@ -225,8 +225,10 @@ type Server struct {
 	// join/leave from the region.
 	reconcileCh chan serf.Member
 
-	// used to track when the server is ready to serve consistent reads, updated atomically
-	readyForConsistentReads *atomic.Bool
+	// consistentReadTerm is the Raft term in which this server, as the leader, is
+	// past its barrier: its state has every write of the terms before. 0 when it
+	// is in none.
+	consistentReadTerm atomic.Uint64
 
 	// eventCh is used to receive events from the serf cluster
 	eventCh chan serf.Event
@@ -534,32 +536,31 @@ func NewServer(config *Config, consulCatalog consul.CatalogAPI, consulConfigEntr
 
 	// Create the server
 	s := &Server{
-		config:                  config,
-		consulCatalog:           consulCatalog,
-		connPool:                pool.NewPool(logger, serverRPCCache, serverMaxStreams, tlsWrap),
-		logger:                  logger,
-		tlsWrap:                 tlsWrap,
-		rpcServer:               rpc.NewServer(),
-		streamingRpcs:           structs.NewStreamingRpcRegistry(),
-		nodeConns:               make(map[string][]*nodeConnState),
-		localPeers:              make(map[raft.ServerAddress]*serverParts),
-		bootstrapped:            &atomic.Bool{},
-		reassertLeaderCh:        make(chan chan error),
-		reconcileCh:             make(chan serf.Member, 32),
-		readyForConsistentReads: &atomic.Bool{},
-		eventCh:                 make(chan serf.Event, 256),
-		evalBroker:              evalBroker,
-		reapCancelableEvalsCh:   make(chan struct{}, 1),
-		blockedEvals:            NewBlockedEvals(evalBroker, logger),
-		csiVolumeUsage:          newCSIVolumeUsage(),
-		csiCapacity:             newCSICapacity(),
-		csiVolumeStates:         newCSIVolumeStates(),
-		aclCache:                aclCache,
-		workersEventCh:          make(chan interface{}, 1),
-		drainPlans:              make(chan struct{}, maxDrainPlans),
-		drainPlansWaiting:       make(chan struct{}, maxDrainPlansWaiting),
-		drainPlanTime:           defaultDrainPlanTime,
-		drainPlanWait:           defaultDrainPlanWait,
+		config:                config,
+		consulCatalog:         consulCatalog,
+		connPool:              pool.NewPool(logger, serverRPCCache, serverMaxStreams, tlsWrap),
+		logger:                logger,
+		tlsWrap:               tlsWrap,
+		rpcServer:             rpc.NewServer(),
+		streamingRpcs:         structs.NewStreamingRpcRegistry(),
+		nodeConns:             make(map[string][]*nodeConnState),
+		localPeers:            make(map[raft.ServerAddress]*serverParts),
+		bootstrapped:          &atomic.Bool{},
+		reassertLeaderCh:      make(chan chan error),
+		reconcileCh:           make(chan serf.Member, 32),
+		eventCh:               make(chan serf.Event, 256),
+		evalBroker:            evalBroker,
+		reapCancelableEvalsCh: make(chan struct{}, 1),
+		blockedEvals:          NewBlockedEvals(evalBroker, logger),
+		csiVolumeUsage:        newCSIVolumeUsage(),
+		csiCapacity:           newCSICapacity(),
+		csiVolumeStates:       newCSIVolumeStates(),
+		aclCache:              aclCache,
+		workersEventCh:        make(chan interface{}, 1),
+		drainPlans:            make(chan struct{}, maxDrainPlans),
+		drainPlansWaiting:     make(chan struct{}, maxDrainPlansWaiting),
+		drainPlanTime:         defaultDrainPlanTime,
+		drainPlanWait:         defaultDrainPlanWait,
 	}
 
 	s.tlsConfig.Store(config.TLSConfig)
@@ -2280,19 +2281,25 @@ func (s *Server) getLeaderAcl() string {
 	return s.leaderAcl
 }
 
-// Atomically sets a readiness state flag when leadership is obtained, to indicate that server is past its barrier write
-func (s *Server) setConsistentReadReady() {
-	s.readyForConsistentReads.Store(true)
+// setConsistentReadReady notes that the state of this server, the leader, has
+// passed the barrier of the Raft term. term is what CurrentTerm returned before
+// the barrier: a term that began later needs a barrier of its own.
+func (s *Server) setConsistentReadReady(term uint64) {
+	s.consistentReadTerm.Store(term)
 }
 
-// Atomically reset readiness state flag on leadership revoke
+// resetConsistentReadReady is for a leadership that is revoked.
 func (s *Server) resetConsistentReadReady() {
-	s.readyForConsistentReads.Store(false)
+	s.consistentReadTerm.Store(0)
 }
 
-// Returns true if this server is ready to serve consistent reads
+// isReadyForConsistentReads returns whether this server, when it is the leader,
+// is past the barrier of the current term. The term is compared, as the
+// leadership can be lost and won again before the leader loop notices: another
+// server may have led in between, and its writes may be missing here.
 func (s *Server) isReadyForConsistentReads() bool {
-	return s.readyForConsistentReads.Load()
+	term := s.consistentReadTerm.Load()
+	return term != 0 && term == s.raft.CurrentTerm()
 }
 
 // RPC is used to make a local RPC call

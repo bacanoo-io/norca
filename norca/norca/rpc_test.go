@@ -168,7 +168,7 @@ func TestRPC_WaitForConsistentReads(t *testing.T) {
 	// check we wait and block
 	go func() {
 		time.Sleep(5 * time.Millisecond)
-		s1.setConsistentReadReady()
+		s1.setConsistentReadReady(s1.raft.CurrentTerm())
 	}()
 
 	err = msgpackrpc.CallWithCodec(codec, "Job.List", get, &resp)

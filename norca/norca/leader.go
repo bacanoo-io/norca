@@ -201,13 +201,16 @@ func (s *Server) leaderLoop(stopCh chan struct{}) {
 	var reconcileCh chan serf.Member
 	establishedLeader := false
 	var term *leaderTerm
+	var raftTerm uint64 // of the last barrier
 
 RECONCILE:
 	// Setup a reconciliation timer
 	reconcileCh = nil
 	interval := time.After(s.config.ReconcileInterval)
 
-	// Apply a raft barrier to ensure our FSM is caught up
+	// Apply a raft barrier to ensure our FSM is caught up. The Raft term is read
+	// before it, so the barrier is not of an earlier term than this one.
+	raftTerm = s.raft.CurrentTerm()
 	start := time.Now()
 	barrier := s.raft.Barrier(barrierWriteTimeout)
 	if err := barrier.Error(); err != nil {
@@ -219,7 +222,7 @@ RECONCILE:
 	// Check if we need to handle initial leadership actions
 	if !establishedLeader {
 		term = newLeaderTerm(stopCh)
-		if err := s.establishLeadership(term.stopCh); err != nil {
+		if err := s.establishLeadership(term.stopCh, raftTerm); err != nil {
 			s.logger.Error("failed to establish leadership", "error", err)
 
 			// Immediately revoke leadership since we didn't successfully
@@ -304,7 +307,7 @@ WAIT:
 			s.revokeLeadership()
 			term.end()
 			term = newLeaderTerm(stopCh)
-			err := s.establishLeadership(term.stopCh)
+			err := s.establishLeadership(term.stopCh, raftTerm)
 			errCh <- err
 
 			// In case establishLeadership fails, try to transfer leadership.
@@ -337,8 +340,8 @@ WAIT:
 // establishLeadership is invoked once we become leader and are able
 // to invoke an initial barrier. The barrier is used to ensure any
 // previously inflight transactions have been committed and that our
-// state is up-to-date.
-func (s *Server) establishLeadership(stopCh chan struct{}) error {
+// state is up-to-date. raftTerm is the Raft term read before that barrier.
+func (s *Server) establishLeadership(stopCh chan struct{}, raftTerm uint64) error {
 	defer metrics.MeasureSince([]string{"server", "leader", "establish_leadership"}, time.Now())
 
 	// Generate a leader ACL token. This will allow the leader to issue work
@@ -414,7 +417,7 @@ func (s *Server) establishLeadership(stopCh chan struct{}) error {
 	// Activate RPC now that local FSM caught up with Raft (as evident by Barrier call success)
 	// and all leader related components (e.g. broker queue) are enabled.
 	// Auxiliary processes (e.g. background, bookkeeping, and cleanup tasks can start after)
-	s.setConsistentReadReady()
+	s.setConsistentReadReady(raftTerm)
 
 	// Hand the HA lock of the built-in secret store to this server; the
 	// state store is caught up, so its core can become active.

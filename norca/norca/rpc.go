@@ -623,15 +623,18 @@ type consistentReader interface {
 // still the leader (raft VerifyLeader) before a consistent read is served
 // from its state store. A write is acknowledged only after the leader applied
 // it to its state store, and a new leader serves reads only after the barrier
-// of establishLeadership (isReadyForConsistentReads), so the state of a
-// confirmed leader holds every write acknowledged before the read started.
+// of its term (isReadyForConsistentReads), so the state of a confirmed leader
+// holds every write acknowledged before the read started.
+//
+// The readiness is checked after the leadership is confirmed: it is then of the
+// confirmed term or of a later one, also when the leadership changed meanwhile.
 func (s *Server) verifyLeaderForRead() error {
 	defer metrics.MeasureSince([]string{"server", "rpc", "consistent_read"}, time.Now())
-	if !s.isReadyForConsistentReads() {
-		return structs.ErrNotReadyForConsistentReads
-	}
 	if err := s.raft.VerifyLeader().Error(); err != nil {
 		return fmt.Errorf("consistent read: leadership not confirmed: %w", err)
+	}
+	if !s.isReadyForConsistentReads() {
+		return structs.ErrNotReadyForConsistentReads
 	}
 	return nil
 }

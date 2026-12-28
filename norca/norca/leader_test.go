@@ -1360,7 +1360,7 @@ func TestLeader_TransitionsUpdateConsistencyRead(t *testing.T) {
 	require.False(t, s1.isReadyForConsistentReads())
 
 	ch := make(chan struct{})
-	require.Nil(t, s1.establishLeadership(ch))
+	require.Nil(t, s1.establishLeadership(ch, s1.raft.CurrentTerm()))
 	require.True(t, s1.isReadyForConsistentReads())
 }
 
@@ -1743,7 +1743,7 @@ func TestLeader_FillClusterLineage(t *testing.T) {
 	must.NoError(t, err)
 	must.Eq(t, "", meta.Lineage)
 
-	must.NoError(t, s1.establishLeadership(make(chan struct{})))
+	must.NoError(t, s1.establishLeadership(make(chan struct{}), s1.raft.CurrentTerm()))
 	meta, err = s1.State().ClusterMetadata(nil)
 	must.NoError(t, err)
 	must.True(t, helper.IsUUID(meta.Lineage))
