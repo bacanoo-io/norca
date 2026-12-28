@@ -604,6 +604,8 @@ BUG FIXES:
 
 * api: `Resources.Merge` of the Go client takes over `cores` and `memory_max`, and the copy of a Consul gateway has its `mesh` block and does not crash without a `connect_timeout`. The methods that read a job (`LookupTaskGroup`, `Stub`, `RescheduleInfo`, `PeriodicConfig.Next` and others) take one in which parts are missing.
 
+* api: `Allocations.Exec` of the Go client ends with an error when the output of the command cannot be written; it was lost without a word. An input or output that is nil is empty or is dropped, and no longer a crash.
+
 * api: No call of the Go client changes the `QueryOptions` or `WriteOptions` that it gets, so a program can use one value for several calls, also at the same time. Before, the prefix, path or node of one call stayed in the options and went with the next ones, and the secrets of a CSI volume too. `Client.ACLOIDC()` returns a value that works.
 
 * exec: An exec session ends with the connection of its user, with and without a terminal. It went on in the agent, the client and the driver until the task ended, with the command that it had started. The end of the input alone still does not end the command.

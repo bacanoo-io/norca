@@ -5,7 +5,10 @@
 package api
 
 import (
+	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"sort"
 	"strings"
 	"testing"
@@ -36,6 +39,17 @@ func TestAgent_Self(t *testing.T) {
 	must.NotEq(t, "", a.nodeName, must.Sprint("cache should be populated"))
 	must.NotEq(t, "", a.datacenter, must.Sprint("cache should be populated"))
 	must.NotEq(t, "", a.region, must.Sprint("cache should be populated"))
+}
+
+// The status of the answer can be read from the error.
+func TestAgent_Self_Error(t *testing.T) {
+	testutil.Parallel(t)
+
+	c := answeringClient(t, http.StatusForbidden, nil, io.NopCloser(strings.NewReader(PermissionDeniedErrorContent)))
+	_, err := c.Agent().Self()
+	var respErr UnexpectedResponseError
+	must.True(t, errors.As(err, &respErr))
+	must.Eq(t, http.StatusForbidden, respErr.StatusCode())
 }
 
 func TestAgent_NodeName(t *testing.T) {

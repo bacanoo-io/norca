@@ -224,12 +224,18 @@ func (s *execSession) startReceiving(ctx context.Context, conn *websocket.Conn) 
 			switch {
 			case frame.Stdout != nil:
 				if len(frame.Stdout.Data) != 0 {
-					s.stdout.Write(frame.Stdout.Data)
+					if _, err := s.stdout.Write(frame.Stdout.Data); err != nil {
+						errCh <- fmt.Errorf("failed to write stdout: %w", err)
+						return
+					}
 				}
 				// don't really do anything if stdout is closing
 			case frame.Stderr != nil:
 				if len(frame.Stderr.Data) != 0 {
-					s.stderr.Write(frame.Stderr.Data)
+					if _, err := s.stderr.Write(frame.Stderr.Data); err != nil {
+						errCh <- fmt.Errorf("failed to write stderr: %w", err)
+						return
+					}
 				}
 				// don't really do anything if stderr is closing
 			case frame.Exited && frame.Result != nil:

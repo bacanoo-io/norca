@@ -56,7 +56,7 @@ func (a *Agent) Self() (*AgentSelf, error) {
 	// Query the self endpoint on the agent
 	_, err := a.client.query("/v1/agent/self", &out, nil)
 	if err != nil {
-		return nil, fmt.Errorf("failed querying self endpoint: %s", err)
+		return nil, fmt.Errorf("failed querying self endpoint: %w", err)
 	}
 
 	// Populate the cache for faster queries

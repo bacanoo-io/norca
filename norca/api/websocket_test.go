@@ -146,3 +146,66 @@ func TestClient_websocket_HandshakeTimeout(t *testing.T) {
 		must.Eq(t, 45*time.Second, time.Since(start))
 	})
 }
+
+// execServer runs the exec of an allocation: it sends a line to each of the
+// outputs, waits for the end of the input and ends with the code 7.
+func execServer(t *testing.T) *Client {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/client/allocation/a/exec" {
+			http.Error(w, "no", http.StatusInternalServerError)
+			return
+		}
+		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		line := &ExecStreamingIOOperation{Data: []byte("line\n")}
+		_ = conn.WriteJSON(ExecStreamingOutput{Stdout: line})
+		_ = conn.WriteJSON(ExecStreamingOutput{Stderr: line})
+		for {
+			var in ExecStreamingInput
+			if err := conn.ReadJSON(&in); err != nil {
+				return
+			}
+			if in.Stdin != nil && in.Stdin.Close {
+				_ = conn.WriteJSON(ExecStreamingOutput{Exited: true, Result: &ExecStreamingExitResult{ExitCode: 7}})
+			}
+		}
+	}))
+	t.Cleanup(srv.Close)
+	c, err := NewClient(&Config{Address: srv.URL})
+	must.NoError(t, err)
+	return c
+}
+
+// A stream that is nil has no input, or takes the output and drops it.
+func TestAllocations_Exec_NilStreams(t *testing.T) {
+	testutil.Parallel(t)
+
+	code, err := execServer(t).Allocations().Exec(context.Background(), &Allocation{ID: "a", NodeID: "n"}, "web", false,
+		[]string{"sh"}, nil, nil, nil, nil, nil)
+	must.NoError(t, err)
+	must.Eq(t, 7, code)
+}
+
+type failingWriter struct{ err error }
+
+func (w failingWriter) Write([]byte) (int, error) { return 0, w.err }
+
+// Output that cannot be written is not lost without a word.
+func TestAllocations_Exec_OutputError(t *testing.T) {
+	testutil.Parallel(t)
+
+	full := failingWriter{err: errors.New("disk full")}
+	for name, out := range map[string][2]io.Writer{
+		"stdout": {full, io.Discard},
+		"stderr": {io.Discard, full},
+	} {
+		_, err := execServer(t).Allocations().Exec(context.Background(), &Allocation{ID: "a", NodeID: "n"}, "web", false,
+			[]string{"sh"}, strings.NewReader(""), out[0], out[1], nil, nil)
+		must.ErrorIs(t, err, full.err)
+		must.ErrorContains(t, err, "failed to write "+name)
+	}
+}

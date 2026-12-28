@@ -87,6 +87,11 @@ func (a *Allocations) Info(allocID string, q *QueryOptions) (*Allocation, *Query
 //   - terminalSizeCh: A channel to send new tty terminal sizes
 //
 // The call blocks until command terminates (or an error occurs), and returns the exit code.
+// Output that cannot be written to stdout or stderr is such an error.
+//
+// A read of stdin that waits cannot be ended from here: it goes on after the call
+// returned, and what it gets is lost. A caller that goes on using what stdin reads
+// from closes stdin first.
 //
 // Note: for cluster topologies where API consumers don't have network access to
 // Nomad clients, set api.ClientConnTimeout to a small value (ex 1ms) to avoid
@@ -95,6 +100,16 @@ func (a *Allocations) Exec(ctx context.Context,
 	alloc *Allocation, task string, tty bool, command []string,
 	stdin io.Reader, stdout, stderr io.Writer,
 	terminalSizeCh <-chan TerminalSize, q *QueryOptions) (exitCode int, err error) {
+
+	if stdin == nil {
+		stdin = strings.NewReader("")
+	}
+	if stdout == nil {
+		stdout = io.Discard
+	}
+	if stderr == nil {
+		stderr = io.Discard
+	}
 
 	s := &execSession{
 		client:  a.client,
