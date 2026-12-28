@@ -108,6 +108,8 @@ BREAKING CHANGES:
 
 * api: `Variables().Create` of the Go client only writes a variable that is not there yet. When it is, the error is an `ErrCASConflict`, as from `CheckedCreate`. Before, it replaced the variable. Use `Update` to write a variable whether it is there or not
 
+* jobs: A negative `attempts` in the `reschedule` block is refused, as it is in the `restart` block. Before, it turned rescheduling off without a word. Use `attempts = 0` with `unlimited = false`
+
 SECURITY:
 
 * core: The evaluations that go on with a long rekey of the variables stay in the memory of the leader, as the other evaluations of the servers' own work do, and are not stored.

@@ -4594,10 +4594,20 @@ func TestReschedulePolicy_Validate(t *testing.T) {
 				Interval: 0 * time.Second},
 		},
 		{
-			desc: "Disabled",
+			desc: "Negative Attempts",
 			ReschedulePolicy: &ReschedulePolicy{
 				Attempts: -1,
 				Interval: 5 * time.Minute},
+			errors: []error{fmt.Errorf("Attempts cannot be negative (got -1)")},
+		},
+		{
+			desc: "Negative Attempts, Unlimited",
+			ReschedulePolicy: &ReschedulePolicy{
+				Attempts:      -1,
+				Unlimited:     true,
+				Delay:         5 * time.Second,
+				DelayFunction: "constant"},
+			errors: []error{fmt.Errorf("Attempts cannot be negative (got -1)")},
 		},
 		{
 			desc: "Valid Linear Delay",

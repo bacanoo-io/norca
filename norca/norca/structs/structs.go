@@ -7035,6 +7035,9 @@ func (r *ReschedulePolicy) Enabled() bool {
 // Delay Ceiling is ignored if Delay Function is "constant"
 // Number of possible attempts is validated, given the interval, delay and delay function
 func (r *ReschedulePolicy) Validate() error {
+	if r != nil && r.Attempts < 0 {
+		return fmt.Errorf("Attempts cannot be negative (got %d)", r.Attempts)
+	}
 	if !r.Enabled() {
 		return nil
 	}
