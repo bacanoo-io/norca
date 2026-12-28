@@ -60,6 +60,11 @@ type Command struct {
 	Ui         cli.Ui
 	ShutdownCh <-chan struct{}
 
+	// Exit ends the process with an exit code, as os.Exit does. The agent calls
+	// it when its server cannot be shut down (end_process.go). Without it, as in
+	// tests, the process goes on.
+	Exit func(code int)
+
 	args           []string
 	agent          *Agent
 	httpServers    []*HTTPServer
@@ -630,6 +635,10 @@ func SetupLoggers(ui cli.Ui, config *Config) (*logutils.LevelFilter, *gatedwrite
 func (c *Command) setupAgent(config *Config, logger hclog.InterceptLogger, logOutput io.Writer, inmem *metrics.InmemSink) error {
 	c.Ui.Output("Starting Norca agent...")
 
+	ender := &processEnder{exit: c.Exit, logger: logger, errOut: c.Ui.Error}
+	if c.Exit != nil {
+		config.endProcess = ender.end
+	}
 	agent, err := NewAgent(config, logger, logOutput, inmem, OTLPHandles{
 		Tracing: c.otlp.Tracing(),
 		Events:  c.otlp.EventExporter(),
@@ -650,6 +659,7 @@ func (c *Command) setupAgent(config *Config, logger hclog.InterceptLogger, logOu
 		return err
 	}
 	c.httpServers = httpServers
+	ender.setHTTPServers(httpServers)
 
 	return nil
 }

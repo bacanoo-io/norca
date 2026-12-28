@@ -315,6 +315,7 @@ func Commands(metaPtr *Meta, agentUi cli.Ui) map[string]cli.CommandFactory {
 				Version:    version.GetVersion(),
 				Ui:         agentUi,
 				ShutdownCh: make(chan struct{}),
+				Exit:       os.Exit,
 			}, nil
 		},
 		"agent-info": func() (cli.Command, error) {

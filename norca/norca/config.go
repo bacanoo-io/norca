@@ -510,6 +510,20 @@ type Config struct {
 	// It is used primarily for licensing
 	AgentShutdown func() error
 
+	// EndProcess ends the process at once, with the reason in the log and an exit
+	// code other than 0. The server calls it when it is the leader and its disk
+	// has not answered a write of Raft for raftwatch.Limit; its connections are
+	// closed by then. Without it, as in tests, the process goes on.
+	EndProcess func(reason string)
+
+	// raftStoreWrap, set by tests, puts a store of the test between Raft and the
+	// store on the disk.
+	raftStoreWrap func(raftLogStore) raftLogStore
+
+	// raftWatchTicks, set by tests, are the ticks of the watch over the writes of
+	// Raft, one for each raftwatch.Tick.
+	raftWatchTicks <-chan time.Time
+
 	// DeploymentQueryRateLimit is in queries per second and is used by the
 	// DeploymentWatcher to throttle the amount of simultaneously deployments
 	DeploymentQueryRateLimit float64

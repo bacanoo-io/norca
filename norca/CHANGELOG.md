@@ -2,6 +2,8 @@
 
 BREAKING CHANGES:
 
+* server: The process of a leader whose disk does not answer ends by itself: when a write into the Raft store has not returned for 30 seconds, the server closes its connections, logs the error `the agent ends its process now, without a shutdown` with the reason, and exits with code 1. Another server can lead the region then. Before, such a server stayed the leader for as long as the disk hung, and the region took no writes. Run the agent under a service manager that starts it again, such as systemd with `Restart=on-failure`. Tasks on the same node go on. This also happens when the file system of `data_dir` is frozen for more than 30 seconds, as for a snapshot of its volume, and in a region with one server. A server that is not the leader only logs an error, and the time in which the whole machine is paused does not count. An agent with `-dev` does not watch its store. There is no option for it.
+
 * jobs: The options `advertise` of a `check` and `enabled` of a `logs` block are gone, and a job file that sets one is refused. Nothing read them: `logs { enabled = false }` left the collection of the logs on. Use `disabled = true` to turn it off. The fields `ServiceCheck.Advertise` and `LogConfig.Enabled` of the Go client are gone too.
 
 * jobs: The `destination` of a `template` cannot be one of the files that Norca writes into the `secrets` directory itself, such as `secrets/norca_token`, as it was already for the files of a `secret`. Before, the one that was written last stayed.

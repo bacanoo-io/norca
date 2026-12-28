@@ -35,6 +35,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/helper"
 	"github.com/bacanoo-io/norca/norca/helper/codec"
 	"github.com/bacanoo-io/norca/norca/helper/pool"
+	"github.com/bacanoo-io/norca/norca/helper/raftwatch"
 	"github.com/bacanoo-io/norca/norca/helper/stats"
 	"github.com/bacanoo-io/norca/norca/helper/tlsutil"
 	"github.com/bacanoo-io/norca/norca/lib/auth/jwt"
@@ -121,6 +122,14 @@ type Server struct {
 	raftStore     raftLogStore
 	raftInmem     *raft.InmemStore
 	raftTransport *raft.NetworkTransport
+
+	// raftStoreClosed is closed when the Raft store is.
+	raftStoreClosed chan struct{}
+
+	// network closes the listeners and connections of a server that cannot be
+	// shut down (raft_stuck.go), and rpcConns has those of the RPC port.
+	network  network
+	rpcConns connSet
 
 	// reassertLeaderCh is used to signal that the leader loop must
 	// re-establish leadership.
@@ -547,6 +556,7 @@ func NewServer(config *Config, consulCatalog consul.CatalogAPI, consulConfigEntr
 		localPeers:            make(map[raft.ServerAddress]*serverParts),
 		bootstrapped:          &atomic.Bool{},
 		reassertLeaderCh:      make(chan chan error),
+		raftStoreClosed:       make(chan struct{}),
 		reconcileCh:           make(chan serf.Member, 32),
 		eventCh:               make(chan serf.Event, 256),
 		evalBroker:            evalBroker,
@@ -661,12 +671,17 @@ func NewServer(config *Config, consulCatalog consul.CatalogAPI, consulConfigEntr
 		s.logger.Error("failed to start serf WAN", "error", err)
 		return nil, fmt.Errorf("Failed to start serf: %v", err)
 	}
+	// Not the shutdown of Serf, which waits for its snapshot on the disk.
+	s.network.onAbandon(func() { _ = s.serf.Memberlist().Shutdown() })
 
 	// Start the system bus.
 	if err := s.setupBus(); err != nil {
 		s.Shutdown()
 		s.logger.Error("failed to start the system bus", "error", err)
 		return nil, fmt.Errorf("Failed to start the system bus: %v", err)
+	}
+	if s.bus != nil {
+		s.network.onAbandon(s.bus.Shutdown) // closes the clients before its store
 	}
 
 	// Initialize the scheduling workers
@@ -809,6 +824,7 @@ func (s *Server) createRPCListener() (*net.TCPListener, error) {
 	}
 
 	s.rpcListener = listener
+	s.rpcConns.setListener(listener)
 	return listener, nil
 }
 
@@ -995,6 +1011,7 @@ func (s *Server) Shutdown() error {
 			s.raftStore.Close()
 		}
 	}
+	close(s.raftStoreClosed)
 
 	// Shutdown the RPC listener
 	if s.rpcListener != nil {
@@ -1531,6 +1548,10 @@ func (s *Server) setupRPC(tlsWrap tlsutil.RegionWrapper) error {
 
 	wrapper := tlsutil.RegionSpecificWrapper(s.config.Region, tlsWrap)
 	s.raftLayer = NewRaftLayer(s.serverRpcAdvertise, wrapper)
+
+	s.network.onAbandon(s.rpcConns.closeAll)
+	s.network.onAbandon(s.raftLayer.abandon)
+	s.network.onAbandon(func() { _ = s.connPool.Shutdown() })
 	return nil
 }
 
@@ -1679,6 +1700,7 @@ func (s *Server) setupRaft() error {
 	var log raft.LogStore
 	var stable raft.StableStore
 	var snap raft.SnapshotStore
+	var watch *raftwatch.Watch // nil without a disk
 	if s.config.DevMode {
 		store := raft.NewInmemStore()
 		s.raftInmem = store
@@ -1699,10 +1721,14 @@ func (s *Server) setupRaft() error {
 			return raftErr
 		}
 		s.raftStore = store
-		stable = store
+		if s.config.raftStoreWrap != nil {
+			store = s.config.raftStoreWrap(store)
+		}
+		watch = new(raftwatch.Watch)
+		stable = watch.StableStore(store)
 
 		// Wrap the store in a LogCache to improve performance
-		cacheStore, err := raft.NewLogCache(raftLogCacheSize, store)
+		cacheStore, err := raft.NewLogCache(raftLogCacheSize, watch.LogStore(store))
 		if err != nil {
 			store.Close()
 			return err
@@ -1789,6 +1815,9 @@ func (s *Server) setupRaft() error {
 	s.raft, err = raft.NewRaft(s.config.RaftConfig, s.fsm, log, stable, snap, trans)
 	if err != nil {
 		return err
+	}
+	if watch != nil {
+		go s.watchRaftStore(watch)
 	}
 	return nil
 }

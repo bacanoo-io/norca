@@ -200,6 +200,10 @@ func (r *rpcHandler) listen(ctx context.Context) {
 		// No error, reset loop delay
 		acceptLoopDelay = 0
 
+		if conn, err = r.srv.rpcConns.add(conn); err != nil {
+			continue // the process is about to end
+		}
+
 		// Apply per-connection limits (if enabled) *prior* to launching
 		// goroutine to block further Accept()s until limits are checked.
 		if r.connLimiter != nil {

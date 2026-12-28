@@ -104,6 +104,10 @@ type Config struct {
 	// normalizedAddr is set to the Address+Port by normalizeAddrs()
 	normalizedAddrs *NormalizedAddrs
 
+	// endProcess ends the process at once with the reason (processEnder), nil
+	// when it goes on. It is no option of the configuration.
+	endProcess func(reason string)
+
 	// AdvertiseAddrs is used to control the addresses we advertise.
 	AdvertiseAddrs *AdvertiseAddrs `hcl:"advertise"`
 

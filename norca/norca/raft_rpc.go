@@ -33,6 +33,9 @@ type RaftLayer struct {
 	closed    bool
 	closeCh   chan struct{}
 	closeLock sync.Mutex
+
+	// dialed are the connections of Dial.
+	dialed connSet
 }
 
 // NewRaftLayer is used to initialize a new RaftLayer which can
@@ -84,6 +87,13 @@ func (l *RaftLayer) Close() error {
 	return nil
 }
 
+// abandon closes the layer and all its connections at once, and lets no other be
+// dialed. Those that were accepted are of the RPC listener.
+func (l *RaftLayer) abandon() {
+	_ = l.Close()
+	l.dialed.closeAll()
+}
+
 // getTLSWrapper is used to retrieve the current TLS wrapper
 func (l *RaftLayer) getTLSWrapper() tlsutil.Wrapper {
 	l.tlsWrapLock.RLock()
@@ -106,5 +116,12 @@ func (l *RaftLayer) Addr() net.Addr {
 
 // Dial is used to create a new outgoing connection
 func (l *RaftLayer) Dial(address raft.ServerAddress, timeout time.Duration) (net.Conn, error) {
-	return pool.Dial(string(address), timeout, l.getTLSWrapper(), pool.RpcRaft, nil)
+	if l.dialed.isClosed() {
+		return nil, net.ErrClosed
+	}
+	conn, err := pool.Dial(string(address), timeout, l.getTLSWrapper(), pool.RpcRaft, nil)
+	if err != nil {
+		return nil, err
+	}
+	return l.dialed.add(conn)
 }

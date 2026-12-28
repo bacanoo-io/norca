@@ -739,6 +739,7 @@ func (a *Agent) finalizeServerConfig(c *norca.Config) {
 	c.Logger = a.logger
 	c.LogOutput = a.logOutput
 	c.AgentShutdown = func() error { return a.Shutdown() }
+	c.EndProcess = a.config.endProcess
 	c.TelemetrySink = a.inmemSink
 	c.Tracing = a.tracing
 	if a.eventExport != nil {

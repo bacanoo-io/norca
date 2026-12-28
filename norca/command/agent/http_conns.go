@@ -6,7 +6,9 @@ package agent
 import (
 	"crypto/tls"
 	"errors"
+	"maps"
 	"net"
+	"slices"
 	"sync"
 
 	log "github.com/hashicorp/go-hclog"
@@ -18,8 +20,9 @@ import (
 // openConns are the open connections of an HTTP listener. An http.Server knows its own
 // only, and not those that a handler has hijacked (exec websockets).
 type openConns struct {
-	lock  sync.Mutex
-	conns map[net.Conn]struct{}
+	lock   sync.Mutex
+	conns  map[net.Conn]struct{}
+	closed bool // by closeAll
 }
 
 // listener returns ln, whose connections run on those of a connprefix.TrackListener, so
@@ -44,6 +47,11 @@ func (l openConnsListener) Accept() (net.Conn, error) {
 
 func (o *openConns) add(conn net.Conn) {
 	o.lock.Lock()
+	if o.closed {
+		o.lock.Unlock()
+		closeSocket(conn)
+		return
+	}
 	if o.conns == nil {
 		o.conns = make(map[net.Conn]struct{})
 	}
@@ -55,6 +63,28 @@ func (o *openConns) add(conn net.Conn) {
 		defer o.lock.Unlock()
 		delete(o.conns, conn)
 	})
+}
+
+// closeAll closes the connections at once, and those that come later.
+func (o *openConns) closeAll() {
+	o.lock.Lock()
+	o.closed = true
+	conns := slices.Collect(maps.Keys(o.conns))
+	o.lock.Unlock()
+
+	// Without the lock, which a connection takes when it is closed.
+	for _, conn := range conns {
+		closeSocket(conn)
+	}
+}
+
+// closeSocket closes conn without the last message of TLS, for which the close
+// could wait.
+func closeSocket(conn net.Conn) {
+	if c, ok := conn.(*tls.Conn); ok {
+		conn = c.NetConn()
+	}
+	_ = conn.Close()
 }
 
 // recheck closes the connections that conf, the new TLS configuration of the listener,
