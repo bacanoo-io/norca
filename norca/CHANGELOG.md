@@ -18,7 +18,7 @@ BREAKING CHANGES:
 
 * exec, java: Script checks, and scripts of a `change_mode`, run with the user, the groups and the capabilities of the task. Before, they ran as root in its chroot.
 
-* exec, java: A task that does not run as `root` has only the Linux capabilities that its `cap_add` names, and none without it. A task that opens a port below 1024 needs `cap_add = ["net_bind_service"]`.
+* exec, java: A task that does not run as `root` has only the Linux capabilities that its `cap_add` names, and none without it. A task that opens a port below 1024 needs `cap_add = ["net_bind_service"]`. A task that writes into a volume or a directory of root needs a `user` that may, or other rights on it: before, it could write there as every user.
 
 * qemu: Where the plugin has `image_paths` but no `args_allowlist`, a task with `args` is refused, as an argument can name another image. Set `args_allowlist` to the options that jobs may use. An option on that list is allowed with every value, so one that opens files, as `-drive`, `-blockdev`, `-hda` or `-cdrom`, is a way past `image_paths` again.
 
