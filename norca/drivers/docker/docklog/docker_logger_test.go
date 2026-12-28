@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -87,8 +88,8 @@ func TestDockerLogger_Success(t *testing.T) {
 		require.NoError(err)
 	})
 
-	stdout := &noopCloser{bytes.NewBuffer(nil)}
-	stderr := &noopCloser{bytes.NewBuffer(nil)}
+	stdout := &noopCloser{}
+	stderr := &noopCloser{}
 
 	dl := NewDockerLogger(testlog.HCLogger(t)).(*dockerLogger)
 	dl.stdout = stdout
@@ -169,8 +170,8 @@ func TestDockerLogger_Success_TTY(t *testing.T) {
 		require.NoError(err)
 	})
 
-	stdout := &noopCloser{bytes.NewBuffer(nil)}
-	stderr := &noopCloser{bytes.NewBuffer(nil)}
+	stdout := &noopCloser{}
+	stderr := &noopCloser{}
 
 	dl := NewDockerLogger(testlog.HCLogger(t)).(*dockerLogger)
 	dl.stdout = stdout
@@ -269,8 +270,8 @@ func TestDockerLogger_LoggingNotSupported(t *testing.T) {
 		require.NoError(t, err)
 	})
 
-	stdout := &noopCloser{bytes.NewBuffer(nil)}
-	stderr := &noopCloser{bytes.NewBuffer(nil)}
+	stdout := &noopCloser{}
+	stderr := &noopCloser{}
 
 	dl := NewDockerLogger(testlog.HCLogger(t)).(*dockerLogger)
 	dl.stdout = stdout
@@ -286,8 +287,22 @@ func TestDockerLogger_LoggingNotSupported(t *testing.T) {
 	}
 }
 
+// noopCloser keeps what the logger writes, while the test reads it.
 type noopCloser struct {
-	*bytes.Buffer
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (c *noopCloser) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.buf.Write(p)
+}
+
+func (c *noopCloser) String() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.buf.String()
 }
 
 func (*noopCloser) Close() error {

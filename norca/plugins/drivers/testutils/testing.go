@@ -35,7 +35,6 @@ import (
 type DriverHarness struct {
 	drivers.DriverPlugin
 	client *plugin.GRPCClient
-	server *plugin.GRPCServer
 	t      testing.TB
 	logger hclog.Logger
 	impl   drivers.DriverPlugin
@@ -49,7 +48,7 @@ func NewDriverHarness(t testing.TB, d drivers.DriverPlugin) *DriverHarness {
 	logger := testlog.HCLogger(t).Named("driver_harness")
 	pd := drivers.NewDriverPlugin(d, logger)
 
-	client, server := plugin.TestPluginGRPCConn(t, false,
+	client, _ := plugin.TestPluginGRPCConn(t, false,
 		map[string]plugin.Plugin{
 			base.PluginTypeDriver: pd,
 			base.PluginTypeBase:   &base.PluginBase{Impl: d},
@@ -63,7 +62,6 @@ func NewDriverHarness(t testing.TB, d drivers.DriverPlugin) *DriverHarness {
 	dClient := raw.(drivers.DriverPlugin)
 	return &DriverHarness{
 		client:       client,
-		server:       server,
 		DriverPlugin: dClient,
 		logger:       logger,
 		t:            t,
@@ -95,11 +93,9 @@ func (h *DriverHarness) setupCgroupV2(allocID, task string) {
 }
 
 func (h *DriverHarness) Kill() {
-	// Closing the client shuts the server down through its controller; a
-	// second Stop of the server raced with that one.
-	if err := h.client.Close(); err != nil {
-		h.server.Stop()
-	}
+	// Closing the client shuts the server down through its controller. An
+	// error says that the cleanup of MkAllocDir closed it already.
+	_ = h.client.Close()
 	h.cleanupCgroup()
 }
 
