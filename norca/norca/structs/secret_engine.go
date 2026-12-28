@@ -98,6 +98,10 @@ const (
 	// SecretLeaseMinTTL bounds the lease durations from below.
 	SecretLeaseMinTTL = time.Second
 
+	// SecretLeaseMaxTTL bounds them from above, so that the end of a lease stays
+	// in the range of its clock, nanoseconds in an int64 (the year 2262).
+	SecretLeaseMaxTTL = 100 * 365 * 24 * time.Hour
+
 	// secretEngineCredsPrefix is the first segment of the virtual secret
 	// paths of credentials.
 	secretEngineCredsPrefix = "engines/"
@@ -349,6 +353,7 @@ func (e *SecretEngine) Validate() error {
 	names := map[string]struct{}{}
 	for _, r := range e.Roles {
 		if r == nil {
+			add("empty role")
 			continue
 		}
 		if _, ok := names[r.Name]; ok {
@@ -386,6 +391,9 @@ func (r *SecretEngineRole) validate(engineType string) error {
 	}
 	if r.MaxTTL < r.TTL {
 		add("max_ttl must not be shorter than ttl")
+	}
+	if r.MaxTTL > SecretLeaseMaxTTL {
+		add("max_ttl must be at most %s", SecretLeaseMaxTTL)
 	}
 	return mErr.ErrorOrNil()
 }

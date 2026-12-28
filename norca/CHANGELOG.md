@@ -522,6 +522,8 @@ BUG FIXES:
 
 * secrets: A `file` of a `secret` block cannot take the place of a file that Norca writes itself: `api.sock`, for each task; `mtls` in a group with an `mtls` service, `envoy` of its Envoy task, and the files of Consul Connect. A file below such a name, for example `secrets/norca_token/x`, is refused too. Only `norca_token` and `vault_token` themselves were refused before, and the task failed at its start or had no task API, with an error that did not name the cause.
 
+* secrets: A role of a secret engine that is `null`, and a `max_ttl` above 100 years, are refused. An engine with an empty role was stored and could not create a credential, and the leases of a role with a very long `ttl` had an end outside the range of the clock, so they counted as expired from the start.
+
 * secrets: An operator of a secret engine that takes a call and does not answer no longer holds up the revocations of the other engines, nor the end of leases. The leader calls the operators beside each other, and those that failed before have places of their own.
 
 * secrets: The credential of an operator with an end after the year 2262, which operators send for "no end", gets a lease up to `max_ttl`. Its lease had ended the moment it was made, so the credential was never revoked. A credential that has ended already, or a reference longer than 1 KiB, is an error now. Revocations name a credential by its reference and also by its lease ID, so that a credential whose answer was lost is revoked too.
