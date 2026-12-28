@@ -5,6 +5,7 @@
 package structs
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -19,6 +20,9 @@ type RootKey struct {
 	Key  []byte // serialized to keystore as base64 blob
 }
 
+// rootKeySize is the size of the material of a root key in bytes.
+const rootKeySize = 32
+
 // NewRootKey returns a new root key and its metadata.
 func NewRootKey(algorithm EncryptionAlgorithm) (*RootKey, error) {
 	meta := NewRootKeyMeta()
@@ -30,14 +34,41 @@ func NewRootKey(algorithm EncryptionAlgorithm) (*RootKey, error) {
 
 	switch algorithm {
 	case EncryptionAlgorithmAES256GCM:
-		key, err := crypto.Bytes(32)
+		key, err := crypto.Bytes(rootKeySize)
 		if err != nil {
 			return nil, fmt.Errorf("failed to generate key: %v", err)
 		}
 		rootKey.Key = key
+	default:
+		return nil, errUnknownAlgorithm(algorithm)
 	}
 
 	return rootKey, nil
+}
+
+// errUnknownAlgorithm is the error of a root key with an algorithm that the
+// encrypter does not have.
+func errUnknownAlgorithm(algorithm EncryptionAlgorithm) error {
+	return fmt.Errorf("unknown root key algorithm %q", algorithm)
+}
+
+// Validate checks that the encrypter can use the key.
+func (k *RootKey) Validate() error {
+	if k == nil {
+		return errors.New("root key is required")
+	}
+	if err := k.Meta.Validate(); err != nil {
+		return err
+	}
+	if len(k.Key) == 0 {
+		return errors.New("root key material is required")
+	}
+	// AES would take shorter keys too, but the key is the seed of the signing
+	// key of the workload identities as well.
+	if len(k.Key) != rootKeySize {
+		return fmt.Errorf("root key material of %s must have %d bytes, not %d", k.Meta.Algorithm, rootKeySize, len(k.Key))
+	}
+	return nil
 }
 
 // RootKeyMeta is the metadata used to refer to a RootKey. It is
@@ -146,6 +177,9 @@ func (rkm *RootKeyMeta) Validate() error {
 	}
 	if rkm.Algorithm == "" {
 		return fmt.Errorf("root key algorithm is required")
+	}
+	if rkm.Algorithm != EncryptionAlgorithmAES256GCM {
+		return errUnknownAlgorithm(rkm.Algorithm)
 	}
 	switch rkm.State {
 	case RootKeyStateInactive, RootKeyStateActive,

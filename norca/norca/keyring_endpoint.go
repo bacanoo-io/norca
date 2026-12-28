@@ -6,6 +6,7 @@ package norca
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"net/http"
@@ -216,12 +217,8 @@ func (k *Keyring) Update(args *structs.KeyringUpdateRootKeyRequest, reply *struc
 // existing key is valid
 func (k *Keyring) validateUpdate(args *structs.KeyringUpdateRootKeyRequest) error {
 
-	err := args.RootKey.Meta.Validate()
-	if err != nil {
+	if err := args.RootKey.Validate(); err != nil {
 		return err
-	}
-	if len(args.RootKey.Key) == 0 {
-		return fmt.Errorf("root key material is required")
 	}
 
 	// lookup any existing key and validate the update
@@ -234,10 +231,25 @@ func (k *Keyring) validateUpdate(args *structs.KeyringUpdateRootKeyRequest) erro
 	if err != nil {
 		return err
 	}
-	if keyMeta != nil && keyMeta.Algorithm != args.RootKey.Meta.Algorithm {
+	if keyMeta == nil {
+		return nil
+	}
+	if keyMeta.Algorithm != args.RootKey.Meta.Algorithm {
 		return fmt.Errorf("root key algorithm cannot be changed after a key is created")
 	}
 
+	// Other material under the same ID would make everything unreadable that
+	// was encrypted with the key.
+	held, err := k.encrypter.GetKey(keyMeta.KeyID)
+	switch {
+	case errors.Is(err, errKeyNotLoaded):
+		// the update brings the key back
+	case err != nil:
+		return err
+	case subtle.ConstantTimeCompare(held, args.RootKey.Key) != 1:
+		return structs.NewErrRPCCodedf(http.StatusConflict,
+			"root key %s already exists with different key material", keyMeta.KeyID)
+	}
 	return nil
 }
 

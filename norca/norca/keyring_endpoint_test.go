@@ -17,6 +17,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
+	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/norca/structs/config"
@@ -210,7 +211,28 @@ func TestKeyringEndpoint_InvalidUpdates(t *testing.T) {
 					Algorithm: "whatever",
 					State:     structs.RootKeyStateActive,
 				}},
-			expectedErrMsg: "root key algorithm cannot be changed after a key is created",
+			expectedErrMsg: `unknown root key algorithm "whatever"`,
+		},
+		{
+			key: &structs.RootKey{
+				Key: make([]byte, 16),
+				Meta: &structs.RootKeyMeta{
+					KeyID:     uuid.Generate(),
+					Algorithm: structs.EncryptionAlgorithmAES256GCM,
+					State:     structs.RootKeyStateActive,
+				}},
+			expectedErrMsg: "root key material of aes256-gcm must have 32 bytes, not 16",
+		},
+		{
+			key: &structs.RootKey{
+				Key: make([]byte, 32),
+				Meta: &structs.RootKeyMeta{
+					KeyID:     id,
+					Algorithm: structs.EncryptionAlgorithmAES256GCM,
+					State:     structs.RootKeyStateActive,
+				}},
+			expectedErrMsg: structs.NewErrRPCCodedf(http.StatusConflict,
+				"root key %s already exists with different key material", id).Error(),
 		},
 	}
 
@@ -230,6 +252,16 @@ func TestKeyringEndpoint_InvalidUpdates(t *testing.T) {
 		})
 	}
 
+	// The key stayed as it was, and a key that the server lost can be brought
+	// back.
+	held, err := srv.encrypter.GetKey(id)
+	must.NoError(t, err)
+	must.Eq(t, key.Key, held)
+	must.NoError(t, srv.encrypter.RemoveKey(id))
+	must.NoError(t, msgpackrpc.CallWithCodec(codec, "Keyring.Update", updateReq, &updateResp))
+	held, err = srv.encrypter.GetKey(id)
+	must.NoError(t, err)
+	must.Eq(t, key.Key, held)
 }
 
 // TestKeyringEndpoint_Rotate exercises the key rotation logic

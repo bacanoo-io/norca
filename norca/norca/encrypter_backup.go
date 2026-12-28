@@ -41,11 +41,8 @@ func (e *Encrypter) restoreKeys(keys []*structs.RootKey) ([]string, error) {
 		if key == nil || key.Meta == nil {
 			return added, fmt.Errorf("root key without metadata")
 		}
-		if err := key.Meta.Validate(); err != nil {
+		if err := key.Validate(); err != nil {
 			return added, fmt.Errorf("invalid root key %s: %w", key.Meta.KeyID, err)
-		}
-		if len(key.Key) == 0 {
-			return added, fmt.Errorf("root key %s has no key material", key.Meta.KeyID)
 		}
 		if existing, err := e.GetKey(key.Meta.KeyID); err == nil {
 			if subtle.ConstantTimeCompare(existing, key.Key) != 1 {
