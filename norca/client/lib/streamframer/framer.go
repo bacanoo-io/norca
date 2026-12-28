@@ -317,9 +317,7 @@ func (s *StreamFramer) Send(file, fileEvent string, data []byte, offset int64) e
 		// Clear since are flushing the frame and capturing the file event.
 		// Subsequent data frames will be flushed based on the data size alone
 		// since they share the same fileevent.
-		if force {
-			force = false
-		}
+		force = false
 
 		// Create a new frame to send it
 		s.f.Data = s.readData()
@@ -329,6 +327,12 @@ func (s *StreamFramer) Send(file, fileEvent string, data []byte, offset int64) e
 
 		// Update the offset
 		s.f.Offset += int64(len(s.f.Data))
+	}
+
+	// All of it is sent: a frame that stayed here would go out once more, with
+	// the file event and no data.
+	if s.data.Len() == 0 {
+		s.f.Clear()
 	}
 
 	return nil

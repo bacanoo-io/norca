@@ -393,3 +393,42 @@ func TestStreamFramer_ReaderStays_GetsEverything(t *testing.T) {
 		t.Fatalf("received %d bytes, want %d", len(got), len(want))
 	}
 }
+
+// The frame of a file event is sent once: nothing of it is left for the flusher
+// or for Destroy.
+func TestStreamFramer_EventOnce(t *testing.T) {
+	const frameSize = 4
+	for _, tc := range []struct {
+		name string
+		data string
+		want []string
+	}{
+		{name: "without data", want: []string{""}},
+		{name: "a full frame", data: "abcd", want: []string{"abcd"}},
+		{name: "more than a frame", data: "abcdef", want: []string{"abcd", "ef"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			frames := make(chan *StreamFrame, 32)
+			sf := NewStreamFramer(t.Context(), frames, time.Hour, 10*time.Millisecond, frameSize)
+			sf.Run()
+			if err := sf.Send("f", "file deleted", []byte(tc.data), 7); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(200 * time.Millisecond)
+			sf.Destroy()
+
+			var got []string
+			offset := int64(7)
+			for f := range frames {
+				if f.FileEvent != "file deleted" || f.File != "f" || f.Offset != offset {
+					t.Errorf("frame %+v, want the event at offset %d", f, offset)
+				}
+				offset += int64(len(f.Data))
+				got = append(got, string(f.Data))
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("frames with %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
