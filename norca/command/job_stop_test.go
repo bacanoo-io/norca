@@ -6,6 +6,8 @@ package command
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -133,6 +135,45 @@ func TestStopCommand_Fails(t *testing.T) {
 
 	out = ui.ErrorWriter.String()
 	must.StrContains(t, out, "Error querying job prefix")
+}
+
+// TestStopCommand_CancelsDeployment checks that a stop succeeds while a deployment of the job
+// runs: the stop cancels it, as it has to.
+func TestStopCommand_CancelsDeployment(t *testing.T) {
+	ci.Parallel(t)
+
+	const evalID, deploymentID = "e1e1e1e1-0000-0000-0000-000000000000", "d1d1d1d1-0000-0000-0000-000000000000"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var reply any
+		switch {
+		case r.URL.Path == "/v1/jobs":
+			reply = []*api.JobListStub{{ID: "web", JobSummary: &api.JobSummary{Namespace: "default"}}}
+		case r.URL.Path == "/v1/job/web" && r.Method == http.MethodDelete:
+			reply = &api.JobDeregisterResponse{EvalID: evalID}
+		case r.URL.Path == "/v1/job/web":
+			reply = &api.Job{ID: pointer.Of("web")}
+		case r.URL.Path == "/v1/evaluation/"+evalID:
+			reply = &api.Evaluation{ID: evalID, JobID: "web", DeploymentID: deploymentID, Status: api.EvalStatusComplete}
+		case r.URL.Path == "/v1/evaluation/"+evalID+"/allocations":
+			reply = []*api.AllocationListStub{}
+		case r.URL.Path == "/v1/deployment/"+deploymentID:
+			reply = &api.Deployment{ID: deploymentID, JobID: "web", Status: api.DeploymentStatusCancelled,
+				StatusDescription: "Cancelled because job is stopped"}
+		default:
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("X-Nomad-Index", "1")
+		_ = json.NewEncoder(w).Encode(reply)
+	}))
+	defer srv.Close()
+
+	ui := cli.NewMockUi()
+	cmd := &JobStopCommand{Meta: Meta{Ui: ui}}
+	code := cmd.Run([]string{"-address=" + srv.URL, "web"})
+	must.Zero(t, code, must.Sprint(ui.OutputWriter.String(), ui.ErrorWriter.String()))
+	must.StrContains(t, ui.OutputWriter.String(), `finished with status "complete"`)
+	must.StrNotContains(t, ui.OutputWriter.String(), "Monitoring deployment")
 }
 
 func TestStopCommand_AutocompleteArgs(t *testing.T) {

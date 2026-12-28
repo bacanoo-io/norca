@@ -225,6 +225,9 @@ func (c *JobStopCommand) Run(args []string) int {
 			// Start monitoring the stop eval
 			// and return result on status channel
 			mon := newMonitor(c.Ui, client, length)
+			// A deployment that still runs is canceled by the stop, which is no
+			// failure of it.
+			mon.evalsOnly = true
 			statusCh <- mon.monitor(evalID)
 		}()
 	}

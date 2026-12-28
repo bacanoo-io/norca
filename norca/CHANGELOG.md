@@ -394,6 +394,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* cli: `norca job stop` ends with exit code 0 when it stops a job whose deployment still runs. The stop cancels the deployment, and the command took that for its own failure and ended with 1.
+
 * autoscaler: A node group is not lowered for a node whose machine is deleted already. Until its heartbeat is missed such a node looks ready and empty, so it was taken for one more node that may go: the operator refused, and no node of the group could go for the next 10 minutes. No work was stopped by it.
 
 * client: On cgroups v2, a task of a stopped allocation could stay `running` for ever when the agent started again before the allocation had ended, as while a `poststop` task ran: the client waited for a cgroup that nobody made. The allocation never ended, its resources stayed taken, and the agent did not shut down in time.
