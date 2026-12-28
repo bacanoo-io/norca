@@ -5393,6 +5393,9 @@ func (j *Job) Warnings() error {
 
 // LookupTaskGroup finds a task group by name
 func (j *Job) LookupTaskGroup(name string) *TaskGroup {
+	if j == nil {
+		return nil
+	}
 	for _, tg := range j.TaskGroups {
 		if tg.Name == name {
 			return tg
@@ -9668,6 +9671,9 @@ func (ts *TaskState) EndedByItself(killExitDone bool) bool {
 }
 
 func (ts *TaskState) Equal(o *TaskState) bool {
+	if ts == nil || o == nil {
+		return ts == o
+	}
 	if ts.State != o.State {
 		return false
 	}
@@ -10458,10 +10464,12 @@ type Constraint struct {
 
 // Equal checks if two constraints are equal.
 func (c *Constraint) Equal(o *Constraint) bool {
-	return c == o ||
-		c.LTarget == o.LTarget &&
-			c.RTarget == o.RTarget &&
-			c.Operand == o.Operand
+	if c == nil || o == nil {
+		return c == o
+	}
+	return c.LTarget == o.LTarget &&
+		c.RTarget == o.RTarget &&
+		c.Operand == o.Operand
 }
 
 func (c *Constraint) Copy() *Constraint {
@@ -11783,7 +11791,11 @@ func (a *Allocation) GetCreateIndex() uint64 {
 // ConsulNamespace returns the Consul namespace of the task group associated
 // with this allocation.
 func (a *Allocation) ConsulNamespace() string {
-	return a.Job.LookupTaskGroup(a.TaskGroup).Consul.GetNamespace()
+	tg := a.Job.LookupTaskGroup(a.TaskGroup)
+	if tg == nil {
+		return ""
+	}
+	return tg.Consul.GetNamespace()
 }
 
 func (a *Allocation) JobNamespacedID() NamespacedID {
@@ -12149,19 +12161,16 @@ func (a *Allocation) ClientMayStillRun(now time.Time) bool {
 // DisconnectTimeout uses the MaxClientDisconnect to compute when the allocation
 // should transition to lost.
 func (a *Allocation) DisconnectTimeout(now time.Time) time.Time {
-	if a == nil || a.Job == nil {
+	if a == nil {
 		return now
 	}
 
 	tg := a.Job.LookupTaskGroup(a.TaskGroup)
-
-	timeout := tg.MaxClientDisconnect
-
-	if timeout == nil {
+	if tg == nil || tg.MaxClientDisconnect == nil {
 		return now
 	}
 
-	return now.Add(*timeout)
+	return now.Add(*tg.MaxClientDisconnect)
 }
 
 // SupportsDisconnectedClients determines whether both the server and the task group
@@ -12745,8 +12754,6 @@ func (a *Allocation) Stub(fields *AllocStubFields) *AllocListStub {
 		NodeID:                a.NodeID,
 		NodeName:              a.NodeName,
 		JobID:                 a.JobID,
-		JobType:               a.Job.Type,
-		JobVersion:            a.Job.Version,
 		TaskGroup:             a.TaskGroup,
 		DesiredStatus:         a.DesiredStatus,
 		DesiredDescription:    a.DesiredDescription,
@@ -12764,6 +12771,11 @@ func (a *Allocation) Stub(fields *AllocStubFields) *AllocListStub {
 		ModifyIndex:           a.ModifyIndex,
 		CreateTime:            a.CreateTime,
 		ModifyTime:            a.ModifyTime,
+	}
+
+	if a.Job != nil {
+		s.JobType = a.Job.Type
+		s.JobVersion = a.Job.Version
 	}
 
 	if fields != nil {
@@ -14006,19 +14018,19 @@ func (p *Plan) NumPreempted(job NamespacedID, group string) int {
 }
 
 func (p *Plan) GoString() string {
-	out := fmt.Sprintf("(eval %s", p.EvalID[:8])
+	out := fmt.Sprintf("(eval %s", shortID(p.EvalID))
 	if p.Job != nil {
 		out += fmt.Sprintf(", job %s", p.Job.ID)
 	}
 	if p.Deployment != nil {
-		out += fmt.Sprintf(", deploy %s", p.Deployment.ID[:8])
+		out += fmt.Sprintf(", deploy %s", shortID(p.Deployment.ID))
 	}
 	if len(p.NodeUpdate) > 0 {
 		out += ", NodeUpdates: "
 		for node, allocs := range p.NodeUpdate {
-			out += fmt.Sprintf("(node[%s]", node[:8])
+			out += fmt.Sprintf("(node[%s]", shortID(node))
 			for _, alloc := range allocs {
-				out += fmt.Sprintf(" (%s stop/evict)", alloc.ID[:8])
+				out += fmt.Sprintf(" (%s stop/evict)", shortID(alloc.ID))
 			}
 			out += ")"
 		}
@@ -14026,10 +14038,10 @@ func (p *Plan) GoString() string {
 	if len(p.NodeAllocation) > 0 {
 		out += ", NodeAllocations: "
 		for node, allocs := range p.NodeAllocation {
-			out += fmt.Sprintf("(node[%s]", node[:8])
+			out += fmt.Sprintf("(node[%s]", shortID(node))
 			for _, alloc := range allocs {
 				out += fmt.Sprintf(" (%s %s %s)",
-					alloc.ID[:8], alloc.Name, alloc.DesiredStatus,
+					shortID(alloc.ID), alloc.Name, alloc.DesiredStatus,
 				)
 			}
 			out += ")"
@@ -14038,10 +14050,10 @@ func (p *Plan) GoString() string {
 	if len(p.NodePreemptions) > 0 {
 		out += ", NodePreemptions: "
 		for node, allocs := range p.NodePreemptions {
-			out += fmt.Sprintf("(node[%s]", node[:8])
+			out += fmt.Sprintf("(node[%s]", shortID(node))
 			for _, alloc := range allocs {
 				out += fmt.Sprintf(" (%s %s %s)",
-					alloc.ID[:8], alloc.Name, alloc.DesiredStatus,
+					shortID(alloc.ID), alloc.Name, alloc.DesiredStatus,
 				)
 			}
 			out += ")"
@@ -14051,7 +14063,7 @@ func (p *Plan) GoString() string {
 		out += ", DeploymentUpdates: "
 		for _, dupdate := range p.DeploymentUpdates {
 			out += fmt.Sprintf("(%s %s)",
-				dupdate.DeploymentID[:8], dupdate.Status)
+				shortID(dupdate.DeploymentID), dupdate.Status)
 		}
 	}
 	if p.Annotations != nil {
@@ -14060,12 +14072,17 @@ func (p *Plan) GoString() string {
 			out += fmt.Sprintf("(update[%s] %v)", tg, updates)
 		}
 		for _, preempted := range p.Annotations.PreemptedAllocs {
-			out += fmt.Sprintf("(preempt %s)", preempted.ID[:8])
+			out += fmt.Sprintf("(preempt %s)", shortID(preempted.ID))
 		}
 	}
 
 	out += ")"
 	return out
+}
+
+// shortID returns the start of an ID, which is enough to know it by in a log.
+func shortID(id string) string {
+	return id[:min(8, len(id))]
 }
 
 // AppendStoppedAlloc marks an allocation to be stopped. The clientStatus of the

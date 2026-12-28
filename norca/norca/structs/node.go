@@ -319,7 +319,7 @@ func (c *CSIInfo) SetHealthy(hs bool) {
 }
 
 func (c *CSIInfo) Equal(o *CSIInfo) bool {
-	if c == nil && o == nil {
+	if c == nil || o == nil {
 		return c == o
 	}
 

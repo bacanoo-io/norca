@@ -36,6 +36,9 @@ type AllocServiceRegistrationsResponse struct {
 // provider and therefore the same namespace.
 func (a *Allocation) ServiceProviderNamespace() string {
 	tg := a.Job.LookupTaskGroup(a.TaskGroup)
+	if tg == nil {
+		return ""
+	}
 
 	if len(tg.Services) > 0 {
 		switch tg.Services[0].Provider {

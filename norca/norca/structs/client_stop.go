@@ -36,7 +36,7 @@ func (t ClientStopTimes) longer(o *ClientStopTimes) ClientStopTimes {
 // ClientStopAfter returns the ClientStop of the allocation after the servers changed it to the
 // update: the client may be cut off, and stop it with the times of a job that it had before.
 func (a *Allocation) ClientStopAfter(update *Allocation) *ClientStopTimes {
-	if a.Job == update.Job || a.ServerTerminalStatus() {
+	if update.Job == nil || a.Job == update.Job || a.ServerTerminalStatus() {
 		return a.ClientStop
 	}
 	had, stops := a.clientStopTimes()
