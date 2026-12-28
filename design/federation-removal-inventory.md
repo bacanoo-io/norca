@@ -5,13 +5,14 @@ SPDX-License-Identifier: MPL-2.0
 
 # Federation removal: inventory
 
-Written 2026-12-13 from the main checkouts. It goes with [federation-removal-plan.md](federation-removal-plan.md).
+Written 2026-12-13 from the main checkouts. It went with `federation-removal-plan.md`, which was removed when the work was done.
 Line numbers are those of the main checkouts on that day and drift as the work goes on: trust the symbol names.
 
 Baseline of each repo, the commit before its first federation commit: norca `0abb950e8^` (F1a, 2026-12-10),
 norca-deployer `b246411^`, norca-registry `1bace58^`, norca-lab `e1dcc6a^`, norca-doc `b31924c^`.
 
-**Out of scope, stays:** the Nomad-style multi-region code (`mtls_ca.go` federate, `mtls.federation`,
+**Out of scope, stays** (this was so on 2026-12-13; what connected regions here was removed too, on 2026-12-14 and 15, see
+[raft-topology-and-cross-region.md](raft-topology-and-cross-region.md)): the Nomad-style multi-region code (`mtls_ca.go` federate, `mtls.federation`,
 `authoritative_region`, ACL replication, the `job_endpoint_single_region_test` "federation" helper,
 `example/04-multi-region`, the UI `federated-list` and the dashboard "federation" strip of 2026-12-04, Nomad
 text in the CHANGELOGs, the Consul WAN text, Serf WAN).

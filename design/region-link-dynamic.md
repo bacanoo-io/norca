@@ -6,7 +6,8 @@ SPDX-License-Identifier: MPL-2.0
 # Region links 0.2.0: a shared link CA and link changes without interruption (design)
 
 Status: approved by the maintainer on 2026-12-17 (approach C, the shared link CA, and the answers to
-both builder checks; see Decisions). Next: the implementation plan.
+both builder checks; see Decisions). **Built 2026-12-17 and 18** (norca `1fd6ec913d`, `9e9e022a15`, `7d78129935`,
+and `a3a4cb9dea` for the rotation of the link root), module `region-link` 0.2.0.
 It builds on `region-link-gateway.md` (phase a, module `region-link` 0.1.0, merged and pushed
 2026-12-17).
 

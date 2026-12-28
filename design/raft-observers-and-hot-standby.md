@@ -9,7 +9,7 @@ SPDX-License-Identifier: MPL-2.0
 · inputs: two Hungarian drafts of the user ("Observer Tier alapok és Hot-Standby failover",
 "Observer Tier rendszerbővítések"), not derived from Enterprise code (user, 2026-11-11), and the
 review of 2026-11-11. Related: [raft-topology-and-cross-region.md](raft-topology-and-cross-region.md),
-[backup-architecture.md](backup-architecture.md), [opentelemetry-plan.md](opentelemetry-plan.md),
+[backup-architecture.md](backup-architecture.md), `opentelemetry-plan.md` (built, removed since),
 [metric-storage-update.md](metric-storage-update.md).
 
 ## Summary

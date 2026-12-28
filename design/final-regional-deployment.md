@@ -5,7 +5,22 @@ SPDX-License-Identifier: MPL-2.0
 
 # Final-regional deployment: regions that share configuration over the bus
 
-**Status:** design, written 2026-12-09, reworked 2026-12-10 after a design review (3 critical, 17 important
+> **Status (2026-12-28): withdrawn on 2026-12-13. Nothing of this document is in use, it is kept as history only.**
+>
+> | Part | What became of it |
+> | :--- | :--- |
+> | F1 to F3: the account `FEDERATION` and its links, the configuration packages, `norca-federation` | Built from 2026-12-10 on, removed on 2026-12-13 (`ed134e4229`, `f582099084`) |
+> | F4: advice (`place`, `propose`) | Given up, never on main |
+> | F6: the end of the authoritative mode | Done on 2026-12-14 without this design (`e89cad61d2`) |
+>
+> Since 2026-12-15 every region is its own cluster, and the servers of two regions have no connection at all
+> (`2d4a604a12`, [raft-topology-and-cross-region.md](raft-topology-and-cross-region.md)). The regions get
+> their configuration from git: one repository configures them all, and the values of a region are in
+> `regions/<region>.vars.hcl`. Rigger vendoring (`rigger stack vendor`), which was made for this design,
+> stayed. What was removed is listed in [federation-removal-inventory.md](federation-removal-inventory.md).
+> The plans of the phases that this document links to were removed.
+
+**Status before that:** design, written 2026-12-09, reworked 2026-12-10 after a design review (3 critical, 17 important
 findings, all taken in). Nothing is built. It is the one plan for several regions: it merges the earlier
 multi-region documents (the self-governed regions, the global state of the authoritative region, the note
 on cross-region communication, the withdrawn chained rollout), which were removed on 2026-12-09; what of
@@ -860,7 +875,7 @@ Decided by the maintainer on 2026-12-10:
   to submit; one region per call, nothing submitted, read back or ordered.
 
 Decided by the maintainer on 2026-12-12 (F2 planning,
-[final-regional-deployment-f2-plan.md](final-regional-deployment-f2-plan.md)):
+`final-regional-deployment-f2-plan.md`, removed):
 
 - `norca-federation` is a program of the norca-deployer repository (`cmd/norca-federation`). The
   deployer takes Rigger through `replace` lines; hcl and go-cty come from the organization's forks

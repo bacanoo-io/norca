@@ -5,11 +5,11 @@ SPDX-License-Identifier: MPL-2.0
 
 # Rigger and the workbook: fleet layers, plain files in stacks, server-only execution (design)
 
-Status: design approved by the maintainer on 2026-12-15 (implementation with Opus 5.5, high effort), including the calls of the builder check. Nothing is built. The plan follows the federation removal. Decisions are the maintainer's unless marked "call".
+Status: design approved by the maintainer on 2026-12-15 (implementation with Opus 5.5, high effort), including the calls of the builder check. **Built 2026-12-15 to 17** (among others `0f569d7f63`, `c0a73a0414`, `1189f11c39`; the workbook in norca-deployer `ab084ff`). The text below is the design as it was written before that; "today" in it means the state before. Decisions are the maintainer's unless marked "call".
 
 ## Intent
 
-Every region is now its own cluster ([federation removal](federation-removal-plan.md)). The maintainer's
+Every region is now its own cluster ([what holds since when](raft-topology-and-cross-region.md)). The maintainer's
 observations:
 - Configuration has two levels: what applies to every region, and settings, stacks and modules of one
   region. Today only variable values differ per region (`regions/<region>.vars.hcl`), and the workbook has

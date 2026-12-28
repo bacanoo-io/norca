@@ -5,6 +5,16 @@ SPDX-License-Identifier: MPL-2.0
 
 # Web UI Architecture, Dual-UI Embedding Pipeline, and Realtime Integration
 
+> **Status (2026-12-28): in use, with two parts that are gone.**
+>
+> | What this document says | What holds now |
+> | :--- | :--- |
+> | A second, older UI at `/ui/legacy/`, and the build for both (tenet 5 of section 1, the figure in section 2, section 6, the commands in section 8) | There is one UI, at `/ui/`. `isLegacyUIPath`, `norca/ui-legacy/` and `norca/scripts/legacyui/` are not in the code, and not in its history on main. `windows.bat` was removed on 2026-11-11 (`7c654ac563`). |
+> | Several regions in one UI: the region selector and "All regions" (3.4), the federation strip (3.2, 5.1), releases of several regions (5.2) | Since 2026-12-18 the UI manages its own region only and shows its name (`2c7f2c9090`). Every region is its own cluster and has its own UI. |
+>
+> The packages that the UI shows are modules and stacks of Rigger since 2026-11-25.
+> The file and line references are those of the time of writing.
+
 ## 1. Executive Summary & Core Architectural Principles
 
 Norca introduces a clean-room, modern web user interface (`norca/ui/`) built on **Ember.js 6.12 (Octane)** and the **Tabler 1.6 (MIT)** design system, engineered to provide full operational visibility and administrative control over both classic Nomad primitives and all newly architected Norca subsystems (native package releases, custom objects/CRDs, built-in uBixVault secret store, CEL/webhook admission control, native service discovery with mTLS intentions, L3/L4 network policies, multi-dimensional namespace quotas, built-in autoscaling, and encrypted `age` backups).
@@ -115,6 +125,9 @@ To guarantee that legacy Bulma classes or proprietary HashiCorp components never
 - **Strict Class Allowlist (`check-template-classes.js:35-82`)**: Outside `app/components/ui/`, `app/components/frame/`, and `app/components/page-layout.hbs`, templates may **only** use layout utilities (Bootstrap/Tabler grid `row`/`col-*`, spacing `m*-*`/`p*-*`, flex/display `d-*`/`flex-*`/`gap-*`, typography `h1`-`h6`/`text-*`/`font-monospace`) and `norca-*` semantic classes. Raw Tabler component classes (such as `card`, `btn`, `badge`, `table`, `modal`) are restricted exclusively to the `Ui::*` component layer (`app/components/ui/`).
 
 ### 3.4 Global Frame, Theme Engine, and Command Palette (`FrameService`)
+
+> **Withdrawn 2026-12-18:** the region selector and the scope "All regions".
+
 Every route renders inside `<PageLayout>` (`norca/ui/app/components/page-layout.hbs:8`), coordinated by `FrameService` (`norca/ui/app/services/frame.js:49`):
 - **Color Theme Engine (`frame.js:76-90`)**: Supports `'light'`, `'dark'`, and `'auto'` (persisted in `localStorage.norcaTheme`). In `'auto'` mode, `FrameService` attaches a listener to `window.matchMedia('(prefers-color-scheme: dark)')` and sets `document.documentElement.setAttribute('data-bs-theme', effectiveTheme)`. The `<Frame::Sidebar>` remains pinned to `data-bs-theme="dark"` for high-contrast navigation framing.
 - **Region & Namespace Scope (`frame.js:111-169`)**: Topbar selectors switch the active region (`?region=`) or activate the federated `"All regions"` (`*`) scope (`localStorage.norcaRegionScope`) alongside the active namespace (`localStorage.norcaNamespace`). Routes that span regions (`index`, `jobs.index`, and routes with `metadata.spansRegions`) query all federated regions concurrently.
@@ -220,6 +233,9 @@ The router (`norca/ui/app/router.js:14`) and sidebar navigation (`norca/ui/app/u
 ---
 
 ### 5.1 Overview, Workloads & Cluster Topology
+
+> **Withdrawn 2026-12-18:** the federation strip and all views over several regions.
+
 - **Federated Overview Dashboard (`norca/ui/app/components/dashboard.js:33`)**:
   - Renders a multi-column **Federation Strip** (`--norca-columns`) showing per-region health (leader address, alive/total servers, client status, uBixVault seal status, and stacked allocation bars).
   - Aggregates global allocation counts into a lazy-loaded **Apache ECharts** doughnut chart (`Ui::Chart`, SVG renderer) alongside actionable cluster warnings (`buildWarnings`), active deployment progress bars, and a live ticker of the 8 most recent cluster events across all scoped regions.
@@ -233,6 +249,9 @@ The router (`norca/ui/app/router.js:14`) and sidebar navigation (`norca/ui/app/u
   - `<Servers>` displays Raft autopilot health, voter/non-voter status, federation peers, and live agent log monitors (`/v1/agent/monitor`).
 
 ### 5.2 Packaging & Releases (`/ui/packages`)
+
+> **Withdrawn 2026-12-18:** the catalog and the matrix over several regions. Packs were replaced by Rigger on 2026-11-25.
+
 Implemented in `<Packages::List>` (`norca/ui/app/components/packages/list.js:30`) and `<Packages::Release>` (`norca/ui/app/components/packages/release.js:37`), backed by `norca/ui/app/utils/releases.js`:
 - **Multi-Region Release Catalog (`/ui/packages`)**: Lists all installed pack releases across scoped regions and namespaces, displaying Pack Name/Version, active Revision number, lifecycle Phase (`deployed`, `pending`, `failed`, `superseded`, `uninstalling`), real-time Drift indicator (`drifted` vs `in sync`), target regions, and cryptographic signature verification badge (`signature(rel)`). Subscribes to `CustomObject:packs.norca.io/Release` events.
 - **Release Inspector & Operations (`/ui/packages/:namespace/:name`)**:
@@ -279,6 +298,8 @@ Implemented in `<Packages::List>` (`norca/ui/app/components/packages/list.js:30`
 ---
 
 ## 6. Dual-UI Asset Embedding & Cross-Platform Build Pipeline
+
+> **No longer valid for the second UI:** only the new UI is built and embedded (`bindata_assetfs.go`, `-tags ui`), and `windows.bat` is gone.
 
 ### 6.1 Dual-UI Coexistence Strategy (`/ui/` vs `/ui/legacy/`)
 During the transition period, the previous Nomad v1.6.5 UI remains accessible at `/ui/legacy/` (linked directly from the topbar profile menu and the `Ctrl+K` command palette in `norca/ui/app/components/frame/topbar.hbs:74` and `command-palette.js:90`).

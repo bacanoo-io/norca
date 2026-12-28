@@ -13,7 +13,7 @@ replaces the proposal "Multi-region jobs: regions pull the job, a chain of gates
 `global-state-across-regions.md`: that plan's line "Multi-region jobs are
 unchanged" becomes "There are no multi-region jobs", and nothing here needs its replicated global kinds (A1).
 Both plans were removed on 2026-12-09. Since 2026-12-13 every region is on its own, with no
-authoritative mode ([federation-removal-plan.md](federation-removal-plan.md)).
+authoritative mode ([federation-removal-inventory.md](federation-removal-inventory.md)).
 
 ## 1. In one paragraph
 
@@ -23,7 +23,8 @@ a rollout across regions is removed: the fan-out at submission, the watcher that
 stays: a job can ask for an **approval gate**. Its deployments start in `pending`, place nothing, and wait
 until an operator opens the gate with `norca deployment run <id>` or rejects the deployment. The gate knows
 nothing about other regions or other jobs. Federation itself (regions, ACL replication, addressing a request
-to one region with `-region`) is unchanged.
+to one region with `-region`) is unchanged by this design; it was removed on 2026-12-14 and 15
+([raft-topology-and-cross-region.md](raft-topology-and-cross-region.md)).
 
 ## 2. What is built today
 

@@ -5,7 +5,9 @@ SPDX-License-Identifier: MPL-2.0
 
 # Clients that survive a restore-bootstrap resync themselves
 
-**Status:** design (2026-12-05), not built. Direction decided by the maintainer on 2026-12-05 (variant a): the
+**Status: built 2026-12-09 and 10** (from `4b3746aa29` to `c8b788b863`): the client setting is `client.auto_resync`, on by
+default only when the RPC of the client uses TLS. The text below is the design of 2026-12-05, as it was written
+before that; "today" in it means the state before. Direction decided by the maintainer on 2026-12-05 (variant a): the
 **leader** refuses a client whose state comes from another cluster history and tells it to resync; the client
 then runs the manual procedure of today by itself. A first attempt with a "restore generation" was reverted
 (section 7). The questions of [section 14](#14-decisions) were decided by the maintainer on 2026-12-05: the

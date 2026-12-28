@@ -92,7 +92,7 @@ Defined in `norca/norca/structs/objects.go:38-169` and `objects_ecosystem.go:65-
 
 | Field | Type | Validation / Constraint | Purpose |
 | :--- | :--- | :--- | :--- |
-| **`Group`** | `string` | Lowercase DNS subdomain ($\le 253$ chars); `packs.norca.io` is reserved for built-in release kinds | Logical API group namespace. |
+| **`Group`** | `string` | Lowercase DNS subdomain ($\le 253$ chars); the built-in release kinds are in `rigger.norca.io` | Logical API group namespace. |
 | **`Kind`** | `string` | CamelCase identifier ($\le 63$ chars) | Resource type name within the group. |
 | **`Namespaced`** | `bool` | Immutable while objects of the kind exist (`state_store_objects.go:244`) | If `true`, objects reside in a specific namespace; if `false`, cluster-scoped (`Namespace = ""`) and authorized via `namespace "*"` ACLs. |
 | **`Schema`** | `string` | Non-empty JSON object, $\le 256\text{ KiB}$ (`MaxObjectKindSchemaSize`) | Self-contained Draft 2020-12 JSON Schema describing `{"spec": ..., "status": ...}`. |
@@ -325,20 +325,20 @@ The reference operator in `norca/controller/examples/loadbalancer/` implements `
    - Updates `Ready`, `Progressing`, and `Degraded` conditions via `UpdateStatus` and emits deduplicated events (`"Ready"`, `"NoHealthyTargets"`, `"ProvisioningFailed"`) via `Recorder().Event()`.
    - When deleted (`obj.Deleting() == true`), `r.cleanup()` purges the proxy job and Variable before calling `RemoveFinalizer`.
 
-### 5.2 Built-In Package Manager Releases (`packs.norca.io/Release` & `ReleaseRevision`)
-Norca's server-side package manager (`norca/norca/release_kinds.go:90-125`) dogfoods the Custom Object engine directly:
-- Registers two built-in `ObjectKind`s on first release use:
-  - **`packs.norca.io/Release`**: Tracks the active release specification (`pack`, `revision`, `atomic`, `multiregion`) and live status (`phase`, `resources`, `Drifted` condition), with custom printer columns `Pack`, `Version`, `Revision`, `Phase`, and `Drifted`.
-  - **`packs.norca.io/ReleaseRevision`**: Stores each historical revision (`<release>.v<N>`) with a CEL immutability rule (`!has(oldSelf) || self.spec == oldSelf.spec`) and an `ObjectOwnerReference` pointing to its parent `packs.norca.io/Release` (`release_kinds.go:340-345`).
-- Direct writes to `packs.norca.io/*` via the generic `CustomObject` endpoint are blocked by `isBuiltinObjectGroup` (`release_kinds.go:129`), while `norca object list packs.norca.io/Release`, `norca object get`, `norca object events`, and `TopicCustomObject` watches work out of the box.
+### 5.2 Built-In Releases (`rigger.norca.io/Release` & `ReleaseRevision`)
+The release engine of the servers (`norca/norca/release_kinds.go`) uses the Custom Object engine directly. Until 2026-11-25 the pack manager made the releases, and the group was `packs.norca.io`. Since then Rigger makes them ([rig-integration.md](rig-integration.md)); the fields and columns are still named after packs.
+- Registers two built-in `ObjectKind`s:
+  - **`rigger.norca.io/Release`**: Tracks the active release specification (`pack`, `revision`, `maxHistory`, `atomic`) and live status (`phase`, `revision`, `resources`, `conditions` with `Drifted`), with custom printer columns `Pack`, `Version`, `Revision`, `Phase`, and `Drifted`.
+  - **`rigger.norca.io/ReleaseRevision`**: Stores each historical revision with a CEL immutability rule (`!has(oldSelf) || self.spec == oldSelf.spec`).
+- Direct writes to the two kinds via the generic `CustomObject` endpoint are refused (`isReleaseObjectKind`). Reading them through the object API works as for every kind.
 
-### 5.3 Multi-Region Service Mesh & `norca operator init` Scaffolding
-- While `mtls-gateway` (`example/04-multi-region/mtls-gateway.norca.hcl`) provides zero-trust SNI passthrough routing across federated regions using `service { mtls { mode = "gateway" } }`, platform teams building custom infrastructure controllers can scaffold a complete, production-ready operator repository in one command via `norca operator init` (`norca/command/operator_init.go:26`).
-- `norca operator init db.example.com/PostgresCluster` generates:
-  - The `ObjectKind` HCL definition (`kind.hcl`), JSON Schema, CEL rules, printer columns, and sample custom object.
-  - The Go controller module (`main.go`, `reconciler.go`, `types.go`, `webhook.go`) wired with finalizers, `CommonStatus` conditions, leader election, and HTTPS validating webhooks.
+### 5.3 Scaffolding an Operator (`rigger operator init`)
+The generator is part of the `rigger` program since 2026-11-22 (`908495ff87`, `rigger/cli/internal/operatorinit/`); `norca operator init` no longer exists. The gateway `mode = "gateway"` for services of other regions, which this section also described, was withdrawn on 2026-12-14; region links took its place ([region-link-gateway.md](region-link-gateway.md)).
+- `rigger operator init db.example.com/PostgresCluster` generates:
+  - The `ObjectKind` HCL definition, its JSON Schema, and a sample custom object.
+  - The Go controller module (`main.go`, `reconcile.go`, `types.go`, `webhook.go`).
   - Unit tests using `controller/fake` and integration tests using `controller/envtest`.
-  - A ready-to-deploy Norca Pack (`pack/`) bundling the `ObjectKind`, least-privilege `ACLPolicy`, and controller `Job` into an atomic release.
+  - A Rigger module (`module/<name>/`) with the `ObjectKind`, the ACL policy and the controller `Job`.
 
 ---
 
@@ -562,7 +562,7 @@ func main() {
 
 ## 7. CLI & HTTP API Cheat-Sheet
 
-### 7.1 CLI Commands (`norca object-kind`, `norca object`, `norca operator init`)
+### 7.1 CLI Commands (`norca object-kind`, `norca object`, `rigger operator init`)
 
 | Command | Action | Key Flags |
 | :--- | :--- | :--- |
@@ -579,7 +579,7 @@ func main() {
 | `norca object delete <group>/<Kind> <name>` | Delete a custom object (or mark `Deleting` if finalizers exist) | `-propagation=background\|foreground\|orphan`, `-cas` |
 | `norca object events <group>/<Kind> <name>` | Inspect the deduplicated per-object event log (`Normal` / `Warning`) | `-namespace`, `-json` |
 | `norca object scale <g>/<K>/<name> [<count>]` | Read or set the `/scale` subresource replica count | `-message <reason>`, `-cas <idx>`, `-json` |
-| `norca operator init <group>/<Kind> [<dir>]` | Scaffold a complete Go operator project, webhook, `envtest` suite, and pack | `-name`, `-module`, `-cluster-scoped`, `-sdk`, `-force` |
+| `rigger operator init <group>/<Kind> [<dir>]` | Scaffold a complete Go operator project, webhook, `envtest` suite, and Rigger module | `-name`, `-module`, `-cluster-scoped`, `-sdk`, `-force` |
 
 ### 7.2 HTTP API Endpoints (`norca/command/agent/object_endpoint*.go`)
 

@@ -5,6 +5,12 @@ SPDX-License-Identifier: MPL-2.0
 
 # Admission Control Pipeline (CEL & Webhooks) and Resource Quota Architecture
 
+> **Status (2026-12-28): in use. The replication of quotas between regions was withdrawn on 2026-12-14 (`e89cad61d2`).**
+> There is no authoritative region: a quota is written in the region that receives the request and stays there
+> (section 5.1, and `norca quota apply` in section 7.2). A specification can still have a limit for each region by
+> name, and the servers apply the one with the name of their own region. So one file can be applied in every region.
+> The file and line references are those of the time of writing.
+
 ## 1. Executive Summary & Core Architectural Principles
 
 Norca provides a clean-room, open-standard admission control and resource quota subsystem (`norca/norca/admission/`, `norca/norca/quota_endpoint.go`, `norca/scheduler/quota.go`). By combining embedded Google Common Expression Language (`cel-go`), Kubernetes-style HTTP/HTTPS mutating and validating admission webhooks (`admission.norca.io/v1`), cosign-compatible cryptographic pack signature verification, and multi-dimensional regional quotas, Norca delivers defense-in-depth governance across every cluster write path.
@@ -349,6 +355,8 @@ Norca provides a complete, open-source implementation of multi-region **Resource
 
 ### 5.1 Quota Specification Data Model & Multi-Region Replication
 
+> **Withdrawn 2026-12-14:** "Multi-Region Federation" at the end of this section. `leader_quota.go` is removed, and no write goes to another region.
+
 A `QuotaSpec` (`norca/norca/structs/quota.go:73-104`) is a global cluster object bound to one or more namespaces via `Namespace.Quota`:
 
 ```
@@ -689,7 +697,7 @@ task_max {
 | Command | Action | Required ACL | Key Flags |
 | :--- | :--- | :--- | :--- |
 | `norca quota init [filename]` | Generate an example `spec.hcl` or `spec.json` quota specification | *(None / Local)* | `-json` |
-| `norca quota apply <file\|->` | Create or update a quota specification (forwarded to authoritative region) | `quota:write` | `-json` |
+| `norca quota apply <file\|->` | Create or update a quota specification (in the region that receives the request) | `quota:write` | `-json` |
 | `norca quota list` | List all registered quota specifications | `quota:read` | `-json`, `-t` |
 | `norca quota status <name>` | View live per-region usage vs. limits (`CPU`, `Memory`, `Memory Max`, `Variables`, `Allocations`), `Enforce`, `Task Defaults`, and `Task Max` | `quota:read` | `-json`, `-t` |
 | `norca quota inspect <name>` | Dump raw JSON of the `QuotaSpec` alongside per-region `QuotaUsage` maps | `quota:read` | `-json`, `-t` |

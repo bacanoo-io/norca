@@ -5,6 +5,16 @@ SPDX-License-Identifier: MPL-2.0
 
 # Native Service Discovery, Consul Compatibility, and NATS Event Bridge Architecture
 
+> **Status (2026-12-28): in use inside a region, with two parts that are gone.**
+>
+> | What this document says | Until | What holds since then |
+> | :--- | :--- | :--- |
+> | `norca-natsbridge` (tenet 6 of section 1, the figure, 5.2, 6.3, points 3 and 4 of section 8) | 2026-10-30 | The servers publish the events themselves into the system bus ([embedded-nats-system-bus.md](embedded-nats-system-bus.md)). Systems outside Norca read them over leaf nodes ([change-data-capture.md](change-data-capture.md)). |
+> | Failover of a service to another region, `discovery { failover }` (tenets 1 and 3 of section 1, 3.1, the figure in 3.2, 3.3, 6.2) | 2026-12-14 | Discovery stays in its region (`5337557923`). `failover` is refused, and a lookup without a healthy instance in the region answers empty (DNS: NXDOMAIN). |
+>
+> A service of another region is reached over a region link ([region-link-gateway.md](region-link-gateway.md)).
+> The file and line references are those of the time of writing.
+
 ## 1. Executive Summary & Core Architectural Principles
 
 Norca eliminates the mandatory operational dependency on an external HashiCorp Consul cluster for service registration, health evaluation, DNS resolution, topology-aware routing, external service tracking, and event-driven automation. While upstream Nomad v1.6 introduced a rudimentary `provider = "nomad"` catalog that lacked health states in the catalog, readiness roles, topology tiers, DNS resolution, or external service support, Norca upgrades the native service catalog into a complete, self-contained service discovery and event streaming subsystem.
@@ -243,6 +253,9 @@ This prevents the classic "small-AZ overload" failure mode: if a region has $|I|
 ```
 
 ### 3.3 Cross-Region Failover & Blocking Query Semantics
+
+> **Withdrawn 2026-12-14:** nothing of this section is in the code. `failover` in a `discovery` block is refused.
+
 When all instances in the local region are unhealthy or absent ($|I| = 0$), cross-region failover is executed in two places depending on the access path:
 1. **HTTP API & Workload Templates (`norca/command/agent/service_discovery.go:83`)**: `HTTPServer.serviceFailover` iterates over `reply.Discovery.Failover` in order. For each target region, it issues a non-blocking `ServiceRegistration.GetService` RPC (`MinQueryIndex = 0`, `Near = nil`) over the WAN RPC mesh. The first region returning non-empty services populates `reply.Services`. Crucially, **`reply.QueryMeta.Index` retains the local region's index** so that blocking queries (`consul-template` / `nomadService`) immediately wake up and fail back as soon as a local instance recovers.
 2. **Built-in DNS Server & Client Cache (`norca/client/discovery/resolver.go:59`)**: The client-side `discovery.Cache` (`norca/client/discovery/cache.go:51`) maintains background blocking watches (`defaultWaitTime = 1m`, `defaultIdleTimeout = 5m`) per `(Region, Namespace, Name)` key and preserves the last known `ServiceDiscovery` settings even when local registrations drop to zero (`cache.go:175`). `Resolver.Resolve` then queries the cached failover regions in order (`resolver.go:80-92`).
@@ -319,6 +332,9 @@ To support lossless event bridging, Norca extends the event broker with **Exact-
    - `ServiceIntention` (`topics_intention.go:14`), `NetworkPolicy` (`topics_network_policy.go:15`), and `Backup` (`topics_backup.go:14`).
 
 ### 5.2 `norca-natsbridge` Architecture & Streaming Pipeline
+
+> **Replaced 2026-10-30** by the system bus: the bridge, its module and its program were removed.
+
 `norca-natsbridge` (`norca/natsbridge/`) is an independent Go module and binary (`norca/natsbridge/cmd/norca-natsbridge/main.go`) that streams events from one Norca region into NATS Core or NATS JetStream. Crucially, **cluster operations never depend on NATS**: NATS is used strictly as an outbound event and audit bus.
 
 ```
@@ -433,6 +449,8 @@ client {
 
 ### 6.2 Workload Jobspec with Check Roles & Topology Discovery
 
+> **Withdrawn 2026-12-14:** `failover` in the `discovery` block below. A job with it is refused.
+
 ```hcl
 job "payments-api" {
   region      = "aws-eu-west-1"
@@ -524,6 +542,9 @@ job "payments-api" {
 ```
 
 ### 6.3 `norca-natsbridge` Flag & Environment Reference
+
+> **Replaced 2026-10-30:** the program does not exist any more, see 5.2.
+
 All `norca-natsbridge` flags (`norca/natsbridge/config.go:129-168`) can be configured via CLI flags or environment variables:
 
 | CLI Flag | Environment Variable | Default | Description |

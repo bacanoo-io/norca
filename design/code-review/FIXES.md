@@ -544,6 +544,36 @@ The fixes of the findings are in the files of the blocks ([index](INDEX.md)). Th
 | - | low | The client read the ID of an allocation for its network policies without the lock that an update holds | fixed: 1bd37556e8 |
 | - | low | Seven tests failed now and then by timing or by chance | fixed: 7b09580825, 2d6dd83b60, 1e70f894b5, 206ff9e118, a175809f0e |
 
+### The low findings of the blocks (2026-12-28)
+
+The fixes of the low findings are in the files of the blocks ([index](INDEX.md)). Open are those of B03 and B05 and B13-012. The rows here were found beside them.
+
+| Finding | Severity | Title | State |
+| --- | --- | --- | --- |
+| - | medium | A long rekey of the variables kept more in the state than its next step needs | fixed: 70049d562d |
+| - | low | The kind of an error of a driver plugin was lost on its way when the error was wrapped | fixed: 42d443b016 |
+| - | low | Servers on Windows did not warn about a numeric user without a group | fixed: 45899b3147 |
+| - | low | One test failed now and then by timing | fixed: d96b05c3f4 |
+| - | low | `Variables.Create` of the Go API replaced a variable that exists | fixed: 907b9f3124 |
+| - | low | A negative number of reschedule attempts was accepted | fixed: d03d55c907 |
+| - | low | Rigger refused a gate on a service that another group of the job brings up, though the servers accept it | fixed: c637ab7cb9 |
+| - | low | docker: an exec session whose input was still open at the end lost the exit code of its command now and then | fixed: 7c9a990102 |
+| - | medium | The task of a stopped allocation stayed `running` when the agent started again before the allocation had ended | fixed: 458c75ea0d |
+| - | medium | csi: the volume of a lost node was free only after minutes | fixed: e65fe804bb |
+| - | low | autopilot: a standby took the place of a voter before `standby_failover_after` | fixed: 7001131482 |
+| - | medium | autoscaler: a node whose machine is deleted was chosen to go, and no node of the group could go then | fixed: 6e12c787ef |
+| - | low | `norca job stop` ended with 1 while a deployment ran | fixed: 6fa3149dd6 |
+| - | low | raw_exec: the memory of a task had that of the executor | fixed: 572688811e |
+| - | medium | The processes that collect the output of a task ended with their client | fixed: 1ccf9d29e1 |
+| - | medium | The start of a client outside every cloud took so long that the node could count as down | fixed: 2552cddabd |
+| - | medium | norca-platform: a node that still starts was counted neither as ready nor as joining, so one machine too many was ordered | fixed: norca-platform 9b504e7 |
+| - | medium | qemu: a VM with `accelerator = "kvm"` did not start on cgroups v2 with a client that runs as root | fixed: bd111e3381 |
+| - | low | keyring: after two rotations of the root key in a short time the key of the mTLS CA stayed with an old root key for up to a minute | fixed: 01515aef72 |
+| - | high | raft store: entries of a failed write could stay in the store | fixed: 579921971b |
+| - | high | servers: a leader whose disk hangs stayed the leader, and the region took no changes | fixed: b565a4729e |
+| - | medium | servers: a server that was leader again at once could answer reads before its state had caught up | fixed: 7ffd3d255e |
+| - | high | raft library: a follower that refused one request got no more entries; an old leader could confirm itself for a read | fixed: 08786470a0, raft v1.8.0-norca.2 |
+
 ## Decisions
 
 | Question | Decision |
@@ -1526,6 +1556,12 @@ To repeat the second table: `go test ./norca -run TestFleet_ReserveIsBoughtOnce 
 | The same, BoltDB | - | 0.02 / 0.10 s |
 | Release binary for Linux | 207,348,008 bytes | 205,854,496 bytes |
 
+### The low findings and the lab (2026-12-28)
+
+| What | Before | After |
+| --- | --- | --- |
+| Start of a client outside every cloud: from the cgroups to the drivers, on a machine of the lab | 11.8 and 13.9 s (up to 21 s on others) | 3.0 s |
+
 ## Checks
 
 - Scheduler, state, deployments, autoscaler, rebalancer, command, agent, client, api, Rigger and UI tests on the merged tree, and `./norca` and `./client` with the race detector too.
@@ -1542,3 +1578,5 @@ To repeat the second table: `go test ./norca -run TestFleet_ReserveIsBoughtOnce 
 - Not run: the lab, a Windows node, Docker with cgroups v2 or the containerd store, a real GPU, a real QEMU guest, a real reboot, a store for backups that hangs, clocks that are really wrong.
 - The old end-to-end tests (`norca/e2e`) are removed (9586ef47f2); new tests took their place, by the list in [e2e-scenarios.md](../e2e-scenarios.md).
 - Not run: the tests on Windows, a real Consul or Vault. The compliance audit ran on 2026-12-26: no candidate for BUSL code, and nothing new from this round (`clean-room-result`).
+- The low findings (2026-12-28): the full Go suites on the state before the last eleven commits, then the tests of the packages that they change and the whole `./client`, the linter, the notices and the release build. 15 cases of the lab passed: csi, kernel, packs, rebalance, scheduler, placement, alpine, standby, traefik, consul, observability, gate, clients, batch and nodescaler-work. The last three passed after the fixes above, and of batch and nodescaler-work only the step that had failed ran again.
+- The Raft fixes (2026-12-28): the whole suite of the library with the race detector, on 64 and 32 bit and with the integration tests; all tests of `./norca` twice and `./command/agent` once with it. The test `raft-compat` of the library fails, with and without the fixes. The CI of the library does not run on GitHub. Not run: a real disk that hangs in the lab.

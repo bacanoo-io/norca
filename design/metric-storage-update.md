@@ -5,11 +5,12 @@ SPDX-License-Identifier: MPL-2.0
 
 # Metric storage update
 
-**Status:** Being built · updated 2026-11-07. Phase 1 (retention, families 5 and 9) and phase 2
+**Status:** Built · updated 2026-12-28. Phase 1 (retention, families 5 and 9) and phase 2
 (families 6 and 7, forgotten series, 5 GiB default) are merged (norca bee80b671, dfc028861);
 phase 3 (family 8, narrowed: Raft size, Raft state, bus) is merged too (norca 44f3f7ca4), and so are
 phase 4 with the UI (norca 4d189fe55, d0dc47cc5) and phase 5, retention by family (norca 2ca7edbdf).
-Only family 2 is left (8.1, decided: later). Section 7 lists what was
+Family 2, the application metrics (8.1), came with steps 7–9 of
+[dynamic-application-autoscaling.md](dynamic-application-autoscaling.md), merged on 2026-12-11 (norca 87af11b7bc). Section 7 lists what was
 built differently from this draft and what is left. The sections below keep the draft as written,
 with the decisions marked.
 Related: [internal-metrics-storage-tstorage.md](internal-metrics-storage-tstorage.md) (the store as built),
@@ -149,7 +150,7 @@ Sampled from the objects in the state, by the leader.
 - Network traffic per allocation: the client does not measure it.
 - Service health per service (passing / warning / critical): to be derived from the native service
   discovery; where the check states are kept is to be looked up.
-- Application metrics (family 2): planned in the store design, not built.
+- Application metrics (family 2): not available when this was written; built on 2026-12-11 (8.1).
 
 ## 4. Size estimate
 
@@ -207,7 +208,7 @@ Each step updates `internal-metrics-storage-tstorage.md` (the catalog), the publ
 
 - **Family 8, second step:** `raft_commit_time` and `raft_append_entries` per peer, `rpc_{requests,errors}`. They live in go-metrics samples, so reading them needs more work, and per-peer series add a `peer` label.
 - `norca.node.device_utilization` (GPU and other devices) and `norca.nodegroup.cert_expires_min_hours`: left out of phases 1–2.
-- **Family 2**, application metrics: needs its own design (how the values get from the task to the client report).
+- **Family 2**, application metrics: needed its own design (how the values get from the task to the client report); built since, see 8.1.
 - **Retention by family** (section 2.3).
 - **UI** (section 2.2 "Visibility" and "Same on every server"): the retention on the metrics page, range selectors limited to the retention, servers with differing values, and charts for the series of families 5–9 (see `ui-design-review.md` section 2.3).
 - Not available at the source: network traffic per allocation, service health per service.
@@ -215,11 +216,15 @@ Each step updates `internal-metrics-storage-tstorage.md` (the catalog), the publ
 Decided 2026-11-07: GPU / device utilization is **not needed** (dropped). Phase 4 (family 8 rest:
 per-peer Raft, RPC counters; `norca.nodegroup.cert_expires_min_hours`) and the UI work are
 **merged** (norca 4d189fe55, d0dc47cc5). Phase 5 (retention by family, 8.2) is **merged** too
-(norca a20d3a3b2..2ca7edbdf, 2026-11-07). Application metrics (8.1) are decided for later.
+(norca a20d3a3b2..2ca7edbdf, 2026-11-07). Application metrics (8.1) were
+built on 2026-12-11.
 
 ## 8. Drafts for what is left
 
 ### 8.1 Application metrics (family 2)
+
+**Built 2026-12-11** (norca 87af11b7bc; `norca/norca/metricsstore/app.go`, `norca/client/appmetrics`). The finding and
+the proposal below are of the time before that.
 
 **Finding:** the store has nowhere to take them from. The collection is specified in
 [dynamic-application-autoscaling.md](dynamic-application-autoscaling.md) (three tiers: network and

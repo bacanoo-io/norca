@@ -5,7 +5,7 @@ SPDX-License-Identifier: MPL-2.0
 
 # Horizontal Autoscaling on Application Metrics
 
-**Status:** decided design, 2026-11-12, completed 2026-12-11. Steps 1–6 (the fixes of the built scalers) are merged into main; steps 7–9 (the application metrics) are decided and planned in [dynamic-application-autoscaling-app-metrics-plan.md](dynamic-application-autoscaling-app-metrics-plan.md); no question is open. It merges what is built
+**Status:** decided design, 2026-11-12, completed 2026-12-11. **All steps are built:** 1–6 (the fixes of the built scalers) first, 7–9 (the application metrics) merged on 2026-12-11 (`87af11b7bc`). The plan of steps 7–9 was removed afterwards; no question is open. It merges what is built
 (the built-in autoscaler, the usage pipeline, the metrics store, custom object scaling) with what is
 to build: first the fixes of the built scalers (sections 7.5 and 8), then the application metrics,
 the operator-reported metrics and the backlog strategy. Section 12 is the build order, section 13
@@ -1245,8 +1245,9 @@ No question is open.
   (B) first make a count-only change keep the running deployment, then make it the default;
   (C) leave `never`. B: section 8.4, "Evaluation status and visible holds".
 
-**Build state:** steps 1–6 (with 4b, "now" and Q30) are merged into main. Steps 7–9 have their
-plan in [dynamic-application-autoscaling-app-metrics-plan.md](dynamic-application-autoscaling-app-metrics-plan.md).
+**Build state:** all steps are merged into main: 1–6 (with 4b, "now" and Q30) first, 7–9 on 2026-12-11
+(`87af11b7bc`). The rest of this paragraph is the state just before that merge; the plan it names was
+removed afterwards.
 Step 7 (Part A of the plan, tasks A1–A12) is built on the branch `feat/app-metrics-7` (from main
 6fd004573, head 3ab58705b), reviewed task by task, not merged and not pushed. The lab case
 `appscaling-app`, the source record and the norca-doc pages (branch `docs/app-metrics-7`) are task

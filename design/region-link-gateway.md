@@ -5,7 +5,7 @@ SPDX-License-Identifier: MPL-2.0
 
 # Region links: service connections between independent regions (design)
 
-Status: design approved by the maintainer on 2026-12-15 (implementation with Opus 5.5, high effort). Nothing is built. The plan follows the federation removal (it builds on tasks N5, N6 and L2).
+Status: design approved by the maintainer on 2026-12-15 (implementation with Opus 5.5, high effort). **Phase a is built:** the module `region-link` 0.1.0 of 2026-12-17. Version 0.2.0 of 2026-12-18 replaced the exchange of the CA roots by hand and the link table in the job, see [region-link-dynamic.md](region-link-dynamic.md). The text below is the design as it was written before that.
 
 ## Intent
 

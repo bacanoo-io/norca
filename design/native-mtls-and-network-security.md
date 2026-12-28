@@ -5,6 +5,20 @@ SPDX-License-Identifier: MPL-2.0
 
 # Native mTLS PKI, SPIFFE Workload Identity, and Network Policy Architecture
 
+> **Status (2026-12-28): in use inside a region. The parts on several regions were withdrawn on 2026-12-14 (`5337557923`).**
+> The mTLS of a region is its own: its servers hold only the CA roots of the region, and a workload trusts only those.
+>
+> | What this document says | What holds since 2026-12-14 |
+> | :--- | :--- |
+> | Federation of the CA roots between regions, `mtls { federation }` (tenet 4 of section 1, 2.1, 3.3, 7.1) | Removed. `federation` is an unknown key. |
+> | `mode = "gateway"` and its Envoy task (tenet 4 of section 1, 4.2) | Refused. The modes are `app` and `sidecar`. |
+> | `region` and `gateway` of an `upstream` (4.3, 7.2) | Refused. An upstream is a service of the own region. |
+> | `trust_domain` defaults to `<authoritative_region>.norca` (7.1) | It defaults to the own region (`e89cad61d2`). |
+>
+> A service of another region is reached over a region link, with a CA of its own
+> ([region-link-gateway.md](region-link-gateway.md), [region-link-dynamic.md](region-link-dynamic.md)).
+> The file and line references are those of the time of writing.
+
 ## 1. Executive Summary & Architectural Principles
 
 Norca introduces a native, zero-external-dependency workload identity and microsegmentation subsystem comprising a built-in SPIFFE X.509 Certificate Authority (`norca/norca/mtls_ca.go`), declarative L4/L7 Service Intentions (`norca/norca/service_intention_endpoint.go`), and kernel-enforced L3/L4 Network Policies (`norca/norca/network_policy_endpoint.go` and `norca/client/allocrunner/netpolicy/`).
@@ -23,6 +37,8 @@ Whereas standard Nomad deployments require an external control plane (such as Ha
 ## 2. System Architecture & Data Path Diagrams
 
 ### 2.1 Regional PKI, Keyring Wrapping, and Cross-Region Trust Federation
+
+> **Withdrawn 2026-12-14 for other regions:** the figure still shows federated foreign roots; a region has only its own.
 
 ```
 +---------------------------------------------------------------------------------------------------+
@@ -187,6 +203,9 @@ The leader's `reconcile()` loop (`mtls_ca.go:424`) and the manual operator rotat
    $$\text{DeleteAt} = \min\left(\text{NotAfter}_{\text{CA}},\; \text{RotatedOutAt} + \text{LeafCertTTL} + 1\text{h}\right)$$
 
 ### 3.3 Cross-Region Trust Bundle Federation
+
+> **Withdrawn 2026-12-14:** nothing of this section is in the code. The leader deletes a root of another region that it finds in the state.
+
 When `federation = true` (the default), the regional leader executes `mtlsCA.federate()` (`mtls_ca.go:586`) every minute:
 - It queries `MTLS.Roots` across every peer region known to the WAN federation (`m.srv.Regions()`).
 - Because `MTLS.Roots` strips private key material via `root.Public()` (`mtls_endpoint.go:61`) and requires only basic authentication (permitting even anonymous tokens when ACLs are enabled so inter-region leaders need no special cross-region ACL token), each leader fetches the public roots owned by each remote region (`root.Region == other`).
@@ -246,6 +265,8 @@ For every task in a task group where `tg.UsesMTLS()` is true, the client registe
    For `mode = "app"` services, operators can configure `change_mode` (`"noop"`, `"signal"`, or `"restart"`) and `change_on` (`"any"`, `"certificate"`, or `"bundle"`). When a CA rotates, `watchRoots` updates `bundle.pem` and sets an atomic `reissuing` flag (`mtls_hook.go:420`) while triggering leaf re-issuance. The `applyChanges` loop coalesces events over `1s + rand(0..5s)` (`mtlsChangeCoalesce + mtlsChangeSplay`) and waits up to 2 minutes (`mtlsChangeMaxWait`) for `reissuing` to finish so the application is signaled or restarted **only once** with both the new trust bundle and the newly signed leaf certificate on disk.
 
 ### 4.2 The Three Service mTLS Modes (`norca/norca/structs/mtls.go:24`)
+
+> **Withdrawn 2026-12-14:** the mode `gateway`. A job that asks for it is refused.
 
 | Mode | Injected Task | Networking Requirement | TLS Termination & Authorization |
 | :--- | :--- | :--- | :--- |
@@ -336,6 +357,9 @@ Norca stores network rules in two MemDB tables (`network_policies` and `admin_ne
 ## 7. Server, Policy, and Job HCL Configuration Reference
 
 ### 7.1 Server Configuration (`norca.hcl`)
+
+> **Withdrawn 2026-12-14:** the key `federation`. The default of `trust_domain` comes from the own region.
+
 Configured inside the `server` or top-level `mtls` block (`norca/norca/structs/config/mtls.go:30`):
 
 ```hcl
@@ -353,6 +377,9 @@ mtls {
 ```
 
 ### 7.2 Job Specification (`service.mtls` Stanzas)
+
+> **Withdrawn 2026-12-14:** `region` and `gateway` in the upstream `eu-audit`. A job with them is refused.
+
 ```hcl
 job "payments" {
   namespace = "prod"

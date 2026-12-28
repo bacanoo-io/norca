@@ -70,7 +70,7 @@ Decisions:
   from there, the other streams are transient and rebuilt.
 - **Regions:** the bus of a region is not linked to any other region. The
   events, the telemetry and the KV stay in their region. A leaf node tree of an
-  account `FEDERATION` linked the regions from 2026-12-10 until the final-regional federation and the authoritative mode were removed on 2026-12-13 ([federation-removal-plan.md](federation-removal-plan.md));
+  account `FEDERATION` linked the regions from 2026-12-10 until the final-regional federation and the authoritative mode were removed on 2026-12-13 ([federation-removal-inventory.md](federation-removal-inventory.md));
   the gateways and the supercluster planned here before ("a region reads another
   region's events through the gateway") stay dropped.
 - **JetStream** stores its data in `<data_dir>/server/bus/` (a temporary

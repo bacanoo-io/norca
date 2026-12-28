@@ -5,7 +5,8 @@ SPDX-License-Identifier: MPL-2.0
 
 # Service addresses resolved at task start, and service references between modules
 
-**Status:** design (2026-12-06), not built. Direction decided by the maintainer on 2026-12-06 (sections 2
+**Status: built 2026-12-06** (norca `9c753571fd`, Rigger `ca64868569`), with the gate of section 15 (`7b720fa991`).
+The text below is the design as it was written before that. Direction decided by the maintainer on 2026-12-06 (sections 2
 and 3), including the two questions of the builder check (decisions 6 and 7). Section 13 lists the calls
 made in writing this document; nothing is open (section 14).
 
@@ -458,7 +459,7 @@ None. The builder check (2026-12-06) raised three questions: a lookup of the tas
 the scope of the collision check (decision 7), both decided by the maintainer, and whether templates see the
 values (call 8). It also found that `join` does not carry the separator today (call 10).
 
-## 15. Addendum (2026-12-06, proposed): a lookup as the gate of a task template
+## 15. Addendum (2026-12-06, built the same day): a lookup as the gate of a task template
 
 **Why.** Two cases found after the build, in the maintainer's review of how the modes are used:
 

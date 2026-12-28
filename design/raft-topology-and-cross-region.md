@@ -5,7 +5,30 @@ SPDX-License-Identifier: MPL-2.0
 
 # Raft Consensus, Serf Gossip, and Cross-Region Communication Architecture
 
+> **Status (2026-12-28): partly withdrawn. Norca has had no communication between regions since 2026-12-15.**
+> Every region is its own cluster, with its own Raft, its own gossip pool and its own API address. The parts
+> of this document on what happens inside one region still describe the design. The parts on several regions
+> are kept as history only. The file and line references are from 2026-12-10 and have moved since.
+>
+> | What this document says | Until | What holds since then |
+> | :--- | :--- | :--- |
+> | Multi-region jobs and the multi-region deployment watcher (removed from section 6 already) | 2026-12-05 | A job belongs to one region ([single-region-jobs-approval-gate.md](single-region-jobs-approval-gate.md)). |
+> | Configuration packages mirrored between regions over the bus (section 7) | 2026-12-13 | Nothing is mirrored (`ed134e4229`). Each region gets its configuration from git, with its own values in `regions/<region>.vars.hcl`. |
+> | An authoritative region that replicates ACLs, namespaces, node pools and quotas (removed from section 5 already) | 2026-12-14 | Each region owns its data and its tokens (`e89cad61d2`). |
+> | Federation of the workload mTLS roots between regions (section 5) | 2026-12-14 | mTLS and service discovery stay in their region (`5337557923`). |
+> | One Serf pool for the servers of all regions, and `s.peers` (sections 1 and 4) | 2026-12-15 | A pool has the servers of one region. A join of a server of another region is refused with an error that names both regions (`2d4a604a12`, `norca/norca/merge.go`). Only `s.localPeers` is left. |
+> | Forwarding of a request to another region: `forwardRegion`, `findRegionServer`, `ErrNoRegionPath` (sections 1, 5, 7, 8.1 and 9) | 2026-12-15 | A request for another region is refused with the status 400 (`2d4a604a12`, `NewErrRegionNotServed`). It must go to an address of that region. |
+>
+> The one connection between regions that exists today carries traffic of applications, not of the servers: a
+> region link, built on 2026-12-17 and 18 ([region-link-gateway.md](region-link-gateway.md),
+> [region-link-dynamic.md](region-link-dynamic.md)).
+>
+> Still valid: section 2, section 3, the member tags of section 4.2, the leader forwarding and the connection
+> pool of section 5 inside a region, and sections 8.2 and 8.3.
+
 ## 1. Executive Summary & Fundamental Principles
+
+> **Partly withdrawn 2026-12-15:** the third tier (Inter-Region) and the connections between the two regions of the figure no longer exist. The principle, that Raft never crosses a region, holds.
 
 This document describes how Norca scales consensus, state replication, and communication across multi-datacenter and multi-region topologies. It details the architectural boundaries and exact mechanisms implemented in the codebase.
 
@@ -179,6 +202,8 @@ Notice:
 
 ## 4. Serf Gossip Mesh (Inter-Region and Inter-Datacenter)
 
+> **Withdrawn 2026-12-15 for several regions:** a gossip pool has the servers of one region only, in all of its datacenters. The WAN timing and the tags are still in use, `s.peers` (4.3) is gone.
+
 ### 4.1 Single Gossip Pool Architecture
 
 Norca uses a **single Serf gossip mesh** connecting all servers across all regions and datacenters (not separate LAN and WAN pools).
@@ -222,7 +247,9 @@ When Serf receives a join event (`nodeJoin` in `norca/norca/serf.go:61`), the se
 
 ## 5. Cross-Region Communication (What Replaces Raft)
 
-Because Raft does not operate across regions, all inter-region interactions rely on **Cross-Region RPC Forwarding** (`forwardRegion`). The one cross-region data flow over RPC is the federation of the workload mTLS roots (`norca/norca/mtls_ca.go`, `federate`); a request addressed to another region (`-region`) is forwarded. The replication of ACL, namespace, node pool and quota data from an authoritative region, and the delete checks of a namespace or node pool that asked every region for jobs, were removed on 2026-12-13 ([federation-removal-plan.md](federation-removal-plan.md)): every region owns its own data.
+> **Withdrawn 2026-12-15:** nothing is forwarded to another region. `forward()` (5.1) refuses such a request with the status 400. Its steps 2 and 3, for a stale read and for the leader of the region, hold.
+
+Because Raft does not operate across regions, all inter-region interactions rely on **Cross-Region RPC Forwarding** (`forwardRegion`). The one cross-region data flow over RPC is the federation of the workload mTLS roots (`norca/norca/mtls_ca.go`, `federate`); a request addressed to another region (`-region`) is forwarded. The replication of ACL, namespace, node pool and quota data from an authoritative region, and the delete checks of a namespace or node pool that asked every region for jobs, were removed on 2026-12-13 ([federation-removal-inventory.md](federation-removal-inventory.md)): every region owns its own data.
 
 ```
 Client / User Request
@@ -306,6 +333,8 @@ Cross-region RPC connections are pooled and multiplexed via `norca/helper/pool/p
 
 ## 6. Multi-Region Deployments & Coordination
 
+> **Still valid.** The commits and the dates of the removals are in the table at the top.
+
 Jobs are single-region: the `multiregion` block, the peer registration and the multi-region deployment
 watcher were removed on 2026-12-05 ([single-region-jobs-approval-gate.md](single-region-jobs-approval-gate.md)).
 An application in several regions is one job per region, submitted by its owner.
@@ -314,11 +343,13 @@ Every region is its own authority: nothing replicates between regions. Several r
 platform configuration (ACL, namespaces, node pools, quotas, tenants) from one GitOps repository bound in each
 region, with the values of each region in `regions/<region>.vars.hcl` of its stacks and modules. The
 authoritative mode and the final-regional federation were removed on 2026-12-13
-([federation-removal-plan.md](federation-removal-plan.md)).
+([federation-removal-inventory.md](federation-removal-inventory.md)).
 
 ---
 
 ## 7. Topology Comparison Matrix
+
+> **Withdrawn 2026-12-15 for the column Inter-Region:** there is no Serf, no RPC and no mirror between regions. The two other columns hold.
 
 | Property | Intra-Datacenter (Same DC) | Inter-Datacenter (Same Region) | Inter-Region (Cross-Region) |
 | :--- | :--- | :--- | :--- |
@@ -336,6 +367,9 @@ authoritative mode and the final-regional federation were removed on 2026-12-13
 ## 8. Failure Scenarios and Edge Cases
 
 ### 8.1 Complete WAN Partition Between Regions
+
+> **Withdrawn 2026-12-15:** the servers of two regions have no connection that could be cut. A cut stops only the region links of applications.
+
 - **Behavior**: Region A and Region B cannot communicate over Serf or RPC.
 - **Raft Impact**: **Zero impact on Raft.** Both regions retain their local Raft leaders and continue serving scheduling requests, evaluations, and allocations for their local nodes.
 - **RPC Impact**: Requests sent to Region A with target `-region=RegionB` fail with `structs.ErrNoRegionPath` ("No path to region").
@@ -356,6 +390,8 @@ If a server in a datacenter is terminated or permanently partitioned:
 ---
 
 ## 9. Summary for Operators and Architects
+
+> **Point 3 withdrawn 2026-12-15:** each region is operated through an address of its own. Points 1, 2 and 4 hold.
 
 1. **Never attempt to stretch a single Norca Raft cluster across wide-area geographic regions.** Raft is designed for low-latency, high-reliability boundaries.
 2. **Distribute Raft servers across 3 Datacenters (AZs) within the same Region.** This provides automatic high availability against datacenter outages without sacrificing Raft consensus speed.
