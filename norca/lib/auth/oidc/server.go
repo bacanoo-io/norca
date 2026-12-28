@@ -5,9 +5,13 @@
 package oidc
 
 import (
+	"errors"
 	"fmt"
+	"html"
 	"net"
 	"net/http"
+	"net/url"
+	"strconv"
 
 	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/hashicorp/cap/oidc"
@@ -33,14 +37,20 @@ func NewCallbackServer(addr string) (*CallbackServer, error) {
 		return nil, err
 	}
 
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return nil, err
 	}
+	// the port of the listener: the one of addr may be 0
+	port := strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
 
 	// Initialize our callback server
 	srv := &CallbackServer{
-		url:         fmt.Sprintf("http://%s/oidc/callback", addr),
+		url:         fmt.Sprintf("http://%s/oidc/callback", net.JoinHostPort(host, port)),
 		ln:          ln,
 		clientNonce: nonce,
 		errCh:       make(chan error, 5),
@@ -83,6 +93,17 @@ func (s *CallbackServer) SuccessCh() <-chan *api.ACLOIDCCompleteAuthRequest { re
 func (s *CallbackServer) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	q := req.URL.Query()
 
+	if err := redirectError(q); err != nil {
+		select {
+		case s.errCh <- err:
+		default:
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = fmt.Fprintf(w, serverFailureHTMLResponse, html.EscapeString(err.Error()))
+		return
+	}
+
 	// Build our result
 	result := &api.ACLOIDCCompleteAuthRequest{
 		State:       q.Get("state"),
@@ -101,6 +122,39 @@ func (s *CallbackServer) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(serverSuccessHTMLResponse))
 }
+
+// redirectError returns why a redirect of the provider can't complete a login.
+// Its values are quoted: they go to a terminal.
+func redirectError(q url.Values) error {
+	if code := q.Get("error"); code != "" {
+		if text := q.Get("error_description"); text != "" {
+			return fmt.Errorf("the OIDC provider refused the login: %q: %q", code, text)
+		}
+		return fmt.Errorf("the OIDC provider refused the login: %q", code)
+	}
+	if q.Get("code") == "" {
+		return errors.New("the OIDC provider sent no authorization code")
+	}
+	return nil
+}
+
+// serverFailureHTMLResponse is the page of a login that failed, with the place
+// of the escaped reason.
+const serverFailureHTMLResponse = `
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>OIDC Authentication Failed</title>
+</head>
+<body style="font-family: system-ui, sans-serif; margin: 20vh auto; max-width: 40em">
+  <h1>Norca</h1>
+  <p><strong>You are not signed in.</strong></p>
+  <p>%s</p>
+  <p>You can close this window.</p>
+</body>
+</html>
+`
 
 // serverSuccessHTMLResponse is the HTML response the OIDC callback server uses
 // when the user has successfully logged in via the OIDC provider.
