@@ -3614,28 +3614,12 @@ func TestConversion_apiLogConfigToStructs(t *testing.T) {
 		MaxFileSizeMB: pointer.Of(8),
 	}))
 
-	// COMPAT(1.6.0): verify backwards compatibility fixes
-	// Note: we're intentionally ignoring the Enabled: false case
-	must.Eq(t, &structs.LogConfig{Disabled: false},
-		apiLogConfigToStructs(&api.LogConfig{
-			Enabled: pointer.Of(false),
-		}))
-	must.Eq(t, &structs.LogConfig{Disabled: false},
-		apiLogConfigToStructs(&api.LogConfig{
-			Enabled: pointer.Of(true),
-		}))
 	must.Eq(t, &structs.LogConfig{Disabled: false},
 		apiLogConfigToStructs(&api.LogConfig{}))
 	must.Eq(t, &structs.LogConfig{Disabled: false},
 		apiLogConfigToStructs(&api.LogConfig{
 			Disabled: pointer.Of(false),
 		}))
-	must.Eq(t, &structs.LogConfig{Disabled: false},
-		apiLogConfigToStructs(&api.LogConfig{
-			Enabled:  pointer.Of(false),
-			Disabled: pointer.Of(false),
-		}))
-
 }
 
 func TestConversion_apiResourcesToStructs(t *testing.T) {

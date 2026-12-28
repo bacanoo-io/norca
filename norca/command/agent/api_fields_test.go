@@ -178,9 +178,7 @@ var onlyOnOneSide = map[string]string{
 
 	"Allocation.Services":                 "never set, as its comment says",
 	"JobStabilityResponse.JobModifyIndex": "never set, as its comment says",
-	"LogConfig.Enabled":                   "not used, as its comment says",
 	"ScalingPolicy.Namespace":             "never set, as its comment says",
-	"ServiceCheck.Advertise":              "not used, as its comment says",
 	"TaskEvent.DiskSize":                  "never set, as its comment says",
 }
 

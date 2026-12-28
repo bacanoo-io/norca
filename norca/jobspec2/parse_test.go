@@ -1496,3 +1496,36 @@ func TestParse_VarWithoutValue(t *testing.T) {
 		Body: []byte("variable \"region\" {\n  default = \"x\"\n}\njob \"j\" {}\n")})
 	require.ErrorContains(t, err, `"region" is not of the form name=value`)
 }
+
+// A field that nothing reads is refused by its name, so that nobody relies on it.
+func TestParse_FieldsWithoutEffect(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ group, field string }{
+		"check advertise": {`service {
+      check {
+        advertise = "10.0.0.1"
+      }
+    }`, "advertise"},
+		"logs enabled": {`task "t" {
+      logs {
+        enabled = false
+      }
+    }`, "enabled"},
+		"logs enabled of a sidecar": {`service {
+      connect {
+        sidecar_service {}
+        sidecar_task {
+          logs {
+            enabled = false
+          }
+        }
+      }
+    }`, "enabled"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseWithConfig(&ParseConfig{Path: "input.hcl", Strict: true,
+				Body: []byte("job \"j\" {\n  group \"g\" {\n    " + tc.group + "\n  }\n}\n")})
+			must.ErrorContains(t, err, `An argument named "`+tc.field+`" is not expected here`)
+		})
+	}
+}

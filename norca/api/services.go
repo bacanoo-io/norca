@@ -327,7 +327,6 @@ type ServiceCheck struct {
 	PortLabel              string              `mapstructure:"port" hcl:"port,optional"`
 	Expose                 bool                `hcl:"expose,optional"`
 	AddressMode            string              `mapstructure:"address_mode" hcl:"address_mode,optional"`
-	Advertise              string              `hcl:"advertise,optional"` // not used: the servers do not take it over
 	Interval               time.Duration       `hcl:"interval,optional"`
 	Timeout                time.Duration       `hcl:"timeout,optional"`
 	InitialStatus          string              `mapstructure:"initial_status" hcl:"initial_status,optional"`

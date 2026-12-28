@@ -699,10 +699,7 @@ type LogConfig struct {
 	MaxFiles      *int `mapstructure:"max_files" hcl:"max_files,optional"`
 	MaxFileSizeMB *int `mapstructure:"max_file_size" hcl:"max_file_size,optional"`
 
-	// Enabled is not used: the servers do not take it over. Disabled turns the
-	// collection of the logs off.
-	Enabled *bool `mapstructure:"enabled" hcl:"enabled,optional"`
-
+	// Disabled turns the collection of the logs off.
 	Disabled *bool `mapstructure:"disabled" hcl:"disabled,optional"`
 }
 

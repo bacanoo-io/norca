@@ -2,6 +2,8 @@
 
 BREAKING CHANGES:
 
+* jobs: The options `advertise` of a `check` and `enabled` of a `logs` block are gone, and a job file that sets one is refused. Nothing read them: `logs { enabled = false }` left the collection of the logs on. Use `disabled = true` to turn it off. The fields `ServiceCheck.Advertise` and `LogConfig.Enabled` of the Go client are gone too.
+
 * jobs: The `destination` of a `template` cannot be one of the files that Norca writes into the `secrets` directory itself, such as `secrets/norca_token`, as it was already for the files of a `secret`. Before, the one that was written last stayed.
 
 * jobs: The `env` of a task cannot set the variables that tell a task which one it is and where its files are: `NORCA_ALLOC_DIR`, `NORCA_TASK_DIR`, `NORCA_SECRETS_DIR`, `NORCA_ALLOC_ID`, `NORCA_SHORT_ALLOC_ID`, `NORCA_ALLOC_NAME`, `NORCA_ALLOC_INDEX`, `NORCA_TASK_NAME`, `NORCA_GROUP_NAME`, `NORCA_JOB_ID`, `NORCA_JOB_NAME`, `NORCA_JOB_PARENT_ID` and `NORCA_PARENT_CGROUP`. The servers refuse such a job. Where they cannot see it, as in a template with `env = true`, the task has the value of the client and a task event names the variable. All other `NORCA_` variables can be set as before.

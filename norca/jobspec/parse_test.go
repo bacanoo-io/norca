@@ -1999,6 +1999,13 @@ func TestIncorrectKey(t *testing.T) {
 	}
 }
 
+func TestParse_LogsEnabledRefused(t *testing.T) {
+	ci.Parallel(t)
+
+	_, err := Parse(strings.NewReader(`job "j" { task "t" { logs { enabled = false } } }`))
+	must.ErrorContains(t, err, "logs -> invalid key: enabled")
+}
+
 // TestParse_MultiregionRefused checks that a job file with a multiregion block
 // fails to parse and that the error names the block: a job runs in one region.
 func TestParse_MultiregionRefused(t *testing.T) {
