@@ -1275,6 +1275,20 @@ func (o *QueryOptions) withHeader(name, value string) *QueryOptions {
 	return o2
 }
 
+// queryOptions returns the options for a read that belongs to the write.
+func (o *WriteOptions) queryOptions() *QueryOptions {
+	if o == nil {
+		return nil
+	}
+	return &QueryOptions{
+		Region:    o.Region,
+		Namespace: o.Namespace,
+		AuthToken: o.AuthToken,
+		Headers:   o.Headers,
+		ctx:       o.ctx,
+	}
+}
+
 // Context returns the context used for canceling HTTP requests related to this write
 func (o *WriteOptions) Context() context.Context {
 	if o != nil && o.ctx != nil {

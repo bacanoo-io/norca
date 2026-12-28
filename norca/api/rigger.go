@@ -185,7 +185,7 @@ func (r *Rigger) Registry(name string, q *QueryOptions) (*RiggerRegistry, *Query
 // on the registry as it was read (reg.ModifyIndex). The UI changes at the
 // next sync.
 func (r *Rigger) SetSelected(reg *RiggerRegistry, selected []RiggerRegistryRef, w *WriteOptions) (*WriteMeta, error) {
-	obj, _, err := r.client.Objects().Get(RiggerObjectGroup, RiggerRegistryKind, reg.Name, nil)
+	obj, _, err := r.client.Objects().Get(RiggerObjectGroup, RiggerRegistryKind, reg.Name, w.queryOptions())
 	if err != nil {
 		return nil, err
 	}
@@ -209,7 +209,7 @@ func (r *Rigger) SetSelected(reg *RiggerRegistry, selected []RiggerRegistryRef, 
 }
 
 // SyncRegistry fetches the source of a registry now and returns it with
-// what the sync found.
+// what the sync found and its new ModifyIndex.
 func (r *Rigger) SyncRegistry(name string, w *WriteOptions) (*RiggerRegistry, *WriteMeta, error) {
 	var out RiggerRegistry
 
@@ -217,6 +217,8 @@ func (r *Rigger) SyncRegistry(name string, w *WriteOptions) (*RiggerRegistry, *W
 	if err != nil {
 		return nil, nil, err
 	}
+	// The answer has the index of the write of the registry, not in its body.
+	out.ModifyIndex = wm.LastIndex
 
 	return &out, wm, nil
 }
