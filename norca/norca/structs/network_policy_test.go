@@ -30,7 +30,10 @@ func TestParseNetworkPolicyPort(t *testing.T) {
 		{spec: "100-50/tcp", err: true},
 		{spec: "80/icmp", err: true},
 		{spec: "/tcp", err: true},
-		{spec: "a-b/tcp", err: true},
+		{spec: "a-b/tcp", want: &NetworkPolicyPort{Protocol: "tcp", Label: "a-b"}},
+		{spec: "my-port-2", want: &NetworkPolicyPort{Protocol: "tcp", Label: "my-port-2"}},
+		{spec: "-a/tcp", err: true},
+		{spec: "80-http/tcp", err: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.spec, func(t *testing.T) {

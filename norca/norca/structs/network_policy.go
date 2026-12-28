@@ -84,8 +84,9 @@ var (
 	validNetworkPolicyName = regexp.MustCompile("^[a-zA-Z0-9-_]{1,128}$")
 
 	// validNetworkPolicyPortLabel is the rule used to validate port labels
-	// in port specifications.
-	validNetworkPolicyPortLabel = regexp.MustCompile("^[a-zA-Z_][a-zA-Z0-9_]*$")
+	// in port specifications. A label starts with no digit, so that one with
+	// a dash is never taken for a range of ports.
+	validNetworkPolicyPortLabel = regexp.MustCompile("^[a-zA-Z_][a-zA-Z0-9_-]*$")
 )
 
 // NetworkPolicy restricts the traffic of the allocations of a namespace.
