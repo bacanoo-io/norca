@@ -1,12 +1,13 @@
 // Copyright (c) HashiCorp, Inc.
+// Modifications Copyright (c) 2026 Norca contributors
 // SPDX-License-Identifier: MPL-2.0
 
 package cpuset
 
 import (
 	"fmt"
+	"maps"
 	"math"
-	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -147,7 +148,7 @@ func (c CPUSet) ContainsAny(other CPUSet) bool {
 
 // Equal tests the equality of the elements in the CPUSet
 func (c CPUSet) Equal(other CPUSet) bool {
-	return reflect.DeepEqual(c.cpus, other.cpus)
+	return maps.Equal(c.cpus, other.cpus)
 }
 
 // Parse parses the Linux cpuset format into a CPUSet
@@ -185,6 +186,9 @@ func Parse(s string) (CPUSet, error) {
 		upper, err := strconv.Atoi(bounds[1])
 		if err != nil {
 			return New(), err
+		}
+		if upper < lower {
+			return New(), fmt.Errorf("failed to parse element %s, the range ends before it starts", set)
 		}
 
 		for v := lower; v <= upper; v++ {

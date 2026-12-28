@@ -239,3 +239,21 @@ func TestCPUSet_Copy(t *testing.T) {
 	require.True(t, original.Equal(New(1, 2, 3, 4, 5)))
 	require.True(t, copied.Equal(New(1, 2, 4, 5)))
 }
+
+func TestParse_Invalid(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, s := range []string{"5-3", "0-1,5-3", "-1", "1-", "0-70000", "70000", "1-2-3", "a"} {
+		result, err := Parse(s)
+		require.Error(t, err, s)
+		require.Zero(t, result.Size(), s)
+	}
+}
+
+func TestCPUSet_Equal_Zero(t *testing.T) {
+	ci.Parallel(t)
+
+	require.True(t, CPUSet{}.Equal(New()))
+	require.True(t, New().Equal(CPUSet{}))
+	require.False(t, CPUSet{}.Equal(New(0)))
+}
