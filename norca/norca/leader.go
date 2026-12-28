@@ -201,7 +201,7 @@ func (s *Server) leaderLoop(stopCh chan struct{}) {
 	var reconcileCh chan serf.Member
 	establishedLeader := false
 	var term *leaderTerm
-	var raftTerm uint64 // of the last barrier
+	var raftTerm uint64 // of the last barrier that passed
 
 RECONCILE:
 	// Setup a reconciliation timer
@@ -210,13 +210,14 @@ RECONCILE:
 
 	// Apply a raft barrier to ensure our FSM is caught up. The Raft term is read
 	// before it, so the barrier is not of an earlier term than this one.
-	raftTerm = s.raft.CurrentTerm()
+	termBefore := s.raft.CurrentTerm()
 	start := time.Now()
 	barrier := s.raft.Barrier(barrierWriteTimeout)
 	if err := barrier.Error(); err != nil {
 		s.logger.Error("failed to wait for barrier", "error", err)
 		goto WAIT
 	}
+	raftTerm = termBefore
 	metrics.MeasureSince([]string{"server", "leader", "barrier"}, start)
 
 	// Check if we need to handle initial leadership actions
