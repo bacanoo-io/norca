@@ -91,7 +91,7 @@ func TestHTTP_Variables_Admission(t *testing.T) {
 
 		// A denial is a 400 with the policy message.
 		v = &api.Variable{Path: "crd/g/k/n", Items: api.VariableItems{"owner": "a", "size": "huge"}}
-		_, _, err = client.Variables().Create(v, nil)
+		_, _, err = client.Variables().Update(v, nil)
 		must.ErrorContains(t, err, "400")
 		must.ErrorContains(t, err, "variable write denied by admission control")
 		must.ErrorContains(t, err, "too big")

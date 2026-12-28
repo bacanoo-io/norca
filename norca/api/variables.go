@@ -42,8 +42,8 @@ func (c *Client) Variables() *Variables {
 	return &Variables{client: c}
 }
 
-// Create writes a variable. One that is there already is replaced, as by Update;
-// CheckedCreate returns an error then.
+// Create writes a variable that is not there yet. When it is, nothing is written, and the
+// error is an ErrCASConflict with the variable that is there; Update replaces one.
 //
 // The names and values of the items are UTF-8 text, here and in every other
 // write: one with other bytes is refused, so encode binary data, for example as
@@ -54,27 +54,16 @@ func (vars *Variables) Create(v *Variable, qo *WriteOptions) (*Variable, *WriteM
 	}
 	v.Path = cleanPathString(v.Path)
 	var out Variable
-	wm, err := vars.client.put(variableEndpoint(v.Path), v, &out, qo)
+	wm, err := vars.writeChecked(variableEndpoint(v.Path)+"?cas=0", v, &out, qo)
 	if err != nil {
 		return nil, wm, err
 	}
 	return &out, wm, nil
 }
 
-// CheckedCreate is used to create a variable if it doesn't exist
-// already. If it does, it will return a ErrCASConflict that can be unwrapped
-// for more details.
+// CheckedCreate is the same as Create.
 func (vars *Variables) CheckedCreate(v *Variable, qo *WriteOptions) (*Variable, *WriteMeta, error) {
-	if err := checkTextItems(v.Items); err != nil {
-		return nil, nil, err
-	}
-	v.Path = cleanPathString(v.Path)
-	var out Variable
-	wm, err := vars.writeChecked(variableEndpoint(v.Path)+"?cas=0", v, &out, qo)
-	if err != nil {
-		return nil, wm, err
-	}
-	return &out, wm, nil
+	return vars.Create(v, qo)
 }
 
 // Read is used to query a single variable by path. This will error
@@ -105,7 +94,8 @@ func (vars *Variables) Peek(path string, qo *QueryOptions) (*Variable, *QueryMet
 	return v, qm, nil
 }
 
-// Update is used to update a variable.
+// Update writes a variable, whether it is there already or not. CheckedUpdate writes only
+// over the state that the caller has read.
 func (vars *Variables) Update(v *Variable, qo *WriteOptions) (*Variable, *WriteMeta, error) {
 	if err := checkTextItems(v.Items); err != nil {
 		return nil, nil, err

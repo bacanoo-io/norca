@@ -40,7 +40,7 @@ func TestVariables_PathIsEscaped(t *testing.T) {
 	testutil.Parallel(t)
 	c, requests := recordingServer(t, `{}`)
 
-	query := map[string]string{"PUT cas=0": "?cas=0", "PUT cas=7": "?cas=7", "DELETE cas=7": "?cas=7"}
+	query := map[string]string{"PUT": "?cas=0", "PUT cas=0": "?cas=0", "PUT cas=7": "?cas=7", "DELETE cas=7": "?cas=7"}
 	for name, call := range variableCalls(c.Variables()) {
 		method := map[byte]string{'P': "PUT", 'G': "GET", 'D': "DELETE"}[name[0]]
 		for path, escaped := range map[string]string{

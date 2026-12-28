@@ -106,6 +106,8 @@ BREAKING CHANGES:
 
 * docker: `memory_hard_limit` is not above the memory that the scheduler gave the task: its `memory_max`, or its `memory` when there is no `memory_max` or the cluster has no memory oversubscription (`memory_oversubscription_enabled`). A task with a higher one fails to start, with an error that names both values. Before, a task could take memory that was promised to others. Set `memory_max` in the `resources` of the task to the hard limit.
 
+* api: `Variables().Create` of the Go client only writes a variable that is not there yet. When it is, the error is an `ErrCASConflict`, as from `CheckedCreate`. Before, it replaced the variable. Use `Update` to write a variable whether it is there or not
+
 SECURITY:
 
 * core: The evaluations that go on with a long rekey of the variables stay in the memory of the leader, as the other evaluations of the servers' own work do, and are not stored.

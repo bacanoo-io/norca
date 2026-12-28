@@ -48,6 +48,18 @@ func TestVariables_SimpleCRUD(t *testing.T) {
 		*sv1 = *get
 	})
 
+	t.Run("2 create sv1 again", func(t *testing.T) {
+		other := sv1.Copy()
+		other.Items["k1"] = "replaced"
+		_, _, err := nsv.Create(other, nil)
+		var conflict ErrCASConflict
+		must.True(t, errors.As(err, &conflict), must.Sprintf("%v", err))
+		must.Eq(t, sv1.ModifyIndex, conflict.Conflict.ModifyIndex)
+		get, _, err := nsv.Read(sv1.Path, nil)
+		must.NoError(t, err)
+		must.Eq(t, sv1.Items, get.Items)
+	})
+
 	t.Run("2 create sv2", func(t *testing.T) {
 
 		var err error
