@@ -83,8 +83,11 @@ func (r *reader) pipe() {
 			state = r.processBuf(bw, rb, n, state)
 			bw.Flush()
 			if state == sLookChar {
-				// terminated with ~ - let's read one more character
-				n, err = r.impl.Read(rb[:1])
+				// terminated with ~ - let's read one more character. A
+				// reader may return nothing without an error.
+				for n = 0; n == 0 && err == nil; {
+					n, err = r.impl.Read(rb[:1])
+				}
 				if n == 1 {
 					state = sLookNewLine
 					if rb[0] == r.escapeChar {

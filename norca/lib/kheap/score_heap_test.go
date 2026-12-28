@@ -97,3 +97,11 @@ func TestScoreHeap(t *testing.T) {
 	}
 
 }
+
+func TestScoreHeap_NoCapacity(t *testing.T) {
+	ci.Parallel(t)
+
+	pq := NewScoreHeap(0)
+	heap.Push(pq, &heapItem{Value: "a", ScoreVal: 1})
+	require.Empty(t, pq.GetItemsReverse())
+}

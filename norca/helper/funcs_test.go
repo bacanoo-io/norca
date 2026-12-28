@@ -10,7 +10,10 @@ import (
 	"sort"
 	"testing"
 
+	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/hashicorp/go-set"
+	"github.com/hashicorp/hcl"
+	"github.com/hashicorp/hcl/hcl/ast"
 	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/exp/maps"
@@ -504,4 +507,32 @@ func Test_SliceSetEq(t *testing.T) {
 		b := []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}
 		must.True(t, SliceSetEq(a, b))
 	})
+}
+
+func TestMergeMapStringString_Copies(t *testing.T) {
+	ci.Parallel(t)
+
+	in := map[string]string{"a": "1"}
+	for _, merged := range []map[string]string{
+		MergeMapStringString(in, nil), MergeMapStringString(nil, in),
+	} {
+		must.Eq(t, in, merged)
+		merged["b"] = "2"
+		must.MapLen(t, 1, in)
+	}
+}
+
+func TestCheckHCLKeys(t *testing.T) {
+	ci.Parallel(t)
+
+	file, err := hcl.Parse(`a = 1
+b = 2`)
+	must.NoError(t, err)
+	list := file.Node.(*ast.ObjectList)
+	must.NoError(t, CheckHCLKeys(list, []string{"a", "b"}))
+	must.ErrorContains(t, CheckHCLKeys(list, []string{"a"}), "invalid key: b")
+
+	// as the filter of a block with a label leaves it
+	list.Items[1].Keys = nil
+	must.ErrorContains(t, CheckHCLKeys(list, []string{"a", "b"}), "without a key")
 }

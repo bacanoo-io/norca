@@ -1,4 +1,5 @@
 // Copyright (c) HashiCorp, Inc.
+// Modifications Copyright (c) 2026 Norca contributors
 // SPDX-License-Identifier: MPL-2.0
 
 package kheap
@@ -41,7 +42,7 @@ func (pq *ScoreHeap) Push(x interface{}) {
 	item := x.(HeapItem)
 	if len(pq.items) < pq.capacity {
 		pq.items = append(pq.items, item)
-	} else {
+	} else if pq.capacity > 0 {
 		// Pop the lowest scoring element if this item's Score is
 		// greater than the min Score so far
 		minIndex := 0

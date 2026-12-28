@@ -59,3 +59,23 @@ func join(chunks []string) string {
 	}
 	return b.String()
 }
+
+// TestEscapingReader_EmptyRead checks a source that returns no bytes and no error
+// right after a `~`: the character is still waited for.
+func TestEscapingReader_EmptyRead(t *testing.T) {
+	for _, chunks := range [][]string{
+		{"~", "", "x"},
+		{"a\n~", "", "", "."},
+		{"~", ""},
+	} {
+		h := &testHandler{}
+		var out bytes.Buffer
+		if _, err := io.Copy(&out, NewReader(&chunkReader{chunks: append([]string(nil), chunks...)}, '~', h.handler)); err != nil {
+			t.Fatalf("%q: %v", chunks, err)
+		}
+		want := naiveEscapeCharacters(join(chunks), '~', (&testHandler{}).handler)
+		if out.String() != want {
+			t.Errorf("%q: read %q, want %q", chunks, out.String(), want)
+		}
+	}
+}

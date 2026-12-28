@@ -1,4 +1,5 @@
 // Copyright (c) HashiCorp, Inc.
+// Modifications Copyright (c) 2026 Norca contributors
 // SPDX-License-Identifier: MPL-2.0
 
 package structs
@@ -258,6 +259,6 @@ func init() {
 	}
 
 	sort.Slice(lengthSortedUnits, func(i, j int) bool {
-		return len(lengthSortedUnits[i]) >= len(lengthSortedUnits[j])
+		return len(lengthSortedUnits[i]) > len(lengthSortedUnits[j])
 	})
 }

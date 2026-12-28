@@ -22,7 +22,7 @@ type Monitor interface {
 	Start() <-chan []byte
 
 	// Stop de-registers the sink from the InterceptLogger
-	// and closes the log channels
+	// and closes the log channels. A second call does nothing.
 	Stop()
 }
 
@@ -40,7 +40,8 @@ type monitor struct {
 	logCh chan []byte
 
 	// doneCh coordinates the shutdown of logCh
-	doneCh chan struct{}
+	doneCh   chan struct{}
+	stopOnce sync.Once
 
 	// droppedCount is the current count of messages
 	// that were dropped from the logCh buffer.
@@ -77,8 +78,10 @@ func new(buf int, logger log.InterceptLogger, opts *log.LoggerOptions) *monitor 
 
 // Stop deregisters the sink and stops the monitoring process
 func (d *monitor) Stop() {
-	d.logger.DeregisterSink(d.sink)
-	close(d.doneCh)
+	d.stopOnce.Do(func() {
+		d.logger.DeregisterSink(d.sink)
+		close(d.doneCh)
+	})
 }
 
 // Start registers a sink on the monitor's logger and starts sending

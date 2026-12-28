@@ -1,18 +1,22 @@
 // Copyright (c) HashiCorp, Inc.
+// Modifications Copyright (c) 2026 Norca contributors
 // SPDX-License-Identifier: MPL-2.0
 
 package file
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"syscall"
 
 	"github.com/hashicorp/go-uuid"
 )
 
 // WriteAtomicWithPerms creates a temp file with specific permissions and then renames and
-// moves it to the path.
+// moves it to the path. The file has its name for good when the function returns.
 func WriteAtomicWithPerms(path string, contents []byte, dirPerms, filePerms os.FileMode) error {
 
 	uuid, err := uuid.GenerateUUID()
@@ -48,6 +52,23 @@ func WriteAtomicWithPerms(path string, contents []byte, dirPerms, filePerms os.F
 		return err
 	}
 	if err := os.Rename(tempPath, path); err != nil {
+		return err
+	}
+	return syncDir(filepath.Dir(path))
+}
+
+// syncDir makes a rename in a directory durable. Windows can't sync a directory,
+// and neither can some file systems, where the rename is all there is.
+func syncDir(dir string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	f, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if err := f.Sync(); err != nil && !errors.Is(err, syscall.EINVAL) && !errors.Is(err, errors.ErrUnsupported) {
 		return err
 	}
 	return nil

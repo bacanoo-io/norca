@@ -90,3 +90,18 @@ TEST:
 		}
 	}
 }
+
+func TestMonitor_StopTwice(t *testing.T) {
+	ci.Parallel(t)
+
+	m := New(5, log.NewInterceptLogger(nil), &log.LoggerOptions{Level: log.Debug})
+	logCh := m.Start()
+	m.Stop()
+	m.Stop()
+	select {
+	case _, ok := <-logCh:
+		require.False(t, ok)
+	case <-time.After(3 * time.Second):
+		t.Fatal("the log channel is still open")
+	}
+}

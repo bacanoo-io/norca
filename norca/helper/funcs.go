@@ -6,7 +6,9 @@ package helper
 
 import (
 	"crypto/sha512"
+	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"path/filepath"
@@ -20,7 +22,6 @@ import (
 	multierror "github.com/hashicorp/go-multierror"
 	"github.com/hashicorp/go-set"
 	"github.com/hashicorp/hcl/hcl/ast"
-	"golang.org/x/exp/maps"
 )
 
 // validUUID is used to check if a given string looks like a UUID
@@ -155,24 +156,12 @@ func CopySlice[S ~[]E, E Copyable[E]](s S) S {
 
 // MergeMapStringString will merge two maps into one. If a duplicate key exists
 // the value in the second map will replace the value in the first map. If both
-// maps are empty or nil this returns an empty map.
+// maps are empty or nil this returns an empty map. The result is always a map of
+// its own.
 func MergeMapStringString(m map[string]string, n map[string]string) map[string]string {
-	if len(m) == 0 && len(n) == 0 {
-		return map[string]string{}
-	}
-	if len(m) == 0 {
-		return n
-	}
-	if len(n) == 0 {
-		return m
-	}
-
-	result := maps.Clone(m)
-
-	for k, v := range n {
-		result[k] = v
-	}
-
+	result := make(map[string]string, max(len(m), len(n)))
+	maps.Copy(result, m)
+	maps.Copy(result, n)
 	return result
 }
 
@@ -245,6 +234,10 @@ func CheckHCLKeys(node ast.Node, valid []string) error {
 
 	var result error
 	for _, item := range list.Items {
+		if len(item.Keys) == 0 {
+			result = multierror.Append(result, errors.New("a value without a key"))
+			continue
+		}
 		key := item.Keys[0].Token.Value().(string)
 		if _, ok := validMap[key]; !ok {
 			result = multierror.Append(result, fmt.Errorf(
