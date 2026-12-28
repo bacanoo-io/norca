@@ -560,15 +560,43 @@ func norcaSecretFiles(t *Task, tg *TaskGroup) []string {
 	return names
 }
 
+// taskDirVariables are the variables that name the directories of a task, with
+// their places in the task directory.
+var taskDirVariables = strings.NewReplacer(
+	"${NORCA_SECRETS_DIR}", "/secrets",
+	"${NORCA_TASK_DIR}", "/local",
+	`\`, "/",
+)
+
+// secretsDirEntry returns the first name below secrets/ on the way to dest, a
+// destination in the task directory. ok is false when dest leads elsewhere.
+func secretsDirEntry(dest string) (name string, ok bool) {
+	below, ok := strings.CutPrefix(path.Clean("/"+taskDirVariables.Replace(dest)), "/"+secretsDirPrefix)
+	if !ok {
+		return "", false
+	}
+	name, _, _ = strings.Cut(below, "/")
+	return name, true
+}
+
 // validateTaskSecrets checks the secret blocks and secret_access bindings of
 // a task: names, destinations and environment variables are unique, and no
-// file is in the place of one that Norca writes.
+// file, nor one of a template, is in the place of one that Norca writes.
 func validateTaskSecrets(t *Task, tg *TaskGroup) error {
 	var mErr *multierror.Error
 	names := map[string]struct{}{}
 	dests := map[string]string{}
 	envs := map[string]string{}
 	reserved := norcaSecretFiles(t, tg)
+	for i, tmpl := range t.Templates {
+		if tmpl == nil {
+			continue
+		}
+		if name, ok := secretsDirEntry(tmpl.DestPath); ok && slices.Contains(reserved, name) {
+			mErr = multierror.Append(mErr, fmt.Errorf(
+				"template %d: the destination %q is reserved: Norca writes secrets/%s itself", i+1, tmpl.DestPath, name))
+		}
+	}
 	for _, s := range t.Secrets {
 		if s == nil {
 			continue

@@ -201,6 +201,28 @@ func TestTaskSecrets_TaskValidation(t *testing.T) {
 	must.Error(t, (&SecretsConfig{DefaultProvider: "b a o"}).Validate())
 }
 
+// The files that Norca writes into the secrets directory are not for a
+// template either: whoever writes last would win.
+func TestValidateTaskSecrets_TemplateDestinations(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, dest := range []string{
+		"secrets/norca_token", "/secrets/norca_token", "secrets//norca_token", "local/../secrets/vault_token",
+		"secrets/api.sock", "secrets/api.sock/x",
+		"${NORCA_SECRETS_DIR}/norca_token", "${NORCA_TASK_DIR}/../secrets/norca_token",
+	} {
+		task := &Task{Name: "web", Templates: []*Template{{DestPath: dest}}}
+		must.ErrorContains(t, validateTaskSecrets(task, nil), "is reserved", must.Sprint(dest))
+	}
+	for _, dest := range []string{
+		"secrets/app.conf", "secrets/conf/norca_token", "local/norca_token", "local/secrets/norca_token",
+		"secrets/mtls/ca.pem", "secrets/${NORCA_ALLOC_INDEX}", "${NORCA_SECRETS_DIR}/app.conf", "${env[\"x\"]}/norca_token",
+	} {
+		task := &Task{Name: "web", Templates: []*Template{{DestPath: dest}}}
+		must.NoError(t, validateTaskSecrets(task, nil), must.Sprint(dest))
+	}
+}
+
 func TestTaskSecret_CopyEqual(t *testing.T) {
 	ci.Parallel(t)
 
