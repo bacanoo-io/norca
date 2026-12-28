@@ -241,6 +241,37 @@ func TestJob_SecretRefsAndDefaults(t *testing.T) {
 	must.Eq(t, "app/db", path)
 }
 
+// TestJob_SecretRefs_EveryFileFormat checks that a rule on the format of a file
+// or on the environment sees every way a secret, or its fallback, is delivered.
+func TestJob_SecretRefs_EveryFileFormat(t *testing.T) {
+	ci.Parallel(t)
+
+	files := func(formats ...string) []*TaskSecretFile {
+		out := []*TaskSecretFile{nil}
+		for _, f := range formats {
+			out = append(out, &TaskSecretFile{Format: f})
+		}
+		return out
+	}
+	job := &Job{ID: "web", TaskGroups: []*TaskGroup{{Name: "api", Tasks: []*Task{{Name: "server", Secrets: []*TaskSecret{
+		{Name: "two", Path: "a", Files: files("json", "env", "json")},
+		{Name: "variables", Path: "b", Env: map[string]string{"X": "x"}},
+		{Name: "dynamic", Engine: "pg", Role: "app", Fallback: "c", Files: files("env"), Env: map[string]string{"Y": "y"}},
+	}}}}}}
+
+	var got []string
+	for _, r := range job.SecretRefs() {
+		got = append(got, strings.Join([]string{r.Name, r.Path, r.FileFormat, strings.Join(r.Env, ",")}, " "))
+	}
+	must.Eq(t, []string{
+		"two a json ",
+		"two a env ",
+		"variables b  X",
+		"dynamic  env Y",
+		"dynamic c env Y",
+	}, got)
+}
+
 func TestJobDiff_Secrets(t *testing.T) {
 	ci.Parallel(t)
 

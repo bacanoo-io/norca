@@ -10,7 +10,6 @@ import (
 	"path"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -792,6 +791,32 @@ func ParseSecretRef(ref string) (provider, p string) {
 	return "", ref
 }
 
+// deliveries returns the lookup ref of the secret once for each format that
+// its files have, so that a rule on the format sees all of them, or once
+// without a format if the secret has no file.
+func (s *TaskSecret) deliveries(ref SecretRef) []*SecretRef {
+	ref.Env = slices.Sorted(maps.Keys(s.Env))
+	if ref.Env == nil {
+		ref.Env = []string{}
+	}
+	var formats []string
+	for _, f := range s.Files {
+		if f != nil && !slices.Contains(formats, f.Format) {
+			formats = append(formats, f.Format)
+		}
+	}
+	if len(formats) == 0 {
+		formats = []string{""}
+	}
+	out := make([]*SecretRef, 0, len(formats))
+	for _, format := range formats {
+		r := ref
+		r.FileFormat = format
+		out = append(out, &r)
+	}
+	return out
+}
+
 // SecretRefs returns the secret lookups of the job: its secret blocks and
 // the norcaSecret calls found in embedded templates (templates read from a
 // source file can't be inspected at submission).
@@ -805,7 +830,7 @@ func (j *Job) SecretRefs() []*SecretRef {
 				if s == nil {
 					continue
 				}
-				ref := &SecretRef{
+				ref := SecretRef{
 					Group:           tg.Name,
 					Task:            t.Name,
 					Source:          "secret",
@@ -817,19 +842,12 @@ func (j *Job) SecretRefs() []*SecretRef {
 					Engine:          s.Engine,
 					Role:            s.Role,
 					Optional:        s.Optional,
-					Env:             []string{},
 				}
-				if len(s.Files) > 0 {
-					ref.FileFormat = s.Files[0].Format
-				}
-				for name := range s.Env {
-					ref.Env = append(ref.Env, name)
-				}
-				sort.Strings(ref.Env)
-				out = append(out, ref)
+				out = append(out, s.deliveries(ref)...)
 				if s.Fallback != "" {
-					// The fallback is an ordinary read of the task.
-					out = append(out, &SecretRef{
+					// The fallback is an ordinary read of the task, delivered
+					// in place of the credential.
+					out = append(out, s.deliveries(SecretRef{
 						Group:    tg.Name,
 						Task:     t.Name,
 						Source:   "secret",
@@ -837,8 +855,7 @@ func (j *Job) SecretRefs() []*SecretRef {
 						Provider: SecretProviderNorca,
 						Path:     InterpolateSecretPath(s.Fallback, jobID, tg.Name, t.Name),
 						Optional: s.Optional,
-						Env:      []string{},
-					})
+					})...)
 				}
 			}
 			for _, tmpl := range t.Templates {

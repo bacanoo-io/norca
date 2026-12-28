@@ -25,7 +25,8 @@ import "github.com/bacanoo-io/norca/norca/norca/structs"
 //     then: path, provider and effective_provider are "", so that a rule that
 //     requires a path or a provider fails
 //   - path, version, file_format ("" without a file), env (the variable
-//     names), optional
+//     names), optional. A secret with files of several formats has one entry
+//     for each format
 //
 // Example rules: request.secrets.all(s, s.path.startsWith("prod/")),
 // request.secrets.all(s, s.effective_provider == "bao"),
