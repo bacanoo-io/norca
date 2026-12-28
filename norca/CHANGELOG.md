@@ -696,6 +696,8 @@ BUG FIXES:
 
 * releases: The resources of a release have at most 8 MiB before they are compressed. An apply with more is refused with the size and the limit, before anything is written. Before, a release above 64 MiB was applied, but no server could read its revision, so it could not be changed or removed. `norca release uninstall` removes a release with a revision that can't be read by the list of its resources, without its hooks, and warns of what may be left.
 
+* objects: An object kind whose `scale` paths can never be used, such as `spec.items[0].count` or `spec.`, is refused. Before, its author learned of it at the first scaling, which failed or wrote a field without a name. An observed generation that is no whole number, or too large, counts as not reported.
+
 * objects: An integer above 2^53 in the spec or the status of an object keeps all its digits, up to 64 bits, from the file or the request through the servers, their webhooks, rules, migrations and default values to the events and the controllers. Before, it was rounded: `9007199254740993` was stored as `9007199254740992`. For users of the Go client: the numbers in `Spec` and `Status` of an `api.CustomObject` that was read, also from an event, have the type `json.Number` instead of `float64`. Code with a type assertion such as `obj.Spec["size"].(float64)` needs a change, for example to `json.Number` and its method `Int64`; decoding the spec into a struct through JSON works as before.
 
 * objects: An unknown name in an object file in JSON, such as `Sepc`, and anything after the object are errors, as they are in HCL. Before, they were ignored, and the object was stored without its spec.

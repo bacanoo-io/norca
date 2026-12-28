@@ -4,6 +4,7 @@
 package api
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/shoenig/test/must"
@@ -61,6 +62,24 @@ func TestCustomObject_Field(t *testing.T) {
 	must.Len(t, 2, obj.Conditions())
 	must.Eq(t, "Running", obj.Condition(ObjectConditionReady).Reason)
 	must.Nil(t, obj.Condition("Missing"))
+}
+
+func TestCustomObject_ObservedGeneration(t *testing.T) {
+	for _, tc := range []struct {
+		value any
+		want  uint64
+	}{
+		{float64(3), 3},
+		{json.Number("9007199254740993"), 9007199254740993},
+		{2.5, 0},
+		{1e30, 0},
+		{float64(-1), 0},
+		{"3", 0},
+		{nil, 0},
+	} {
+		obj := &CustomObject{Status: map[string]any{ObjectStatusObservedGeneration: tc.value}}
+		must.Eq(t, tc.want, obj.ObservedGeneration(), must.Sprintf("%T %v", tc.value, tc.value))
+	}
 }
 
 func TestObjectWriteOptions_Query(t *testing.T) {

@@ -611,12 +611,20 @@ func ObjectPathValue(obj *CustomObject, path string) any {
 	return cur
 }
 
+// checkPlainObjectPath refuses a path with list indexes or filters.
+func checkPlainObjectPath(path string) error {
+	if strings.ContainsAny(path, "[]*?") {
+		return fmt.Errorf("path %q is not a plain field path", path)
+	}
+	return nil
+}
+
 // SetObjectPathValue sets the value at a dotted path ("spec.replicas") in
 // the spec or status of the object, creating intermediate maps. Paths with
 // list indexes or filters are not supported.
 func SetObjectPathValue(obj *CustomObject, path string, value any) error {
-	if strings.ContainsAny(path, "[]*?") {
-		return fmt.Errorf("path %q is not a plain field path", path)
+	if err := checkPlainObjectPath(path); err != nil {
+		return err
 	}
 	parts := strings.Split(path, ".")
 	if len(parts) < 2 {

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -262,7 +263,7 @@ func (o *CustomObject) KindRef() string {
 func (o *CustomObject) ObservedGeneration() uint64 {
 	switch v := o.Status[ObjectStatusObservedGeneration].(type) {
 	case float64:
-		if v >= 0 {
+		if v >= 0 && v == math.Trunc(v) && v < math.MaxInt64 {
 			return uint64(v)
 		}
 	case int:

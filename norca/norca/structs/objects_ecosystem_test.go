@@ -81,6 +81,43 @@ func TestObjectKind_ValidateEcosystem(t *testing.T) {
 	}
 }
 
+// TestObjectKind_ValidateScalePaths checks that a kind is refused if its
+// objects could never be scaled, and accepted if they can.
+func TestObjectKind_ValidateScalePaths(t *testing.T) {
+	cases := []struct {
+		spec   string
+		status string
+		errStr string
+	}{
+		{spec: "spec.replicas"},
+		{spec: "spec.pool.size", status: "status.pool.ready"},
+		{spec: "replicas", errStr: `must start with "spec."`},
+		{spec: "spec.replicas", status: "ready", errStr: `must start with "status."`},
+		{spec: "spec.items[0].n", errStr: "not a plain field path"},
+		{spec: "spec.items[*].n", errStr: "not a plain field path"},
+		{spec: "spec.", errStr: "empty field name"},
+		{spec: "spec.a..b", errStr: "empty field name"},
+		{spec: "spec.a.", errStr: "empty field name"},
+		{spec: "spec.replicas", status: "status.pools[0].ready", errStr: "not a plain field path"},
+		{spec: "spec.replicas", status: "status.", errStr: "empty field name"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.spec+" "+tc.status, func(t *testing.T) {
+			k := testEcoKind()
+			k.Scale = &ObjectKindScale{SpecPath: tc.spec, StatusPath: tc.status}
+			err := k.Validate()
+			if tc.errStr != "" {
+				must.ErrorContains(t, err, tc.errStr)
+				return
+			}
+			must.NoError(t, err)
+			obj := &CustomObject{}
+			must.NoError(t, SetObjectPathValue(obj, tc.spec, float64(3)))
+			must.Eq[any](t, float64(3), ObjectPathValue(obj, tc.spec))
+		})
+	}
+}
+
 func TestObjectKindWebhook_Approval(t *testing.T) {
 	w := &ObjectKindWebhook{Name: "v", URL: "https://a/v", Timeout: time.Second}
 	must.False(t, w.Approved())

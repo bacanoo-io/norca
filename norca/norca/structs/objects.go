@@ -253,13 +253,13 @@ func (k *ObjectKind) Validate() error {
 	if k.Scale != nil {
 		if !strings.HasPrefix(k.Scale.SpecPath, "spec.") {
 			mErr = multierror.Append(mErr, fmt.Errorf("scale: spec path %q must start with \"spec.\"", k.Scale.SpecPath))
-		} else if err := validateObjectFieldPath(k.Scale.SpecPath); err != nil {
+		} else if err := validateObjectScalePath(k.Scale.SpecPath); err != nil {
 			mErr = multierror.Append(mErr, fmt.Errorf("scale: %v", err))
 		}
 		if k.Scale.StatusPath != "" {
 			if !strings.HasPrefix(k.Scale.StatusPath, "status.") {
 				mErr = multierror.Append(mErr, fmt.Errorf("scale: status path %q must start with \"status.\"", k.Scale.StatusPath))
-			} else if err := validateObjectFieldPath(k.Scale.StatusPath); err != nil {
+			} else if err := validateObjectScalePath(k.Scale.StatusPath); err != nil {
 				mErr = multierror.Append(mErr, fmt.Errorf("scale: %v", err))
 			}
 		}
@@ -285,6 +285,22 @@ func validateObjectFieldPath(path string) error {
 		if r < 0x20 || r == 0x7f {
 			return fmt.Errorf("path %q contains a control character", path)
 		}
+	}
+	return nil
+}
+
+// validateObjectScalePath checks a path of the scale subresource. The servers
+// read and set it (ObjectPathValue, SetObjectPathValue), and they know only
+// names of fields, not the lists and filters of the display columns.
+func validateObjectScalePath(path string) error {
+	if err := validateObjectFieldPath(path); err != nil {
+		return err
+	}
+	if err := checkPlainObjectPath(path); err != nil {
+		return err
+	}
+	if slices.Contains(strings.Split(path, "."), "") {
+		return fmt.Errorf("path %q has an empty field name", path)
 	}
 	return nil
 }
@@ -415,28 +431,14 @@ func (o *CustomObject) GetNamespace() string {
 	return o.Namespace
 }
 
-// ObservedGeneration returns the generation the status reports, or 0.
+// ObservedGeneration returns the generation the status reports, or 0 if it
+// reports none or no count.
 func (o *CustomObject) ObservedGeneration() uint64 {
-	if o.Status == nil {
-		return 0
+	if n, ok := o.Status[ObjectStatusObservedGeneration].(uint64); ok {
+		return n
 	}
-	switch v := o.Status[ObjectStatusObservedGeneration].(type) {
-	case float64:
-		if v >= 0 {
-			return uint64(v)
-		}
-	case int64:
-		if v >= 0 {
-			return uint64(v)
-		}
-	case uint64:
-		return v
-	case int:
-		if v >= 0 {
-			return uint64(v)
-		}
-	}
-	return 0
+	n, _ := ObjectCount(o.Status[ObjectStatusObservedGeneration])
+	return uint64(max(n, 0))
 }
 
 // ValidateStatus checks the status fields with a meaning defined by

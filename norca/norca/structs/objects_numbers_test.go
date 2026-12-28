@@ -63,6 +63,30 @@ func TestDecodeObjectMap_Numbers(t *testing.T) {
 	must.Nil(t, null)
 }
 
+func TestCustomObject_ObservedGeneration(t *testing.T) {
+	for _, tc := range []struct {
+		value any
+		want  uint64
+	}{
+		{float64(3), 3},
+		{int64(1<<53 + 1), 1<<53 + 1},
+		{uint64(math.MaxUint64), math.MaxUint64},
+		{3, 3},
+		{2.5, 0},
+		{1e30, 0},
+		{float64(math.MaxInt64), 0}, // as a float64 it is 2^63
+		{float64(-1), 0},
+		{int64(-1), 0},
+		{-1, 0},
+		{"3", 0},
+		{nil, 0},
+	} {
+		obj := &CustomObject{Status: map[string]any{ObjectStatusObservedGeneration: tc.value}}
+		must.Eq(t, tc.want, obj.ObservedGeneration(), must.Sprintf("%T %v", tc.value, tc.value))
+	}
+	must.Eq(t, 0, (&CustomObject{}).ObservedGeneration())
+}
+
 func TestObjectCount(t *testing.T) {
 	for _, tc := range []struct {
 		value any
