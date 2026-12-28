@@ -149,7 +149,7 @@ type ScalingPolicy struct {
 	/* fields set by server */
 
 	ID          string
-	Namespace   string
+	Namespace   string // always empty: the namespace is in Target
 	Target      map[string]string
 	CreateIndex uint64
 	ModifyIndex uint64

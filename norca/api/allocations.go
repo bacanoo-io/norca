@@ -247,7 +247,7 @@ type Allocation struct {
 	Resources             *Resources
 	TaskResources         map[string]*Resources
 	AllocatedResources    *AllocatedResources
-	Services              map[string]string
+	Services              map[string]string // always empty: see Allocations.Services
 	Metrics               *AllocationMetric
 	DesiredStatus         string
 	DesiredDescription    string
@@ -316,6 +316,7 @@ func (a *Allocation) Stub() *AllocationListStub {
 		TaskGroup:             a.TaskGroup,
 		DesiredStatus:         a.DesiredStatus,
 		DesiredDescription:    a.DesiredDescription,
+		DesiredTransition:     a.DesiredTransition,
 		ClientStatus:          a.ClientStatus,
 		ClientDescription:     a.ClientDescription,
 		TaskStates:            a.TaskStates,
@@ -377,6 +378,7 @@ type AllocationListStub struct {
 	AllocatedResources    *AllocatedResources `json:",omitempty"`
 	DesiredStatus         string
 	DesiredDescription    string
+	DesiredTransition     DesiredTransition
 	ClientStatus          string
 	ClientDescription     string
 	TaskStates            map[string]*TaskState
@@ -439,7 +441,8 @@ type PortMapping struct {
 }
 
 type AllocatedCpuResources struct {
-	CpuShares int64
+	CpuShares     int64
+	ReservedCores []uint16
 }
 
 type AllocatedMemoryResources struct {
@@ -534,6 +537,13 @@ type RescheduleEvent struct {
 
 	// PrevNodeID is the node ID of the previous allocation
 	PrevNodeID string
+
+	// Delay is the time that the attempt waited.
+	Delay time.Duration
+
+	// NewSeries is set when the allocation had run longer than max_delay, so
+	// that its delays began again with this one (Norca).
+	NewSeries bool
 }
 
 // DesiredTransition is used to mark an allocation as having a desired state
@@ -547,6 +557,14 @@ type DesiredTransition struct {
 	// Reschedule is used to indicate that this allocation is eligible to be
 	// rescheduled.
 	Reschedule *bool
+
+	// ForceReschedule is set when an operator wants a replacement for a failed
+	// allocation that is not eligible to be rescheduled.
+	ForceReschedule *bool
+
+	// NoShutdownDelay is true when the allocation stops without waiting for
+	// the shutdown_delay of its group and tasks.
+	NoShutdownDelay *bool
 
 	// MigrateDatacenter and MigrateNode are placement hints for the
 	// replacement of a migrating allocation. Only the servers write them,

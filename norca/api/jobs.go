@@ -898,6 +898,14 @@ type JobSubmission struct {
 	// Variables contains the opaque variables configuration as coming from
 	// a var-file or the WebUI variables input (hcl2 only).
 	Variables string
+
+	// Namespace, JobID, Version and JobModifyIndex tell which version of which
+	// job the submission belongs to. The servers set them; they are ignored
+	// when a job is registered.
+	Namespace      string `json:",omitempty"`
+	JobID          string `json:",omitempty"`
+	Version        uint64 `json:",omitempty"`
+	JobModifyIndex uint64 `json:",omitempty"`
 }
 
 func (js *JobSubmission) Canonicalize() {
@@ -915,12 +923,9 @@ func (js *JobSubmission) Copy() *JobSubmission {
 		return nil
 	}
 
-	return &JobSubmission{
-		Source:        js.Source,
-		Format:        js.Format,
-		VariableFlags: maps.Clone(js.VariableFlags),
-		Variables:     js.Variables,
-	}
+	c := *js
+	c.VariableFlags = maps.Clone(js.VariableFlags)
+	return &c
 }
 
 // Job is used to serialize a job.
@@ -1170,6 +1175,7 @@ type JobListStub struct {
 	Name              string
 	Namespace         string `json:",omitempty"`
 	Datacenters       []string
+	NodePool          string
 	Type              string
 	Priority          int
 	Periodic          bool
@@ -1577,6 +1583,7 @@ type JobStabilityRequest struct {
 
 // JobStabilityResponse is the response when marking a job as stable.
 type JobStabilityResponse struct {
+	// JobModifyIndex is always 0: the servers do not send it.
 	JobModifyIndex uint64
 	WriteMeta
 }

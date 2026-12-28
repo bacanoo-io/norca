@@ -177,6 +177,10 @@ type MTLSRoots struct {
 	TrustDomain  string
 	ActiveRootID string
 	Roots        []*MTLSRoot
+
+	// LinkBundlePEM is the link bundle of the region (Norca): its link root, and
+	// during a rotation of it the next and the previous one.
+	LinkBundlePEM string
 }
 
 // MTLSRotateResponse is the result of a change of the CA: the ID of the new

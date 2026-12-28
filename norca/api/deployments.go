@@ -192,6 +192,11 @@ type Deployment struct {
 	// version; nil for a deployment without one.
 	Gate *DeploymentGate `json:",omitempty"`
 
+	// EvalPriority is the priority of the evaluation that led to the
+	// deployment. It can differ from that of the job. The evaluations that the
+	// deployment makes have it too.
+	EvalPriority int
+
 	CreateIndex uint64
 	ModifyIndex uint64
 }
@@ -230,6 +235,7 @@ func (d *Deployment) WaitsForApproval() bool {
 type DeploymentState struct {
 	PlacedCanaries    []string
 	AutoRevert        bool
+	AutoPromote       bool
 	ProgressDeadline  time.Duration
 	RequireProgressBy time.Time
 	Promoted          bool

@@ -478,6 +478,13 @@ type CSIVolumeCreateResponse struct {
 
 type CSIVolumeRegisterRequest struct {
 	Volumes []*CSIVolume
+
+	// ExpectedModifyIndex, by volume ID, makes the write of a volume depend on
+	// the ModifyIndex of the stored one: it must be this one, and with 0 there
+	// must be no volume with the ID. If one of them differs, nothing of the
+	// request is written.
+	ExpectedModifyIndex map[string]uint64 `json:",omitempty"`
+
 	WriteRequest
 }
 
@@ -570,12 +577,26 @@ type CSIPlugin struct {
 	NodesHealthy        int
 	NodesExpected       int
 
+	// ControllerJobs and NodeJobs are the jobs that run the plugin, by
+	// namespace and job ID.
+	ControllerJobs map[string]map[string]CSIPluginJob
+	NodeJobs       map[string]map[string]CSIPluginJob
+
 	// Capacity is the latest capacity of the storage of the plugin, as its
 	// controllers report it to the leader (Norca; read only).
 	Capacity []*CSIPluginCapacity
 
 	CreateIndex uint64
 	ModifyIndex uint64
+}
+
+// CSIPluginJob is a job that runs a CSI plugin.
+type CSIPluginJob struct {
+	Namespace string
+	ID        string
+
+	// Expected is the number of instances of the plugin that the job asks for.
+	Expected int
 }
 
 type CSIPluginListStub struct {

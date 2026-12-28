@@ -137,6 +137,11 @@ type CustomObject struct {
 	DeletionTime        int64
 	DeletionPropagation string
 
+	// DeletionApproved are the dependents whose deletion was approved with that
+	// of the object: IDs of objects, and entries for jobs. The servers set it with
+	// DeletionTime; it is ignored in a write.
+	DeletionApproved []string `json:",omitempty"`
+
 	// Generation increases on every change of the spec.
 	Generation uint64
 

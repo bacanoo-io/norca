@@ -535,6 +535,7 @@ type DriverInfo struct {
 
 // HostVolumeInfo is used to return metadata about a given HostVolume.
 type HostVolumeInfo struct {
+	Name     string
 	Path     string
 	ReadOnly bool
 }
@@ -667,7 +668,8 @@ type NodeReservedResources struct {
 }
 
 type NodeReservedCpuResources struct {
-	CpuShares uint64
+	CpuShares        uint64
+	ReservedCpuCores []uint16
 }
 
 type NodeReservedMemoryResources struct {
@@ -710,6 +712,15 @@ type CSINodeInfo struct {
 
 	// SupportsCondition indicates plugin support for VOLUME_CONDITION
 	SupportsCondition bool
+
+	// SupportsSingleNodeMultiWriter indicates plugin support for
+	// SINGLE_NODE_MULTI_WRITER: the access modes single-node-single-writer
+	// and single-node-multi-writer (Norca).
+	SupportsSingleNodeMultiWriter bool
+
+	// SupportsVolumeMountGroup indicates plugin support for
+	// VOLUME_MOUNT_GROUP: mount_options { mount_group } (Norca).
+	SupportsVolumeMountGroup bool
 }
 
 // CSIControllerInfo is the fingerprinted data from a CSI Plugin that is specific to
@@ -758,6 +769,10 @@ type CSIControllerInfo struct {
 
 	// SupportsGet indicates plugin support for GET_VOLUME
 	SupportsGet bool
+
+	// SupportsSingleNodeMultiWriter indicates plugin support for
+	// SINGLE_NODE_MULTI_WRITER (Norca).
+	SupportsSingleNodeMultiWriter bool
 }
 
 // CSIInfo is the current state of a single CSI Plugin. This is updated regularly
@@ -770,6 +785,8 @@ type CSIInfo struct {
 	UpdateTime               time.Time
 	RequiresControllerPlugin bool
 	RequiresTopologies       bool
+	Provider                 string             // the vendor name of the plugin
+	ProviderVersion          string             // the vendor version of the plugin
 	ControllerInfo           *CSIControllerInfo `json:",omitempty"`
 	NodeInfo                 *CSINodeInfo       `json:",omitempty"`
 }
@@ -1011,6 +1028,7 @@ type NodeListStub struct {
 	Status                string
 	StatusDescription     string
 	Drivers               map[string]*DriverInfo
+	HostVolumes           map[string]*HostVolumeInfo
 	NodeResources         *NodeResources         `json:",omitempty"`
 	ReservedResources     *NodeReservedResources `json:",omitempty"`
 	LastDrain             *DrainMetadata

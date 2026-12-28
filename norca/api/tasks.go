@@ -698,8 +698,8 @@ type LogConfig struct {
 	MaxFiles      *int `mapstructure:"max_files" hcl:"max_files,optional"`
 	MaxFileSizeMB *int `mapstructure:"max_file_size" hcl:"max_file_size,optional"`
 
-	// COMPAT(1.6.0): Enabled had to be swapped for Disabled to fix a backwards
-	// compatibility bug when restoring pre-1.5.4 jobs. Remove in 1.6.0
+	// Enabled is not used: the servers do not take it over. Disabled turns the
+	// collection of the logs off.
 	Enabled *bool `mapstructure:"enabled" hcl:"enabled,optional"`
 
 	Disabled *bool `mapstructure:"disabled" hcl:"disabled,optional"`
@@ -1147,7 +1147,7 @@ type TaskEvent struct {
 	DownloadError    string
 	ValidationError  string
 	DiskLimit        int64
-	DiskSize         int64
+	DiskSize         int64 // always 0: the servers do not send it
 	FailedSibling    string
 	VaultError       string
 	TaskSignalReason string
