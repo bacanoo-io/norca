@@ -901,6 +901,26 @@ func validateCSIID(id string) error {
 	return nil
 }
 
+// validate checks that both modes exist. A job has to name both, and gets a
+// volume only when they are the same.
+func (c *CSIVolumeCapability) validate() []error {
+	var errs []error
+	switch c.AccessMode {
+	case CSIVolumeAccessModeSingleNodeReader, CSIVolumeAccessModeSingleNodeWriter,
+		CSIVolumeAccessModeSingleNodeSingleWriter, CSIVolumeAccessModeSingleNodeMultiWriter,
+		CSIVolumeAccessModeMultiNodeReader, CSIVolumeAccessModeMultiNodeSingleWriter,
+		CSIVolumeAccessModeMultiNodeMultiWriter:
+	default:
+		errs = append(errs, fmt.Errorf("unknown access mode %q", c.AccessMode))
+	}
+	switch c.AttachmentMode {
+	case CSIVolumeAttachmentModeBlockDevice, CSIVolumeAttachmentModeFilesystem:
+	default:
+		errs = append(errs, fmt.Errorf("unknown attachment mode %q", c.AttachmentMode))
+	}
+	return errs
+}
+
 // Validate validates the volume struct, returning all validation errors at once
 func (v *CSIVolume) Validate() error {
 	errs := []string{}
@@ -925,6 +945,18 @@ func (v *CSIVolume) Validate() error {
 	if err := CheckNilEntries(&CSIVolume{RequestedCapabilities: v.RequestedCapabilities,
 		RequestedTopologies: v.RequestedTopologies, Topologies: v.Topologies}); err != nil {
 		errs = append(errs, err.Error())
+	}
+	for _, c := range v.RequestedCapabilities {
+		if c == nil {
+			continue // named above
+		}
+		for _, err := range c.validate() {
+			errs = append(errs, err.Error())
+		}
+	}
+	if v.RequestedCapacityMax > 0 && v.RequestedCapacityMin > v.RequestedCapacityMax {
+		errs = append(errs, fmt.Sprintf("capacity_min (%d) is above capacity_max (%d)",
+			v.RequestedCapacityMin, v.RequestedCapacityMax))
 	}
 	if v.MountOptions != nil && v.MountOptions.MountGroup != "" {
 		errs = append(errs, "mount_group belongs in the volume block of the job, not in the volume specification")

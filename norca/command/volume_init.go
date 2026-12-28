@@ -142,7 +142,7 @@ capability {
 }
 
 capability {
-  access_mode     = "single-node-reader"
+  access_mode     = "single-node-reader-only"
   attachment_mode = "block-device"
 }
 
@@ -201,7 +201,7 @@ var defaultJsonVolumeSpec = strings.TrimSpace(`
       "attachment_mode": "file-system"
     },
     {
-      "access_mode": "single-node-reader",
+      "access_mode": "single-node-reader-only",
       "attachment_mode": "block-device"
     }
   ],

@@ -410,6 +410,10 @@ BUG FIXES:
 
 * client: An event of a file in a stream of the file system API, such as `file deleted` or `file truncated`, comes once. The client sent it a second time, in a frame without data.
 
+* volumes: The servers refuse a CSI volume with an access mode or an attachment mode that does not exist, or with a `capacity_min` above its `capacity_max`, and a job with such a mode in its `volume` block. No plugin and no job could use them. The example of `norca volume init` had such a mode, `single-node-reader`; it is `single-node-reader-only`.
+
+* services: A TCP check of an external service needs a port from 1 to 65535, or the name of one, and the `timeout` of a check cannot be negative. Such a check failed each time.
+
 * keyring: The servers refuse a root key with an algorithm that they do not know, or with key material that has not 32 bytes. They also refuse other key material for a root key that they have, with the status 409: what was encrypted with that key could not be read again.
 
 * acl: An update that sets an expiration time for a token without one gets the error "cannot update expiration time". Before, it was an internal error. The zero time (`0001-01-01T00:00:00Z`) as the expiration time is the same as none: the token takes its TTL, or keeps the time that it has.

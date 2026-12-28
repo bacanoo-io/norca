@@ -178,6 +178,9 @@ func (v *VolumeRequest) Validate(jobType string, taskGroupCount, canaries int) e
 			if v.MountOptions != nil {
 				addErr("block devices cannot have mount options")
 			}
+		case CSIVolumeAttachmentModeFilesystem:
+		default:
+			addErr("unknown attachment mode %q", v.AttachmentMode)
 		}
 
 		switch v.AccessMode {
@@ -199,6 +202,8 @@ func (v *VolumeRequest) Validate(jobType string, taskGroupCount, canaries int) e
 		case CSIVolumeAccessModeMultiNodeSingleWriter:
 		case CSIVolumeAccessModeMultiNodeMultiWriter:
 			// note: we intentionally allow read-only mount of this mode
+		default:
+			addErr("unknown access mode %q", v.AccessMode)
 		}
 		if only := v.onlyOne(); only != "" && taskGroupCount > 1 && !v.PerAlloc {
 			addErr("volume with %s access mode allows only one %s", v.AccessMode, only)

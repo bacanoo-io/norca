@@ -49,6 +49,21 @@ func TestServiceRegistration_ValidateExternal(t *testing.T) {
 		"bad tcp": func(r *ServiceRegistration) {
 			r.External.Checks[0] = &ExternalServiceCheck{ID: "t", Type: ExternalCheckTypeTCP, TCP: "nohost", Interval: time.Second}
 		},
+		"tcp without a port": func(r *ServiceRegistration) {
+			r.External.Checks[0] = &ExternalServiceCheck{ID: "t", Type: ExternalCheckTypeTCP, TCP: "10.0.0.5:", Interval: time.Second}
+		},
+		"tcp with neither host nor port": func(r *ServiceRegistration) {
+			r.External.Checks[0] = &ExternalServiceCheck{ID: "t", Type: ExternalCheckTypeTCP, TCP: ":", Interval: time.Second}
+		},
+		"tcp port too high": func(r *ServiceRegistration) {
+			r.External.Checks[0] = &ExternalServiceCheck{ID: "t", Type: ExternalCheckTypeTCP, TCP: "10.0.0.5:70000", Interval: time.Second}
+		},
+		"negative http timeout": func(r *ServiceRegistration) {
+			r.External.Checks[0] = &ExternalServiceCheck{ID: "h", Type: ExternalCheckTypeHTTP, HTTP: "http://x", Interval: time.Second, Timeout: -time.Second}
+		},
+		"negative tcp timeout": func(r *ServiceRegistration) {
+			r.External.Checks[0] = &ExternalServiceCheck{ID: "t", Type: ExternalCheckTypeTCP, TCP: "10.0.0.5:22", Interval: time.Second, Timeout: -time.Second}
+		},
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -63,6 +78,11 @@ func TestServiceRegistration_ValidateExternal(t *testing.T) {
 	alias.External.Kind = ExternalServiceKindAlias
 	alias.Address = "szamlazas.c9xk2.eu-central-1.rds.amazonaws.com"
 	must.NoError(t, alias.ValidateExternal())
+
+	// a tcp check may name its port
+	named := externalReg()
+	named.External.Checks[0] = &ExternalServiceCheck{ID: "t", Type: ExternalCheckTypeTCP, TCP: "db.example.com:http", Interval: time.Second, Timeout: time.Second}
+	must.NoError(t, named.ValidateExternal())
 
 	// http and tcp checks get their defaults
 	check := &ExternalServiceCheck{ID: "h", Type: "HTTP", HTTP: "http://10.0.0.5/health", Timeout: time.Minute}

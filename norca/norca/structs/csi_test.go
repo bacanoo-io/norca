@@ -356,7 +356,9 @@ func TestCSIVolume_Validate_ID(t *testing.T) {
 
 	validate := func(id string) error {
 		return (&CSIVolume{ID: id, Namespace: "default", PluginID: "p",
-			RequestedCapabilities: []*CSIVolumeCapability{{}}}).Validate()
+			RequestedCapabilities: []*CSIVolumeCapability{{
+				AccessMode: CSIVolumeAccessModeSingleNodeWriter, AttachmentMode: CSIVolumeAttachmentModeFilesystem,
+			}}}).Validate()
 	}
 	for _, id := range []string{"data", "group/data", "a/b/c", "..data", "data[0]", "a/..b/...", "a b"} {
 		must.NoError(t, validate(id))
@@ -365,6 +367,35 @@ func TestCSIVolume_Validate_ID(t *testing.T) {
 		must.EqError(t, validate(id), fmt.Sprintf(
 			"validation: volume id %q must not have an empty, \".\" or \"..\" element between its slashes", id))
 	}
+}
+
+func TestCSIVolume_Validate_ModesAndCapacity(t *testing.T) {
+	ci.Parallel(t)
+
+	validate := func(access CSIVolumeAccessMode, attachment CSIVolumeAttachmentMode, capacityMin, capacityMax int64) error {
+		return (&CSIVolume{ID: "data", Namespace: "default", PluginID: "p",
+			RequestedCapabilities: []*CSIVolumeCapability{{AccessMode: access, AttachmentMode: attachment}},
+			RequestedCapacityMin:  capacityMin, RequestedCapacityMax: capacityMax}).Validate()
+	}
+	const filesystem = CSIVolumeAttachmentModeFilesystem
+	const writer = CSIVolumeAccessModeSingleNodeWriter
+
+	for _, access := range []CSIVolumeAccessMode{
+		CSIVolumeAccessModeSingleNodeReader, CSIVolumeAccessModeSingleNodeWriter,
+		CSIVolumeAccessModeSingleNodeSingleWriter, CSIVolumeAccessModeSingleNodeMultiWriter,
+		CSIVolumeAccessModeMultiNodeReader, CSIVolumeAccessModeMultiNodeSingleWriter, CSIVolumeAccessModeMultiNodeMultiWriter,
+	} {
+		must.NoError(t, validate(access, filesystem, 0, 0))
+	}
+	must.NoError(t, validate(writer, CSIVolumeAttachmentModeBlockDevice, 0, 0))
+	must.EqError(t, validate("single-node-reader", filesystem, 0, 0), `validation: unknown access mode "single-node-reader"`)
+	must.EqError(t, validate("", filesystem, 0, 0), `validation: unknown access mode ""`)
+	must.EqError(t, validate(writer, "filesystem", 0, 0), `validation: unknown attachment mode "filesystem"`)
+
+	must.NoError(t, validate(writer, filesystem, 10, 0))
+	must.NoError(t, validate(writer, filesystem, 0, 10))
+	must.NoError(t, validate(writer, filesystem, 10, 10))
+	must.EqError(t, validate(writer, filesystem, 11, 10), "validation: capacity_min (11) is above capacity_max (10)")
 }
 
 func TestCSIVolume_Merge(t *testing.T) {

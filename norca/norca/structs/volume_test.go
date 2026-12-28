@@ -89,6 +89,19 @@ func TestVolumeRequest_Validate(t *testing.T) {
 				PerAlloc: true,
 			},
 		},
+		{
+			name: "CSI volume with modes that do not exist",
+			expected: []string{
+				`unknown access mode "single-node-reader"`,
+				`unknown attachment mode "filesystem"`,
+			},
+			req: &VolumeRequest{
+				Type:           VolumeTypeCSI,
+				Source:         "data",
+				AccessMode:     "single-node-reader",
+				AttachmentMode: "filesystem",
+			},
+		},
 	}
 
 	for _, tc := range testCases {

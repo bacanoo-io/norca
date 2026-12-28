@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -375,14 +376,22 @@ func (c *ExternalServiceCheck) Validate() error {
 			return fmt.Errorf("check %q: interval must be at least %s", c.ID, MinExternalCheckInterval)
 		}
 	case ExternalCheckTypeTCP:
-		if _, _, err := net.SplitHostPort(c.TCP); err != nil {
+		_, port, err := net.SplitHostPort(c.TCP)
+		if err != nil {
 			return fmt.Errorf("check %q: invalid tcp address %q: %v", c.ID, c.TCP, err)
+		}
+		// The port may be a name, which the node of the service looks up.
+		if number, err := strconv.Atoi(port); port == "" || err == nil && (number < 1 || number > 65535) {
+			return fmt.Errorf("check %q: invalid port in the tcp address %q", c.ID, c.TCP)
 		}
 		if c.Interval < MinExternalCheckInterval {
 			return fmt.Errorf("check %q: interval must be at least %s", c.ID, MinExternalCheckInterval)
 		}
 	default:
 		return fmt.Errorf("check %q: unsupported check type %q (ttl, http or tcp)", c.ID, c.Type)
+	}
+	if c.IsNodeCheck() && c.Timeout < 0 {
+		return fmt.Errorf("check %q: timeout must not be negative", c.ID)
 	}
 	return nil
 }
