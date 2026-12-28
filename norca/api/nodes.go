@@ -812,7 +812,8 @@ type DrainStrategy struct {
 // DrainSpec describes a Node's drain behavior.
 type DrainSpec struct {
 	// Deadline is the duration after StartTime when the remaining
-	// allocations on a draining Node should be told to stop.
+	// allocations on a draining Node should be told to stop. With 0 there is no
+	// deadline, and with a negative value they are told at once.
 	Deadline time.Duration
 
 	// IgnoreSystemJobs allows systems jobs to remain on the node even though it

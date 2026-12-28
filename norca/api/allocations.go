@@ -83,7 +83,8 @@ func (a *Allocations) Info(allocID string, q *QueryOptions) (*Allocation, *Query
 //   - task: the task's name to execute command in
 //   - tty: indicates whether to start a pseudo-tty for the command
 //   - stdin, stdout, stderr: the std io to pass to command.
-//     If tty is true, then streams need to point to a tty that's alive for the whole process
+//     If tty is true, then streams need to point to a tty that's alive for the whole process.
+//     A nil stdin is an empty input, and output to a nil stdout or stderr is dropped.
 //   - terminalSizeCh: A channel to send new tty terminal sizes
 //
 // The call blocks until command terminates (or an error occurs), and returns the exit code.
@@ -184,8 +185,6 @@ func (a *Allocations) Restart(alloc *Allocation, taskName string, q *QueryOption
 // Note: for cluster topologies where API consumers don't have network access to
 // Nomad clients, set api.ClientConnTimeout to a small value (ex 1ms) to avoid
 // long pauses on this API call.
-//
-// DEPRECATED: This method will be removed in 1.6.0
 func (a *Allocations) RestartAllTasks(alloc *Allocation, q *QueryOptions) error {
 	req := AllocationRestartRequest{
 		AllTasks: true,
@@ -202,9 +201,6 @@ func (a *Allocations) RestartAllTasks(alloc *Allocation, q *QueryOptions) error 
 // Note: for cluster topologies where API consumers don't have network access to
 // Nomad clients, set api.ClientConnTimeout to a small value (ex 1ms) to avoid
 // long pauses on this API call.
-//
-// BREAKING: This method will have the following signature in 1.6.0
-// func (a *Allocations) Stop(allocID string, w *WriteOptions) (*AllocStopResponse, error) {
 func (a *Allocations) Stop(alloc *Allocation, q *QueryOptions) (*AllocStopResponse, error) {
 	var resp AllocStopResponse
 	qm, err := a.client.putQuery("/v1/allocation/"+url.PathEscape(alloc.ID)+"/stop", nil, &resp, q)

@@ -1012,6 +1012,8 @@ func (j *Job) IsParameterized() bool {
 	return j.ParameterizedJob != nil && !j.Dispatched
 }
 
+// Canonicalize sets the defaults of what the job leaves out. The lists of the job
+// must have no nil: the agent refuses such a job before.
 func (j *Job) Canonicalize() {
 	if j.ID == nil {
 		j.ID = pointerOf("")

@@ -79,8 +79,9 @@ func (c *Client) ACLTokens() *ACLTokens {
 	return &ACLTokens{client: c}
 }
 
-// DEPRECATED: will be removed in Nomad 1.5.0
 // Bootstrap is used to get the initial bootstrap token
+//
+// Deprecated: use BootstrapOpts instead.
 func (a *ACLTokens) Bootstrap(q *WriteOptions) (*ACLToken, *WriteMeta, error) {
 	var resp ACLToken
 	wm, err := a.client.put("/v1/acl/bootstrap", nil, &resp, q)
@@ -754,9 +755,8 @@ type ACLAuthMethod struct {
 	// Name is the identifier for this auth-method and is a required parameter.
 	Name string
 
-	// Type is the SSO identifier this auth-method is. Nomad currently only
-	// supports "oidc" and the API contains ACLAuthMethodTypeOIDC for
-	// convenience.
+	// Type is the kind of the auth method: ACLAuthMethodTypeOIDC or
+	// ACLAuthMethodTypeJWT, in capitals.
 	Type string
 
 	// MaxTokenTTL is the maximum life of a token created by this method.
@@ -844,13 +844,13 @@ type ACLAuthMethodConfig struct {
 	JWKSCACert string
 	// A list of supported signing algorithms
 	SigningAlgs []string
-	// Duration in seconds of leeway when validating expiration of a token to
+	// ExpirationLeeway is the leeway when validating expiration of a token to
 	// account for clock skew
 	ExpirationLeeway time.Duration
-	// Duration in seconds of leeway when validating not before values of a
+	// NotBeforeLeeway is the leeway when validating not before values of a
 	// token to account for clock skew.
 	NotBeforeLeeway time.Duration
-	// Duration in seconds of leeway when validating all claims to account for
+	// ClockSkewLeeway is the leeway when validating all claims to account for
 	// clock skew.
 	ClockSkewLeeway time.Duration
 	// Mappings of claims (key) that will be copied to a metadata field

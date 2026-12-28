@@ -112,19 +112,19 @@ func (v *CSIVolumes) Create(vol *CSIVolume, w *WriteOptions) ([]*CSIVolume, *Wri
 	return resp.Volumes, meta, err
 }
 
-// DEPRECATED: will be removed in Nomad 1.4.0
-// Delete deletes a CSI volume from an external storage provider. The ID
-// passed as an argument here is for the storage provider's ID, so a volume
-// that's already been deregistered can be deleted.
+// Delete deletes a CSI volume from an external storage provider and deregisters
+// it, as DeleteOpts does.
+//
+// Deprecated: use DeleteOpts instead.
 func (v *CSIVolumes) Delete(externalVolID string, w *WriteOptions) error {
 	_, err := v.client.delete(fmt.Sprintf("/v1/volume/csi/%v/delete", url.PathEscape(externalVolID)), nil, nil, w)
 	return err
 }
 
-// DeleteOpts deletes a CSI volume from an external storage
-// provider. The ID passed in the request is for the storage
-// provider's ID, so a volume that's already been deregistered can be
-// deleted.
+// DeleteOpts deletes a CSI volume from an external storage provider and
+// deregisters it. The ExternalVolumeID of the request is, despite its name, the ID
+// with which the volume is registered: the servers find the plugin and the ID of
+// the storage provider with it. A volume that is not registered gives an error.
 func (v *CSIVolumes) DeleteOpts(req *CSIVolumeDeleteRequest, w *WriteOptions) error {
 	w = w.withHeader(csiSecretsHeader, req.Secrets.header())
 	_, err := v.client.delete(fmt.Sprintf("/v1/volume/csi/%v/delete", url.PathEscape(req.ExternalVolumeID)), nil, nil, w)
@@ -185,8 +185,11 @@ func (v *CSIVolumes) ListSnapshotsOpts(req *CSISnapshotListRequest) (*CSISnapsho
 	return resp, qm, nil
 }
 
-// DEPRECATED: will be removed in Nomad 1.4.0
-// ListSnapshots lists external storage volume snapshots.
+// ListSnapshots lists external storage volume snapshots. secrets is the value of
+// the header with the secrets: key=value pairs with commas between them, the keys
+// and values percent-encoded.
+//
+// Deprecated: use ListSnapshotsOpts instead, which encodes the secrets.
 func (v *CSIVolumes) ListSnapshots(pluginID string, secrets string, q *QueryOptions) (*CSISnapshotListResponse, *QueryMeta, error) {
 	var resp *CSISnapshotListResponse
 
@@ -342,13 +345,12 @@ type CSIVolume struct {
 	SnapshotID            string                 `mapstructure:"snapshot_id" hcl:"snapshot_id"`
 
 	// ReadAllocs is a map of allocation IDs for tracking reader claim status.
-	// The Allocation value will always be nil; clients can populate this data
-	// by iterating over the Allocations field.
+	// The Allocation value will always be nil; the Allocations field has them.
 	ReadAllocs map[string]*Allocation
 
 	// WriteAllocs is a map of allocation IDs for tracking writer claim
-	// status. The Allocation value will always be nil; clients can populate
-	// this data by iterating over the Allocations field.
+	// status. The Allocation value will always be nil; the Allocations field
+	// has them.
 	WriteAllocs map[string]*Allocation
 
 	// Allocations is a combined list of readers and writers

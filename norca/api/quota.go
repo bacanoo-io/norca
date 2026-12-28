@@ -98,9 +98,8 @@ type QuotaSpec struct {
 	// Description is an optional description for the quota object
 	Description string
 
-	// Limits is the set of quota limits encapsulated by this quota object. Each
-	// limit applies quota in a particular region and in the future over a
-	// particular priority range and datacenter set.
+	// Limits is the set of quota limits encapsulated by this quota object, at
+	// most one for each region. A limit applies in the region that it names.
 	Limits []*QuotaLimit
 
 	// TaskDefaults are the resources filled in at job submission for tasks
@@ -123,13 +122,13 @@ type QuotaSpec struct {
 
 // QuotaLimit describes the resource limit in a particular region.
 type QuotaLimit struct {
-	// Region is the region in which this limit has affect
+	// Region is the region in which this limit applies.
 	Region string
 
-	// RegionLimit is the quota limit that applies to any allocation within a
-	// referencing namespace in the region. A value of zero is treated as
-	// unlimited and a negative value is treated as fully disallowed. This is
-	// useful for once we support GPUs
+	// RegionLimit is the limit on the sum of the resources of all non-terminal
+	// allocations in the namespaces that reference the quota: CPU, MemoryMB and
+	// MemoryMaxMB. A value of zero is treated as unlimited and a negative value
+	// is treated as fully disallowed.
 	RegionLimit *Resources
 
 	// VariablesLimit is the maximum total size of all variables

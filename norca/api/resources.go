@@ -19,10 +19,7 @@ type Resources struct {
 	Networks    []*NetworkResource `hcl:"network,block"`
 	Devices     []*RequestedDevice `hcl:"device,block"`
 
-	// COMPAT(0.10)
-	// XXX Deprecated. Please do not use. The field will be removed in Nomad
-	// 0.10 and is only being kept to allow any references to be removed before
-	// then.
+	// IOPS is no longer used: the servers only warn about it.
 	IOPS *int `hcl:"iops,optional"`
 }
 
@@ -86,6 +83,9 @@ func (r *Resources) Merge(other *Resources) {
 	if other.CPU != nil {
 		r.CPU = other.CPU
 	}
+	if other.Cores != nil {
+		r.Cores = other.Cores
+	}
 	if other.MemoryMB != nil {
 		r.MemoryMB = other.MemoryMB
 	}
@@ -128,17 +128,12 @@ type NetworkResource struct {
 	DynamicPorts  []Port     `hcl:"port,block"`
 	Hostname      string     `hcl:"hostname,optional"`
 
-	// COMPAT(0.13)
-	// XXX Deprecated. Please do not use. The field will be removed in Nomad
-	// 0.13 and is only being kept to allow any references to be removed before
-	// then.
+	// MBits is deprecated: the servers warn about it. The scheduler still counts
+	// it against the bandwidth of the network device.
 	MBits *int `hcl:"mbits,optional"`
 }
 
-// COMPAT(0.13)
-// XXX Deprecated. Please do not use. The method will be removed in Nomad
-// 0.13 and is only being kept to allow any references to be removed before
-// then.
+// Megabits returns MBits, which is deprecated.
 func (n *NetworkResource) Megabits() int {
 	if n == nil || n.MBits == nil {
 		return 0
@@ -147,8 +142,7 @@ func (n *NetworkResource) Megabits() int {
 }
 
 func (n *NetworkResource) Canonicalize() {
-	// COMPAT(0.13)
-	// Noop to maintain backwards compatibility
+	// There is nothing to do.
 }
 
 func (n *NetworkResource) HasPorts() bool {

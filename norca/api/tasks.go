@@ -980,7 +980,7 @@ func (tmpl *Template) Canonicalize() {
 	if tmpl.ErrMissingKey == nil {
 		tmpl.ErrMissingKey = pointerOf(false)
 	}
-	//COMPAT(0.12) VaultGrace is deprecated and unused as of Vault 0.5
+	// VaultGrace is deprecated and unused as of Vault 0.5
 	if tmpl.VaultGrace == nil {
 		tmpl.VaultGrace = pointerOf(time.Duration(0))
 	}

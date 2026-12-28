@@ -52,8 +52,8 @@ type ObjectKindWebhook struct {
 	// FailurePolicy is "fail" (default) or "ignore".
 	FailurePolicy string
 
-	// Operations reviewed: "create", "update" (the default) and, for
-	// validating webhooks, "delete".
+	// Operations are the reviewed operations: "create", "update" and, for
+	// validating webhooks, "delete". The default is create and update.
 	Operations []string
 
 	// Approval is set by the servers; it is ignored on writes.
