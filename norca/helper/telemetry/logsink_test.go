@@ -251,6 +251,47 @@ func TestLogSink_ErrorWithStacktrace(t *testing.T) {
 	must.Eq(t, "norca.typed", typed["exception.type"].AsString())
 }
 
+// nilError is an error that needs its receiver.
+type nilError struct{ text string }
+
+func (e *nilError) Error() string { return e.text }
+
+// panicError is an error that can't be read at all.
+type panicError struct{}
+
+func (panicError) Error() string     { panic("no text") }
+func (panicError) ErrorType() string { panic("no type") }
+
+// The log SDK reads the text of the error when the record is emitted, in the
+// goroutine that logs: an error that can't be read must not end the agent.
+func TestLogSink_ErrorThatPanics(t *testing.T) {
+	ci.Parallel(t)
+
+	var none *nilError
+	sink, mem := boundSink(t, hclog.Trace)
+	logger := hclog.NewInterceptLogger(&hclog.LoggerOptions{Output: io.Discard})
+	logger.RegisterSink(sink)
+
+	logger.Error("typed nil", "error", none)
+	logger.Error("typed nil with a stack", "error", none, hclog.CapturedStacktrace("stack"))
+	sink.Accept("agent", hclog.Error, "panics", "error", panicError{})
+	sink.Accept("agent", hclog.Error, "panics", "error", panicError{}, hclog.CapturedStacktrace("stack"))
+
+	records := mem.all()
+	must.Len(t, 4, records)
+	for _, r := range records[:2] {
+		attrs := recordAttrs(r)
+		must.Eq(t, "<nil>", attrs["error"].AsString())
+		_, set := attrs["exception.message"]
+		must.False(t, set, must.Sprint("no error, no exception"))
+	}
+	for _, r := range records[2:] {
+		attrs := recordAttrs(r)
+		must.StrContains(t, attrs["exception.message"].AsString(), "no text")
+		must.StrContains(t, attrs["exception.type"].AsString(), "telemetry.panicError")
+	}
+}
+
 // The body of a record is cut at logValueLengthMax, at a rune boundary, as
 // the SDK cuts the string attributes; it applies no limit to a body.
 func TestLogSink_LongLine(t *testing.T) {

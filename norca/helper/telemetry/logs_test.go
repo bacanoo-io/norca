@@ -209,6 +209,24 @@ func TestProviders_LogsLoopGuard(t *testing.T) {
 	must.SliceContains(t, bodies, "recovered")
 }
 
+// A line whose error is a typed nil goes out like any other.
+func TestProviders_LogsTypedNilError(t *testing.T) {
+	ci.Parallel(t)
+
+	srv := otlptest.Start(t, otlptest.Options{})
+	p, _ := startProviders(t, logsOnly(srv.Addr, "info"))
+	var none *nilError
+	p.LogSink().Accept("agent", hclog.Error, "typed nil", "error", none)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	must.NoError(t, p.ForceFlush(ctx))
+	var bodies []string
+	for _, l := range receivedLogs(srv) {
+		bodies = append(bodies, l.record.GetBody().GetStringValue())
+	}
+	must.SliceContains(t, bodies, "typed nil")
+}
+
 func TestProviders_LogsReloadLevel(t *testing.T) {
 	ci.Parallel(t)
 

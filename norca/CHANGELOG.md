@@ -382,6 +382,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* telemetry: An error in a log line that cannot be read, such as a nil pointer of an error type, no longer ends the agent when the logs go to OTLP.
+
 * client: `force = false` and `ignore_system_jobs = false` in `drain_on_shutdown` replace a `true` of an earlier configuration file. Before, they were ignored.
 
 * consul: `ssl = false` in the `consul` block wins over `CONSUL_HTTP_SSL=true` in the environment of the agent. With `ssl = true`, the client certificate, the CA directory and the server name of the environment (`CONSUL_CLIENT_CERT`, `CONSUL_CLIENT_KEY`, `CONSUL_CAPATH`, `CONSUL_TLS_SERVER_NAME`) are used where the block does not set them. Before, they were dropped.

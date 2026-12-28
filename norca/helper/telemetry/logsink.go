@@ -230,12 +230,14 @@ func (s *LogSink) record(name string, level hclog.Level, msg string, args []any)
 				continue
 			}
 		case logKeyError:
-			if err, ok := value.(error); ok && err != nil {
-				r.SetErr(err)
+			// a typed nil is no error: it is logged like any other value
+			if err, ok := value.(error); ok && !isNilPointer(err) {
+				read := readError(err)
+				r.SetErr(read)
 				if hasStack {
 					// the SDK skips its exception attributes next to
 					// exception.stacktrace
-					r.AddAttributes(exceptionAttrs(err)...)
+					r.AddAttributes(exceptionAttrs(read)...)
 				}
 				continue
 			}
@@ -245,16 +247,32 @@ func (s *LogSink) record(name string, level hclog.Level, msg string, args []any)
 	return r, trace.NewSpanContext(span)
 }
 
+func isNilPointer(err error) bool {
+	v := reflect.ValueOf(err)
+	return v.Kind() == reflect.Pointer && v.IsNil()
+}
+
+// loggedError is the error of a log line as the log SDK gets it: read once, so
+// that the SDK calls no code of the error itself, which could panic.
+type loggedError struct{ text, typ string }
+
+func (e loggedError) Error() string     { return e.text }
+func (e loggedError) ErrorType() string { return e.typ }
+
+func readError(err error) loggedError {
+	// fmt recovers from an Error method that panics
+	return loggedError{text: fmt.Sprintf("%v", err), typ: errorType(err)}
+}
+
 // exceptionAttrs returns exception.message and exception.type of err as the
-// log SDK makes them: the type is the ErrorType() of err, or the package
-// and name of its type, looking through fmt.Errorf wrappers.
-func exceptionAttrs(err error) []attribute.KeyValue {
+// log SDK makes them.
+func exceptionAttrs(err loggedError) []attribute.KeyValue {
 	var attrs []attribute.KeyValue
-	if msg := err.Error(); msg != "" {
-		attrs = append(attrs, attribute.String(attrExceptionMessage, msg))
+	if err.text != "" {
+		attrs = append(attrs, attribute.String(attrExceptionMessage, err.text))
 	}
-	if typ := errorType(err); typ != "" {
-		attrs = append(attrs, attribute.String(attrExceptionType, typ))
+	if err.typ != "" {
+		attrs = append(attrs, attribute.String(attrExceptionType, err.typ))
 	}
 	return attrs
 }
@@ -262,7 +280,14 @@ func exceptionAttrs(err error) []attribute.KeyValue {
 // fmtWrapErrorType is the type of an error made by fmt.Errorf with one %w.
 var fmtWrapErrorType = reflect.TypeOf(fmt.Errorf("w: %w", errors.New("e")))
 
-func errorType(err error) string {
+// errorType returns the type of an error as the log SDK does: its ErrorType(),
+// or the package and name of its type, looking through fmt.Errorf wrappers.
+func errorType(err error) (typ string) {
+	defer func() {
+		if recover() != nil {
+			typ = fmt.Sprintf("%T", err)
+		}
+	}()
 	if et, ok := err.(interface{ ErrorType() string }); ok {
 		if s := et.ErrorType(); s != "" {
 			return s
