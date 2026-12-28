@@ -4,6 +4,7 @@
 package structs
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -51,7 +52,6 @@ func TestTaskSecret_CanonicalizeValidate(t *testing.T) {
 		{"escape", func(s *TaskSecret) { s.Files[0].Destination = "secrets/../local/x" }, "clean relative path"},
 		{"absolute", func(s *TaskSecret) { s.Files[0].Destination = "/secrets/x" }, "clean relative path"},
 		{"dir itself", func(s *TaskSecret) { s.Files[0].Destination = "secrets/" }, "clean relative path"},
-		{"reserved", func(s *TaskSecret) { s.Files[0].Destination = "secrets/norca_token" }, "is reserved"},
 		{"format", func(s *TaskSecret) { s.Files[0].Format = "yaml" }, "invalid secret file format"},
 		{"raw item", func(s *TaskSecret) { s.Files[0].Format = "raw:" }, "needs an item"},
 		{"template", func(s *TaskSecret) { s.Files[0].Format = "template" }, "requires a template"},
@@ -96,6 +96,71 @@ func TestTaskSecret_CanonicalizeValidate(t *testing.T) {
 	must.NoError(t, s.Validate())
 }
 
+// TestTaskSecrets_FilesOfNorca checks that a secret file can't take the place
+// of a file that Norca writes for the task itself.
+func TestTaskSecrets_FilesOfNorca(t *testing.T) {
+	ci.Parallel(t)
+
+	const (
+		plain   = "a task"
+		mtls    = "a task of a group with an mtls service"
+		proxy   = "the Envoy of an mtls service"
+		native  = "a Connect native task"
+		sidecar = "a Connect sidecar"
+	)
+	tasks := map[string]func(*Task, *TaskGroup){
+		plain:   func(*Task, *TaskGroup) {},
+		mtls:    func(_ *Task, tg *TaskGroup) { tg.Services = []*Service{{Name: "web", MTLS: &ServiceMTLS{}}} },
+		proxy:   func(task *Task, _ *TaskGroup) { task.Kind = NewTaskKind(MTLSProxyPrefix, "web") },
+		native:  func(task *Task, _ *TaskGroup) { task.Kind = NewTaskKind(ConnectNativePrefix, "web") },
+		sidecar: func(task *Task, _ *TaskGroup) { task.Kind = NewTaskKind(ConnectProxyPrefix, "web") },
+	}
+	all := []string{plain, mtls, proxy, native, sidecar}
+	connect := []string{native, sidecar}
+
+	cases := []struct {
+		dest    string
+		refused []string
+	}{
+		{"secrets/norca_token", all},
+		{"secrets/vault_token", all},
+		{"secrets/api.sock", all},
+		{"secrets/norca_token/x", all},
+		{"secrets/api.sock/a/b", all},
+		{"secrets/mtls", []string{mtls}},
+		{"secrets/mtls/cert.pem", []string{mtls}},
+		{"secrets/envoy", []string{proxy}},
+		{"secrets/envoy/bootstrap.json", []string{proxy}},
+		{"secrets/si_token", connect},
+		{"secrets/envoy_bootstrap.json", connect},
+		{"secrets/.envoy_bootstrap.env", connect},
+		{"secrets/.envoy_bootstrap.cmd", connect},
+		{"secrets/consul_ca_file.pem", connect},
+		{"secrets/consul_cert_file.pem", connect},
+		{"secrets/consul_key_file.pem", connect},
+		{"secrets/db.env", nil},
+		{"secrets/norca_token.txt", nil},
+		{"secrets/app/norca_token", nil},
+	}
+	for _, tc := range cases {
+		for _, kind := range all {
+			t.Run(tc.dest+" of "+kind, func(t *testing.T) {
+				s := testTaskSecret()
+				s.Files[0].Destination = tc.dest
+				s.Canonicalize()
+				task, tg := &Task{Name: "web", Secrets: []*TaskSecret{s}}, &TaskGroup{Name: "web"}
+				tasks[kind](task, tg)
+				err := validateTaskSecrets(task, tg)
+				if slices.Contains(tc.refused, kind) {
+					must.ErrorContains(t, err, "is reserved")
+				} else {
+					must.NoError(t, err)
+				}
+			})
+		}
+	}
+}
+
 func TestTaskSecrets_TaskValidation(t *testing.T) {
 	ci.Parallel(t)
 
@@ -106,7 +171,7 @@ func TestTaskSecrets_TaskValidation(t *testing.T) {
 	for _, s := range task.Secrets {
 		s.Canonicalize()
 	}
-	err := validateTaskSecrets(task)
+	err := validateTaskSecrets(task, nil)
 	must.Error(t, err)
 	must.StrContains(t, err.Error(), "the same destination")
 	must.StrContains(t, err.Error(), "the same environment variable")
@@ -114,19 +179,19 @@ func TestTaskSecrets_TaskValidation(t *testing.T) {
 	b.Name = "db"
 	b.Files[0].Destination = "secrets/b"
 	b.Env = nil
-	err = validateTaskSecrets(task)
+	err = validateTaskSecrets(task, nil)
 	must.StrContains(t, err.Error(), `duplicate secret "db"`)
 
 	b.Name = "db2"
 	task.Templates = []*Template{{DestPath: "secrets/b"}}
-	must.StrContains(t, validateTaskSecrets(task).Error(), "destination of a template")
+	must.StrContains(t, validateTaskSecrets(task, nil).Error(), "destination of a template")
 	task.Templates = nil
-	must.NoError(t, validateTaskSecrets(task))
+	must.NoError(t, validateTaskSecrets(task, nil))
 
 	task.SecretAccess = []*SecretAccess{{Path: "jobs/${job}/${task}/*"}}
-	must.NoError(t, validateTaskSecrets(task))
+	must.NoError(t, validateTaskSecrets(task, nil))
 	task.SecretAccess = []*SecretAccess{{Path: "jobs/${foo}"}}
-	must.Error(t, validateTaskSecrets(task))
+	must.Error(t, validateTaskSecrets(task, nil))
 
 	must.NoError(t, validateSecretAccess([]*SecretAccess{{Path: "jobs/${job}/${group}/*"}}, false))
 	must.Error(t, validateSecretAccess([]*SecretAccess{{Path: "jobs/${task}"}}, false))
@@ -353,7 +418,7 @@ func TestTaskSecret_DynamicOptions(t *testing.T) {
 	// Two files of one block may not share a destination.
 	task := &Task{Secrets: []*TaskSecret{base()}}
 	task.Secrets[0].Files[1].Destination = "secrets/a"
-	must.ErrorContains(t, validateTaskSecrets(task), "the same destination")
+	must.ErrorContains(t, validateTaskSecrets(task, nil), "the same destination")
 
 	copied := base().Copy()
 	must.True(t, copied.Equal(base()))

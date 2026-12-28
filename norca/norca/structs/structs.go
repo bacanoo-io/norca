@@ -8748,7 +8748,7 @@ func (t *Task) Validate(jobType string, tg *TaskGroup) error {
 	}
 
 	// Validate the secret blocks and bindings (Norca)
-	if err := validateTaskSecrets(t); err != nil {
+	if err := validateTaskSecrets(t, tg); err != nil {
 		mErr.Errors = append(mErr.Errors, err)
 	}
 

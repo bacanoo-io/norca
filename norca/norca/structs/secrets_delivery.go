@@ -82,13 +82,6 @@ var (
 	// validSecretAccessPath is a secret path pattern: secret path characters
 	// and globs, after the placeholders are removed.
 	validSecretAccessPath = regexp.MustCompile("^[a-zA-Z0-9-_~/*]{1,256}$")
-
-	// reservedSecretFiles are written by other hooks into the secrets
-	// directory.
-	reservedSecretFiles = map[string]struct{}{
-		"secrets/norca_token": {},
-		"secrets/vault_token": {},
-	}
 )
 
 // SecretFallbackRecoverSignal returns a task from its fallback to a dynamic
@@ -527,9 +520,6 @@ func (f *TaskSecretFile) validate() error {
 	case !strings.HasPrefix(clean, secretsDirPrefix) || len(clean) == len(secretsDirPrefix):
 		return fmt.Errorf("secret file destination %q must be below secrets/", dest)
 	}
-	if _, ok := reservedSecretFiles[clean]; ok {
-		return fmt.Errorf("secret file destination %q is reserved", dest)
-	}
 
 	switch {
 	case f.Format == SecretFileFormatEnv, f.Format == SecretFileFormatJSON:
@@ -551,13 +541,34 @@ func (f *TaskSecretFile) validate() error {
 	return nil
 }
 
+// norcaSecretFiles returns the files and directories that the client writes
+// itself into the secrets directory of a task. The names match those of the
+// hooks of the task runner.
+func norcaSecretFiles(t *Task, tg *TaskGroup) []string {
+	names := []string{"norca_token", "vault_token", "api.sock"}
+	if tg.UsesMTLS() {
+		names = append(names, "mtls")
+	}
+	if t.Kind.IsMTLSProxy() {
+		names = append(names, "envoy")
+	}
+	if t.UsesConnect() {
+		names = append(names, "si_token",
+			"envoy_bootstrap.json", ".envoy_bootstrap.env", ".envoy_bootstrap.cmd",
+			"consul_ca_file.pem", "consul_cert_file.pem", "consul_key_file.pem")
+	}
+	return names
+}
+
 // validateTaskSecrets checks the secret blocks and secret_access bindings of
-// a task: names, destinations and environment variables are unique.
-func validateTaskSecrets(t *Task) error {
+// a task: names, destinations and environment variables are unique, and no
+// file is in the place of one that Norca writes.
+func validateTaskSecrets(t *Task, tg *TaskGroup) error {
 	var mErr *multierror.Error
 	names := map[string]struct{}{}
 	dests := map[string]string{}
 	envs := map[string]string{}
+	reserved := norcaSecretFiles(t, tg)
 	for _, s := range t.Secrets {
 		if s == nil {
 			continue
@@ -572,6 +583,13 @@ func validateTaskSecrets(t *Task) error {
 		for _, f := range s.Files {
 			if f == nil {
 				continue
+			}
+			// The first name below secrets/ decides: a file below a reserved
+			// one needs a directory in its place.
+			name, _, _ := strings.Cut(strings.TrimPrefix(f.Destination, secretsDirPrefix), "/")
+			if slices.Contains(reserved, name) {
+				mErr = multierror.Append(mErr, fmt.Errorf(
+					"secret %q: the file destination %q is reserved: Norca writes secrets/%s itself", s.Name, f.Destination, name))
 			}
 			if other, ok := dests[f.Destination]; ok {
 				mErr = multierror.Append(mErr, fmt.Errorf("secrets %q and %q have the same destination", other, s.Name))
