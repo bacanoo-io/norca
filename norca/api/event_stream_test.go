@@ -168,6 +168,20 @@ func TestEvent_Stream_CloseCtx(t *testing.T) {
 	}
 }
 
+// A topic without keys is all events of the topic. A request without a topic is
+// all events of all topics.
+func TestEventStream_TopicWithoutKeys(t *testing.T) {
+	testutil.Parallel(t)
+
+	c, requests := recordingServer(t, ``)
+	for _, keys := range [][]string{nil, {}} {
+		_, err := c.EventStream().Stream(context.Background(), map[Topic][]string{TopicJob: keys}, 0, nil)
+		must.NoError(t, err)
+	}
+	want := "GET /v1/event/stream?index=0&topic=Job%3A%2A"
+	must.Eq(t, []string{want, want}, requests())
+}
+
 func TestEventStream_PayloadValue(t *testing.T) {
 	testutil.Parallel(t)
 

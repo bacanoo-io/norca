@@ -305,6 +305,11 @@ func (e *EventStream) stream(ctx context.Context, topics map[Topic][]string, ind
 
 	// Build topic query params
 	for topic, keys := range topics {
+		// Without a parameter for it, the topic would be missing in the request,
+		// and one without any topic asks for the events of all of them.
+		if len(keys) == 0 {
+			keys = []string{"*"}
+		}
 		for _, k := range keys {
 			r.params.Add("topic", fmt.Sprintf("%s:%s", topic, k))
 		}

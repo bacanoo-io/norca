@@ -7,7 +7,6 @@ package api
 import (
 	"fmt"
 	"path"
-	"path/filepath"
 	"strings"
 	"time"
 )
@@ -868,7 +867,7 @@ func (a *TaskArtifact) Canonicalize() {
 			// File mode should default to local/filename
 			dest := *a.GetterSource
 			dest = path.Base(dest)
-			dest = filepath.Join("local", dest)
+			dest = path.Join("local", dest)
 			a.RelativeDest = &dest
 		default:
 			// Default to a directory
@@ -1218,7 +1217,7 @@ func (t *TaskCSIPluginConfig) Canonicalize() {
 	}
 
 	if t.StagePublishBaseDir == "" {
-		t.StagePublishBaseDir = filepath.Join("/local", "csi")
+		t.StagePublishBaseDir = "/local/csi"
 	}
 
 	if t.HealthTimeout == 0 {

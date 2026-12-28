@@ -16,7 +16,7 @@ func TestCustomObject_Field(t *testing.T) {
 		Generation: 3,
 		Spec: map[string]any{
 			"version": "16",
-			"users":   []any{map[string]any{"name": "a"}, map[string]any{"name": "b"}},
+			"users":   []any{map[string]any{"name": "a"}, map[string]any{"name": "b"}, map[string]any{"name": "a]'b"}},
 		},
 		Status: map[string]any{
 			"observedGeneration": float64(2),
@@ -30,8 +30,9 @@ func TestCustomObject_Field(t *testing.T) {
 	cases := map[string]any{
 		"spec.version":                                "16",
 		"spec.users[1].name":                          "b",
-		"spec.users[-1].name":                         "b",
-		"spec.users[*].name":                          []any{"a", "b"},
+		"spec.users[-1].name":                         "a]'b",
+		`spec.users[?name=="a]'b"].name`:              []any{"a]'b"},
+		"spec.users[*].name":                          []any{"a", "b", "a]'b"},
 		"status.conditions[?type=='Ready'].status":    []any{"True"},
 		`status.conditions[?type=="Degraded"].status`: []any{"False"},
 		"metadata.labels.team":                        "finance",
@@ -45,7 +46,8 @@ func TestCustomObject_Field(t *testing.T) {
 		must.NoError(t, err, must.Sprint(path))
 		must.Eq(t, want, got, must.Sprint(path))
 	}
-	for _, bad := range []string{"spec.users[x]", "spec.users[0", "status.conditions[?type]"} {
+	for _, bad := range []string{"spec.users[x]", "spec.users[0", "status.conditions[?type]",
+		"spec.users[?name=='a]", "spec.users[?name=='a']b'].name", "spec.users[*]name"} {
 		_, err := obj.Field(bad)
 		must.Error(t, err, must.Sprint(bad))
 	}

@@ -350,12 +350,15 @@ func EvalObjectPath(doc any, path string) (any, error) {
 		case rest[0] == '.':
 			rest = rest[1:]
 		case rest[0] == '[':
-			end := strings.IndexByte(rest, ']')
+			end := pathBracketEnd(rest)
 			if end < 0 {
 				return nil, fmt.Errorf("invalid path %q: missing ]", path)
 			}
 			expr := rest[1:end]
 			rest = rest[end+1:]
+			if rest != "" && rest[0] != '.' && rest[0] != '[' {
+				return nil, fmt.Errorf("invalid path %q: %q after ]", path, rest)
+			}
 
 			var next []any
 			switch {
@@ -430,6 +433,30 @@ func EvalObjectPath(doc any, path string) (any, error) {
 		return nil, nil
 	}
 	return values[0], nil
+}
+
+// pathBracketEnd returns the index of the ] that closes the [ at the start of
+// path, or -1. One in the quoted value of a filter does not close it.
+func pathBracketEnd(path string) int {
+	end := strings.IndexByte(path, ']')
+	op := strings.Index(path, "==")
+	if op < 0 || op > end {
+		return end
+	}
+	value := strings.TrimSpace(path[op+2:])
+	if value == "" || (value[0] != '\'' && value[0] != '"') {
+		return end
+	}
+	start := op + 2 + strings.IndexByte(path[op+2:], value[0]) + 1
+	closing := strings.IndexByte(path[start:], value[0])
+	if closing < 0 {
+		return -1
+	}
+	start += closing
+	if end = strings.IndexByte(path[start:], ']'); end < 0 {
+		return -1
+	}
+	return start + end
 }
 
 // parsePathFilter parses "key=='value'" (or "key==value").
