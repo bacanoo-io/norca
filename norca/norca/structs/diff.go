@@ -254,58 +254,9 @@ func (tg *TaskGroup) Diff(other *TaskGroup, contextual bool) (*TaskGroupDiff, er
 		newPrimitiveFlat = flatmap.Flatten(other, filter, true)
 	}
 
-	// ShutdownDelay diff
-	if oldPrimitiveFlat != nil && newPrimitiveFlat != nil {
-		if tg.ShutdownDelay == nil {
-			oldPrimitiveFlat["ShutdownDelay"] = ""
-		} else {
-			oldPrimitiveFlat["ShutdownDelay"] = fmt.Sprintf("%d", *tg.ShutdownDelay)
-		}
-		if other.ShutdownDelay == nil {
-			newPrimitiveFlat["ShutdownDelay"] = ""
-		} else {
-			newPrimitiveFlat["ShutdownDelay"] = fmt.Sprintf("%d", *other.ShutdownDelay)
-		}
-	}
-
-	// Preemptible diff (Norca)
-	if oldPrimitiveFlat != nil && newPrimitiveFlat != nil {
-		oldPrimitiveFlat["Preemptible"], newPrimitiveFlat["Preemptible"] = "", ""
-		if tg.Preemptible != nil {
-			oldPrimitiveFlat["Preemptible"] = strconv.FormatBool(*tg.Preemptible)
-		}
-		if other.Preemptible != nil {
-			newPrimitiveFlat["Preemptible"] = strconv.FormatBool(*other.Preemptible)
-		}
-	}
-
-	// StopAfterClientDisconnect diff
-	if oldPrimitiveFlat != nil && newPrimitiveFlat != nil {
-		if tg.StopAfterClientDisconnect == nil {
-			oldPrimitiveFlat["StopAfterClientDisconnect"] = ""
-		} else {
-			oldPrimitiveFlat["StopAfterClientDisconnect"] = fmt.Sprintf("%d", *tg.StopAfterClientDisconnect)
-		}
-		if other.StopAfterClientDisconnect == nil {
-			newPrimitiveFlat["StopAfterClientDisconnect"] = ""
-		} else {
-			newPrimitiveFlat["StopAfterClientDisconnect"] = fmt.Sprintf("%d", *other.StopAfterClientDisconnect)
-		}
-	}
-
-	// MaxClientDisconnect diff
-	if oldPrimitiveFlat != nil && newPrimitiveFlat != nil {
-		if tg.MaxClientDisconnect == nil {
-			oldPrimitiveFlat["MaxClientDisconnect"] = ""
-		} else {
-			oldPrimitiveFlat["MaxClientDisconnect"] = fmt.Sprintf("%d", *tg.MaxClientDisconnect)
-		}
-		if other.MaxClientDisconnect == nil {
-			newPrimitiveFlat["MaxClientDisconnect"] = ""
-		} else {
-			newPrimitiveFlat["MaxClientDisconnect"] = fmt.Sprintf("%d", *other.MaxClientDisconnect)
-		}
-	}
+	// The fields that are pointers, which Flatten leaves out
+	tg.flattenPointers(oldPrimitiveFlat)
+	other.flattenPointers(newPrimitiveFlat)
 
 	// Diff the primitive fields.
 	diff.Fields = fieldDiffs(oldPrimitiveFlat, newPrimitiveFlat, false)
@@ -422,6 +373,29 @@ func (tg *TaskGroup) Diff(other *TaskGroup, contextual bool) (*TaskGroupDiff, er
 	diff.Tasks = tasks
 
 	return diff, nil
+}
+
+// flattenPointers adds the fields of the group that are pointers to its flat
+// map, which is nil for the missing side of a group that is new or goes away.
+// A field that is not set is empty.
+func (tg *TaskGroup) flattenPointers(flat map[string]string) {
+	if flat == nil {
+		return
+	}
+	for name, d := range map[string]*time.Duration{
+		"ShutdownDelay":             tg.ShutdownDelay,
+		"StopAfterClientDisconnect": tg.StopAfterClientDisconnect,
+		"MaxClientDisconnect":       tg.MaxClientDisconnect,
+	} {
+		flat[name] = ""
+		if d != nil {
+			flat[name] = strconv.FormatInt(int64(*d), 10)
+		}
+	}
+	flat["Preemptible"] = ""
+	if tg.Preemptible != nil {
+		flat["Preemptible"] = strconv.FormatBool(*tg.Preemptible)
+	}
 }
 
 func (tg *TaskGroupDiff) GoString() string {
@@ -1601,16 +1575,17 @@ func connectGatewayProxyDiff(prev, next *ConsulGatewayProxy, contextual bool) *O
 	}
 
 	// Diff the ConnectTimeout field (dur ptr). (i.e. convert to string for comparison)
-	if oldPrimitiveFlat != nil && newPrimitiveFlat != nil {
-		if prev.ConnectTimeout == nil {
-			oldPrimitiveFlat["ConnectTimeout"] = ""
-		} else {
-			oldPrimitiveFlat["ConnectTimeout"] = prev.ConnectTimeout.String()
+	// The missing side of a proxy that is new or goes away has no flat map.
+	for _, side := range []struct {
+		proxy *ConsulGatewayProxy
+		flat  map[string]string
+	}{{prev, oldPrimitiveFlat}, {next, newPrimitiveFlat}} {
+		if side.flat == nil {
+			continue
 		}
-		if next.ConnectTimeout == nil {
-			newPrimitiveFlat["ConnectTimeout"] = ""
-		} else {
-			newPrimitiveFlat["ConnectTimeout"] = next.ConnectTimeout.String()
+		side.flat["ConnectTimeout"] = ""
+		if side.proxy.ConnectTimeout != nil {
+			side.flat["ConnectTimeout"] = side.proxy.ConnectTimeout.String()
 		}
 	}
 

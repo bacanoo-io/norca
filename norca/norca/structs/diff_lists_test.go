@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/shoenig/test/must"
 )
 
@@ -290,4 +291,57 @@ func TestJobDiff_OrderOfLists(t *testing.T) {
 			must.SliceEmpty(t, shownFields(t, tc.old, tc.old.Copy()))
 		})
 	}
+}
+
+// The plan shows every field of a group and of a gateway that is new or that
+// goes away.
+func TestJobDiff_FieldsOfAddedAndDeleted(t *testing.T) {
+	ci.Parallel(t)
+
+	group := &TaskGroup{
+		Name:                      "g",
+		ShutdownDelay:             pointer.Of(5 * time.Second),
+		StopAfterClientDisconnect: pointer.Of(6 * time.Second),
+		MaxClientDisconnect:       pointer.Of(7 * time.Second),
+		Preemptible:               pointer.Of(false),
+	}
+	gateway := &Service{Name: "gw", Connect: &ConsulConnect{Gateway: &ConsulGateway{
+		Proxy: &ConsulGatewayProxy{ConnectTimeout: pointer.Of(time.Second)},
+		Mesh:  &ConsulMeshConfigEntry{},
+	}}}
+	added, err := (&Job{ID: "web"}).Diff(&Job{ID: "web", TaskGroups: []*TaskGroup{group}}, false)
+	must.NoError(t, err)
+	must.Eq(t, []*FieldDiff{
+		{Type: DiffTypeAdded, Name: "Count", New: "0"},
+		{Type: DiffTypeAdded, Name: "MaxClientDisconnect", New: "7000000000"},
+		{Type: DiffTypeAdded, Name: "Preemptible", New: "false"},
+		{Type: DiffTypeAdded, Name: "ShutdownDelay", New: "5000000000"},
+		{Type: DiffTypeAdded, Name: "StopAfterClientDisconnect", New: "6000000000"},
+	}, added.TaskGroups[0].Fields)
+	deleted, err := (&Job{ID: "web", TaskGroups: []*TaskGroup{group}}).Diff(&Job{ID: "web"}, false)
+	must.NoError(t, err)
+	must.Eq(t, []*FieldDiff{
+		{Type: DiffTypeDeleted, Name: "Count", Old: "0"},
+		{Type: DiffTypeDeleted, Name: "MaxClientDisconnect", Old: "7000000000"},
+		{Type: DiffTypeDeleted, Name: "Preemptible", Old: "false"},
+		{Type: DiffTypeDeleted, Name: "ShutdownDelay", Old: "5000000000"},
+		{Type: DiffTypeDeleted, Name: "StopAfterClientDisconnect", Old: "6000000000"},
+	}, deleted.TaskGroups[0].Fields)
+
+	// A group without them has no line for them.
+	plain, err := (&Job{ID: "web"}).Diff(&Job{ID: "web", TaskGroups: []*TaskGroup{{Name: "g"}}}, false)
+	must.NoError(t, err)
+	must.Eq(t, []*FieldDiff{{Type: DiffTypeAdded, Name: "Count", New: "0"}}, plain.TaskGroups[0].Fields)
+
+	must.SliceContains(t, shownFields(t, &TaskGroup{Name: "g"}, groupWithService(gateway)),
+		`Service.ConsulConnect.Gateway.Proxy.ConnectTimeout: "" => "1s"`)
+	must.SliceContains(t, shownFields(t, groupWithService(gateway), &TaskGroup{Name: "g"}),
+		`Service.ConsulConnect.Gateway.Proxy.ConnectTimeout: "1s" => ""`)
+
+	// A mesh gateway has no fields of its own, but its block is shown.
+	noMesh := &ConsulGateway{Proxy: gateway.Connect.Gateway.Proxy}
+	mesh := connectGatewayDiff(noMesh, gateway.Connect.Gateway, false)
+	must.Eq(t, []string{"Mesh Added: "}, diffLines(mesh.Objects))
+	mesh = connectGatewayDiff(gateway.Connect.Gateway, noMesh, false)
+	must.Eq(t, []string{"Mesh Deleted: "}, diffLines(mesh.Objects))
 }

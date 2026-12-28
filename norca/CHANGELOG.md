@@ -410,6 +410,8 @@ BUG FIXES:
 
 * client: An event of a file in a stream of the file system API, such as `file deleted` or `file truncated`, comes once. The client sent it a second time, in a frame without data.
 
+* jobs: The plan of a job shows `shutdown_delay`, `stop_after_client_disconnect`, `max_client_disconnect` and `preemptible` of a group that is new or removed, and the `connect_timeout` of a gateway that is.
+
 * csi: The expected number of controllers and nodes of a plugin is the sum of all groups of its job. Before, only the last group counted. While two versions of a plugin run side by side, what the plugin can do no longer changes from request to request: it needs all of its healthy controllers for that, and volumes are attached and detached as long as one of them does it.
 
 * volumes: The servers refuse a CSI volume with an access mode or an attachment mode that does not exist, or with a `capacity_min` above its `capacity_max`, and a job with such a mode in its `volume` block. No plugin and no job could use them. The example of `norca volume init` had such a mode, `single-node-reader`; it is `single-node-reader-only`.
