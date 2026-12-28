@@ -2842,6 +2842,7 @@ func TestACLEndpoint_ListAuthMethods(t *testing.T) {
 	must.Eq(t, 1000, resp3.Index)
 	must.Len(t, 2, resp3.AuthMethods)
 	must.Eq(t, resp3.AuthMethods[0].Name, am1.Name)
+	must.SliceEmpty(t, resp3.AuthMethods[0].Hash)
 }
 
 func TestACLEndpoint_ListAuthMethods_Blocking(t *testing.T) {

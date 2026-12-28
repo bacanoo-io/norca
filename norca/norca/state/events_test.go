@@ -1223,6 +1223,7 @@ func Test_eventsFromChanges_ACLAuthMethod(t *testing.T) {
 	eventPayload := receivedChange.Events[0].Payload.(*structs.ACLAuthMethodEvent)
 	inEvent := authMethod.Copy() // as the event has it, without the secret
 	inEvent.Config.OIDCClientSecret = ""
+	inEvent.Hash = nil
 	must.Eq(t, *inEvent, *eventPayload.AuthMethod) // not the pointers, whose Equal looks at the hash only
 
 	// The state still has it

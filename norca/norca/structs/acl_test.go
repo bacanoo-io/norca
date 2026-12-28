@@ -941,13 +941,22 @@ func TestACLAuthMethod_Stub(t *testing.T) {
 		Name:        am.Name,
 		Type:        am.Type,
 		Default:     am.Default,
-		Hash:        am.Hash,
 		CreateIndex: am.CreateIndex,
 		ModifyIndex: am.ModifyIndex,
 	})
 
 	nilAuthMethod := &ACLAuthMethod{}
 	must.Eq(t, nilAuthMethod.Stub(), &ACLAuthMethodStub{})
+}
+
+func TestACLAuthMethod_WithoutSecret(t *testing.T) {
+	ci.Parallel(t)
+
+	method := &ACLAuthMethod{Name: "sso", Config: &ACLAuthMethodConfig{OIDCClientID: "norca", OIDCClientSecret: "a"}}
+	method.SetHash()
+	shown := method.WithoutSecret()
+	must.Eq(t, &ACLAuthMethod{Name: "sso", Config: &ACLAuthMethodConfig{OIDCClientID: "norca"}}, shown)
+	must.Eq(t, "a", method.Config.OIDCClientSecret)
 }
 
 func TestACLAuthMethod_Equal(t *testing.T) {

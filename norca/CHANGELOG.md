@@ -110,6 +110,8 @@ SECURITY:
 
 * client: A file of an allocation with the content type `text/xml` is sent as `text/plain`, as the other types that a browser could run.
 
+* acl: More is kept out of what is shown and stored of an auth method with a client secret: the list of the auth methods, which everybody may read, has no `Hash` any more, and neither have the events. The `ModifyIndex` tells of a change.
+
 * namespaces: A namespace that still has secrets, secret engines or external services is not deleted. They stayed on the servers when it was deleted. The service intentions and the network policies of a namespace are now deleted with it. The error says how many of each kind are left, in one message for everything that keeps the namespace, and has the status 409.
 
 * namespaces: `norca namespace delete -purge-secrets`, the parameter `purge_secrets` of `DELETE /v1/namespace/<name>` and `DeleteOpts` of the `api` package delete the secrets of a namespace, with all of their versions, and its secret engines, with their roles and configuration, together with it in one step. The command asks before, unless `-yes` is given. It needs a management token, as each deletion of a namespace. The revocations of the leases are sent to the backends of the engines first. A secret engine with a lease that is not revoked keeps its namespace.

@@ -829,12 +829,13 @@ func (a *ACLAuthMethod) UnmarshalJSON(data []byte) (err error) {
 	return nil
 }
 
+// Stub returns the method for a list. Everybody may read the list: it has
+// nothing of the configuration, and no hash of it.
 func (a *ACLAuthMethod) Stub() *ACLAuthMethodStub {
 	return &ACLAuthMethodStub{
 		Name:        a.Name,
 		Type:        a.Type,
 		Default:     a.Default,
-		Hash:        a.Hash,
 		CreateIndex: a.CreateIndex,
 		ModifyIndex: a.ModifyIndex,
 	}
@@ -870,11 +871,15 @@ func (a *ACLAuthMethod) Copy() *ACLAuthMethod {
 	return c
 }
 
-// WithoutSecret returns a copy without the client secret of the identity provider, for events:
-// these are stored and passed on.
+// WithoutSecret returns a copy without the client secret of the identity provider, and without
+// the hash, which covers it, for events: these are stored and passed on.
 func (a *ACLAuthMethod) WithoutSecret() *ACLAuthMethod {
 	c := a.Copy()
-	if c != nil && c.Config != nil {
+	if c == nil {
+		return nil
+	}
+	c.Hash = nil
+	if c.Config != nil {
 		c.Config.OIDCClientSecret = ""
 	}
 	return c
@@ -1149,9 +1154,8 @@ type ACLAuthMethodStub struct {
 	Type    string
 	Default bool
 
-	// Hash is the hashed value of the auth-method and is generated using all
-	// fields from the full object except the create and modify times and
-	// indexes.
+	// Hash is always empty: the hash of an auth method covers its client
+	// secret, and everybody may read the list. ModifyIndex tells of a change.
 	Hash []byte
 
 	CreateIndex uint64
