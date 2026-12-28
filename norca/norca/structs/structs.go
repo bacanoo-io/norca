@@ -14154,11 +14154,19 @@ func (p *Plan) AppendUnknownAlloc(alloc *Allocation) {
 
 // WithdrawUnknown takes the change of an allocation to unknown out of the plan (Norca).
 func (p *Plan) WithdrawUnknown(alloc *Allocation) {
+	existing := p.NodeAllocation[alloc.NodeID]
 	var kept []*Allocation
-	for _, a := range p.NodeAllocation[alloc.NodeID] {
+	for _, a := range existing {
 		if a.ID != alloc.ID || a.ClientStatus != AllocClientStatusUnknown {
 			kept = append(kept, a)
 		}
+	}
+	if len(kept) == len(existing) {
+		return
+	}
+	// The plan stops the allocation as well, which it did after this change.
+	if i := slices.Index(p.Steps, alloc.ID); i >= 0 {
+		p.Steps = slices.Delete(p.Steps, i, i+1)
 	}
 	if len(kept) > 0 {
 		p.NodeAllocation[alloc.NodeID] = kept

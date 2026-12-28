@@ -6,6 +6,10 @@ package structs
 import (
 	"slices"
 	"testing"
+
+	"github.com/shoenig/test/must"
+
+	"github.com/bacanoo-io/norca/norca/ci"
 )
 
 // TestPlan_WithdrawStoppedAlloc takes a stop out of a plan whose node list
@@ -112,4 +116,37 @@ func TestPlan_WithdrawStoppedAlloc(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestPlan_WithdrawUnknown takes the change to unknown of an allocation out of a plan that also
+// stops it: the step that is left is the one of the stop.
+func TestPlan_WithdrawUnknown(t *testing.T) {
+	ci.Parallel(t)
+
+	alloc := func(id string) *Allocation {
+		return &Allocation{ID: id, NodeID: "node", ClientStatus: AllocClientStatusUnknown}
+	}
+	plan := func() *Plan {
+		p := (&Evaluation{ID: "eval"}).MakePlan(nil)
+		p.AppendUnknownAlloc(alloc("lost"))
+		p.AppendUnknownAlloc(alloc("other"))
+		p.AppendStoppedAlloc(alloc("lost"), "replaced", "", "")
+		return p
+	}
+
+	p := plan()
+	p.WithdrawUnknown(alloc("lost"))
+	must.Eq(t, []string{"other", "lost"}, p.Steps)
+	must.Len(t, 1, p.NodeAllocation["node"])
+	must.Eq(t, "other", p.NodeAllocation["node"][0].ID)
+	must.Len(t, 1, p.NodeUpdate["node"])
+
+	// There is nothing more to take out.
+	p.WithdrawUnknown(alloc("lost"))
+	p.WithdrawUnknown(alloc("strange"))
+	must.Eq(t, []string{"other", "lost"}, p.Steps)
+
+	p.WithdrawUnknown(alloc("other"))
+	must.Eq(t, []string{"lost"}, p.Steps)
+	must.MapEmpty(t, p.NodeAllocation)
 }
