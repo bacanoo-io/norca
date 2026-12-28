@@ -642,6 +642,9 @@ func (v *CSIVolume) InUse() bool {
 
 // Copy returns a deep copy of the volume.
 func (v *CSIVolume) Copy() *CSIVolume {
+	if v == nil {
+		return nil
+	}
 	out := new(CSIVolume)
 	*out = *v
 	out.newStructs() // zero-out the non-primitive structs
@@ -1359,6 +1362,9 @@ func (p *CSIPlugin) newStructs() {
 }
 
 func (p *CSIPlugin) Copy() *CSIPlugin {
+	if p == nil {
+		return nil
+	}
 	copy := *p
 	out := &copy
 	out.newStructs()

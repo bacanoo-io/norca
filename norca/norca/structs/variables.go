@@ -234,6 +234,9 @@ func (vd *VariableDecrypted) Canonicalize() {
 // Copy returns a fully hydrated copy of VariableMetadata that can be
 // manipulated while ensuring the original is not touched.
 func (sv *VariableMetadata) Copy() *VariableMetadata {
+	if sv == nil {
+		return nil
+	}
 	var out = *sv
 	return &out
 }

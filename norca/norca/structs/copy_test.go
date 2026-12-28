@@ -22,13 +22,18 @@ import (
 var copiedTypes = []any{
 	&Job{}, &Allocation{}, &Node{}, &Evaluation{}, &Deployment{}, &JobSummary{}, &JobSubmission{},
 	&Namespace{}, &NodePool{}, &ACLToken{}, &NodeEvent{}, &ComparableResources{}, &SchedulerConfiguration{},
+	&ACLRole{}, &ACLAuthMethod{}, &ACLBindingRule{}, &RootKeyMeta{}, &VariableEncrypted{}, &VariableDecrypted{},
+	&CSIVolume{}, &CSIPlugin{}, &CSIInfo{}, &CSIVolumeNodeUsage{}, &TaskCSIPluginConfig{},
+	&ClientHostVolumeConfig{}, &ServiceRegistration{}, &ServiceIntention{},
 }
 
-// sharedOnPurpose are the parts that a copy shares with the original, as nothing ever writes to
-// them: a longer list or another object takes their place.
+// sharedOnPurpose are the ends of the paths of the parts that a copy shares with the original, as
+// nothing ever writes to them: a longer list or another object takes their place.
 var sharedOnPurpose = []string{
-	"Allocation.AllocStates",
-	"Allocation.ClientStop",
+	".AllocStates",
+	".ClientStop",
+	// never stored: they are made for each answer
+	"CSIPlugin.Allocations[]",
 }
 
 // withCopy returns the types with a Copy method among t and what its fields lead to.
@@ -158,7 +163,7 @@ func TestCopy_SharesNothing(t *testing.T) {
 			}
 			must.Eq(t, original.Elem().Interface(), copied.Interface(), must.Sprint("the copy is not the same"))
 			sharedParts(typ.Name(), original.Elem(), copied, func(path string) {
-				if !slices.Contains(sharedOnPurpose, path) {
+				if !slices.ContainsFunc(sharedOnPurpose, func(end string) bool { return strings.HasSuffix(path, end) }) {
 					t.Errorf("the copy shares %s with the original", path)
 				}
 			})
