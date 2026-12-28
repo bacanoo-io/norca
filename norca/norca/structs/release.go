@@ -962,7 +962,8 @@ func (r *ReleaseResource) HasHookPhase(phase string) bool {
 	return slices.Contains(splitReleaseHooks(r.Job.Meta[ReleaseMetaHook]), phase)
 }
 
-// HookWeight returns the weight of a hook job (pack.hook_weight).
+// HookWeight returns the weight of a hook job (pack.hook_weight), which
+// Validate has checked.
 func (r *ReleaseResource) HookWeight() int {
 	if r.Job == nil {
 		return 0
@@ -1126,6 +1127,11 @@ func (r *ReleaseResource) Validate() error {
 			case ReleaseHookDeleteOnSuccess, ReleaseHookDeleteAlways, ReleaseHookDeleteNever:
 			default:
 				return fmt.Errorf("job %q: invalid %s %q", r.Job.ID, ReleaseMetaHookDelete, r.Job.Meta[ReleaseMetaHookDelete])
+			}
+			if v := strings.TrimSpace(r.Job.Meta[ReleaseMetaHookWeight]); v != "" {
+				if _, err := strconv.Atoi(v); err != nil {
+					return fmt.Errorf("job %q: invalid %s %q, must be a whole number", r.Job.ID, ReleaseMetaHookWeight, v)
+				}
 			}
 			if v := r.Job.Meta[ReleaseMetaHookTimeout]; v != "" {
 				if d, err := time.ParseDuration(v); err != nil || d <= 0 {

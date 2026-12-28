@@ -696,6 +696,8 @@ BUG FIXES:
 
 * secrets: A read of a secret while it is written returns one of its versions. Before, it could fail with a version that is not found.
 
+* releases: A hook job whose `pack.hook_weight` is no whole number, such as `first` or `1.5`, is refused. It counted as 0, so the hooks could run in another order than written.
+
 * releases: The resources of a release have at most 8 MiB before they are compressed. An apply with more is refused with the size and the limit, before anything is written. Before, a release above 64 MiB was applied, but no server could read its revision, so it could not be changed or removed. `norca release uninstall` removes a release with a revision that can't be read by the list of its resources, without its hooks, and warns of what may be left.
 
 * objects: An object kind whose `scale` paths can never be used, such as `spec.items[0].count` or `spec.`, is refused. Before, its author learned of it at the first scaling, which failed or wrote a field without a name. An observed generation that is no whole number, or too large, counts as not reported.
