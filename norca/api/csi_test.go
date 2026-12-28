@@ -5,107 +5,106 @@
 package api
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/api/internal/testutil"
 	"github.com/shoenig/test/must"
 )
 
-// TestCSIVolumes_CRUD fails because of a combination of removing the job to plugin creation
-// pathway and checking for plugin existence (but not yet health) at registration time.
-// There are two possible solutions:
-// 1. Expose the test server RPC server and force a Node.Update to fingerprint a plugin
-// 2. Build and deploy a dummy CSI plugin via a job, and have it really fingerprint
-func TestCSIVolumes_CRUD(t *testing.T) {
+func TestCSIVolumes_List(t *testing.T) {
 	testutil.Parallel(t)
 
-	c, s, root := makeACLClient(t, nil, nil)
+	c, s, _ := makeACLClient(t, nil, nil)
 	defer s.Stop()
-	v := c.CSIVolumes()
 
-	// Successful empty result
-	vols, qm, err := v.List(nil)
+	vols, _, err := c.CSIVolumes().List(nil)
 	must.NoError(t, err)
-	// must.Positive(t, qm.LastIndex) TODO(tgross), this was always broken?
-	_ = qm
 	must.SliceEmpty(t, vols)
+}
 
-	_ = root
-	// FIXME we're bailing out here until one of the fixes is available
-	/*
+func TestCSIVolumes_Requests(t *testing.T) {
+	testutil.Parallel(t)
 
-		// Authorized QueryOpts. Use the root token to just bypass ACL details
-		opts := &QueryOptions{
-			Region:    "global",
-			Namespace: "default",
-			AuthToken: root.SecretID,
-		}
+	c, requests := recordingServer(t, `{"Volumes":[],"Snapshots":[]}`)
+	v := c.CSIVolumes()
+	page := &QueryOptions{PerPage: 5, NextToken: "n"}
 
-		wpts := &WriteOptions{
-			Region:    "global",
-			Namespace: "default",
-			AuthToken: root.SecretID,
-		}
+	_, _, err := v.Info("vol/1", nil)
+	must.NoError(t, err)
+	_, err = v.Register(&CSIVolume{ID: "vol"}, nil)
+	must.NoError(t, err)
+	_, _, err = v.Create(&CSIVolume{ID: "vol"}, nil)
+	must.NoError(t, err)
+	must.NoError(t, v.Deregister("vol", true, nil))
+	must.NoError(t, v.DeleteOpts(&CSIVolumeDeleteRequest{ExternalVolumeID: "vol"}, nil))
+	must.NoError(t, v.Detach("vol", "n&force=true", nil))
+	_, _, err = v.ListExternal("p", nil)
+	must.NoError(t, err)
+	_, _, err = v.ListExternal("p", page)
+	must.NoError(t, err)
+	_, _, err = v.ListSnapshots("p", "", nil)
+	must.NoError(t, err)
+	_, _, err = v.ListSnapshots("p", "", page)
+	must.NoError(t, err)
+	must.NoError(t, v.DeleteSnapshot(&CSISnapshot{ID: "s", PluginID: "p"}, nil))
+	must.Eq(t, []string{
+		"GET /v1/volume/csi/vol%2F1",
+		"PUT /v1/volume/csi/vol",
+		"PUT /v1/volume/csi/vol/create",
+		"DELETE /v1/volume/csi/vol?force=true",
+		"DELETE /v1/volume/csi/vol/delete",
+		"DELETE /v1/volume/csi/vol/detach?node=n%26force%3Dtrue",
+		"GET /v1/volumes/external?plugin_id=p",
+		"GET /v1/volumes/external?next_token=n&per_page=5&plugin_id=p",
+		"GET /v1/volumes/snapshot?plugin_id=p",
+		"GET /v1/volumes/snapshot?next_token=n&per_page=5&plugin_id=p",
+		"DELETE /v1/volumes/snapshot?plugin_id=p&snapshot_id=s",
+	}, requests())
+}
 
-		// Create node plugins
-		nodes, _, err := c.Nodes().List(nil)
-		require.NoError(t, err)
-		require.Equal(t, 1, len(nodes))
+// The volumes of a plugin are not those whose ID begins with its ID.
+func TestCSIVolumes_PluginList(t *testing.T) {
+	testutil.Parallel(t)
 
-		nodeStub := nodes[0]
-		node, _, err := c.Nodes().Info(nodeStub.ID, nil)
-		require.NoError(t, err)
-		node.CSINodePlugins = map[string]*CSIInfo{
-			"foo": {
-				PluginID:                 "foo",
-				Healthy:                  true,
-				RequiresControllerPlugin: false,
-				RequiresTopologies:       false,
-				NodeInfo: &CSINodeInfo{
-					ID:         nodeStub.ID,
-					MaxVolumes: 200,
-				},
-			},
-		}
+	c, requests := recordingServer(t, `[]`)
+	_, _, err := c.CSIVolumes().PluginList("p")
+	must.NoError(t, err)
+	must.Eq(t, []string{"GET /v1/volumes?plugin_id=p&type=csi"}, requests())
+}
 
-		// Register a volume
-		// This id is here as a string to avoid importing helper, which causes the lint
-		// rule that checks that the api package is isolated to fail
-		id := "DEADBEEF-31B5-8F78-7986-DD404FDA0CD1"
-		_, err = v.Register(&CSIVolume{
-			ID:             id,
-			Namespace:      "default",
-			PluginID:       "foo",
-			AccessMode:     CSIVolumeAccessModeMultiNodeSingleWriter,
-			AttachmentMode: CSIVolumeAttachmentModeFilesystem,
-			Topologies:     []*CSITopology{{Segments: map[string]string{"foo": "bar"}}},
-		}, wpts)
-		require.NoError(t, err)
+func TestCSIVolumes_ListSnapshots_Secrets(t *testing.T) {
+	testutil.Parallel(t)
 
-		// Successful result with volumes
-		vols, qm, err = v.List(opts)
-		require.NoError(t, err)
-		require.NotEqual(t, 0, qm.LastIndex)
-		require.Equal(t, 1, len(vols))
+	got := make(chan string, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got <- r.Header.Get(csiSecretsHeader)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+	conf := DefaultConfig()
+	conf.Address = srv.URL
+	c, err := NewClient(conf)
+	must.NoError(t, err)
 
-		// Successful info query
-		vol, qm, err := v.Info(id, opts)
-		require.NoError(t, err)
-		require.Equal(t, "bar", vol.Topologies[0].Segments["foo"])
+	_, _, err = c.CSIVolumes().ListSnapshots("p", "user=test", nil)
+	must.NoError(t, err)
+	must.Eq(t, "user=test", <-got)
+}
 
-		// Deregister the volume
-		err = v.Deregister(id, true, wpts)
-		require.NoError(t, err)
+// The separators of the header are escaped in the names and the values, so
+// that the agent gets each secret as it is.
+func TestCSISecrets_Header(t *testing.T) {
+	testutil.Parallel(t)
 
-		// Successful empty result
-		vols, qm, err = v.List(nil)
-		require.NoError(t, err)
-		require.NotEqual(t, 0, qm.LastIndex)
-		require.Equal(t, 0, len(vols))
-
-		// Failed info query
-		vol, qm, err = v.Info(id, opts)
-		require.Error(t, err, "missing")
-
-	*/
+	for want, secrets := range map[string]CSISecrets{
+		"":                         nil,
+		"user=test":                {"user": "test"},
+		"b64=dGVzdA==":             {"b64": "dGVzdA=="},
+		"pass=a%2Cb%25%2C%20x=y+z": {"pass": "a,b%, x=y+z"},
+		"a%3Db%2Cc=line%0A":        {"a=b,c": "line\n"},
+	} {
+		must.Eq(t, want, secrets.header())
+	}
 }

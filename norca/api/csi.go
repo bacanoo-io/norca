@@ -42,12 +42,7 @@ func (v *CSIVolumes) ListExternal(pluginID string, q *QueryOptions) (*CSIVolumeL
 
 	qp := url.Values{}
 	qp.Set("plugin_id", pluginID)
-	if q.NextToken != "" {
-		qp.Set("next_token", q.NextToken)
-	}
-	if q.PerPage != 0 {
-		qp.Set("per_page", fmt.Sprint(q.PerPage))
-	}
+	setPage(qp, q)
 
 	qm, err := v.client.query("/v1/volumes/external?"+qp.Encode(), &resp, q)
 	if err != nil {
@@ -58,9 +53,23 @@ func (v *CSIVolumes) ListExternal(pluginID string, q *QueryOptions) (*CSIVolumeL
 	return resp, qm, nil
 }
 
+// setPage adds the page that the options ask for. The paths of these requests have
+// it already, as the plugin makes the pages.
+func setPage(qp url.Values, q *QueryOptions) {
+	if q == nil {
+		return
+	}
+	if q.NextToken != "" {
+		qp.Set("next_token", q.NextToken)
+	}
+	if q.PerPage != 0 {
+		qp.Set("per_page", fmt.Sprint(q.PerPage))
+	}
+}
+
 // PluginList returns all CSI volumes for the specified plugin id
 func (v *CSIVolumes) PluginList(pluginID string) ([]*CSIVolumeListStub, *QueryMeta, error) {
-	return v.List(&QueryOptions{Prefix: pluginID})
+	return v.List(&QueryOptions{Params: map[string]string{"plugin_id": pluginID}})
 }
 
 // Info is used to retrieve a single CSIVolume
@@ -126,7 +135,7 @@ func (v *CSIVolumes) DeleteOpts(req *CSIVolumeDeleteRequest, w *WriteOptions) er
 // node. This is used in the case that the node is temporarily lost and the
 // allocations are unable to drop their claims automatically.
 func (v *CSIVolumes) Detach(volID, nodeID string, w *WriteOptions) error {
-	_, err := v.client.delete(fmt.Sprintf("/v1/volume/csi/%v/detach?node=%v", url.PathEscape(volID), nodeID), nil, nil, w)
+	_, err := v.client.delete(fmt.Sprintf("/v1/volume/csi/%v/detach?node=%v", url.PathEscape(volID), url.QueryEscape(nodeID)), nil, nil, w)
 	return err
 }
 
@@ -185,11 +194,9 @@ func (v *CSIVolumes) ListSnapshots(pluginID string, secrets string, q *QueryOpti
 	if pluginID != "" {
 		qp.Set("plugin_id", pluginID)
 	}
-	if q.NextToken != "" {
-		qp.Set("next_token", q.NextToken)
-	}
-	if q.PerPage != 0 {
-		qp.Set("per_page", fmt.Sprint(q.PerPage))
+	setPage(qp, q)
+	if secrets != "" {
+		q = q.withHeader(csiSecretsHeader, secrets)
 	}
 
 	qm, err := v.client.query("/v1/volumes/snapshot?"+qp.Encode(), &resp, q)
@@ -277,12 +284,16 @@ type CSISecrets map[string]string
 // csiSecretsHeader is the header that carries the CSISecrets of a request.
 const csiSecretsHeader = "X-Nomad-CSI-Secrets"
 
-// header returns the secrets as the value of csiSecretsHeader.
+// header returns the secrets as the value of csiSecretsHeader: key=value pairs
+// with commas between them. The keys and values are percent-encoded, so that they
+// can have any character, also a comma.
 func (s CSISecrets) header() string {
-	pairs := []string{}
+	pairs := make([]string, 0, len(s))
 	for k, v := range s {
-		pairs = append(pairs, fmt.Sprintf("%v=%v", k, v))
+		k = strings.ReplaceAll(url.PathEscape(k), "=", "%3D")
+		pairs = append(pairs, k+"="+url.PathEscape(v))
 	}
+	sort.Strings(pairs)
 	return strings.Join(pairs, ",")
 }
 

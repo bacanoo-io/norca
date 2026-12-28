@@ -7,6 +7,7 @@ package api
 import (
 	"crypto/rand"
 	"fmt"
+	"reflect"
 	"testing"
 
 	"github.com/shoenig/test/must"
@@ -121,4 +122,55 @@ func generateUUID() string {
 		buf[6:8],
 		buf[8:10],
 		buf[10:16])
+}
+
+// filled returns a T whose fields all have a value, also below pointers, lists
+// and maps.
+func filled[T any]() *T {
+	out := new(T)
+	fill(reflect.ValueOf(out).Elem(), nil)
+	return out
+}
+
+// fill sets v and all below it. above has the types that v is a part of, as one
+// that holds itself has no end.
+func fill(v reflect.Value, above []reflect.Type) {
+	switch v.Kind() {
+	case reflect.Pointer:
+		for _, t := range above {
+			if t == v.Type().Elem() {
+				return
+			}
+		}
+		v.Set(reflect.New(v.Type().Elem()))
+		fill(v.Elem(), above)
+	case reflect.Struct:
+		above = append(above[:len(above):len(above)], v.Type())
+		for i := range v.NumField() {
+			if v.Type().Field(i).IsExported() {
+				fill(v.Field(i), above)
+			}
+		}
+	case reflect.Slice:
+		v.Set(reflect.MakeSlice(v.Type(), 1, 1))
+		fill(v.Index(0), above)
+	case reflect.Map:
+		key, value := reflect.New(v.Type().Key()).Elem(), reflect.New(v.Type().Elem()).Elem()
+		fill(key, above)
+		fill(value, above)
+		v.Set(reflect.MakeMap(v.Type()))
+		v.SetMapIndex(key, value)
+	case reflect.Interface:
+		v.Set(reflect.ValueOf("x"))
+	case reflect.String:
+		v.SetString("x")
+	case reflect.Bool:
+		v.SetBool(true)
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		v.SetInt(3)
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		v.SetUint(3)
+	case reflect.Float32, reflect.Float64:
+		v.SetFloat(3)
+	}
 }

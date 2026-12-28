@@ -17,13 +17,35 @@ import (
 
 // A program may keep one QueryOptions or WriteOptions for several calls, also
 // at the same time: no method of the module writes into the options it gets.
-// The test calls every method that takes options, so it covers new ones too.
+// Every request of a call has them. The test calls every method that takes
+// options, so it covers new ones too.
 func TestClient_KeepsCallerOptions(t *testing.T) {
 	testutil.Parallel(t)
 
 	// A list cannot be decoded from this: only the requests matter here.
+	c, requests := recordingServer(t, `{}`)
+
+	called := forEachHandle(c, func(name string, handle reflect.Value) int {
+		return callWithOptions(t, name, handle, requests)
+	})
+	must.Greater(t, 200, called)
+}
+
+// Options that are nil are none.
+func TestClient_TakesNilOptions(t *testing.T) {
+	testutil.Parallel(t)
+
 	c, _ := recordingServer(t, `{}`)
 
+	called := forEachHandle(c, func(name string, handle reflect.Value) int {
+		return callWithNilOptions(t, name, handle)
+	})
+	must.Greater(t, 200, called)
+}
+
+// forEachHandle calls f with each handle that the client gives, and returns the
+// sum of what f does.
+func forEachHandle(c *Client, f func(name string, handle reflect.Value) int) int {
 	called := 0
 	client := reflect.ValueOf(c)
 	for i := range client.NumMethod() {
@@ -33,15 +55,48 @@ func TestClient_KeepsCallerOptions(t *testing.T) {
 			handle.Type().Out(0).Kind() != reflect.Pointer {
 			continue
 		}
-		called += callWithOptions(t, client.Type().Method(i).Name, handle.Call(nil)[0])
+		called += f(client.Type().Method(i).Name, handle.Call(nil)[0])
 	}
-	called += callWithOptions(t, "Nodes().Meta", reflect.ValueOf(c.Nodes().Meta()))
-	must.Greater(t, 200, called)
+	return called + f("Nodes().Meta", reflect.ValueOf(c.Nodes().Meta()))
+}
+
+// callWithNilOptions calls each method of handle that takes options without them
+// and returns how many there were.
+func callWithNilOptions(t *testing.T, name string, handle reflect.Value) int {
+	called := 0
+	for i := range handle.NumMethod() {
+		method := handle.Method(i)
+		var args []reflect.Value
+		hasOptions := false
+		for j := range method.Type().NumIn() {
+			arg, _ := callArg(method.Type().In(j))
+			if typ := arg.Type(); typ == reflect.TypeFor[*QueryOptions]() || typ == reflect.TypeFor[*WriteOptions]() {
+				arg, hasOptions = reflect.Zero(typ), true
+			}
+			args = append(args, arg)
+		}
+		if !hasOptions {
+			continue
+		}
+		called++
+		t.Run(name+"."+handle.Type().Method(i).Name, func(t *testing.T) {
+			callMethod(method, args)
+		})
+	}
+	return called
+}
+
+func callMethod(method reflect.Value, args []reflect.Value) {
+	if method.Type().IsVariadic() {
+		method.CallSlice(args)
+	} else {
+		method.Call(args)
+	}
 }
 
 // callWithOptions calls each method of handle that takes options and returns how
 // many there were.
-func callWithOptions(t *testing.T, name string, handle reflect.Value) int {
+func callWithOptions(t *testing.T, name string, handle reflect.Value, requests func() []string) int {
 	called := 0
 	for i := range handle.NumMethod() {
 		method := handle.Method(i)
@@ -59,10 +114,9 @@ func callWithOptions(t *testing.T, name string, handle reflect.Value) int {
 		}
 		called++
 		t.Run(name+"."+handle.Type().Method(i).Name, func(t *testing.T) {
-			if method.Type().IsVariadic() {
-				method.CallSlice(args)
-			} else {
-				method.Call(args)
+			callMethod(method, args)
+			for _, request := range requests() {
+				must.StrContains(t, request, "region=west")
 			}
 			for j := range options {
 				got, want := options[j].Interface(), before[j].Interface()
@@ -79,13 +133,13 @@ func callArg(typ reflect.Type) (reflect.Value, bool) {
 	kept := map[string]string{"keep": "1"}
 	switch typ {
 	case reflect.TypeFor[*QueryOptions]():
-		return reflect.ValueOf(&QueryOptions{Prefix: "kept", Params: kept, Headers: kept}), true
+		return reflect.ValueOf(&QueryOptions{Region: "west", Prefix: "kept", Params: kept, Headers: kept}), true
 	case reflect.TypeFor[*WriteOptions]():
-		return reflect.ValueOf(&WriteOptions{Headers: kept}), true
+		return reflect.ValueOf(&WriteOptions{Region: "west", Headers: kept}), true
 	case reflect.TypeFor[*CSISnapshotListRequest]():
 		return reflect.ValueOf(&CSISnapshotListRequest{
 			Secrets:      CSISecrets{"k": "v"},
-			QueryOptions: QueryOptions{Headers: kept},
+			QueryOptions: QueryOptions{Region: "west", Headers: kept},
 		}), true
 	case reflect.TypeFor[context.Context]():
 		return reflect.ValueOf(context.Background()), false
@@ -96,7 +150,10 @@ func callArg(typ reflect.Type) (reflect.Value, bool) {
 	}
 	switch typ.Kind() {
 	case reflect.Pointer:
-		return reflect.New(typ.Elem()), false
+		// Filled, so that the call does not end before its requests.
+		arg := reflect.New(typ.Elem())
+		fill(arg.Elem(), nil)
+		return arg, false
 	case reflect.String:
 		return reflect.ValueOf("x").Convert(typ), false
 	default:

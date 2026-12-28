@@ -5,7 +5,9 @@
 package agent
 
 import (
+	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -219,7 +221,10 @@ func (s *HTTPServer) csiVolumeDelete(id string, resp http.ResponseWriter, req *h
 		return nil, CodedError(405, ErrInvalidMethod)
 	}
 
-	secrets := parseCSISecrets(req)
+	secrets, err := parseCSISecrets(req)
+	if err != nil {
+		return nil, err
+	}
 	args := structs.CSIVolumeDeleteRequest{
 		VolumeIDs: []string{id},
 		Secrets:   secrets,
@@ -304,7 +309,10 @@ func (s *HTTPServer) csiSnapshotDelete(resp http.ResponseWriter, req *http.Reque
 	snap.PluginID = query.Get("plugin_id")
 	snap.ID = query.Get("snapshot_id")
 
-	secrets := parseCSISecrets(req)
+	secrets, err := parseCSISecrets(req)
+	if err != nil {
+		return nil, err
+	}
 	snap.Secrets = secrets
 
 	args.Snapshots = []*structs.CSISnapshot{snap}
@@ -327,7 +335,10 @@ func (s *HTTPServer) csiSnapshotList(resp http.ResponseWriter, req *http.Request
 
 	query := req.URL.Query()
 	args.PluginID = query.Get("plugin_id")
-	secrets := parseCSISecrets(req)
+	secrets, err := parseCSISecrets(req)
+	if err != nil {
+		return nil, err
+	}
 	args.Secrets = secrets
 	var out structs.CSISnapshotListResponse
 	if err := s.agent.RPC("CSIVolume.ListSnapshots", &args, &out); err != nil {
@@ -405,25 +416,29 @@ func (s *HTTPServer) CSIPluginSpecificRequest(resp http.ResponseWriter, req *htt
 	return out.Plugin, nil
 }
 
-// parseCSISecrets extracts a map of k/v pairs from the CSI secrets
-// header. Silently ignores invalid secrets
-func parseCSISecrets(req *http.Request) structs.CSISecrets {
-	secretsHeader := req.Header.Get("X-Nomad-CSI-Secrets")
-	if secretsHeader == "" {
-		return nil
-	}
-
-	secrets := map[string]string{}
-	secretkvs := strings.Split(secretsHeader, ",")
-	for _, secretkv := range secretkvs {
-		if key, value, found := strings.Cut(secretkv, "="); found {
-			secrets[key] = value
+// parseCSISecrets returns the secrets of the header: key=value pairs with commas
+// between them, the keys and values percent-encoded. A pair that cannot be read is
+// an error, as the plugin would work without the secret otherwise. The error does
+// not have the text of the pair, which may be a part of a secret.
+func parseCSISecrets(req *http.Request) (structs.CSISecrets, error) {
+	var secrets structs.CSISecrets
+	for i, pair := range strings.Split(req.Header.Get("X-Nomad-CSI-Secrets"), ",") {
+		if pair == "" {
+			continue
 		}
+		key, value, found := strings.Cut(pair, "=")
+		key, keyErr := url.PathUnescape(key)
+		value, valueErr := url.PathUnescape(value)
+		if !found || key == "" || keyErr != nil || valueErr != nil {
+			return nil, CodedError(http.StatusBadRequest, fmt.Sprintf(
+				"X-Nomad-CSI-Secrets: entry %d is not key=value, with %%2C for a comma and %%25 for a percent sign", i+1))
+		}
+		if secrets == nil {
+			secrets = structs.CSISecrets{}
+		}
+		secrets[key] = value
 	}
-	if len(secrets) == 0 {
-		return nil
-	}
-	return structs.CSISecrets(secrets)
+	return secrets, nil
 }
 
 // csiPluginCapacity asks a controller of the plugin for the capacity of its

@@ -6,6 +6,7 @@ package agent
 
 import (
 	"bytes"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/require"
 )
 
@@ -55,22 +57,49 @@ func TestHTTP_CSIParseSecrets(t *testing.T) {
 		expect structs.CSISecrets
 	}{
 		{"", nil},
-		{"one", nil},
-		{"one,two", nil},
-		{"one,two=value_two",
-			structs.CSISecrets(map[string]string{"two": "value_two"})},
-		{"one=value_one,one=overwrite",
-			structs.CSISecrets(map[string]string{"one": "overwrite"})},
-		{"one=value_one,two=value_two",
-			structs.CSISecrets(map[string]string{"one": "value_one", "two": "value_two"})},
-		{"one=value_one=two,two=value_two",
-			structs.CSISecrets(map[string]string{"one": "value_one=two", "two": "value_two"})},
+		{",", nil},
+		{"one=", structs.CSISecrets{"one": ""}},
+		{"one=value_one,", structs.CSISecrets{"one": "value_one"}},
+		{"one=value_one,one=overwrite", structs.CSISecrets{"one": "overwrite"}},
+		{"one=value_one,two=value_two", structs.CSISecrets{"one": "value_one", "two": "value_two"}},
+		{"one=value_one=two,two=value_two", structs.CSISecrets{"one": "value_one=two", "two": "value_two"}},
+		{"one%3D%2C=a%2Cb%25+c", structs.CSISecrets{"one=,": "a,b%+c"}},
 	}
 	for _, tc := range testCases {
-		req, _ := http.NewRequest(http.MethodGet, "/v1/plugin/csi/foo", nil)
+		req := httptest.NewRequest(http.MethodGet, "/v1/volumes/snapshot", nil)
 		req.Header.Add("X-Nomad-CSI-Secrets", tc.val)
-		require.Equal(t, tc.expect, parseCSISecrets(req), tc.val)
+		secrets, err := parseCSISecrets(req)
+		must.NoError(t, err, must.Sprint(tc.val))
+		must.Eq(t, tc.expect, secrets, must.Sprint(tc.val))
 	}
+
+	// What is not a pair is refused and not left out, and the error does not
+	// repeat what may be a part of a secret.
+	for _, val := range []string{"hidden", "one=a,hidden", "=hidden", "one=hidden%", "hidden%2=a"} {
+		req := httptest.NewRequest(http.MethodGet, "/v1/volumes/snapshot", nil)
+		req.Header.Add("X-Nomad-CSI-Secrets", val)
+		_, err := parseCSISecrets(req)
+		var coded HTTPCodedError
+		must.True(t, errors.As(err, &coded), must.Sprint(val))
+		must.Eq(t, http.StatusBadRequest, coded.Code())
+		must.StrNotContains(t, err.Error(), "hidden")
+	}
+}
+
+// The secrets that the Go client sends reach the agent as they are.
+func TestHTTP_CSISecrets_FromClient(t *testing.T) {
+	ci.Parallel(t)
+
+	secrets := api.CSISecrets{"password": "a,b=c%2C d+\"\u00e4\n", "key=1,2": "x", "empty": ""}
+	opts := &api.QueryOptions{}
+	opts.SetHeadersFromCSISecrets(secrets)
+	req := httptest.NewRequest(http.MethodGet, "/v1/volumes/snapshot", nil)
+	for name, value := range opts.Headers {
+		req.Header.Set(name, value)
+	}
+	got, err := parseCSISecrets(req)
+	must.NoError(t, err)
+	must.Eq(t, structs.CSISecrets(secrets), got)
 }
 
 func TestHTTP_CSIEndpointRegisterVolume(t *testing.T) {

@@ -590,6 +590,10 @@ BUG FIXES:
 
 * api: `Rigger.SetSelected` of the Go client reads the registry with the options of the call (region, token, headers). Before, it read it from the region of the client and without the token, and wrote it to the region of the call. `Rigger.SyncRegistry` returns the registry with its new `ModifyIndex`, which was 0, so that `SetSelected` can follow it.
 
+* api, csi: The secrets in the header `X-Nomad-CSI-Secrets` are percent-encoded: the Go client and the CLI do it, and the agent decodes them. Before, a value with a comma was cut there. Who sets the header without the Go client writes `%2C` for a comma and `%25` for a percent sign. An entry that cannot be read gives the status 400; it was left out without a word.
+
+* api: `CSIVolumes.PluginList` of the Go client returns the volumes of the plugin. Before, it returned those whose ID begins with the ID of the plugin. `CSIVolumes.ListSnapshots` sends the secrets that it is given, and neither it nor `ListExternal` crashes without options.
+
 * api: No call of the Go client changes the `QueryOptions` or `WriteOptions` that it gets, so a program can use one value for several calls, also at the same time. Before, the prefix, path or node of one call stayed in the options and went with the next ones, and the secrets of a CSI volume too. `Client.ACLOIDC()` returns a value that works.
 
 * exec: An exec session ends with the connection of its user, with and without a terminal. It went on in the agent, the client and the driver until the task ended, with the command that it had started. The end of the input alone still does not end the command.
