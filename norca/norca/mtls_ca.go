@@ -456,21 +456,24 @@ func (s *Server) runMTLSCA(stopCh <-chan struct{}) {
 		}
 		return err
 	}
+	// Norca: a change of the keyring (a rotation of the root key) wakes
+	// the loop at once, so the key of the CA is encrypted with the new
+	// active root key right away: until then the old root key can't be
+	// removed (Keyring.Delete answers 409). The timer stays for the
+	// rest of the maintenance.
+	watchKeyring := func() (<-chan error, context.CancelFunc) {
+		ctx, cancel := context.WithCancel(context.Background())
+		ws := memdb.NewWatchSet()
+		_, _ = s.State().GetActiveRootKeyMeta(ws)
+		return ws.WatchCh(ctx), cancel
+	}
+	keyringChanged, cancelWatch := watchKeyring()
+	defer func() { cancelWatch() }()
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	for {
-		// Norca: a change of the keyring (a rotation of the root key) wakes
-		// the loop at once, so the key of the CA is encrypted with the new
-		// active root key right away: until then the old root key can't be
-		// removed (Keyring.Delete answers 409). The timer stays for the
-		// rest of the maintenance.
-		watchCtx, cancelWatch := context.WithCancel(context.Background())
-		ws := memdb.NewWatchSet()
-		_, _ = s.State().GetActiveRootKeyMeta(ws)
-		keyringChanged := ws.WatchCh(watchCtx)
 		select {
 		case <-stopCh:
-			cancelWatch()
 			return
 		case <-timer.C:
 		case <-keyringChanged:
@@ -483,7 +486,10 @@ func (s *Server) runMTLSCA(stopCh <-chan struct{}) {
 			// Both CAs encrypt their keys with the active root key.
 			sched.wake()
 		}
+		// The next watch starts before the pass reads the keyring: a root key
+		// that is rotated during the pass wakes the loop again.
 		cancelWatch()
+		keyringChanged, cancelWatch = watchKeyring()
 		interval := mtlsCAInterval
 		if s.config.mtlsCAInterval > 0 {
 			interval = s.config.mtlsCAInterval

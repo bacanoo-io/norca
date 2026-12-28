@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/consulkv"
@@ -177,7 +178,13 @@ func TestConsulKVSeal_KeyInUse(t *testing.T) {
 	}
 	must.NotNil(t, gc(), must.Sprint("the key that seals a value of the Consul KV was removed"))
 
-	// Nor by hand.
+	// Nor by hand. The key of the CA of the region is encrypted with the active
+	// root key a moment after a rotation; until then it is the reason.
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		if active, _, _ := mtlsRegionRoots(t, s.srv); active != nil && active.SigningKeyID == newKey {
+			break
+		}
+	}
 	remove := func() error {
 		return s.srv.RPC("Keyring.Delete", &structs.KeyringDeleteRootKeyRequest{
 			KeyID:        oldKey,

@@ -220,6 +220,33 @@ func TestMTLSCA_ReconcileKeepsPrepared(t *testing.T) {
 	must.False(t, inUse)
 }
 
+// TestMTLSCA_RootKeyRotatedInAPass checks that the key of the CA follows a
+// root key that is rotated while the CA loop is at work for the one before,
+// and does not stay with the old root key until the next interval.
+func TestMTLSCA_RootKeyRotatedInAPass(t *testing.T) {
+	ci.Parallel(t)
+	srv, _ := newMTLSCATestServer(t, nil)
+
+	rotate := func() string {
+		var resp structs.KeyringRotateRootKeyResponse
+		must.NoError(t, srv.RPC("Keyring.Rotate", &structs.KeyringRotateRootKeyRequest{
+			WriteRequest: structs.WriteRequest{Region: "global"}}, &resp))
+		return resp.Key.KeyID
+	}
+	for i := range 60 {
+		rotate()
+		time.Sleep(time.Duration(i%6) * time.Millisecond / 2)
+		key := rotate()
+		var active *structs.MTLSRoot
+		for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(2 * time.Millisecond) {
+			if active, _, _ = mtlsRegionRoots(t, srv); active.SigningKeyID == key {
+				break
+			}
+		}
+		must.Eq(t, key, active.SigningKeyID, must.Sprintf("the key of the CA stays with an old root key after %d rotations", 2*(i+1)))
+	}
+}
+
 func TestMTLSCA_AutoRotationPreparesThenActivates(t *testing.T) {
 	ci.Parallel(t)
 
