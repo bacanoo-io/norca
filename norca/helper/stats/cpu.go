@@ -1,16 +1,18 @@
 // Copyright (c) HashiCorp, Inc.
+// Modifications Copyright (c) 2026 Norca contributors
 // SPDX-License-Identifier: MPL-2.0
 
 package stats
 
 import (
 	"runtime"
+	"sync/atomic"
 	"time"
 )
 
-var (
-	cpuTotalTicks uint64
-)
+// cpuTotalTicks is atomic: the CPU fingerprint of the client writes it while the
+// collectors of the usage read it.
+var cpuTotalTicks atomic.Uint64
 
 // CpuStats calculates cpu usage percentage
 type CpuStats struct {
@@ -67,7 +69,7 @@ func (c *CpuStats) calculatePercent(t1, t2 float64, timeDelta int64) float64 {
 
 // Set the total ticks available across all cores.
 func SetCpuTotalTicks(newCpuTotalTicks uint64) {
-	cpuTotalTicks = newCpuTotalTicks
+	cpuTotalTicks.Store(newCpuTotalTicks)
 }
 
 // CpuTotalTicks calculates the total MHz available across all cores.
@@ -79,5 +81,5 @@ func SetCpuTotalTicks(newCpuTotalTicks uint64) {
 // the total ticks available is over-estimated, as we assume all cores are P
 // cores.
 func CpuTotalTicks() uint64 {
-	return cpuTotalTicks
+	return cpuTotalTicks.Load()
 }

@@ -23,3 +23,21 @@ func TestCpuStatsPercent(t *testing.T) {
 		t.Fatalf("expected: %v, actual: %v", expectedPercent, percent)
 	}
 }
+
+// The CPU fingerprint of the client sets the total while the collectors of the
+// usage read it.
+func TestCpuTotalTicks_Concurrent(t *testing.T) {
+	before := CpuTotalTicks()
+	defer SetCpuTotalTicks(before)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		SetCpuTotalTicks(2000)
+	}()
+	_ = CpuTotalTicks()
+	<-done
+	if got := CpuTotalTicks(); got != 2000 {
+		t.Fatalf("expected 2000, got %d", got)
+	}
+}
