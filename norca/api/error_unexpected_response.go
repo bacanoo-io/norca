@@ -57,7 +57,7 @@ func newUnexpectedResponseError(src unexpectedResponseErrorSource, opts ...unexp
 
 // Use textual representation of the given integer code. Called when status text
 // is not set using the WithStatusText option.
-func (e UnexpectedResponseError) statusFromCode(f func(int) string) {
+func (e *UnexpectedResponseError) statusFromCode(f func(int) string) {
 	e.statusText = f(e.statusCode)
 	if !e.HasStatusText() {
 		e.statusText = "unknown status code"

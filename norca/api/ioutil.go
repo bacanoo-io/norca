@@ -1,4 +1,5 @@
 // Copyright (c) HashiCorp, Inc.
+// Modifications Copyright (c) 2026 Norca contributors
 // SPDX-License-Identifier: MPL-2.0
 
 package api
@@ -9,6 +10,7 @@ import (
 	"crypto/sha512"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"hash"
 	"io"
 	"strings"
@@ -53,6 +55,8 @@ func newChecksumValidatingReader(r io.ReadCloser, digest string) (io.ReadCloser,
 		hash = sha512.New()
 	case "md5":
 		hash = md5.New()
+	default:
+		return nil, fmt.Errorf("unsupported digest algorithm %q", algo)
 	}
 
 	return &checksumValidatingReader{

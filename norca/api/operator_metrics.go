@@ -1,4 +1,5 @@
 // Copyright (c) HashiCorp, Inc.
+// Modifications Copyright (c) 2026 Norca contributors
 // SPDX-License-Identifier: MPL-2.0
 
 package api
@@ -70,12 +71,9 @@ func (op *Operator) Metrics(q *QueryOptions) ([]byte, error) {
 		return nil, err
 	}
 
-	metricsBytes, err := io.ReadAll(metricsReader)
-	if err != nil {
-		return nil, err
-	}
+	defer metricsReader.Close()
 
-	return metricsBytes, nil
+	return io.ReadAll(metricsReader)
 }
 
 // MetricsSummary returns a MetricsSummary struct and query metadata

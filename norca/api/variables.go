@@ -42,7 +42,8 @@ func (c *Client) Variables() *Variables {
 	return &Variables{client: c}
 }
 
-// Create is used to create a variable.
+// Create writes a variable. One that is there already is replaced, as by Update;
+// CheckedCreate returns an error then.
 //
 // The names and values of the items are UTF-8 text, here and in every other
 // write: one with other bytes is refused, so encode binary data, for example as
@@ -280,6 +281,7 @@ func (vars *Variables) deleteInternal(path string, q *WriteOptions) (*WriteMeta,
 	if err != nil {
 		return nil, err
 	}
+	defer resp.Body.Close()
 
 	wm := &WriteMeta{RequestTime: rtt}
 	_ = parseWriteMeta(resp, wm)
@@ -300,6 +302,7 @@ func (vars *Variables) deleteChecked(path string, checkIndex uint64, q *WriteOpt
 	if err != nil {
 		return nil, err
 	}
+	defer resp.Body.Close()
 
 	wm := &WriteMeta{RequestTime: rtt}
 	_ = parseWriteMeta(resp, wm)
@@ -375,7 +378,7 @@ type Variable struct {
 	// CreateIndex tracks the index of creation time
 	CreateIndex uint64 `hcl:"create_index"`
 
-	// ModifyTime is the unix nano of the last modified time
+	// ModifyIndex tracks the index of the last write
 	ModifyIndex uint64 `hcl:"modify_index"`
 
 	// CreateTime is the unix nano of the creation time
@@ -400,7 +403,7 @@ type VariableMetadata struct {
 	// CreateIndex tracks the index of creation time
 	CreateIndex uint64 `hcl:"create_index"`
 
-	// ModifyTime is the unix nano of the last modified time
+	// ModifyIndex tracks the index of the last write
 	ModifyIndex uint64 `hcl:"modify_index"`
 
 	// CreateTime is the unix nano of the creation time

@@ -825,13 +825,14 @@ type multiCloser struct {
 	inorderClose []io.Closer
 }
 
+// Close closes all of them, also when one fails: the connection of an answer is
+// free only when its body is closed.
 func (m *multiCloser) Close() error {
+	var errs []error
 	for _, c := range m.inorderClose {
-		if err := c.Close(); err != nil {
-			return err
-		}
+		errs = append(errs, c.Close())
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func (m *multiCloser) Read(p []byte) (int, error) {
@@ -855,6 +856,7 @@ func (c *Client) doRequest(r *request) (time.Duration, *http.Response, error) {
 
 	// If the response is compressed, we swap the body's reader.
 	if zipErr := c.autoUnzip(resp); zipErr != nil {
+		_ = resp.Body.Close()
 		return 0, nil, zipErr
 	}
 
