@@ -21,6 +21,7 @@ import (
 	flaghelper "github.com/bacanoo-io/norca/norca/helper/flags"
 	"github.com/bacanoo-io/norca/norca/jobspec"
 	"github.com/bacanoo-io/norca/norca/jobspec2"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
 	gg "github.com/hashicorp/go-getter"
 	"github.com/kr/text"
 	"github.com/mitchellh/cli"
@@ -521,6 +522,9 @@ func (j *JobGetter) Get(jpath string) (*api.JobSubmission, *api.Job, error) {
 			jobStruct = eitherJob.NestedJob
 		} else {
 			jobStruct = &eitherJob.Job
+		}
+		if err := structs.CheckNilEntries(jobStruct); err != nil {
+			return nil, nil, fmt.Errorf("Failed to parse JSON job: %w", err)
 		}
 
 		// include the json source as the submission

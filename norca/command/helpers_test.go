@@ -467,6 +467,21 @@ func TestJobGetter_HTTPServer(t *testing.T) {
 	}
 }
 
+// A null in a list of a JSON job is an error with its place, for all commands
+// that read a job file.
+func TestJobGetter_JSON_NullEntries(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, source := range []string{
+		`{"ID":"web","TaskGroups":[{"Name":"a","Tasks":[null]}]}`,
+		`{"Job":{"ID":"web","TaskGroups":[{"Name":"a","Tasks":[null]}]}}`,
+	} {
+		getter := &JobGetter{JSON: true, testStdin: strings.NewReader(source)}
+		_, _, err := getter.Get("-")
+		must.EqError(t, err, "Failed to parse JSON job: empty entry: TaskGroups[0].Tasks[0]")
+	}
+}
+
 func TestJobGetter_Validate(t *testing.T) {
 	cases := []struct {
 		name        string

@@ -272,6 +272,9 @@ func releaseRequestFromBody(name string, body *releaseApplyBody, namespace strin
 			SecretKeys:         r.SecretKeys,
 		}
 		if r.Job != nil {
+			if err := checkJobEntries(r.Job); err != nil {
+				return nil, err
+			}
 			// Jobs without a namespace belong to the namespace of the
 			// release, and jobs without a region to its region.
 			if r.Job.Namespace == nil || *r.Job.Namespace == "" {

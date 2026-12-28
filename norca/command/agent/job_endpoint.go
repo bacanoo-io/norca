@@ -150,6 +150,9 @@ func (s *HTTPServer) jobPlan(resp http.ResponseWriter, req *http.Request,
 	if args.Job == nil {
 		return nil, CodedError(400, "Job must be specified")
 	}
+	if err := checkJobEntries(args.Job); err != nil {
+		return nil, err
+	}
 	if args.Job.ID == nil {
 		return nil, CodedError(400, "Job must have a valid ID")
 	}
@@ -189,6 +192,9 @@ func (s *HTTPServer) ValidateJobRequest(resp http.ResponseWriter, req *http.Requ
 	}
 	if validateRequest.Job == nil {
 		return nil, CodedError(400, "Job must be specified")
+	}
+	if err := checkJobEntries(validateRequest.Job); err != nil {
+		return nil, err
 	}
 
 	job := ApiJobToStructJob(validateRequest.Job)
@@ -413,6 +419,9 @@ func (s *HTTPServer) jobUpdate(resp http.ResponseWriter, req *http.Request, jobI
 	}
 	if args.Job == nil {
 		return nil, CodedError(400, "Job must be specified")
+	}
+	if err := checkJobEntries(args.Job); err != nil {
+		return nil, err
 	}
 
 	if args.Job.ID == nil {
@@ -835,6 +844,15 @@ func apiJobSubmissionToStructs(submission *api.JobSubmission) *structs.JobSubmis
 		VariableFlags: submission.VariableFlags,
 		Variables:     submission.Variables,
 	}
+}
+
+// checkJobEntries refuses a job with a null in a list or a map. The servers do the
+// same, but ApiJobToStructJob reads the entries before.
+func checkJobEntries(job *api.Job) error {
+	if err := structs.CheckNilEntries(job); err != nil {
+		return CodedError(http.StatusBadRequest, "invalid job: "+err.Error())
+	}
+	return nil
 }
 
 // apiJobAndRequestToStructs parses the query params from the incoming

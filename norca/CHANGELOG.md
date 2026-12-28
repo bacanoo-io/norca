@@ -594,6 +594,8 @@ BUG FIXES:
 
 * api: `CSIVolumes.PluginList` of the Go client returns the volumes of the plugin. Before, it returned those whose ID begins with the ID of the plugin. `CSIVolumes.ListSnapshots` sends the secrets that it is given, and neither it nor `ListExternal` crashes without options.
 
+* api, cli: A job with a `null` in a list or a map gives the status 400 with the place, as in `invalid job: empty entry: TaskGroups[0]`, when it is registered, planned or validated, or is part of a release. The request ended in a crash of its handler, and `norca job validate` of a JSON file crashed.
+
 * api: No call of the Go client changes the `QueryOptions` or `WriteOptions` that it gets, so a program can use one value for several calls, also at the same time. Before, the prefix, path or node of one call stayed in the options and went with the next ones, and the secrets of a CSI volume too. `Client.ACLOIDC()` returns a value that works.
 
 * exec: An exec session ends with the connection of its user, with and without a terminal. It went on in the agent, the client and the driver until the task ended, with the command that it had started. The end of the input alone still does not end the command.
