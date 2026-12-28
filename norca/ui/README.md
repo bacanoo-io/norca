@@ -77,7 +77,7 @@ Typically `make prerelease` or `make dev-ui` will be the desired build workflow,
 
 ### Releasing
 
-UI releases are in lockstep with Norca releases: `make prerelease` builds the UI (and the previous UI) and embeds it in the agent (`command/agent/bindata_assetfs.go`).
+UI releases are in lockstep with Norca releases: `make prerelease` builds the UI and embeds it in the agent (`command/agent/bindata_assetfs.go`).
 
 ### Styles and components
 
@@ -105,12 +105,11 @@ The UI is moving from the Bulma-based styles it inherited to
 The pages of the feature areas (backups, quotas, scaling, services and
 networking, deployments, packages, objects and type definitions, admission
 policies) live in `app/components/<area>/`. They load their data with
-`utils/norca-api` (an explicit `?region=` per request, no Ember Data models),
+`utils/norca-api` (requests to the region of the agent, no Ember Data models),
 check permissions with `utils/norca-acl`, update from the event stream and
 use `Ui::Confirm` for dangerous operations (typed confirmation where the
-item name or region must be typed). A route whose `buildRouteInfoMetadata`
-returns `{ spansRegions: true }` keeps the "All regions" scope of the top
-bar. Their Mirage routes and seed data are in `mirage/norca/`, on plain db
+item name or region must be typed). The UI manages its own region only: every
+region is its own cluster with its own UI. Their Mirage routes and seed data are in `mirage/norca/`, on plain db
 collections in the API's JSON shape.
 
 Inherited pages still use HashiCorp Design System components
@@ -130,8 +129,8 @@ in tests it is disabled (`APP.eventStream` in `config/environment.js`).
 
 The release workflow embeds the committed `command/agent/bindata_assetfs.go`:
 after a UI change, run `make prerelease` (or `ember-dist` and
-`static-assets`) and commit the regenerated file. On Windows,
-`windows.bat` regenerates it.
+`static-assets`) and commit the regenerated file. On Windows without `make`,
+run the commands of these two targets in `GNUmakefile` by hand.
 
 ### Troubleshooting
 

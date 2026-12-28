@@ -57,10 +57,9 @@ norca version                     # Norca v0.3.0
 Without `-tags ui` the binary works the same but serves no web UI.
 
 On Windows, for the CLI and the web UI against these clusters (the clients
-of the scenarios run Linux with Docker), `windows.bat` in the root of the
-checkout builds `norca.exe` with the embedded UI
-into `dist\norca_<version>_windows_amd64.zip` (`windows.bat skipui` keeps the
-committed UI and needs no Node or Yarn).
+of the scenarios run Linux with Docker), build `norca.exe` in the same way,
+without `make`: `go build -tags ui -o norca.exe .` in the directory `norca`.
+It embeds the committed UI, so it needs no Node or Yarn.
 
 ## The module registry
 
