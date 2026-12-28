@@ -6,6 +6,7 @@ package command
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,7 +14,6 @@ import (
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/testutil"
 	"github.com/mitchellh/cli"
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -83,16 +83,16 @@ func TestServiceListCommand_Run(t *testing.T) {
 
 		// Test each header and data entry.
 		s := ui.OutputWriter.String()
-		if !assert.Contains(t, s, "Service Name") {
+		if !strings.Contains(s, "Service Name") {
 			return false
 		}
-		if !assert.Contains(t, s, "Tags") {
+		if !strings.Contains(s, "Tags") {
 			return false
 		}
-		if !assert.Contains(t, s, "service-discovery-nomad-list") {
+		if !strings.Contains(s, "service-discovery-nomad-list") {
 			return false
 		}
-		if !assert.Contains(t, s, "[bar,foo]") {
+		if !strings.Contains(s, "[bar,foo]") {
 			return false
 		}
 		return true

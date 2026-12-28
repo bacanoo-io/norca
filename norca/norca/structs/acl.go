@@ -1019,16 +1019,16 @@ type ACLAuthMethodConfig struct {
 	// A list of supported signing algorithms
 	SigningAlgs []string
 
-	// Duration in seconds of leeway when validating expiration of a token to
-	// account for clock skew
+	// The leeway when validating expiration of a token to account for clock
+	// skew. 0 is the default, 150 seconds, and a negative value is none.
 	ExpirationLeeway time.Duration
 
-	// Duration in seconds of leeway when validating not before values of a
-	// token to account for clock skew.
+	// The leeway when validating not before values of a token to account for
+	// clock skew. 0 is the default, 150 seconds, and a negative value is none.
 	NotBeforeLeeway time.Duration
 
-	// Duration in seconds of leeway when validating all claims to account for
-	// clock skew.
+	// The leeway when validating all claims to account for clock skew. 0 is the
+	// default, 60 seconds, and a negative value is none.
 	ClockSkewLeeway time.Duration
 
 	// Mappings of claims (key) that will be copied to a metadata field

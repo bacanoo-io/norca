@@ -1530,12 +1530,7 @@ func (v *CSIVolume) Delete(args *structs.CSIVolumeDeleteRequest, reply *structs.
 
 		plugin, vol, err := v.volAndPluginLookup(args.Namespace, volID)
 		if err != nil {
-			if err == fmt.Errorf("volume not found: %s", volID) {
-				v.logger.Warn("volume to be deleted was already deregistered", "volume_id", volID)
-				continue
-			} else {
-				return err
-			}
+			return err
 		}
 		if plugin == nil {
 			return fmt.Errorf("plugin %q for volume %q not found", vol.PluginID, volID)
