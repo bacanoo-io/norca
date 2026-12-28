@@ -22,6 +22,10 @@ type GenericNotifier struct {
 	// subscription membership mapping.
 	subscribeCh   chan chan interface{}
 	unsubscribeCh chan chan interface{}
+
+	// stoppedCh is closed when Run has ended: nobody reads the other channels
+	// any more.
+	stoppedCh chan struct{}
 }
 
 // NewGenericNotifier returns a generic notifier which can be used by a process
@@ -31,6 +35,7 @@ func NewGenericNotifier() *GenericNotifier {
 		publishCh:     make(chan interface{}, 1),
 		subscribeCh:   make(chan chan interface{}, 1),
 		unsubscribeCh: make(chan chan interface{}, 1),
+		stoppedCh:     make(chan struct{}),
 	}
 }
 
@@ -46,8 +51,9 @@ func (g *GenericNotifier) Notify(msg interface{}) {
 
 // Run is a long-lived process which handles updating subscribers as well as
 // ensuring any update is sent to them. The passed stopCh is used to coordinate
-// shutdown.
+// shutdown. It is called once.
 func (g *GenericNotifier) Run(stopCh <-chan struct{}) {
+	defer close(g.stoppedCh)
 
 	// Store our subscribers inline with a map. This map can only be accessed
 	// via a single channel update at a time, meaning we can manage without
@@ -78,34 +84,42 @@ func (g *GenericNotifier) Run(stopCh <-chan struct{}) {
 
 // WaitForChange allows a subscriber to wait until there is a notification
 // change, or the timeout is reached. The function will block until one
-// condition is met.
+// condition is met. Once Run has ended there is no change to wait for, and the
+// function returns after the timeout.
 func (g *GenericNotifier) WaitForChange(timeout time.Duration) interface{} {
-
-	// Create a channel and subscribe to any update. This channel is buffered
-	// to ensure we do not block the main broker process.
-	updateCh := make(chan interface{}, 1)
-	g.subscribeCh <- updateCh
 
 	// Create a timeout timer and use the helper to ensure this routine doesn't
 	// panic and making the stop call clear.
 	timeoutTimer, timeoutStop := helper.NewSafeTimer(timeout)
+	defer timeoutStop()
+	timedOut := "wait timed out after " + timeout.String()
 
-	// Defer a function which performs all the required cleanup of the
-	// subscriber once it has been notified of a change, or reached its wait
-	// timeout.
+	// Create a channel and subscribe to any update. This channel is buffered
+	// to ensure we do not block the main broker process.
+	updateCh := make(chan interface{}, 1)
+	select {
+	case g.subscribeCh <- updateCh:
+	case <-timeoutTimer.C:
+		return timedOut
+	}
+
+	// Remove the subscriber once it has been notified of a change, or reached
+	// its wait timeout.
 	//
 	// updateCh is not closed: Run may still have it among the subscribers when
 	// the next update arrives, and a send on a closed channel panics.
 	defer func() {
-		g.unsubscribeCh <- updateCh
-		timeoutStop()
+		select {
+		case g.unsubscribeCh <- updateCh:
+		case <-g.stoppedCh:
+		}
 	}()
 
 	// Enter the main loop which listens for an update or timeout and returns
 	// this information to the subscriber.
 	select {
 	case <-timeoutTimer.C:
-		return "wait timed out after " + timeout.String()
+		return timedOut
 	case update := <-updateCh:
 		return update
 	}

@@ -103,3 +103,34 @@ func TestGenericNotifier_NotifyWhileLeaving(t *testing.T) {
 	close(waitsDone)
 	<-notifyDone
 }
+
+// TestGenericNotifier_WaitAfterStop waits for a change after the notifier has
+// stopped: every wait ends, and none before its timeout, because its callers ask
+// again at once.
+func TestGenericNotifier_WaitAfterStop(t *testing.T) {
+	ci.Parallel(t)
+
+	stopChan := make(chan struct{})
+	close(stopChan)
+	notifier := NewGenericNotifier()
+	notifier.Run(stopChan)
+
+	const waits = 8
+	ended := make(chan time.Duration, waits)
+	for range waits {
+		go func() {
+			start := time.Now()
+			notifier.WaitForChange(100 * time.Millisecond)
+			ended <- time.Since(start)
+		}()
+	}
+	limit := time.After(10 * time.Second)
+	for range waits {
+		select {
+		case d := <-ended:
+			assert.GreaterOrEqual(t, d, 100*time.Millisecond)
+		case <-limit:
+			t.Fatal("a wait goes on after its timeout")
+		}
+	}
+}
