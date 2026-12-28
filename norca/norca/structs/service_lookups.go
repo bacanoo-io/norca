@@ -567,7 +567,8 @@ func (j *Job) validateServiceLookupsOutsideTasks() error {
 // a task or in a group service with checks. The task waits for the service
 // before it starts, the service only registers once the allocation is
 // running, and the checks of a group service need the tasks too. A group
-// service without checks registers with the group network and can be met.
+// service without checks registers with the group network and can be met, and
+// so can a service that another group of the job registers as well.
 func (j *Job) validateServiceLookupsMet() error {
 	var mErr multierror.Error
 
@@ -587,7 +588,7 @@ func (j *Job) validateServiceLookupsMet() error {
 				if l == nil || (l.Namespace != "" && l.Namespace != j.Namespace) {
 					continue
 				}
-				if tg.registersService(l.Service) {
+				if tg.registersService(l.Service) && !j.bringsUpService(l.Service) {
 					mErr.Errors = append(mErr.Errors, fmt.Errorf(
 						"service_lookup %q of task %q waits for service %q, which group %q registers in a task or in a group service with checks, so it can never be met; only a group service without checks can be waited for by its own group",
 						l.Label, t.Name, l.Service, tg.Name))
@@ -599,6 +600,28 @@ func (j *Job) validateServiceLookupsMet() error {
 		return nil
 	}
 	return &mErr
+}
+
+// bringsUpService tells whether a group of the job registers a service of that
+// name without a wait for the same service: in a group service without checks,
+// or in any way when none of its tasks looks it up.
+func (j *Job) bringsUpService(name string) bool {
+	return slices.ContainsFunc(j.TaskGroups, func(tg *TaskGroup) bool {
+		if tg == nil {
+			return false
+		}
+		if slices.ContainsFunc(tg.Services, func(s *Service) bool {
+			return s != nil && s.Name == name && len(s.Checks) == 0
+		}) {
+			return true
+		}
+		waits := slices.ContainsFunc(tg.Tasks, func(t *Task) bool {
+			return t != nil && slices.ContainsFunc(t.ServiceLookups, func(l *ServiceLookup) bool {
+				return l != nil && l.Service == name && (l.Namespace == "" || l.Namespace == j.Namespace)
+			})
+		})
+		return !waits && tg.registersService(name)
+	})
 }
 
 // registersService tells whether the group registers a service of that name

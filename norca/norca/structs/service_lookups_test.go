@@ -224,43 +224,49 @@ func TestJob_ServiceLookupRefsOutsideTask(t *testing.T) {
 func TestJob_ServiceLookupNeverMet(t *testing.T) {
 	ci.Parallel(t)
 
-	check := []*ServiceCheck{{Name: "c"}}
-	newJob := func(namespace string, groupSvc, taskSvc []*Service) *Job {
+	web := []*Service{{Name: "web"}}
+	webWithCheck := []*Service{{Name: "web", Checks: []*ServiceCheck{{Name: "c"}}}}
+	waits := func(tg *TaskGroup) *TaskGroup {
 		lookup := testServiceLookup()
 		lookup.Service = "web"
-		lookup.Namespace = namespace
-		return &Job{
-			Namespace: "default",
-			TaskGroups: []*TaskGroup{
-				{Name: "g", Services: groupSvc, Tasks: []*Task{{Name: "t", ServiceLookups: []*ServiceLookup{lookup}, Services: taskSvc}}},
-				{Name: "other", Services: []*Service{{Name: "web", Checks: check}}, Tasks: []*Task{{Name: "o", Services: []*Service{{Name: "web"}}}}},
-			},
-		}
+		tg.Tasks[0].ServiceLookups = []*ServiceLookup{lookup}
+		return tg
+	}
+	group := func(name string, groupSvc, taskSvc []*Service) *TaskGroup {
+		return &TaskGroup{Name: name, Services: groupSvc, Tasks: []*Task{{Name: name + "-task", Services: taskSvc}}}
+	}
+	inNamespace := func(tg *TaskGroup, namespace string) *TaskGroup {
+		tg.Tasks[0].ServiceLookups[0].Namespace = namespace
+		return tg
 	}
 
-	t.Run("task service of the same group", func(t *testing.T) {
-		err := newJob("", nil, []*Service{{Name: "web"}}).validateServiceLookupsMet()
-		must.ErrorContains(t, err, "web")
-		must.ErrorContains(t, err, "group service without checks")
-	})
-	t.Run("group service with a check", func(t *testing.T) {
-		err := newJob("", []*Service{{Name: "web", Checks: check}}, nil).validateServiceLookupsMet()
-		must.ErrorContains(t, err, "web")
-		must.ErrorContains(t, err, "group service without checks")
-	})
-	t.Run("namespace equal to the job's", func(t *testing.T) {
-		err := newJob("default", nil, []*Service{{Name: "web"}}).validateServiceLookupsMet()
-		must.ErrorContains(t, err, "group service without checks")
-	})
-	t.Run("group service without checks", func(t *testing.T) {
-		must.NoError(t, newJob("", []*Service{{Name: "web"}}, nil).validateServiceLookupsMet())
-	})
-	t.Run("service of another group only", func(t *testing.T) {
-		must.NoError(t, newJob("", nil, nil).validateServiceLookupsMet())
-	})
-	t.Run("other namespace", func(t *testing.T) {
-		must.NoError(t, newJob("other", nil, []*Service{{Name: "web"}}).validateServiceLookupsMet())
-	})
+	for _, tc := range []struct {
+		name    string
+		groups  []*TaskGroup
+		refused bool
+	}{
+		{"task service of the same group", []*TaskGroup{waits(group("g", nil, web))}, true},
+		{"group service with a check", []*TaskGroup{waits(group("g", webWithCheck, nil))}, true},
+		{"namespace equal to the job's", []*TaskGroup{inNamespace(waits(group("g", nil, web)), "default")}, true},
+		{"other namespace", []*TaskGroup{inNamespace(waits(group("g", nil, web)), "other")}, false},
+		{"group service without checks", []*TaskGroup{waits(group("g", web, nil))}, false},
+		{"service of another group only", []*TaskGroup{waits(group("g", nil, nil)), group("other", nil, web)}, false},
+		{"task service of another group too", []*TaskGroup{waits(group("g", nil, web)), group("other", nil, web)}, false},
+		{"group service of another group too", []*TaskGroup{waits(group("g", nil, web)), group("other", webWithCheck, nil)}, false},
+		{"another group without the service", []*TaskGroup{waits(group("g", nil, web)), group("other", nil, nil)}, true},
+		{"two groups that wait for each other", []*TaskGroup{waits(group("g", nil, web)), waits(group("other", nil, web))}, true},
+		{"another group that waits, with a group service without checks", []*TaskGroup{waits(group("g", nil, web)), waits(group("other", web, nil))}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := (&Job{Namespace: "default", TaskGroups: tc.groups}).validateServiceLookupsMet()
+			if !tc.refused {
+				must.NoError(t, err)
+				return
+			}
+			must.ErrorContains(t, err, `waits for service "web"`)
+			must.ErrorContains(t, err, "group service without checks")
+		})
+	}
 }
 
 func TestTask_Validate_ServiceLookups(t *testing.T) {

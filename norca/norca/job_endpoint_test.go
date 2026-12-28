@@ -287,6 +287,37 @@ func TestJobEndpoint_Register_NonOverlapping(t *testing.T) {
 	})
 }
 
+// A task may wait for a service of its own group when another group of the job
+// brings the service up.
+func TestJobEndpoint_Register_ServiceLookupOfOwnService(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, cleanupS1 := TestServer(t, func(c *Config) { c.NumSchedulers = 0 })
+	defer cleanupS1()
+	codec := rpcClient(t, s1)
+	testutil.WaitForLeader(t, s1.RPC)
+
+	job := mock.MinJob()
+	tg := job.TaskGroups[0]
+	tg.Tasks[0].Services = []*structs.Service{{Name: "peers", Provider: structs.ServiceProviderNomad}}
+	tg.Tasks[0].ServiceLookups = []*structs.ServiceLookup{{
+		Label: "peers", Service: "peers", Min: 1, Timeout: time.Minute, Separator: ",",
+	}}
+	register := func(job *structs.Job) error {
+		return msgpackrpc.CallWithCodec(codec, "Job.Register", &structs.JobRegisterRequest{
+			Job:          job,
+			WriteRequest: structs.WriteRequest{Region: "global", Namespace: job.Namespace},
+		}, &structs.JobRegisterResponse{})
+	}
+	must.ErrorContains(t, register(job.Copy()), `waits for service "peers"`)
+
+	seed := tg.Copy()
+	seed.Name = "seed"
+	seed.Tasks[0].ServiceLookups = nil
+	job.TaskGroups = append(job.TaskGroups, seed)
+	must.NoError(t, register(job))
+}
+
 func TestJobEndpoint_Register_PreserveCounts(t *testing.T) {
 	ci.Parallel(t)
 	require := require.New(t)

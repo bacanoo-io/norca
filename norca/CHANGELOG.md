@@ -410,6 +410,8 @@ BUG FIXES:
 
 * client: An event of a file in a stream of the file system API, such as `file deleted` or `file truncated`, comes once. The client sent it a second time, in a frame without data.
 
+* jobs: A task may wait with `service_lookup` for a service that its own group registers when another group of the job brings the service up: one that registers it and does not wait for it itself, or that has it as a group service without checks. Before, such a job was refused.
+
 * services: While old and new instances of a service run side by side, its `discovery` settings are those of the instance that was registered last. Before, each change of the health of an old instance brought the old settings back.
 
 * jobs: The plan of a job shows `shutdown_delay`, `stop_after_client_disconnect`, `max_client_disconnect` and `preemptible` of a group that is new or removed, and the `connect_timeout` of a gateway that is.

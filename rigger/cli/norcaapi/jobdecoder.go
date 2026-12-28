@@ -210,7 +210,9 @@ func placeTemplates(tg *api.TaskGroup, task *api.Task, namespace, region string)
 // mirrors Norca's rule (norca/structs Job.validateServiceLookupsMet and
 // TaskGroup.registersService) on the API job, so that the module author
 // gets an error that names the call and the way out instead of Norca's,
-// which names a generated label; keep the two in step.
+// which names a generated label; keep the two in step. Norca also takes a
+// job whose other group brings the service up; that is not looked at here,
+// as the gates of the other groups are not all known yet.
 func checkOwnGroupGate(p runref.Part, spec runref.LookupSpec, tg *api.TaskGroup, namespace string) error {
 	if spec.Namespace != "" && spec.Namespace != namespace {
 		return nil
