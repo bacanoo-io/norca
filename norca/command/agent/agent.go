@@ -371,7 +371,7 @@ func convertServerConfig(agentConfig *Config) (*norca.Config, error) {
 		if agentConfig.Autopilot.StandbyCooldown != nil {
 			conf.AutopilotConfig.StandbyCooldown = *agentConfig.Autopilot.StandbyCooldown
 		}
-		if err := conf.AutopilotConfig.ValidateStandby(); err != nil {
+		if err := conf.AutopilotConfig.Validate(); err != nil {
 			return nil, err
 		}
 	}

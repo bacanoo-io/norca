@@ -166,19 +166,27 @@ func (a *AutopilotConfig) Copy() *AutopilotConfig {
 	return &na
 }
 
-// ValidateStandby checks the standby settings: the target is an odd number
-// of voters up to 7 (or 0, no target) and the durations are not negative.
-func (a *AutopilotConfig) ValidateStandby() error {
+// Validate checks the values: the target is an odd number of voters up to 7
+// (or 0, no target) and the durations are not negative. With a negative limit
+// for the last contact no server would ever be healthy.
+func (a *AutopilotConfig) Validate() error {
 	switch a.TargetVoters {
 	case 0, 1, 3, 5, 7:
 	default:
 		return fmt.Errorf("autopilot target_voters must be 0, 1, 3, 5 or 7, not %d", a.TargetVoters)
 	}
-	if a.StandbyFailoverAfter < 0 {
-		return fmt.Errorf("autopilot standby_failover_after must not be negative")
-	}
-	if a.StandbyCooldown < 0 {
-		return fmt.Errorf("autopilot standby_cooldown must not be negative")
+	for _, v := range []struct {
+		name  string
+		value time.Duration
+	}{
+		{"last_contact_threshold", a.LastContactThreshold},
+		{"server_stabilization_time", a.ServerStabilizationTime},
+		{"standby_failover_after", a.StandbyFailoverAfter},
+		{"standby_cooldown", a.StandbyCooldown},
+	} {
+		if v.value < 0 {
+			return fmt.Errorf("autopilot %s must not be negative, but is %s", v.name, v.value)
+		}
 	}
 	return nil
 }

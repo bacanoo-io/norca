@@ -388,6 +388,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* autopilot: `operator autopilot set-config`, the API and a release refuse a negative `last_contact_threshold` and `server_stabilization_time`, as the configuration of the agent does. With such a limit no server is healthy.
+
 * cli: When the OIDC provider refuses a login, the page in the browser says so, and `norca login` ends with the reason of the provider. Before, the page said that the login succeeded, and the command showed an error about a missing code. A callback address with the port 0 works.
 
 * telemetry: A reload of the agent (`SIGHUP`) reads the client certificate and the key of the OTLP export (`cert_file` and `key_file`) again. Before, a renewed certificate needed a restart, and nothing said so. With a file that cannot be read, the export keeps the certificate it has, and the log has the error.

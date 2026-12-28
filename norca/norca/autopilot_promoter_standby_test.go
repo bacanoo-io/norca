@@ -363,17 +363,19 @@ func TestRolePromoter_Observe(t *testing.T) {
 	must.Len(t, 1, events)
 }
 
-func TestAutopilotConfig_ValidateStandby(t *testing.T) {
+func TestAutopilotConfig_Validate(t *testing.T) {
 	ci.Parallel(t)
 
 	for _, n := range []uint{0, 1, 3, 5, 7} {
-		must.NoError(t, (&structs.AutopilotConfig{TargetVoters: n}).ValidateStandby())
+		must.NoError(t, (&structs.AutopilotConfig{TargetVoters: n}).Validate())
 	}
 	for _, n := range []uint{2, 4, 6, 8, 9} {
-		must.Error(t, (&structs.AutopilotConfig{TargetVoters: n}).ValidateStandby())
+		must.Error(t, (&structs.AutopilotConfig{TargetVoters: n}).Validate())
 	}
-	must.Error(t, (&structs.AutopilotConfig{StandbyFailoverAfter: -time.Second}).ValidateStandby())
-	must.Error(t, (&structs.AutopilotConfig{StandbyCooldown: -time.Second}).ValidateStandby())
+	must.Error(t, (&structs.AutopilotConfig{StandbyFailoverAfter: -time.Second}).Validate())
+	must.Error(t, (&structs.AutopilotConfig{StandbyCooldown: -time.Second}).Validate())
+	must.Error(t, (&structs.AutopilotConfig{LastContactThreshold: -time.Second}).Validate())
+	must.Error(t, (&structs.AutopilotConfig{ServerStabilizationTime: -time.Second}).Validate())
 
 	c := &structs.AutopilotConfig{}
 	must.Eq(t, structs.DefaultStandbyFailoverAfter, c.StandbyFailoverAfterOrDefault())

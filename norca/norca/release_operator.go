@@ -171,7 +171,7 @@ func operatorConfigCheckError(res *structs.ReleaseResource, live *liveResource) 
 		if err := validateAutopilotSupported(cfg); err != nil {
 			return err
 		}
-		return cfg.ValidateStandby()
+		return cfg.Validate()
 	}
 	return nil
 }

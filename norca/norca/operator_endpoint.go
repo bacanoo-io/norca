@@ -308,7 +308,7 @@ func (op *Operator) AutopilotSetConfiguration(args *structs.AutopilotSetConfigRe
 	if err := validateAutopilotSupported(&args.Config); err != nil {
 		return err
 	}
-	if err := args.Config.ValidateStandby(); err != nil {
+	if err := args.Config.Validate(); err != nil {
 		return structs.NewErrRPCCoded(400, err.Error())
 	}
 
