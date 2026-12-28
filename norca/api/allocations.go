@@ -333,8 +333,12 @@ func (a *Allocation) Stub() *AllocationListStub {
 	}
 
 	if a.Job != nil {
-		stub.JobType = *a.Job.Type
-		stub.JobVersion = *a.Job.Version
+		if a.Job.Type != nil {
+			stub.JobType = *a.Job.Type
+		}
+		if a.Job.Version != nil {
+			stub.JobVersion = *a.Job.Version
+		}
 	}
 
 	return stub
@@ -473,19 +477,15 @@ func (a AllocIndexSort) Swap(i, j int) {
 }
 
 func (a Allocation) GetTaskGroup() *TaskGroup {
-	for _, tg := range a.Job.TaskGroups {
-		if *tg.Name == a.TaskGroup {
-			return tg
-		}
-	}
-	return nil
+	return a.Job.LookupTaskGroup(a.TaskGroup)
 }
 
 // RescheduleInfo is used to calculate remaining reschedule attempts
 // according to the given time and the task groups reschedule policy
 func (a Allocation) RescheduleInfo(t time.Time) (int, int) {
 	tg := a.GetTaskGroup()
-	if tg == nil || tg.ReschedulePolicy == nil {
+	if tg == nil || tg.ReschedulePolicy == nil ||
+		tg.ReschedulePolicy.Attempts == nil || tg.ReschedulePolicy.Interval == nil {
 		return 0, 0
 	}
 	reschedulePolicy := tg.ReschedulePolicy

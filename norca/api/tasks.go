@@ -285,10 +285,11 @@ func (p *ReschedulePolicy) String() string {
 	if p == nil {
 		return ""
 	}
-	if *p.Unlimited {
-		return fmt.Sprintf("unlimited with %v delay, max_delay = %v", *p.DelayFunction, *p.MaxDelay)
+	if valueOrZero(p.Unlimited) {
+		return fmt.Sprintf("unlimited with %v delay, max_delay = %v", valueOrZero(p.DelayFunction), valueOrZero(p.MaxDelay))
 	}
-	return fmt.Sprintf("%v in %v with %v delay, max_delay = %v", *p.Attempts, *p.Interval, *p.DelayFunction, *p.MaxDelay)
+	return fmt.Sprintf("%v in %v with %v delay, max_delay = %v", valueOrZero(p.Attempts), valueOrZero(p.Interval),
+		valueOrZero(p.DelayFunction), valueOrZero(p.MaxDelay))
 }
 
 // Spread is used to serialize task group allocation spread preferences

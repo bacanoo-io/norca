@@ -33,3 +33,12 @@ func formatFloat(f float64, maxPrec int) string {
 func pointerOf[A any](a A) *A {
 	return &a
 }
+
+// valueOrZero returns what p points to, or the zero value for nil.
+func valueOrZero[A any](p *A) A {
+	if p == nil {
+		var zero A
+		return zero
+	}
+	return *p
+}

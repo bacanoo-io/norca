@@ -602,6 +602,8 @@ BUG FIXES:
 
 * api: The Go client has the fields of the answers that it left out: `AutoPromote` and `EvalPriority` of a deployment, `NodePool` in the list of the jobs, `HostVolumes` in the list of the nodes, `DesiredTransition` in the list of the allocations and all of its fields, `Delay` and `NewSeries` of a reschedule, the reserved cores of an allocation and a node, `Provider`, `ProviderVersion`, the jobs and more capabilities of a CSI plugin, `DeletionApproved` of an object, `LinkBundlePEM` of the mTLS roots, and the job, version and index of a job submission. `CSIVolumeRegisterRequest` has `ExpectedModifyIndex`.
 
+* api: `Resources.Merge` of the Go client takes over `cores` and `memory_max`, and the copy of a Consul gateway has its `mesh` block and does not crash without a `connect_timeout`. The methods that read a job (`LookupTaskGroup`, `Stub`, `RescheduleInfo`, `PeriodicConfig.Next` and others) take one in which parts are missing.
+
 * api: No call of the Go client changes the `QueryOptions` or `WriteOptions` that it gets, so a program can use one value for several calls, also at the same time. Before, the prefix, path or node of one call stayed in the options and went with the next ones, and the secrets of a CSI volume too. `Client.ACLOIDC()` returns a value that works.
 
 * exec: An exec session ends with the connection of its user, with and without a terminal. It went on in the agent, the client and the driver until the task ended, with the command that it had started. The end of the input alone still does not end the command.

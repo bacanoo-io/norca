@@ -823,8 +823,12 @@ func (p *PeriodicConfig) Canonicalize() {
 // returned. The `time.Location` of the returned value matches that of the
 // passed time.
 func (p *PeriodicConfig) Next(fromTime time.Time) (time.Time, error) {
-	// Single spec parsing
-	if p != nil && *p.SpecType == PeriodicSpecCron {
+	if p == nil {
+		return time.Time{}, nil
+	}
+
+	// Single spec parsing. Without a type it is cron, as in Canonicalize.
+	if p.SpecType == nil || *p.SpecType == PeriodicSpecCron {
 		if p.Spec != nil && *p.Spec != "" {
 			return cronParseNext(fromTime, *p.Spec)
 		}
@@ -1099,8 +1103,11 @@ func (j *Job) Canonicalize() {
 
 // LookupTaskGroup finds a task group by name
 func (j *Job) LookupTaskGroup(name string) *TaskGroup {
+	if j == nil {
+		return nil
+	}
 	for _, tg := range j.TaskGroups {
-		if *tg.Name == name {
+		if tg != nil && tg.Name != nil && *tg.Name == name {
 			return tg
 		}
 	}

@@ -309,6 +309,7 @@ func (g *ConsulGateway) Copy() *ConsulGateway {
 		Proxy:       g.Proxy.Copy(),
 		Ingress:     g.Ingress.Copy(),
 		Terminating: g.Terminating.Copy(),
+		Mesh:        g.Mesh.Copy(),
 	}
 }
 
@@ -377,8 +378,13 @@ func (p *ConsulGatewayProxy) Copy() *ConsulGatewayProxy {
 		}
 	}
 
+	var timeout *time.Duration
+	if p.ConnectTimeout != nil {
+		timeout = pointerOf(*p.ConnectTimeout)
+	}
+
 	return &ConsulGatewayProxy{
-		ConnectTimeout:                  pointerOf(*p.ConnectTimeout),
+		ConnectTimeout:                  timeout,
 		EnvoyGatewayBindTaggedAddresses: p.EnvoyGatewayBindTaggedAddresses,
 		EnvoyGatewayBindAddresses:       binds,
 		EnvoyGatewayNoDefaultBind:       p.EnvoyGatewayNoDefaultBind,
@@ -477,6 +483,9 @@ func (l *ConsulIngressListener) Canonicalize() {
 
 	if len(l.Services) == 0 {
 		l.Services = nil
+	}
+	for _, s := range l.Services {
+		s.Canonicalize()
 	}
 }
 
