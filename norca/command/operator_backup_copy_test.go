@@ -32,6 +32,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/command/agent"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/norca/backup/s3fake"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/testutil"
 	"github.com/bacanoo-io/norca/rigger/sign"
 )
@@ -122,6 +123,18 @@ func newStoredBackup(t *testing.T) *storedBackup {
 	register("prod", "db", &api.EphemeralDisk{Sticky: pointer.Of(true), Migrate: pointer.Of(true)}, nil,
 		&api.EphemeralDisk{Migrate: pointer.Of(true)})
 	register("default", "db", sticky)
+	// A job that was stopped is dead only after the servers have worked on it.
+	must.Wait(t, wait.InitialSuccess(
+		wait.ErrorFunc(func() error {
+			job, _, err := client.Jobs().Info("stopped", nil)
+			if err == nil && *job.Status != structs.JobStatusDead {
+				err = fmt.Errorf("the stopped job is %s", *job.Status)
+			}
+			return err
+		}),
+		wait.Timeout(2*time.Minute),
+		wait.Gap(20*time.Millisecond),
+	))
 
 	must.Wait(t, wait.InitialSuccess(
 		wait.ErrorFunc(func() error {
