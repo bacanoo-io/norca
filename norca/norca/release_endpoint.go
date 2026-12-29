@@ -56,13 +56,15 @@ func (r *Release) prepareWrite(name string, dryRun bool) error {
 	if err := structs.ValidateReleaseName(name); err != nil {
 		return structs.NewErrRPCCodedf(http.StatusBadRequest, "%v", err)
 	}
-	if !dryRun && !ServersMeetMinimumNorcaVersion(r.srv.serf.Members(), r.srv.Region(), false) {
+	// A dry run writes nothing, so it registers no kinds either. It needs none:
+	// the releases are read from the state without them.
+	if dryRun {
+		return nil
+	}
+	if !ServersMeetMinimumNorcaVersion(r.srv.serf.Members(), r.srv.Region(), false) {
 		return fmt.Errorf("all servers must be running Norca %v or later to use releases", minNorcaFeaturesVersion)
 	}
-	if err := r.srv.releases.ensureKinds(); err != nil && !dryRun {
-		return err
-	}
-	return nil
+	return r.srv.releases.ensureKinds()
 }
 
 func validateTimeout(d time.Duration) error {

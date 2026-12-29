@@ -398,6 +398,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* releases: A dry run of a release, as `norca rigger stack plan` and a GitOps binding that only plans send it, stores nothing in the cluster. Before, the first one of a cluster, and the first one after an update of the servers, registered the built-in object kinds of the releases, also with a token that may only read.
+
 * keyring: After two rotations of the root key in a short time, the old keys can be removed at once. The leader encrypts the private key of the certificate authority of the native mTLS with the new root key after each rotation. It missed a rotation that came while it did so for the one before, and `norca operator root keyring remove` refused the old key for up to one minute.
 
 * driver/qemu: A VM with `accelerator = "kvm"` starts on a node with cgroups v2 whose client runs as root. The cgroup of the task did not allow the device `/dev/kvm`, so QEMU ended with `Could not access KVM kernel module: Operation not permitted`, and with `kvm:tcg` it ran without KVM.

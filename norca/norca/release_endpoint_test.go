@@ -29,6 +29,53 @@ import (
 	"github.com/shoenig/test/wait"
 )
 
+// A dry run stores nothing, not even the built-in kinds that the first
+// operation on a release registers: a token that may only read can send one.
+func TestReleaseEndpoint_DryRunStoresNoKinds(t *testing.T) {
+	ci.Parallel(t)
+
+	s, root, cleanup := TestACLServer(t, nil)
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	waitForKeyring(t, s)
+	c := &releaseTestClient{t: t, srv: s, codec: rpcClient(t, s), token: root.SecretID}
+
+	releaseKinds := func() int {
+		n := 0
+		for _, kind := range builtinReleaseKinds() {
+			stored, err := s.State().ObjectKindByName(nil, kind.Group, kind.Kind)
+			must.NoError(t, err)
+			if stored != nil {
+				n++
+			}
+		}
+		return n
+	}
+
+	install := func(dryRun bool) *structs.ReleaseApplyResponse {
+		resp, err := c.apply("default", "app", &structs.ReleaseApplyRequest{
+			Pack: &structs.ReleasePack{Name: "app", Version: "1.0.0"}, DryRun: dryRun,
+			Resources: []*structs.ReleaseResource{{Type: structs.ReleaseResourceJob, Job: mock.MinJob()}},
+		})
+		must.NoError(t, err)
+		return resp
+	}
+
+	plan := install(true)
+	must.Len(t, 1, plan.Changes)
+	must.Eq(t, structs.ReleaseChangeCreate, plan.Changes[0].Action)
+	var resp structs.ReleaseDeleteResponse
+	err := msgpackrpc.CallWithCodec(c.codec, "Release.Delete", &structs.ReleaseDeleteRequest{
+		Name: "app", DryRun: true,
+		WriteRequest: structs.WriteRequest{Region: "global", Namespace: "default", AuthToken: c.token},
+	}, &resp)
+	must.ErrorContains(t, err, "not found")
+	must.Zero(t, releaseKinds())
+
+	install(false)
+	must.Eq(t, len(builtinReleaseKinds()), releaseKinds())
+}
+
 type releaseTestClient struct {
 	t     *testing.T
 	srv   *Server
