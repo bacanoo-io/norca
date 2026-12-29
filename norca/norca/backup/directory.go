@@ -234,19 +234,7 @@ func (d *dirDestination) put(ctx context.Context, key string, r io.Reader, size 
 		}
 	}()
 
-	n, err := io.Copy(tmp, ctxReader{ctx: ctx, r: r})
-	if err == nil && size >= 0 && n != size {
-		err = fmt.Errorf("wrote %d bytes, expected %d", n, size)
-	}
-	if err == nil {
-		err = tmp.Sync()
-	}
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = ctx.Err() // the caller may have given up
-	}
+	err = writeObject(ctx, tmp, r, size)
 	if err == nil {
 		err = os.Rename(tmp.Name(), full)
 	}
@@ -254,19 +242,37 @@ func (d *dirDestination) put(ctx context.Context, key string, r io.Reader, size 
 		return fmt.Errorf("failed to write %s: %w", d.Location(key), err)
 	}
 	committed = true
-	if err := syncDir(dir); err != nil {
+	if err := syncDir(os.Open, dir); err != nil {
 		return fmt.Errorf("failed to write %s: %w", d.Location(key), err)
 	}
 	return nil
 }
 
+// writeObject writes an object into a new file, syncs the file and closes it.
+func writeObject(ctx context.Context, f *os.File, r io.Reader, size int64) error {
+	n, err := io.Copy(f, ctxReader{ctx: ctx, r: r})
+	if err == nil && size >= 0 && n != size {
+		err = fmt.Errorf("wrote %d bytes, expected %d", n, size)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = ctx.Err() // the caller may have given up
+	}
+	return err
+}
+
 // syncDir makes a rename in a directory durable. Windows can't sync a
 // directory; its rename is durable once the file's data is.
-func syncDir(dir string) error {
+func syncDir(open func(string) (*os.File, error), dir string) error {
 	if runtime.GOOS == "windows" {
 		return nil
 	}
-	f, err := os.Open(dir)
+	f, err := open(dir)
 	if err != nil {
 		return err
 	}
@@ -279,10 +285,19 @@ func syncDir(dir string) error {
 
 // Get opens an object. As with an S3 store the reading ends with ctx.
 func (d *dirDestination) Get(ctx context.Context, key string) (io.ReadCloser, error) {
+	full, err := d.resolve(key)
+	if err != nil {
+		return nil, err
+	}
+	return d.get(ctx, key, os.Open, full)
+}
+
+// get is Get for a file that open opens by its name.
+func (d *dirDestination) get(ctx context.Context, key string, open func(string) (*os.File, error), name string) (io.ReadCloser, error) {
 	return value(ctx, d, func() (io.ReadCloser, error) {
-		f, err := d.open(key)
+		f, err := openRegular(open, name)
 		if err != nil {
-			return nil, err
+			return nil, d.wrapErr(key, err)
 		}
 		if err := ctx.Err(); err != nil { // the caller may have given up
 			f.Close()
@@ -325,21 +340,17 @@ func (r *aheadReader) Close() error {
 	return err
 }
 
-func (d *dirDestination) open(key string) (*os.File, error) {
-	full, err := d.resolve(key)
+func openRegular(open func(string) (*os.File, error), name string) (*os.File, error) {
+	f, err := open(name)
 	if err != nil {
 		return nil, err
-	}
-	f, err := os.Open(full)
-	if err != nil {
-		return nil, d.wrapErr(key, err)
 	}
 	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
 		f.Close()
 		if err == nil {
 			err = errors.New("not a regular file")
 		}
-		return nil, d.wrapErr(key, err)
+		return nil, err
 	}
 	return f, nil
 }

@@ -155,9 +155,10 @@ Restore Bootstrap Options:
     or 'migrate' in their 'ephemeral_disk', whose data is not in the backup.
     A warning says when the backup has no keyring.
 
-    After an error or an interrupt the directory is as it was before. If
-    something in it can't be removed, the message says so. Then, and after a
-    kill or a power loss, delete the directory before the next run.
+    After an error or an interrupt the directory is as it was before. Files
+    that others put there meanwhile are neither replaced nor removed. If a
+    file of this run can't be removed, the message names what to delete before
+    the next run. After a kill or a power loss, delete what is left yourself.
 
   -json
     With -copy-to, print these facts in JSON format.

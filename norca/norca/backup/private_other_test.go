@@ -8,6 +8,7 @@ package backup
 import (
 	"io/fs"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/shoenig/test/must"
@@ -52,11 +53,21 @@ func TestCheckOnlyOurs(t *testing.T) {
 	}
 }
 
-// keepFiles has the removal of a directory fail, also for root: there is a file in its place.
-func keepFiles(t *testing.T, dir, _ string) {
+// keepFiles has the removal of the files of a backup fail, also for root: there is a file in the place
+// of their folder. It returns what is left then, as far as the copy knows.
+func keepFiles(t *testing.T, file string) []string {
 	t.Helper()
-	must.NoError(t, os.Rename(dir, dir+"-moved"))
-	must.NoError(t, os.WriteFile(dir, nil, 0o600))
+	folder := filepath.Dir(file)
+	must.NoError(t, os.Rename(folder, folder+"-moved"))
+	must.NoError(t, os.WriteFile(folder, nil, 0o600))
+	return []string{filepath.Join(folder, StateKey), filepath.Join(folder, SecretStoreKeyKey),
+		filepath.Join(folder, KeyringKey), filepath.Join(folder, ConsulKVKey)}
+}
+
+// link makes a link to a directory.
+func link(t *testing.T, dir, link string) {
+	t.Helper()
+	must.NoError(t, os.Symlink(dir, link))
 }
 
 // private reports whether only the user has rights on a file.

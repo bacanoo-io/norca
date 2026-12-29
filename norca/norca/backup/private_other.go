@@ -10,12 +10,23 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"strings"
 	"syscall"
 )
 
 // mkdirPrivate makes a directory that only the user can reach.
 func mkdirPrivate(dir string) error {
 	return os.Mkdir(dir, 0o700)
+}
+
+// mkdirPrivateAt is mkdirPrivate for a directory below one that is open.
+func mkdirPrivateAt(root *os.Root, name string) error {
+	return root.Mkdir(name, 0o700)
+}
+
+// quoted returns a path as a shell takes it, because people copy it from a message into a command.
+func quoted(p string) string {
+	return "'" + strings.ReplaceAll(p, "'", `'\''`) + "'"
 }
 
 // checkOnlyOurs returns an error if somebody else can change what is in a directory: they could put a

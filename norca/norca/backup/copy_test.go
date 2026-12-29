@@ -544,17 +544,17 @@ func TestCopyToDirectory_Stopped(t *testing.T) {
 				opts := env.options(t, t.TempDir())
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
+				// A directory in the place of the file: writing it fails, as on a full disk.
+				obstacle := filepath.Join(opts.Dir, filepath.FromSlash(env.record.Path), name)
+				if name == LatestKey {
+					obstacle = filepath.Join(opts.Dir, name)
+				}
 				stop := func() {
 					if how == "interrupt" {
 						cancel()
 						return
 					}
-					// A directory in the place of the file: writing it fails, as on a full disk.
-					obstacle := filepath.Join(opts.Dir, filepath.FromSlash(env.record.Path), name)
-					if name == LatestKey {
-						obstacle = filepath.Join(opts.Dir, name)
-					}
-					must.NoError(t, os.MkdirAll(filepath.Join(obstacle, "x"), 0o700))
+					must.NoError(t, os.Mkdir(obstacle, 0o700))
 				}
 				identityRead := false
 				inTheCopyOnly := slices.Contains([]string{SignatureKey, LatestKey, ManifestKey}, name)
@@ -582,6 +582,9 @@ func TestCopyToDirectory_Stopped(t *testing.T) {
 					must.ErrorIs(t, err, context.Canceled)
 				} else {
 					must.ErrorContains(t, err, "failed to write")
+					for p := obstacle; p != opts.Dir; p = filepath.Dir(p) {
+						must.NoError(t, os.Remove(p), must.Sprint("something is left beside the obstacle"))
+					}
 				}
 				entries, err := os.ReadDir(opts.Dir)
 				must.NoError(t, err)
@@ -648,22 +651,163 @@ func TestCopyToDirectory_OthersFile(t *testing.T) {
 	must.Eq(t, "other", entries[0].Name())
 }
 
-// When a file can't be removed after an error, the error says where it is and what to do.
-func TestCopyToDirectory_NotRemoved(t *testing.T) {
+// backupOfOthers makes another backup of the same year in a directory, and a file beside it. It
+// returns what is in them.
+func (env *copyEnv) backupOfOthers(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	year, _, _ := strings.Cut(env.record.Path, "/")
+	others := map[string]string{
+		year + "/00/00/20260102T000000Z-1/" + ManifestKey: "a manifest", // never the day of our own
+		"of somebody else.txt":                            "a note",
+	}
+	for name, content := range others {
+		file := filepath.Join(dir, filepath.FromSlash(name))
+		must.NoError(t, os.MkdirAll(filepath.Dir(file), 0o700))
+		must.NoError(t, os.WriteFile(file, []byte(content), 0o600))
+	}
+	return others
+}
+
+// contents returns the files below a directory with what is in them.
+func contents(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	out := make(map[string]string)
+	for _, name := range files(t, dir) {
+		content, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(name)))
+		must.NoError(t, err)
+		out[name] = string(content)
+	}
+	return out
+}
+
+// While the backup is downloaded the path of the directory can begin to lead to another one: a disk
+// is mounted there, or a link is changed. Nothing there is changed or removed, also when it has a
+// copy of the same backup, and a copy that is not where the user wants it is none.
+func TestCopyToDirectory_LeadsElsewhere(t *testing.T) {
 	ci.Parallel(t)
 	env := newCopyEnv(t)
-	for name, dir := range map[string]string{"empty": t.TempDir(), "new": filepath.Join(t.TempDir(), "copy")} {
+	for name, tc := range map[string]struct {
+		at      string // the file of the store before which it happens
+		damaged bool
+		err     string
+	}{
+		"before the first file":    {at: ManifestKey, err: "it leads to another directory now"},
+		"while it is copied":       {at: KeyringKey, err: "it leads to another directory now"},
+		"with an error after it":   {at: KeyringKey, damaged: true, err: "not a state"},
+		"before both and an error": {at: ManifestKey, damaged: true, err: "not a state"},
+	} {
 		t.Run(name, func(t *testing.T) {
+			base := t.TempDir()
+			before, after, dir := filepath.Join(base, "before"), filepath.Join(base, "after"), filepath.Join(base, "dir")
+			must.NoError(t, os.Mkdir(before, 0o700))
+			_, err := CopyToDirectory(t.Context(), env.from, env.options(t, after))
+			must.NoError(t, err)
+			env.backupOfOthers(t, after)
+			// Whoever writes one of these again is noticed.
+			mark := filepath.Join(after, filepath.FromSlash(env.record.Path), KeyringKey)
+			must.NoError(t, os.WriteFile(mark, []byte("the file that was there"), 0o600))
+			expected := contents(t, after)
+
+			link(t, before, dir)
 			opts := env.options(t, dir)
+			env.from.before = func(got string) error {
+				if got == tc.at {
+					env.from.before = nil
+					must.NoError(t, os.Remove(dir))
+					link(t, after, dir)
+				}
+				return nil
+			}
+			if tc.damaged {
+				opts.ReadState = func(io.Reader) error { return errors.New("not a state") }
+			}
+			_, err = CopyToDirectory(t.Context(), env.from, opts)
+			must.ErrorContains(t, err, tc.err)
+			must.StrNotContains(t, err.Error(), "delete")
+			must.Eq(t, expected, contents(t, after))
+			entries, err := os.ReadDir(before)
+			must.NoError(t, err)
+			must.SliceEmpty(t, entries, must.Sprint("something of this run is left"))
+		})
+	}
+}
+
+// Another program can write into the directory during the copy, as rsync does with the backups of
+// a whole store. Its files stay, whatever their names are, and those of this run go.
+func TestCopyToDirectory_OthersBackup(t *testing.T) {
+	ci.Parallel(t)
+	env := newCopyEnv(t)
+	for name, tc := range map[string]struct {
+		file string // that others write too, which this run has not written yet
+		err  string
+	}{
+		"an error":              {file: LatestKey, err: "not a state"},
+		"latest.json":           {file: LatestKey, err: LatestKey + ": it is there already"},
+		"the manifest":          {file: env.record.Path + "/" + ManifestKey, err: ManifestKey + ": it is there already"},
+		"the same backup":       {file: env.record.Path + "/" + SignatureKey, err: SignatureKey + ": it is there already"},
+		"a file beside our own": {file: env.record.Path + "/note.txt", err: "not a state"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			opts := env.options(t, filepath.Join(t.TempDir(), "copy"))
+			var expected map[string]string
+			opts.ReadState = func(io.Reader) error {
+				expected = env.backupOfOthers(t, opts.Dir)
+				expected[tc.file] = "of somebody else"
+				must.NoError(t, os.WriteFile(filepath.Join(opts.Dir, filepath.FromSlash(tc.file)), []byte("of somebody else"), 0o600))
+				if tc.err == "not a state" {
+					return errors.New(tc.err)
+				}
+				return nil
+			}
+			_, err := CopyToDirectory(t.Context(), env.from, opts)
+			must.ErrorContains(t, err, tc.err)
+			must.StrNotContains(t, err.Error(), "delete")
+			must.Eq(t, expected, contents(t, opts.Dir))
+		})
+	}
+}
+
+// When a file can't be removed after an error, the error says where it is and what to do. It never
+// says to delete the directory of the user, or something where its path leads to by then.
+func TestCopyToDirectory_NotRemoved(t *testing.T) {
+	ci.Parallel(t)
+	for _, name := range []string{"empty", "new", "elsewhere"} {
+		t.Run(name, func(t *testing.T) {
+			ci.Parallel(t)
+			env := newCopyEnv(t)
+			base := t.TempDir()
+			dir := filepath.Join(base, "copy")
+			held := dir
+			switch name {
+			case "empty":
+				must.NoError(t, os.Mkdir(dir, 0o700))
+			case "elsewhere":
+				held = filepath.Join(base, "held")
+				must.NoError(t, os.Mkdir(held, 0o700))
+				link(t, held, dir)
+			}
+			opts := env.options(t, dir)
+			var left []string
 			opts.ReadState = func(r io.Reader) error {
 				_, err := io.Copy(io.Discard, r) // the last file of the copy is open now
 				must.NoError(t, err)
-				keepFiles(t, opts.Dir, filepath.Join(opts.Dir, filepath.FromSlash(env.record.Path), KeyringKey))
+				for _, p := range keepFiles(t, filepath.Join(held, filepath.FromSlash(env.record.Path), KeyringKey)) {
+					if name == "elsewhere" {
+						p, err = filepath.Rel(held, p)
+						must.NoError(t, err)
+					}
+					left = append(left, quoted(p))
+				}
+				if name == "elsewhere" {
+					must.NoError(t, os.Remove(dir))
+					link(t, t.TempDir(), dir)
+				}
 				return errors.New("not a state")
 			}
 			_, err := CopyToDirectory(t.Context(), env.from, opts)
-			must.ErrorContains(t, err, "not a state")
-			must.ErrorContains(t, err, "delete "+opts.Dir+" before the next run, as not everything in it could be removed: ")
+			must.ErrorContains(t, err, "not a state; before the next run delete "+strings.Join(left, " and ")+
+				map[bool]string{true: " in the directory that was at " + quoted(dir) + " when this run began"}[name == "elsewhere"]+
+				", which this run could not remove: ")
 		})
 	}
 }
