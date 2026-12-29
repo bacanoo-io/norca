@@ -6,6 +6,7 @@ package command
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net/url"
@@ -25,6 +26,9 @@ import (
 type OperatorBackupRestoreBootstrapCommand struct {
 	Meta
 }
+
+const originNotChecked = "The origin of the backup was not checked, as no -trusted-keys are given: " +
+	"everybody who can write to the store can have written it"
 
 func (c *OperatorBackupRestoreBootstrapCommand) Name() string {
 	return "operator backup restore-bootstrap"
@@ -67,6 +71,16 @@ Usage: norca operator backup restore-bootstrap [options] -from <url>
   (file:///srv/copy/norca/eu-1/2026/10/24/20261024T140000Z-1834567/) or the
   folder holding latest.json (file:///srv/copy/norca/eu-1/). On Windows, use
   file:///C:/backups/norca/eu-1/. The S3 options don't apply to it.
+
+  With -copy-to the command restores nothing and contacts no server. It reads
+  the whole backup and checks its checksums, its signature, its region, its
+  Norca version and the identity, then leaves a copy in a directory, encrypted
+  as the backup is. Run it before you start the first new server. The restore
+  then takes the copy, with the -from that the command prints:
+
+      $ norca operator backup restore-bootstrap -region <region> \
+          -age-identity key.txt -trusted-keys backup.pub \
+          -from s3://norca-backup-dr/norca/eu-aws/ -copy-to ./backup
 
   The region of the backup must match the region of the server; the region
   references of the jobs are not rewritten. The cluster must be new: one
@@ -126,6 +140,20 @@ Restore Bootstrap Options:
     Without it the origin of the backup is not checked, and everybody who can
     write to the store can have written it.
 
+  -copy-to <dir>
+    Copy the backup into this directory and check it there, without a
+    cluster. The directory must be empty, or new in a directory that exists.
+    -region is required: it is the region that the backup must be of. After
+    an error or an interrupt the directory is as it was before. The options
+    for the connection to a server have no effect. The last line of the
+    output is the ID of the backup alone. Before it stand the region, the
+    time, the Norca version, the Raft index, the size, the signer and the
+    missing keys of the backup, and the jobs with 'sticky' or 'migrate' in
+    their 'ephemeral_disk', whose data is not in the backup.
+
+  -json
+    With -copy-to, print these facts in JSON format.
+
   -allow-region-change
     Restore a backup of another region. The region references of the jobs
     are not rewritten.
@@ -149,6 +177,8 @@ func (c *OperatorBackupRestoreBootstrapCommand) AutocompleteFlags() complete.Fla
 			"-profile":             complete.PredictAnything,
 			"-ca-file":             complete.PredictFiles("*"),
 			"-trusted-keys":        complete.PredictFiles("*"),
+			"-copy-to":             complete.PredictDirs("*"),
+			"-json":                complete.PredictNothing,
 			"-allow-region-change": complete.PredictNothing,
 			"-force":               complete.PredictNothing,
 		})
@@ -215,8 +245,8 @@ func parseBackupURL(raw string) (*backup.DestinationConfig, string, error) {
 }
 
 func (c *OperatorBackupRestoreBootstrapCommand) Run(args []string) int {
-	var identityPath, from, trustedPath string
-	var allowRegionChange, force bool
+	var identityPath, from, trustedPath, copyTo string
+	var allowRegionChange, force, json bool
 	// The S3 options; a file:// URL rejects them.
 	s3 := &backup.DestinationConfig{}
 
@@ -231,6 +261,8 @@ func (c *OperatorBackupRestoreBootstrapCommand) Run(args []string) int {
 	flags.StringVar(&s3.Profile, "profile", "", "")
 	flags.StringVar(&s3.CAFile, "ca-file", "", "")
 	flags.StringVar(&trustedPath, "trusted-keys", "", "")
+	flags.StringVar(&copyTo, "copy-to", "", "")
+	flags.BoolVar(&json, "json", false, "")
 	flags.BoolVar(&allowRegionChange, "allow-region-change", false, "")
 	flags.BoolVar(&force, "force", false, "")
 	if err := flags.Parse(args); err != nil {
@@ -243,6 +275,12 @@ func (c *OperatorBackupRestoreBootstrapCommand) Run(args []string) int {
 	}
 	if from == "" {
 		c.Ui.Error("The backup to restore is required: use -from s3://<bucket>/<path> or -from file:///<path>")
+		return 1
+	}
+	given := make(map[string]bool)
+	flags.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	if err := checkCopyFlags(given, copyTo, c.Meta.region); err != nil {
+		c.Ui.Error(err.Error())
 		return 1
 	}
 
@@ -286,6 +324,10 @@ func (c *OperatorBackupRestoreBootstrapCommand) Run(args []string) int {
 		return 1
 	}
 
+	if copyTo != "" {
+		return c.copyBackup(dest, &backup.CopyOptions{ID: id, Dir: copyTo, Region: c.Meta.region, Trusted: trusted, Identities: ids}, json)
+	}
+
 	client, err := c.Meta.Client()
 	if err != nil {
 		c.Ui.Error(fmt.Sprintf("Error initializing client: %s", err))
@@ -319,8 +361,7 @@ func (c *OperatorBackupRestoreBootstrapCommand) Run(args []string) int {
 	if record.SignedBy != "" {
 		c.Ui.Output(fmt.Sprintf("Signed by the trusted key %s", record.SignedBy))
 	} else {
-		c.Ui.Warn("The origin of the backup was not checked, as no -trusted-keys are given: " +
-			"everybody who can write to the store can have written it")
+		c.Ui.Warn(originNotChecked)
 	}
 	for _, k := range record.MissingKeys {
 		c.Ui.Warn(fmt.Sprintf("The backup lacks the key %s, needed for %s", k.KeyID, k.NeededFor))
