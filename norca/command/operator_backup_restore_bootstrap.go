@@ -143,14 +143,19 @@ Restore Bootstrap Options:
   -copy-to <dir>
     Copy the backup into this directory and check it there, without a
     cluster. The directory must be empty, or new in a directory that exists.
-    -region is required: it is the region that the backup must be of. After
-    an error or an interrupt the directory is as it was before. The options
-    for the connection to a server have no effect. The last line of the
-    output is the ID of the backup alone. Before it stand the region, the
-    time, the Norca version, the Raft index, the size, the signer and the
-    missing keys of the backup, and the jobs with 'sticky' or 'migrate' in
-    their 'ephemeral_disk', whose data is not in the backup. A warning says
-    when the backup has no keyring.
+    -region is required: it is the region that the backup must be of. The
+    options for the connection to a server have no effect. Without
+    -trusted-keys the store is trusted, also for the size of the backup.
+
+    The last line of the output is the ID of the backup alone. Before it
+    stand the region, the time, the Norca version, the Raft index, the size,
+    the signer and the missing keys of the backup, and the jobs with 'sticky'
+    or 'migrate' in their 'ephemeral_disk', whose data is not in the backup.
+    A warning says when the backup has no keyring.
+
+    After an error or an interrupt the directory is as it was before. If
+    something in it can't be removed, the message says so. Then, and after a
+    kill or a power loss, delete the directory before the next run.
 
   -json
     With -copy-to, print these facts in JSON format.

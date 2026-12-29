@@ -14,8 +14,10 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/admission"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -61,7 +63,8 @@ type Copied struct {
 // checked. No server is needed, and nothing decrypted is written.
 //
 // The manifest is the last file: without it there is no backup, so a copy that is not complete,
-// or not checked, is none. After an error the directory is as it was before.
+// or not checked, is none. After an error the directory is as it was before, or the error says
+// that something is left.
 func CopyToDirectory(ctx context.Context, from Destination, opts *CopyOptions) (*Copied, error) {
 	dir, err := filepath.Abs(opts.Dir)
 	if err == nil {
@@ -134,9 +137,16 @@ func checkEmpty(dir string) error {
 	if isNew {
 		return nil
 	}
+	return checkNothingBut(dir, "")
+}
+
+// checkNothingBut returns an error if there is something in a directory besides one name.
+func checkNothingBut(dir, name string) error {
 	entries, err := os.ReadDir(dir)
-	if err == nil && len(entries) > 0 {
-		return fmt.Errorf("it must be new or empty, but it has %q", entries[0].Name())
+	for _, e := range entries {
+		if e.Name() != name {
+			return fmt.Errorf("it must be new or empty, but it has %q", e.Name())
+		}
 	}
 	return err
 }
@@ -149,21 +159,14 @@ func writeCopy(ctx context.Context, from *heldDestination, to *dirDestination, r
 		if err == nil {
 			return
 		}
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
-		defer cancel()
-		if uerr := to.do(ctx, func() error {
-			var errs []error
-			for _, f := range slices.Backward(undo) {
-				errs = append(errs, f())
-			}
-			return errors.Join(errs...)
-		}); uerr != nil {
-			err = fmt.Errorf("%w; what was written could not be removed: %w", err, uerr)
+		if uerr := undoCopy(ctx, to, undo); uerr != nil {
+			err = fmt.Errorf("%w; delete %s before the next run, as not everything in it could be removed: %w", err, to.root, uerr)
 		}
 	}()
 
-	// The first two directories are made here and not by the first file: so they are private,
-	// and of two runs with the same directory one ends before it writes anything.
+	// The first two directories are made here and not by the first file, so they are private. And
+	// of two runs with the same directory one ends here, before it writes anything: the one that
+	// can't make the directory of the year, or that finds another year beside its own.
 	year, _, _ := strings.Cut(record.Path, "/")
 	yearDir := filepath.Join(to.root, year)
 	err = mkdirPrivate(to.root)
@@ -177,6 +180,9 @@ func writeCopy(ctx context.Context, from *heldDestination, to *dirDestination, r
 		return fmt.Errorf("can't copy a backup into %s: %w", to.root, err)
 	}
 	undo = append(undo, func() error { return os.RemoveAll(yearDir) })
+	if err := checkNothingBut(to.root, year); err != nil {
+		return fmt.Errorf("can't copy a backup into %s: %w", to.root, err)
+	}
 
 	st := record.Destinations[0]
 	for _, name := range slices.Sorted(maps.Keys(st.Objects)) {
@@ -199,6 +205,34 @@ func writeCopy(ctx context.Context, from *heldDestination, to *dirDestination, r
 	}
 	manifest := from.held[ManifestKey]
 	return to.Put(ctx, path.Join(record.Path, ManifestKey), bytes.NewReader(manifest), int64(len(manifest)), "")
+}
+
+// removeTime is how long the removal of a copy is tried on Windows.
+const removeTime = 3 * time.Second
+
+// undoCopy calls the functions that remove what a copy has made, the last one first. It returns
+// the first error.
+func undoCopy(ctx context.Context, to *dirDestination, undo []func() error) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+	defer cancel()
+	to.settle(ctx)
+	return to.do(ctx, func() error {
+		var first error
+		start := time.Now()
+		for _, f := range slices.Backward(undo) {
+			err := f()
+			// Windows refuses it while another program reads a file, as a virus scanner does
+			// with new ones.
+			for err != nil && runtime.GOOS == "windows" && time.Since(start) < removeTime {
+				time.Sleep(50 * time.Millisecond)
+				err = f()
+			}
+			if first == nil {
+				first = err
+			}
+		}
+		return first
+	})
 }
 
 // copyObject copies an object as it is. An error of the store is returned as one, and not as one of

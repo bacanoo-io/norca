@@ -4,8 +4,13 @@
 package backup
 
 import (
+	"errors"
+	"io"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"testing"
+	"time"
 	"unsafe"
 
 	"github.com/shoenig/test/must"
@@ -33,6 +38,31 @@ func TestMkdirPrivate(t *testing.T) {
 		must.NoError(t, windows.GetAce(dacl, i, &ace))
 		must.Eq(t, windows.OBJECT_INHERIT_ACE|windows.CONTAINER_INHERIT_ACE, int(ace.Header.AceFlags))
 	}
+}
+
+// keepFiles has the removal of a directory fail, as another program does that reads a file in it.
+func keepFiles(t *testing.T, _, file string) {
+	t.Helper()
+	f, err := os.Open(file)
+	must.NoError(t, err)
+	t.Cleanup(func() { f.Close() })
+}
+
+// A virus scanner reads new files for a moment, and Windows does not remove them in this time.
+func TestCopyToDirectory_Scanner(t *testing.T) {
+	ci.Parallel(t)
+	env := newCopyEnv(t)
+	opts := env.options(t, filepath.Join(t.TempDir(), "copy"))
+	opts.ReadState = func(io.Reader) error {
+		f, err := os.Open(filepath.Join(opts.Dir, filepath.FromSlash(env.record.Path), KeyringKey))
+		must.NoError(t, err)
+		time.AfterFunc(300*time.Millisecond, func() { f.Close() })
+		return errors.New("not a state")
+	}
+	_, err := CopyToDirectory(t.Context(), env.from, opts)
+	must.ErrorContains(t, err, "not a state")
+	_, err = os.Stat(opts.Dir)
+	must.ErrorIs(t, err, fs.ErrNotExist)
 }
 
 // openToAll gives everybody all rights on a directory and what is made in it, as a disk of its

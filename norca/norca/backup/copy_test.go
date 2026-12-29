@@ -21,6 +21,8 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"testing/synctest"
+	"time"
 
 	"filippo.io/age"
 	"github.com/shoenig/test/must"
@@ -589,6 +591,71 @@ func TestCopyToDirectory_TwoRuns(t *testing.T) {
 	_, err := CopyToDirectory(t.Context(), env.from, opts)
 	must.ErrorContains(t, err, "can't copy a backup into")
 	must.SliceLen(t, 7, files(t, opts.Dir))
+
+	// The other run may copy a backup of another year.
+	opts = env.options(t, t.TempDir())
+	other := filepath.Join(opts.Dir, "2031")
+	env.from.before = func(name string) error {
+		if name == ManifestKey {
+			must.NoError(t, os.Mkdir(other, 0o700))
+		}
+		return nil
+	}
+	_, err = CopyToDirectory(t.Context(), env.from, opts)
+	must.ErrorContains(t, err, `it must be new or empty, but it has "2031"`)
+	must.NoError(t, os.Remove(other))
+	must.NoError(t, os.Remove(opts.Dir), must.Sprint("something of this run is left"))
+}
+
+// When a file can't be removed after an error, the error says where it is and what to do.
+func TestCopyToDirectory_NotRemoved(t *testing.T) {
+	ci.Parallel(t)
+	env := newCopyEnv(t)
+	opts := env.options(t, t.TempDir())
+	opts.ReadState = func(io.Reader) error {
+		keepFiles(t, opts.Dir, filepath.Join(opts.Dir, filepath.FromSlash(env.record.Path), KeyringKey))
+		return errors.New("not a state")
+	}
+	_, err := CopyToDirectory(t.Context(), env.from, opts)
+	must.ErrorContains(t, err, "not a state")
+	must.ErrorContains(t, err, "delete "+opts.Dir+" before the next run, as not everything in it could be removed: ")
+}
+
+// An interrupt does not wait for a write that goes on for long, as to a slow disk. The files are
+// removed when it has ended.
+func TestCopyToDirectory_SlowWrite(t *testing.T) {
+	ci.Parallel(t)
+	env := newCopyEnv(t)
+	first := env.options(t, t.TempDir())
+	_, err := CopyToDirectory(t.Context(), env.from, first)
+	must.NoError(t, err)
+	opts := env.options(t, t.TempDir())
+
+	// The time of this test only goes on while everything waits. So its store is a directory.
+	synctest.Test(t, func(t *testing.T) {
+		from, err := newDirDestination(&DestinationConfig{Name: "from", Path: first.Dir, Prefix: "/"}, "")
+		must.NoError(t, err)
+		ctx, cancel := context.WithCancel(t.Context())
+		slow := &source{Destination: from, change: func(name string, rc io.ReadCloser) io.ReadCloser {
+			if name != KeyringKey {
+				return rc
+			}
+			return struct {
+				io.Reader
+				io.Closer
+			}{io.MultiReader(readerFunc(func([]byte) (int, error) {
+				cancel()
+				time.Sleep(3 * hangTime)
+				return 0, io.EOF
+			}), rc), rc}
+		}}
+		_, err = CopyToDirectory(ctx, slow, opts)
+		must.ErrorContains(t, err, "does not answer")
+		must.ErrorIs(t, err, context.Canceled)
+		must.StrNotContains(t, err.Error(), "delete")
+		must.SliceEmpty(t, files(t, opts.Dir))
+		must.NoError(t, os.Remove(opts.Dir), must.Sprint("something is left"))
+	})
 }
 
 // The copy is for the user only, also in a place that is open to everybody.

@@ -93,6 +93,21 @@ func (d *dirDestination) do(ctx context.Context, f func() error) error {
 	return fmt.Errorf("%s does not answer: %w", fileURL(d.root), ctx.Err())
 }
 
+// settle waits until the call that was given up has returned, if there is one, but not longer than
+// ctx.
+func (d *dirDestination) settle(ctx context.Context) {
+	d.mu.Lock()
+	hanging := d.hanging
+	d.mu.Unlock()
+	if hanging == nil {
+		return
+	}
+	select {
+	case <-hanging:
+	case <-ctx.Done():
+	}
+}
+
 // value is do for a function with a result.
 func value[T any](ctx context.Context, d *dirDestination, f func() (T, error)) (T, error) {
 	var v, none T
