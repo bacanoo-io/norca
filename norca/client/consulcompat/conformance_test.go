@@ -47,7 +47,7 @@ func newCluster(t *testing.T, acl bool, compat *structsc.ConsulCompatConfig, opt
 // newBusCluster is newCluster with the system bus on the server.
 func newBusCluster(t *testing.T, acl bool, compat *structsc.ConsulCompatConfig, opts ...func(*config.Config)) *cluster {
 	t.Helper()
-	return newClusterWith(t, acl, func(c *norca.Config) {
+	c := newClusterWith(t, acl, func(c *norca.Config) {
 		// Windows may keep a JetStream file open for a moment after the
 		// shutdown, which fails the cleanup of t.TempDir.
 		store, err := os.MkdirTemp("", "norca-bus-test")
@@ -61,6 +61,21 @@ func newBusCluster(t *testing.T, acl bool, compat *structsc.ConsulCompatConfig, 
 		c.Bus.ConsulKVMaxBytes = 16 << 20
 		c.Bus.Events.MaxBytes = 16 << 20
 	}, compat, opts...)
+
+	// The leader makes the bucket of the KV after the bus runs. Until then
+	// every request to the KV is answered with 503.
+	options := &consulapi.QueryOptions{}
+	if c.root != nil {
+		options.Token = c.root.SecretID
+	}
+	must.Wait(t, wait.InitialSuccess(
+		wait.ErrorFunc(func() error {
+			_, _, err := c.consul.KV().Get("ready", options)
+			return err
+		}),
+		wait.Timeout(20*time.Second), wait.Gap(50*time.Millisecond),
+	))
+	return c
 }
 
 func newClusterWith(t *testing.T, acl bool, serverCB func(*norca.Config), compat *structsc.ConsulCompatConfig, opts ...func(*config.Config)) *cluster {
