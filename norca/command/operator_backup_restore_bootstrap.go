@@ -153,7 +153,8 @@ Restore Bootstrap Options:
     output is the ID of the backup alone. Before it stand the region, the
     time, the Norca version, the Raft index, the size, the signer and the
     missing keys of the backup, and the jobs with 'sticky' or 'migrate' in
-    their 'ephemeral_disk', whose data is not in the backup.
+    their 'ephemeral_disk', whose data is not in the backup. A warning says
+    when the backup has no keyring.
 
   -json
     With -copy-to, print these facts in JSON format.

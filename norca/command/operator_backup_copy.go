@@ -33,7 +33,11 @@ type backupCopy struct {
 	Size int64
 
 	// SignedBy is the ID of the trusted key that signed the backup; empty when nobody asked.
-	SignedBy    string
+	SignedBy string
+
+	// HasKeyring is false when the servers of the backup do not store their keyring in it. Then
+	// they did not look for missing keys either, and MissingKeys is empty.
+	HasKeyring  bool
 	MissingKeys []*api.BackupMissingKey
 
 	// EphemeralDiskJobs are the task groups that keep data in their ephemeral disk. That data
@@ -89,8 +93,14 @@ func (c *OperatorBackupRestoreBootstrapCommand) copyBackup(from backup.Destinati
 		}
 		return 1
 	}
+	objects := record.Destinations[0].Objects
+	hasKeyring := objects[structs.BackupObjectKeyring] != nil
 	if record.SignedBy == "" {
 		c.Ui.Warn(originNotChecked)
+	}
+	if !hasKeyring {
+		c.Ui.Warn("The backup has no keyring: after a restore its Variables can't be decrypted, " +
+			"and its secret store opens only with its old seal")
 	}
 
 	copied := &backupCopy{
@@ -100,10 +110,11 @@ func (c *OperatorBackupRestoreBootstrapCommand) copyBackup(from backup.Destinati
 		NorcaVersion:      record.NorcaVersion,
 		RaftIndex:         record.RaftIndex,
 		SignedBy:          record.SignedBy,
+		HasKeyring:        hasKeyring,
 		MissingKeys:       []*api.BackupMissingKey{},
 		EphemeralDiskJobs: jobs,
 	}
-	for _, obj := range record.Destinations[0].Objects {
+	for _, obj := range objects {
 		copied.Size += obj.Size
 	}
 	for _, k := range record.MissingKeys {
@@ -142,6 +153,10 @@ func ephemeralDiskJobs(archive io.Reader) ([]*ephemeralDiskJob, error) {
 
 // formatBackupCopy ends with a line that has the ID alone, for scripts.
 func formatBackupCopy(b *backupCopy, from string) string {
+	missing := printable(formatMissingKeys(b.MissingKeys))
+	if !b.HasKeyring {
+		missing = "all, the backup has no keyring"
+	}
 	out := formatKV([]string{
 		fmt.Sprintf("ID|%s", b.ID),
 		fmt.Sprintf("Region|%s", b.Region),
@@ -150,7 +165,7 @@ func formatBackupCopy(b *backupCopy, from string) string {
 		fmt.Sprintf("Raft Index|%d", b.RaftIndex),
 		fmt.Sprintf("Size|%d bytes", b.Size),
 		fmt.Sprintf("Signed By|%s", b.SignedBy),
-		fmt.Sprintf("Missing Keys|%s", printable(formatMissingKeys(b.MissingKeys))),
+		fmt.Sprintf("Missing Keys|%s", missing),
 		fmt.Sprintf("Restore With|-from %s", from),
 	})
 	if len(b.EphemeralDiskJobs) > 0 {

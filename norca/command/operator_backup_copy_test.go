@@ -151,6 +151,20 @@ func bootstrapServer(tmpDir, name string) func(c *agent.Config) {
 	}
 }
 
+// changeManifest writes the manifest in the directory again, without a new signature.
+func (b *storedBackup) changeManifest(t *testing.T, change func(map[string]any)) {
+	t.Helper()
+	file := filepath.Join(b.dir, filepath.FromSlash(b.saved.Path), "manifest.json")
+	var manifest map[string]any
+	content, err := os.ReadFile(file)
+	must.NoError(t, err)
+	must.NoError(t, json.Unmarshal(content, &manifest))
+	change(manifest)
+	content, err = json.Marshal(manifest)
+	must.NoError(t, err)
+	must.NoError(t, os.WriteFile(file, content, 0o600))
+}
+
 func (b *storedBackup) s3Args(from string) []string {
 	return []string{"-from", from, "-endpoint", b.s3.Endpoint(), "-force-path-style", "-s3-region", "us-east-1"}
 }
@@ -320,15 +334,9 @@ func TestOperatorBackupCopy_OriginNotChecked(t *testing.T) {
 // signed, so they can't reach the terminal as they are.
 func TestOperatorBackupCopy_MissingKeys(t *testing.T) {
 	b := newStoredBackup(t)
-	file := filepath.Join(b.dir, filepath.FromSlash(b.saved.Path), "manifest.json")
-	var manifest map[string]any
-	content, err := os.ReadFile(file)
-	must.NoError(t, err)
-	must.NoError(t, json.Unmarshal(content, &manifest))
-	manifest["missing_keys"] = []map[string]string{{"key_id": "k1", "needed_for": "variables\x1b[2J"}}
-	content, err = json.Marshal(manifest)
-	must.NoError(t, err)
-	must.NoError(t, os.WriteFile(file, content, 0o600))
+	b.changeManifest(t, func(manifest map[string]any) {
+		manifest["missing_keys"] = []map[string]string{{"key_id": "k1", "needed_for": "variables\x1b[2J"}}
+	})
 
 	args := []string{"-from", fileURLOf(b.dir), "-age-identity", b.identityFile, "-region", "global", "-copy-to"}
 	code, out, errOut := b.run(t, append(args, filepath.Join(t.TempDir(), "copy"))...)
@@ -337,9 +345,39 @@ func TestOperatorBackupCopy_MissingKeys(t *testing.T) {
 
 	code, out, errOut = b.run(t, append(args, filepath.Join(t.TempDir(), "copy"), "-json")...)
 	must.Zero(t, code, must.Sprint(errOut))
-	var got struct{ MissingKeys []*api.BackupMissingKey }
+	var got struct {
+		HasKeyring  bool
+		MissingKeys []*api.BackupMissingKey
+	}
 	must.NoError(t, json.Unmarshal([]byte(out), &got))
 	must.Eq(t, []*api.BackupMissingKey{{KeyID: "k1", NeededFor: "variables\x1b[2J"}}, got.MissingKeys)
+	must.True(t, got.HasKeyring)
+}
+
+// A cluster with include_keyring = false does not look for missing keys, as it stores none. That
+// is not the same as a backup that lacks nothing.
+func TestOperatorBackupCopy_NoKeyring(t *testing.T) {
+	b := newStoredBackup(t)
+	b.changeManifest(t, func(manifest map[string]any) {
+		objects := manifest["objects"].(map[string]any)
+		must.MapContainsKey(t, objects, "keyring")
+		delete(objects, "keyring")
+	})
+	const warning = "The backup has no keyring: after a restore its Variables can't be decrypted"
+
+	args := []string{"-from", fileURLOf(b.dir), "-age-identity", b.identityFile, "-region", "global", "-copy-to"}
+	code, out, errOut := b.run(t, append(args, filepath.Join(t.TempDir(), "copy"))...)
+	must.Zero(t, code, must.Sprint(errOut))
+	must.StrContains(t, errOut, warning)
+	must.RegexMatch(t, regexp.MustCompile(`(?m)^Missing Keys += all, the backup has no keyring$`), out)
+	must.Eq(t, b.saved.ID, lastLine(out))
+
+	code, out, errOut = b.run(t, append(args, filepath.Join(t.TempDir(), "copy"), "-json")...)
+	must.Zero(t, code, must.Sprint(errOut))
+	must.StrContains(t, errOut, warning)
+	var got map[string]any
+	must.NoError(t, json.Unmarshal([]byte(out), &got))
+	must.Eq(t, false, got["HasKeyring"])
 }
 
 // A real restore takes the copy as its source, by the address that the command printed. The
