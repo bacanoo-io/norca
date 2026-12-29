@@ -118,7 +118,7 @@ BREAKING CHANGES:
 
 SECURITY:
 
-* backup: `norca operator backup restore-bootstrap` removes its temporary file with the decrypted state of the backup also when it is interrupted, as with Ctrl-C. Before, the file stayed on the machine of the administrator, readable for that user only. After an interrupted run of an older version, look for `norca-restore-*.snap` in the directory for temporary files and remove it.
+* backup: The temporary file in which `norca operator backup restore-bootstrap` has the decrypted state of the backup is gone when the command ends, in whatever way: by Ctrl-C, a closed terminal, a closed output or a kill. Before, each of these left it in the directory for temporary files. On Linux and macOS the file has no name any more. On Windows its name is there while the command runs, but nobody else can open it, and only a crash or a power loss of the computer can leave it. After an interrupted run of an older version, look for `norca-restore-*.snap` in the directory for temporary files and remove it.
 
 * core: The evaluations that go on with a long rekey of the variables stay in the memory of the leader, as the other evaluations of the servers' own work do, and are not stored.
 

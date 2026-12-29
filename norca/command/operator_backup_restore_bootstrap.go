@@ -9,15 +9,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/url"
 	"os"
-	"os/signal"
 	"path"
 	"path/filepath"
 	"strings"
-	"syscall"
-	"time"
 
 	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/norca/helper/consulkv"
@@ -388,25 +384,12 @@ func (c *OperatorBackupRestoreBootstrapCommand) Run(args []string) int {
 	}
 
 	// Download and verify everything before the cluster is touched.
-	archive, err := os.CreateTemp("", "norca-restore-*.snap")
+	archive, err := openUnnamedFile("norca-restore-")
 	if err != nil {
 		c.Ui.Error(err.Error())
 		return 1
 	}
-	remove := func() {
-		archive.Close()
-		// Windows refuses it while another program, as a virus scanner, reads the file.
-		for range 20 {
-			if err := os.Remove(archive.Name()); err == nil || errors.Is(err, fs.ErrNotExist) {
-				return
-			}
-			time.Sleep(50 * time.Millisecond)
-		}
-	}
-	// The file has the state decrypted, and an interrupt ends the process without the deferred
-	// calls. So it is handled until the file is gone.
-	defer onInterrupt(remove)()
-	defer remove()
+	defer archive.Close()
 	st := record.Destinations[0]
 	size, err := backup.DownloadState(ctx, dest, record, st, ids, archive)
 	if err != nil {
@@ -481,35 +464,6 @@ func (c *OperatorBackupRestoreBootstrapCommand) Run(args []string) int {
 	c.Ui.Output("The ACL tokens of the backup are in effect now. Join the other new servers to this one.")
 	c.Ui.Output("Clients that survived the old servers resync by themselves (see 'norca node status').")
 	return 0
-}
-
-// onInterrupt has f called when the command is interrupted, before the process ends. The returned
-// function ends that.
-func onInterrupt(f func()) (stop func()) {
-	interrupted, done := make(chan os.Signal, 1), make(chan struct{})
-	signal.Notify(interrupted, interruptSignals()...)
-	go func() {
-		select {
-		case <-interrupted:
-			f()
-			os.Exit(1)
-		case <-done:
-		}
-	}()
-	return func() {
-		signal.Stop(interrupted)
-		close(done)
-	}
-}
-
-// interruptSignals are the signals that end the command. The one of a terminal that is closed is
-// not among them when the command was started to outlive it, as with nohup.
-func interruptSignals() []os.Signal {
-	signals := []os.Signal{os.Interrupt, syscall.SIGTERM}
-	if !signal.Ignored(syscall.SIGHUP) {
-		signals = append(signals, syscall.SIGHUP)
-	}
-	return signals
 }
 
 // recoverSecretStore re-wraps the key of the restored secret store with
