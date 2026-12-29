@@ -97,7 +97,7 @@ func CopyToDirectory(ctx context.Context, from Destination, opts *CopyOptions) (
 			return nil, fmt.Errorf("the manifest of backup %s does not say the checksum and the size of its %s object", id, name)
 		}
 	}
-	// All that can end the copy comes before the download, which can take long.
+	// Before the download, which can take long.
 	copied := &Copied{Record: record}
 	if _, err := store.Get(ctx, path.Join(record.Path, SignatureKey)); err != nil && !errors.Is(err, ErrNotFound) {
 		// No trusted keys, or ReadRecord had failed: nobody asks who signed the backup. S3 does
@@ -185,7 +185,7 @@ func writeCopy(ctx context.Context, from *heldDestination, to *dirDestination, r
 		}
 	}
 	if err := checkCopy(ctx, to, record, opts); err != nil {
-		return err
+		return fmt.Errorf("failed to check the copy: %w", err)
 	}
 
 	if sig, ok := from.held[SignatureKey]; ok {
@@ -201,32 +201,66 @@ func writeCopy(ctx context.Context, from *heldDestination, to *dirDestination, r
 	return to.Put(ctx, path.Join(record.Path, ManifestKey), bytes.NewReader(manifest), int64(len(manifest)), "")
 }
 
-// copyObject copies one file as it is. A file that is larger than its size is cut one byte after
-// it, which the check of the copy finds: a store can't fill the disk.
+// copyObject copies an object as it is. An error of the store is returned as one, and not as one of
+// the copy that could not be written.
 func copyObject(ctx context.Context, from, to Destination, key string, size int64) error {
 	rc, err := from.Get(ctx, key)
 	if err != nil {
 		return err
 	}
 	defer rc.Close()
-	return to.Put(ctx, key, io.LimitReader(rc, size+1), -1, "")
+	r := &objectReader{r: rc, size: size, left: size, failed: make(chan error, 1)}
+	err = to.Put(ctx, key, r, size, "")
+	select {
+	case rerr := <-r.failed:
+		return fmt.Errorf("failed to read %s: %w", from.Location(key), rerr)
+	default:
+		return err
+	}
 }
 
-// checkCopy decrypts every object of a copy, compares its checksum, and has the state read.
+// objectReader reads an object from a store. It fails when that does not have the size that the
+// manifest says, so the store can't write more than that to the disk.
+type objectReader struct {
+	r          io.Reader
+	size, left int64
+
+	// failed gets the first error. A channel, because a write that hangs goes on reading after
+	// Put has returned.
+	failed chan error
+}
+
+func (r *objectReader) Read(p []byte) (int, error) {
+	n, err := r.r.Read(p)
+	r.left -= int64(n)
+	if r.left < 0 {
+		err = fmt.Errorf("it is larger than the %d bytes that the manifest says", r.size)
+	} else if err == io.EOF && r.left > 0 {
+		err = fmt.Errorf("it ends before the %d bytes that the manifest says", r.size)
+	}
+	if err != nil && err != io.EOF {
+		select {
+		case r.failed <- err:
+		default:
+		}
+	}
+	return n, err
+}
+
+// checkCopy reads every object of a copy as a restore does, which also compares its checksum. The
+// four objects are all that a manifest can name.
 func checkCopy(ctx context.Context, copied Destination, record *structs.BackupRecord, opts *CopyOptions) error {
 	st := record.Destinations[0]
-	for _, name := range slices.Sorted(maps.Keys(st.Objects)) {
-		if name == structs.BackupObjectState {
-			continue
-		}
-		rc, err := OpenObject(ctx, copied, record, st, name, opts.Identities)
-		if err == nil {
-			_, err = io.Copy(io.Discard, rc)
-			rc.Close()
-		}
-		if err != nil {
-			return fmt.Errorf("failed to check the %s object of backup %s: %w", name, record.ID, err)
-		}
+	if _, err := ReadKeys(ctx, copied, record, st, opts.Identities); err != nil {
+		return err
+	}
+	key, err := ReadSecretStoreKey(ctx, copied, record, st, opts.Identities)
+	if err != nil {
+		return err
+	}
+	clear(key)
+	if _, err := ReadConsulKV(ctx, copied, record, st, opts.Identities); err != nil {
+		return err
 	}
 
 	r, w := io.Pipe()
@@ -236,7 +270,7 @@ func checkCopy(ctx context.Context, copied Destination, record *structs.BackupRe
 		w.CloseWithError(err)
 		downloaded <- err
 	}()
-	err := opts.ReadState(r)
+	err = opts.ReadState(r)
 	// To the end, whatever was read: only then the checksum is compared. An error of the state
 	// comes first, as the reader fails after it too.
 	_, _ = io.Copy(io.Discard, r)

@@ -6,6 +6,8 @@ package backup
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -15,8 +17,10 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"filippo.io/age"
 	"github.com/shoenig/test/must"
@@ -31,6 +35,7 @@ type source struct {
 	Destination
 	got    []string
 	before func(name string) error
+	change func(name string, content io.ReadCloser) io.ReadCloser
 }
 
 func (s *source) Get(ctx context.Context, key string) (io.ReadCloser, error) {
@@ -40,7 +45,11 @@ func (s *source) Get(ctx context.Context, key string) (io.ReadCloser, error) {
 			return nil, err
 		}
 	}
-	return s.Destination.Get(ctx, key)
+	rc, err := s.Destination.Get(ctx, key)
+	if err == nil && s.change != nil {
+		rc = s.change(path.Base(key), rc)
+	}
+	return rc, err
 }
 
 // copyEnv is a signed backup with every object, in an S3 store and in a directory.
@@ -286,6 +295,23 @@ func TestCopyToDirectory_Refused(t *testing.T) {
 			must.NoError(t, env.from.DeletePrefix(t.Context(), env.record.Path+"/"+key))
 		}
 	}
+	// encrypted puts something else in the place of an object, as nobody but the restore notices.
+	encrypted := func(name string) func(*testing.T, *copyEnv, *CopyOptions) {
+		return func(t *testing.T, env *copyEnv, opts *CopyOptions) {
+			var buf bytes.Buffer
+			w, err := age.Encrypt(&buf, env.identity.Recipient())
+			must.NoError(t, err)
+			_, err = w.Write([]byte("something else"))
+			must.NoError(t, err)
+			must.NoError(t, w.Close())
+			unsigned(func(m *Manifest) {
+				sum := sha256.Sum256(buf.Bytes())
+				o := m.Objects[name]
+				o.Size, o.SHA256 = int64(buf.Len()), hex.EncodeToString(sum[:])
+				env.s3.PutObject(env.bucket, env.folder+o.Key, buf.Bytes())
+			})(t, env, opts)
+		}
+	}
 	latest := func(id string) func(*testing.T, *copyEnv, *CopyOptions) {
 		return func(t *testing.T, env *copyEnv, _ *CopyOptions) {
 			buf, err := json.Marshal(&Latest{ID: id, Path: "../../evil/"})
@@ -338,9 +364,12 @@ func TestCopyToDirectory_Refused(t *testing.T) {
 			err:    "does not say the checksum and the size of its keyring object",
 		},
 		"damaged state":             {change: damaged(StateKey), err: "failed to download the state", objects: any},
-		"damaged keyring":           {change: damaged(KeyringKey), err: "failed to check the keyring object", objects: any},
-		"damaged secret store key":  {change: damaged(SecretStoreKeyKey), err: "failed to check the secret_store_key object", objects: any},
-		"damaged Consul KV":         {change: damaged(ConsulKVKey), err: "failed to check the consul_kv object", objects: any},
+		"damaged keyring":           {change: damaged(KeyringKey), err: "failed to read the keyring of", objects: any},
+		"damaged secret store key":  {change: damaged(SecretStoreKeyKey), err: "failed to read the secret store key of", objects: any},
+		"damaged Consul KV":         {change: damaged(ConsulKVKey), err: "failed to read the Consul KV of", objects: any},
+		"not a keyring":             {change: encrypted(structs.BackupObjectKeyring), err: "invalid keyring object", objects: any},
+		"not a secret store key":    {change: encrypted(structs.BackupObjectSecretStoreKey), err: "invalid secret store key object", objects: any},
+		"not a Consul KV":           {change: encrypted(structs.BackupObjectConsulKV), err: "failed to read the Consul KV of", objects: any},
 		"no keyring in the store":   {change: missing(KeyringKey), err: "object not found", objects: any},
 		"no state in the store":     {change: missing(StateKey), err: "object not found", objects: any},
 		"another checksum":          {change: unsigned(func(m *Manifest) { m.Objects[structs.BackupObjectKeyring].SHA256 = "00" }), err: "checksum mismatch", objects: any},
@@ -593,35 +622,50 @@ func TestCopyToDirectory_Private(t *testing.T) {
 	}
 }
 
-// A file in the store that does not end does not fill the disk.
-func TestCopyToDirectory_Endless(t *testing.T) {
+// When the store is what fails, the error names it, and not the copy. A file that does not end
+// does not fill the disk.
+func TestCopyToDirectory_StoreFails(t *testing.T) {
 	ci.Parallel(t)
-	env := newCopyEnv(t)
-	opts := env.options(t, t.TempDir())
-	endless := &endlessStore{Destination: env.from.Destination}
-	_, err := CopyToDirectory(t.Context(), endless, opts)
-	must.ErrorContains(t, err, "failed to check the keyring object")
-	must.Positive(t, endless.read)
-	must.Less(t, 1<<20, endless.read)
-}
-
-type endlessStore struct {
-	Destination
-	read int64
-}
-
-func (s *endlessStore) Get(ctx context.Context, key string) (io.ReadCloser, error) {
-	rc, err := s.Destination.Get(ctx, key)
-	if err != nil || path.Base(key) != KeyringKey {
-		return rc, err
+	reset := errors.New("connection reset by peer")
+	read := 0
+	for name, tc := range map[string]struct {
+		change func(rc io.Reader, size int64) io.Reader
+		err    string // SIZE is the one of the manifest
+	}{
+		"breaks off": {func(rc io.Reader, _ int64) io.Reader {
+			return io.MultiReader(io.LimitReader(rc, 10), iotest.ErrReader(reset))
+		}, reset.Error()},
+		"ends early": {func(rc io.Reader, size int64) io.Reader {
+			return io.LimitReader(rc, size-1)
+		}, "it ends before the SIZE bytes that the manifest says"},
+		"does not end": {func(rc io.Reader, _ int64) io.Reader {
+			return io.MultiReader(rc, readerFunc(func(p []byte) (int, error) {
+				read += len(p)
+				return len(p), nil
+			}))
+		}, "it is larger than the SIZE bytes that the manifest says"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := newCopyEnv(t)
+			opts := env.options(t, t.TempDir())
+			size := env.record.Destinations[0].Objects[structs.BackupObjectKeyring].Size
+			env.from.change = func(name string, rc io.ReadCloser) io.ReadCloser {
+				if name != KeyringKey {
+					return rc
+				}
+				return struct {
+					io.Reader
+					io.Closer
+				}{tc.change(rc, size), rc}
+			}
+			_, err := CopyToDirectory(t.Context(), env.from, opts)
+			must.EqError(t, err, "failed to read "+env.from.Location(env.record.Path+"/"+KeyringKey)+": "+
+				strings.Replace(tc.err, "SIZE", strconv.FormatInt(size, 10), 1))
+			must.SliceEmpty(t, files(t, opts.Dir))
+		})
 	}
-	return struct {
-		io.Reader
-		io.Closer
-	}{io.MultiReader(rc, readerFunc(func(p []byte) (int, error) {
-		s.read += int64(len(p))
-		return len(p), nil
-	})), rc}, nil
+	must.Positive(t, read)
+	must.Less(t, 1<<20, read)
 }
 
 type readerFunc func([]byte) (int, error)
@@ -666,6 +710,6 @@ func TestCopyToDirectory_DamagedOnTheWay(t *testing.T) {
 		return nil
 	}
 	_, err := CopyToDirectory(t.Context(), env.from, env.options(t, t.TempDir()))
-	must.ErrorContains(t, err, "failed to check the keyring object")
+	must.ErrorContains(t, err, "failed to check the copy: failed to read the keyring of")
 	must.True(t, bytes.Equal(good, env.s3.Object(env.bucket, env.folder+KeyringKey)))
 }
