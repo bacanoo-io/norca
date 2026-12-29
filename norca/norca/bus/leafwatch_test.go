@@ -162,6 +162,15 @@ func TestBus_LeafNodeCluster(t *testing.T) {
 	// The leaf moves to the second server, which makes the account itself.
 	leaf.Shutdown()
 	leaf.WaitForShutdown()
+	// The account allows one leaf in the cluster. When the leaf connects to
+	// the second server before the first one has noticed the end of the old
+	// connection, there are two, and a server closes one with an error.
+	first, err := servers[0].server().LookupAccount(ReaderAccountName(spec))
+	must.NoError(t, err)
+	testutil.WaitForResult(func() (bool, error) {
+		n := first.NumLeafNodes()
+		return n == 0, fmt.Errorf("the first server counts %d leaf nodes", n)
+	}, func(err error) { t.Fatal(err) })
 	leaf = startLeaf(t, configs[1].LeafNodes.Port, "leafer")
 	waitLeaf(t, leaf, 1)
 	read(leaf.ClientURL())
