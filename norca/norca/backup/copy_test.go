@@ -925,7 +925,7 @@ func TestCopyToDirectory_Private(t *testing.T) {
 			}
 			_, err := CopyToDirectory(t.Context(), env.from, opts)
 			if exists && runtime.GOOS != "windows" {
-				must.ErrorContains(t, err, "others can write to it: run chmod go-w "+dir+", or name a new directory")
+				must.ErrorContains(t, err, "others can write to it: run chmod go-w "+quoted(dir)+", or name a new directory")
 				must.SliceEmpty(t, files(t, dir))
 				return
 			}

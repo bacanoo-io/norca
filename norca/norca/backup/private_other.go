@@ -33,11 +33,15 @@ func quoted(p string) string {
 // link in the place of one below it, and the files would go elsewhere. Root may use a directory
 // of any user, but not one that others can write to either.
 func checkOnlyOurs(dir string, info fs.FileInfo, euid int) error {
-	if info.Mode().Perm()&0o022 != 0 {
-		return fmt.Errorf("others can write to it: run chmod go-w %s, or name a new directory", dir)
-	}
 	if st, ok := info.Sys().(*syscall.Stat_t); ok && euid != 0 && int(st.Uid) != euid {
 		return errors.New("it belongs to another user: name a new directory")
+	}
+	if info.Mode().Perm()&0o022 != 0 {
+		if info.Mode()&fs.ModeSticky != 0 {
+			// As /tmp, which has to stay open.
+			return errors.New("others can write to it: name a new directory")
+		}
+		return fmt.Errorf("others can write to it: run chmod go-w %s, or name a new directory", quoted(dir))
 	}
 	return nil
 }

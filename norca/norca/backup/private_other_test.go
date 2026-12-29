@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 
 	"github.com/shoenig/test/must"
@@ -21,35 +22,47 @@ func openToAll(t *testing.T, dir string) {
 	must.NoError(t, os.Chmod(dir, 0o777)) //nolint:gosec // G302: the test needs an open directory
 }
 
+// directory is one with a mode and an owner that a test can't always make.
+type directory struct {
+	fs.FileInfo
+	mode     fs.FileMode
+	uid, gid int
+}
+
+func (d directory) Mode() fs.FileMode { return fs.ModeDir | d.mode }
+func (d directory) Sys() any          { return &syscall.Stat_t{Uid: uint32(d.uid), Gid: uint32(d.gid)} }
+
 func TestCheckOnlyOurs(t *testing.T) {
 	ci.Parallel(t)
-	dir := t.TempDir()
-	me := os.Geteuid()
-	if me == 0 {
-		must.NoError(t, os.Chown(dir, 1234, -1)) // or it would be the directory of root itself
-	}
-	for _, tc := range []struct {
-		mode fs.FileMode
+	const (
+		me       = 1234567 // nobody has this ID
+		dir      = "/srv/it's a backup"
+		openToIt = `others can write to it: run chmod go-w '/srv/it'\''s a backup', or name a new directory`
+	)
+	for name, tc := range map[string]struct {
+		dir  directory
 		euid int
 		err  string
 	}{
-		{0o700, me, ""},
-		{0o755, me, ""},
-		{0o775, me, "others can write to it"},
-		{0o757, me, "others can write to it"},
-		{0o700, me + 1, "it belongs to another user"},
-		{0o700, 0, ""}, // root may use the directory of a user
-		{0o757, 0, "others can write to it"},
+		"private":                    {directory{mode: 0o700, uid: me}, me, ""},
+		"others can read":            {directory{mode: 0o755, uid: me}, me, ""},
+		"the group can write":        {directory{mode: 0o775, uid: me}, me, openToIt},
+		"others can write":           {directory{mode: 0o757, uid: me}, me, openToIt},
+		"of another user":            {directory{mode: 0o700, uid: me + 1}, me, "it belongs to another user: name a new directory"},
+		"of another user, writable":  {directory{mode: 0o777, uid: me + 1}, me, "it belongs to another user: name a new directory"},
+		"root, of a user":            {directory{mode: 0o700, uid: me}, 0, ""},
+		"root, others can write":     {directory{mode: 0o757, uid: me}, 0, openToIt},
+		"open to all, as tmp is":     {directory{mode: fs.ModeSticky | 0o777, uid: me}, me, "others can write to it: name a new directory"},
+		"private, with a sticky bit": {directory{mode: fs.ModeSticky | 0o700, uid: me}, me, ""},
 	} {
-		must.NoError(t, os.Chmod(dir, tc.mode))
-		info, err := os.Stat(dir)
-		must.NoError(t, err)
-		err = checkOnlyOurs(dir, info, tc.euid)
-		if tc.err == "" {
-			must.NoError(t, err, must.Sprintf("%v", tc))
-		} else {
-			must.ErrorContains(t, err, tc.err, must.Sprintf("%v", tc))
-		}
+		t.Run(name, func(t *testing.T) {
+			err := checkOnlyOurs(dir, tc.dir, tc.euid)
+			if tc.err == "" {
+				must.NoError(t, err)
+			} else {
+				must.EqError(t, err, tc.err)
+			}
+		})
 	}
 }
 
