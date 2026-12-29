@@ -132,10 +132,11 @@ func TestCopyToDirectory(t *testing.T) {
 				archive, err = io.ReadAll(r)
 				return err
 			}
-			record, err := CopyToDirectory(t.Context(), env.from, opts)
+			copied, err := CopyToDirectory(t.Context(), env.from, opts)
 			must.NoError(t, err)
-			must.Eq(t, env.record.ID, record.ID)
-			must.Eq(t, env.record.SignedBy, record.SignedBy)
+			must.Eq(t, env.record.ID, copied.Record.ID)
+			must.Eq(t, env.record.SignedBy, copied.Record.SignedBy)
+			must.NoError(t, copied.SignatureErr)
 			must.True(t, bytes.Equal(env.snapshot, archive), must.Sprint("the state was not the one of the backup"))
 
 			// The files have the layout and the content of the store, still encrypted.
@@ -192,16 +193,69 @@ func TestCopyToDirectory_Unchecked(t *testing.T) {
 	env := newCopyEnv(t)
 	opts := env.options(t, t.TempDir())
 	opts.Trusted = nil
-	record, err := CopyToDirectory(t.Context(), env.from, opts)
+	copied, err := CopyToDirectory(t.Context(), env.from, opts)
 	must.NoError(t, err)
-	must.Eq(t, "", record.SignedBy)
+	must.Eq(t, "", copied.Record.SignedBy)
 	must.SliceContains(t, files(t, opts.Dir), env.record.Path+"/"+SignatureKey)
 
 	must.NoError(t, env.from.DeletePrefix(t.Context(), env.record.Path+"/"+SignatureKey))
 	opts.Dir = t.TempDir()
-	_, err = CopyToDirectory(t.Context(), env.from, opts)
+	copied, err = CopyToDirectory(t.Context(), env.from, opts)
 	must.NoError(t, err)
+	must.NoError(t, copied.SignatureErr)
 	must.SliceNotContains(t, files(t, opts.Dir), env.record.Path+"/"+SignatureKey)
+}
+
+// S3 does not say that a file is missing to a login that can't list the bucket: it refuses it, as
+// one that is there and must not be read. That is no error as long as nobody asks for the
+// signature, and the answer is there before the download.
+func TestCopyToDirectory_SignatureNotReadable(t *testing.T) {
+	ci.Parallel(t)
+	env := newCopyEnv(t)
+	opts := env.options(t, t.TempDir())
+	trusted := opts.Trusted
+	refused := errors.New("access denied")
+	before := func(name string) error {
+		if name == SignatureKey {
+			return refused
+		}
+		return nil
+	}
+	env.from.before = before
+	objects := func() int {
+		return len(slices.DeleteFunc(env.from.got, func(key string) bool { return path.Ext(key) != ".age" }))
+	}
+
+	_, err := CopyToDirectory(t.Context(), env.from, opts)
+	must.ErrorIs(t, err, refused)
+	must.ErrorContains(t, err, "failed to read the signature")
+	must.Zero(t, objects())
+
+	opts.Trusted = nil
+	ctx, cancel := context.WithCancel(t.Context())
+	env.from.before = func(name string) error {
+		if name == SignatureKey {
+			cancel()
+			return ctx.Err()
+		}
+		return nil
+	}
+	_, err = CopyToDirectory(ctx, env.from, opts)
+	must.ErrorIs(t, err, context.Canceled)
+	must.Zero(t, objects())
+	must.SliceEmpty(t, files(t, opts.Dir))
+
+	env.from.before = before
+	copied, err := CopyToDirectory(t.Context(), env.from, opts)
+	must.NoError(t, err)
+	must.ErrorIs(t, copied.SignatureErr, refused)
+	must.SliceNotContains(t, files(t, opts.Dir), env.record.Path+"/"+SignatureKey)
+
+	// The copy says of itself that nobody signed it.
+	again, err := newDirDestination(&DestinationConfig{Name: "copy", Path: opts.Dir, Prefix: "/"}, "")
+	must.NoError(t, err)
+	_, err = ReadRecord(t.Context(), again, env.record.ID, trusted)
+	must.ErrorContains(t, err, "it is not signed")
 }
 
 // Whatever is wrong with a backup, nothing of it is left, and nothing was written elsewhere.
@@ -332,9 +386,9 @@ func TestCopyToDirectory_Refused(t *testing.T) {
 				opts := env.options(t, dir)
 				tc.change(t, env, opts)
 
-				record, err := CopyToDirectory(t.Context(), env.from, opts)
+				copied, err := CopyToDirectory(t.Context(), env.from, opts)
 				must.ErrorContains(t, err, tc.err)
-				must.Nil(t, record)
+				must.Nil(t, copied)
 				must.StrNotContains(t, err.Error(), env.identity.String())
 
 				if exists {
@@ -435,7 +489,6 @@ func TestCopyToDirectory_Stopped(t *testing.T) {
 				ci.Parallel(t)
 				env := newCopyEnv(t)
 				opts := env.options(t, t.TempDir())
-				opts.Trusted = nil // the signature is read when it is written
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				stop := func() {
@@ -451,8 +504,9 @@ func TestCopyToDirectory_Stopped(t *testing.T) {
 					must.NoError(t, os.MkdirAll(filepath.Join(obstacle, "x"), 0o700))
 				}
 				identityRead := false
+				inTheCopyOnly := slices.Contains([]string{SignatureKey, LatestKey, ManifestKey}, name)
 				env.from.before = func(got string) error {
-					if got == name && name != ManifestKey {
+					if got == name && !inTheCopyOnly {
 						if name == StateKey && !identityRead {
 							identityRead = true // the first read is for the header only
 							return nil
@@ -461,7 +515,7 @@ func TestCopyToDirectory_Stopped(t *testing.T) {
 					}
 					return nil
 				}
-				if name == LatestKey || name == ManifestKey {
+				if inTheCopyOnly { // they are written after the check
 					opts.ReadState = func(io.Reader) error {
 						stop()
 						return nil

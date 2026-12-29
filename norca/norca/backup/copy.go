@@ -46,6 +46,15 @@ type CopyOptions struct {
 	ReadState func(archive io.Reader) error
 }
 
+// Copied is a backup that CopyToDirectory copied.
+type Copied struct {
+	Record *structs.BackupRecord
+
+	// SignatureErr says why the copy has no signature although the store may have one. It is nil
+	// when the signature is in the copy, or when the store says that there is none.
+	SignatureErr error
+}
+
 // CopyToDirectory copies a whole backup into a directory, encrypted as it is, and checks it. The
 // directory has the layout of a destination without a prefix, with this backup as its latest one.
 // The objects are checked as they are in the copy, so what a restore reads from there is what was
@@ -53,7 +62,7 @@ type CopyOptions struct {
 //
 // The manifest is the last file: without it there is no backup, so a copy that is not complete,
 // or not checked, is none. After an error the directory is as it was before.
-func CopyToDirectory(ctx context.Context, from Destination, opts *CopyOptions) (*structs.BackupRecord, error) {
+func CopyToDirectory(ctx context.Context, from Destination, opts *CopyOptions) (*Copied, error) {
 	dir, err := filepath.Abs(opts.Dir)
 	if err == nil {
 		err = checkEmpty(dir)
@@ -72,8 +81,8 @@ func CopyToDirectory(ctx context.Context, from Destination, opts *CopyOptions) (
 			return nil, fmt.Errorf("failed to read which backup is the latest: %w", err)
 		}
 	}
-	from = &heldDestination{Destination: from, held: make(map[string][]byte)}
-	record, err := ReadRecord(ctx, from, id, opts.Trusted)
+	store := &heldDestination{Destination: from, held: make(map[string][]byte)}
+	record, err := ReadRecord(ctx, store, id, opts.Trusted)
 	if errors.Is(err, ErrNotFound) {
 		return nil, fmt.Errorf("backup %s not found: %w", id, err)
 	}
@@ -88,14 +97,23 @@ func CopyToDirectory(ctx context.Context, from Destination, opts *CopyOptions) (
 			return nil, fmt.Errorf("the manifest of backup %s does not say the checksum and the size of its %s object", id, name)
 		}
 	}
-	// Before the download, which can take long.
-	if err := CheckIdentity(ctx, from, record, record.Destinations[0], opts.Identities); err != nil {
+	// All that can end the copy comes before the download, which can take long.
+	copied := &Copied{Record: record}
+	if _, err := store.Get(ctx, path.Join(record.Path, SignatureKey)); err != nil && !errors.Is(err, ErrNotFound) {
+		// No trusted keys, or ReadRecord had failed: nobody asks who signed the backup. S3 does
+		// not say that a file is missing to a login that can't list the bucket, but refuses it.
+		if ctx.Err() != nil {
+			return nil, err
+		}
+		copied.SignatureErr = err
+	}
+	if err := CheckIdentity(ctx, store, record, record.Destinations[0], opts.Identities); err != nil {
 		return nil, err
 	}
-	if err := writeCopy(ctx, from, to, record, opts); err != nil {
+	if err := writeCopy(ctx, store, to, record, opts); err != nil {
 		return nil, err
 	}
-	return record, nil
+	return copied, nil
 }
 
 // checkEmpty returns an error unless there is an empty directory, or none yet in a directory that
@@ -125,7 +143,7 @@ func checkEmpty(dir string) error {
 
 // writeCopy writes the files of a backup and checks them. It removes what it made if there is an
 // error.
-func writeCopy(ctx context.Context, from Destination, to *dirDestination, record *structs.BackupRecord, opts *CopyOptions) (err error) {
+func writeCopy(ctx context.Context, from *heldDestination, to *dirDestination, record *structs.BackupRecord, opts *CopyOptions) (err error) {
 	var undo []func() error
 	defer func() {
 		if err == nil {
@@ -170,15 +188,17 @@ func writeCopy(ctx context.Context, from Destination, to *dirDestination, record
 		return err
 	}
 
-	err = copyObject(ctx, from, to, path.Join(record.Path, SignatureKey), maxHeldSize)
-	if err != nil && !errors.Is(err, ErrNotFound) {
-		return err
+	if sig, ok := from.held[SignatureKey]; ok {
+		if err := to.Put(ctx, path.Join(record.Path, SignatureKey), bytes.NewReader(sig), int64(len(sig)), ""); err != nil {
+			return err
+		}
 	}
 	undo = append(undo, func() error { return os.RemoveAll(filepath.Join(to.root, LatestKey)) })
 	if err := putLatest(ctx, to, record); err != nil {
 		return err
 	}
-	return copyObject(ctx, from, to, path.Join(record.Path, ManifestKey), maxHeldSize)
+	manifest := from.held[ManifestKey]
+	return to.Put(ctx, path.Join(record.Path, ManifestKey), bytes.NewReader(manifest), int64(len(manifest)), "")
 }
 
 // copyObject copies one file as it is. A file that is larger than its size is cut one byte after
@@ -229,18 +249,19 @@ func checkCopy(ctx context.Context, copied Destination, record *structs.BackupRe
 	return nil
 }
 
-// heldDestination keeps the manifest and the signature of a backup from the first read on. So
-// the ones that were checked are the ones that are copied.
+// heldDestination keeps the manifest and the signature of a backup from the first read on, by
+// their names. So the ones that were checked are the ones that are copied.
 type heldDestination struct {
 	Destination
 	held map[string][]byte
 }
 
 func (d *heldDestination) Get(ctx context.Context, key string) (io.ReadCloser, error) {
-	if name := path.Base(key); name != ManifestKey && name != SignatureKey {
+	name := path.Base(key)
+	if name != ManifestKey && name != SignatureKey {
 		return d.Destination.Get(ctx, key)
 	}
-	content, ok := d.held[key]
+	content, ok := d.held[name]
 	if !ok {
 		rc, err := d.Destination.Get(ctx, key)
 		if err != nil {
@@ -253,7 +274,7 @@ func (d *heldDestination) Get(ctx context.Context, key string) (io.ReadCloser, e
 		if len(content) > maxHeldSize {
 			return nil, fmt.Errorf("%s is too large", d.Location(key))
 		}
-		d.held[key] = content
+		d.held[name] = content
 	}
 	return io.NopCloser(bytes.NewReader(content)), nil
 }

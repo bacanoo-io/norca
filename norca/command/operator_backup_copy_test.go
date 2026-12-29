@@ -330,6 +330,24 @@ func TestOperatorBackupCopy_OriginNotChecked(t *testing.T) {
 	must.Eq(t, "", got.SignedBy)
 }
 
+// A store that does not give the signature is no error as long as nobody asks for it.
+func TestOperatorBackupCopy_SignatureNotReadable(t *testing.T) {
+	b := newStoredBackup(t)
+	file := filepath.Join(b.dir, filepath.FromSlash(b.saved.Path), "manifest.sig")
+	must.NoError(t, os.Remove(file))
+	must.NoError(t, os.Mkdir(file, 0o700))
+	args := []string{"-from", fileURLOf(b.dir), "-age-identity", b.identityFile, "-region", "global", "-copy-to"}
+	code, out, errOut := b.run(t, append(args, filepath.Join(t.TempDir(), "copy"))...)
+	must.Zero(t, code, must.Sprint(errOut))
+	must.StrContains(t, errOut, "The signature of the backup could not be read, so the copy has none and -trusted-keys refuses it: ")
+	must.StrContains(t, errOut, "manifest.sig: not a regular file")
+	must.Eq(t, b.saved.ID, lastLine(out))
+
+	code, _, errOut = b.run(t, append(args, filepath.Join(t.TempDir(), "copy"), "-trusted-keys", b.trustedKeys)...)
+	must.One(t, code)
+	must.StrContains(t, errOut, "failed to read the signature")
+}
+
 // A backup that lacks keys is copied, and says which. The names come from a manifest that nobody
 // signed, so they can't reach the terminal as they are.
 func TestOperatorBackupCopy_MissingKeys(t *testing.T) {

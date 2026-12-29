@@ -84,7 +84,7 @@ func (c *OperatorBackupRestoreBootstrapCommand) copyBackup(from backup.Destinati
 		jobs, err = ephemeralDiskJobs(archive)
 		return err
 	}
-	record, err := backup.CopyToDirectory(ctx, from, opts)
+	result, err := backup.CopyToDirectory(ctx, from, opts)
 	if err != nil {
 		if ctx.Err() != nil {
 			c.Ui.Error(fmt.Sprintf("Interrupted, the backup is not copied: %s", err))
@@ -93,10 +93,15 @@ func (c *OperatorBackupRestoreBootstrapCommand) copyBackup(from backup.Destinati
 		}
 		return 1
 	}
+	record := result.Record
 	objects := record.Destinations[0].Objects
 	hasKeyring := objects[structs.BackupObjectKeyring] != nil
 	if record.SignedBy == "" {
 		c.Ui.Warn(originNotChecked)
+	}
+	if result.SignatureErr != nil {
+		c.Ui.Warn(fmt.Sprintf("The signature of the backup could not be read, so the copy has none and -trusted-keys refuses it: %s",
+			result.SignatureErr))
 	}
 	if !hasKeyring {
 		c.Ui.Warn("The backup has no keyring: after a restore its Variables can't be decrypted, " +
