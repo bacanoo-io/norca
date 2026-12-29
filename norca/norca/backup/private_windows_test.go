@@ -99,10 +99,10 @@ func TestCopyDir_ScannerAtTheWrite(t *testing.T) {
 		t.Run(map[bool]string{true: "it ends", false: "it does not end"}[ends], func(t *testing.T) {
 			ci.Parallel(t)
 			dir := t.TempDir()
-			d, err := openCopyDir(dir)
+			d, err := openCopyDir(t.Context(), dir)
 			must.NoError(t, err)
 			defer d.close()
-			must.NoError(t, d.makeFolder("2026/12/29/a"))
+			must.NoError(t, d.makeFolder(t.Context(), "2026/12/29/a"))
 
 			file := filepath.Join(dir, LatestKey)
 			var scanner *os.File

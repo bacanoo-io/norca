@@ -45,47 +45,58 @@ type madeFile struct {
 
 // openCopyDir opens an empty directory that others can't change. One that is not there yet is made
 // later, in a directory that exists.
-func openCopyDir(dir string) (*copyDir, error) {
+func openCopyDir(ctx context.Context, dir string) (*copyDir, error) {
 	dest, err := newDirDestination(&DestinationConfig{Name: "copy", Path: dir, Prefix: "/"}, "")
 	if err != nil {
 		return nil, err
 	}
 	d := &copyDir{dirDestination: dest}
-	info, err := os.Stat(dir)
-	isNew := errors.Is(err, fs.ErrNotExist)
-	if isNew {
-		dir = filepath.Dir(dir)
-		info, err = os.Stat(dir)
-	}
-	if err != nil {
-		return nil, err
-	}
-	if !info.IsDir() {
-		return nil, fmt.Errorf("%s is not a directory", dir)
-	}
-	if isNew {
-		return d, nil
-	}
-	if d.held, err = os.OpenRoot(dir); err != nil {
-		return nil, err
-	}
-	if info, err = d.held.Stat("."); err == nil {
-		err = checkOnlyOurs(dir, info, os.Geteuid())
-	}
-	if err == nil {
-		err = d.checkNothingBut("")
-	}
-	if err != nil {
+	if err := d.open(ctx); err != nil {
 		d.close()
 		return nil, err
 	}
 	return d, nil
 }
 
+func (d *copyDir) open(ctx context.Context) error {
+	return d.do(ctx, func() error {
+		dir := d.root
+		info, err := os.Stat(dir)
+		isNew := errors.Is(err, fs.ErrNotExist)
+		if isNew {
+			dir = filepath.Dir(dir)
+			info, err = os.Stat(dir)
+		}
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("%s is not a directory", dir)
+		}
+		if isNew {
+			return nil
+		}
+		if d.held, err = os.OpenRoot(dir); err != nil {
+			return err
+		}
+		if info, err = d.held.Stat("."); err != nil {
+			return err
+		}
+		if err := checkOnlyOurs(dir, info, os.Geteuid()); err != nil {
+			return err
+		}
+		return d.checkNothingBut("")
+	})
+}
+
+// close closes the directory, but not while a call that was given up can still use it.
 func (d *copyDir) close() {
-	if d.held != nil {
-		d.held.Close()
-	}
+	_ = d.do(context.Background(), func() error {
+		if d.held != nil {
+			return d.held.Close()
+		}
+		return nil
+	})
 }
 
 // checkNothingBut returns an error if there is something in the directory besides one name.
@@ -118,27 +129,29 @@ func (d *copyDir) checkPath() error {
 // makeFolder makes the folder of a backup, and before it the directory itself if that is new. All
 // are private. Of two runs with the same directory one ends here, before it writes a file: the one
 // that can't make the directory or the one of the year, or that finds another year beside its own.
-func (d *copyDir) makeFolder(folder string) error {
-	if d.held == nil {
-		// If it is there by now, somebody else has made it, and nobody has looked at its rights.
-		err := mkdirPrivate(d.root)
-		if err != nil {
-			return err
+func (d *copyDir) makeFolder(ctx context.Context, folder string) error {
+	return d.do(ctx, func() error {
+		if d.held == nil {
+			// If it is there by now, somebody else has made it, and nobody has looked at its rights.
+			err := mkdirPrivate(d.root)
+			if err != nil {
+				return err
+			}
+			d.own = true
+			if d.held, err = os.OpenRoot(d.root); err != nil {
+				return err
+			}
 		}
-		d.own = true
-		if d.held, err = os.OpenRoot(d.root); err != nil {
-			return err
+		name := ""
+		for part := range strings.SplitSeq(folder, "/") {
+			name = path.Join(name, part)
+			if err := mkdirPrivateAt(d.held, name); err != nil {
+				return err
+			}
+			d.made = append(d.made, &madeFile{name: name, dir: true})
 		}
-	}
-	name := ""
-	for part := range strings.SplitSeq(folder, "/") {
-		name = path.Join(name, part)
-		if err := mkdirPrivateAt(d.held, name); err != nil {
-			return err
-		}
-		d.made = append(d.made, &madeFile{name: name, dir: true})
-	}
-	return d.checkNothingBut(d.made[0].name)
+		return d.checkNothingBut(d.made[0].name)
+	})
 }
 
 // Put writes an object under its own name from the start. A rename from a temporary name could

@@ -54,10 +54,10 @@ func TestCopyDir_ChangedByOthers(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "copy")
-			d, err := openCopyDir(dir)
+			d, err := openCopyDir(t.Context(), dir)
 			must.NoError(t, err)
 			defer d.close()
-			must.NoError(t, d.makeFolder(folder))
+			must.NoError(t, d.makeFolder(t.Context(), folder))
 			must.NoError(t, d.Put(t.Context(), LatestKey, strings.NewReader("content"), 7, ""))
 
 			file := filepath.Join(dir, filepath.FromSlash(tc.file))
@@ -89,7 +89,7 @@ func TestCopyDir_ChangedByOthers(t *testing.T) {
 func TestCopyDir_FileNotKnown(t *testing.T) {
 	ci.Parallel(t)
 	dir := t.TempDir()
-	d, err := openCopyDir(dir)
+	d, err := openCopyDir(t.Context(), dir)
 	must.NoError(t, err)
 	defer d.close()
 	d.made = []*madeFile{{name: LatestKey}}
@@ -100,14 +100,41 @@ func TestCopyDir_FileNotKnown(t *testing.T) {
 	must.Eq(t, []string{LatestKey}, files(t, dir))
 }
 
+// A disk that does not answer any more is given up after an interrupt, also while the directory is
+// opened or made: as with a write, nobody waits for a call that hangs, and nobody uses what it uses.
+func TestCopyDir_DiskHangs(t *testing.T) {
+	ci.Parallel(t)
+	parent := t.TempDir()
+	d, err := openCopyDir(t.Context(), filepath.Join(parent, "copy"))
+	must.NoError(t, err)
+	d.hanging = make(chan struct{})
+	refused := fileURL(d.root) + " does not answer"
+	must.EqError(t, d.open(t.Context()), refused)
+	must.EqError(t, d.makeFolder(t.Context(), "2026/12/29/a"), refused)
+	entries, err := os.ReadDir(parent)
+	must.NoError(t, err)
+	must.SliceEmpty(t, entries)
+
+	d, err = openCopyDir(t.Context(), parent)
+	must.NoError(t, err)
+	d.hanging = make(chan struct{})
+	d.close()
+	_, err = d.held.Stat(".")
+	must.NoError(t, err)
+	d.hanging = nil
+	d.close()
+	_, err = d.held.Stat(".")
+	must.Error(t, err)
+}
+
 // What somebody else has removed already is not left.
 func TestCopyDir_RemovedByOthers(t *testing.T) {
 	ci.Parallel(t)
 	dir := filepath.Join(t.TempDir(), "copy")
-	d, err := openCopyDir(dir)
+	d, err := openCopyDir(t.Context(), dir)
 	must.NoError(t, err)
 	defer d.close()
-	must.NoError(t, d.makeFolder("2026/12/29/a"))
+	must.NoError(t, d.makeFolder(t.Context(), "2026/12/29/a"))
 	for _, key := range []string{"2026/12/29/a/" + StateKey, LatestKey} {
 		must.NoError(t, d.Put(t.Context(), key, strings.NewReader("content"), 7, ""))
 	}
@@ -121,7 +148,7 @@ func TestCopyDir_RemovedByOthers(t *testing.T) {
 // An interrupt while the last bytes are written ends the write: nobody waits for the file any more.
 func TestDirectory_InterruptAtTheEndOfAFile(t *testing.T) {
 	ci.Parallel(t)
-	d, err := openCopyDir(t.TempDir())
+	d, err := openCopyDir(t.Context(), t.TempDir())
 	must.NoError(t, err)
 	defer d.close()
 	server, _ := testDirDestination(t)
@@ -176,10 +203,10 @@ func TestCopyDir_ReplacesNothing(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
-			d, err := openCopyDir(dir)
+			d, err := openCopyDir(t.Context(), dir)
 			must.NoError(t, err)
 			defer d.close()
-			must.NoError(t, d.makeFolder("2026/12/29/a"))
+			must.NoError(t, d.makeFolder(t.Context(), "2026/12/29/a"))
 			file := filepath.Join(dir, LatestKey)
 			if tc.before != nil {
 				tc.before(t, file)
@@ -224,10 +251,10 @@ func TestCopyDir_NewAndElsewhere(t *testing.T) {
 			link(t, before, parent)
 
 			dir := filepath.Join(parent, "copy")
-			d, err := openCopyDir(dir)
+			d, err := openCopyDir(t.Context(), dir)
 			must.NoError(t, err)
 			defer d.close()
-			must.NoError(t, d.makeFolder("2026/12/29/a"))
+			must.NoError(t, d.makeFolder(t.Context(), "2026/12/29/a"))
 			expected := "no copy; an empty directory can be left, the one that was at " + quoted(dir) + " when this run made it"
 			if others {
 				must.NoError(t, os.WriteFile(filepath.Join(dir, "other"), nil, 0o600))

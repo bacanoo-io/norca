@@ -64,7 +64,7 @@ func CopyToDirectory(ctx context.Context, from Destination, opts *CopyOptions) (
 	dir, err := filepath.Abs(opts.Dir)
 	var to *copyDir
 	if err == nil {
-		to, err = openCopyDir(dir)
+		to, err = openCopyDir(ctx, dir)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("can't copy a backup into %s: %w", opts.Dir, err)
@@ -120,7 +120,7 @@ func writeCopy(ctx context.Context, from *heldDestination, to *copyDir, record *
 			err = to.undo(ctx, err)
 		}
 	}()
-	if err := to.makeFolder(record.Path); err != nil {
+	if err := to.makeFolder(ctx, record.Path); err != nil {
 		return fmt.Errorf("can't copy a backup into %s: %w", to.root, err)
 	}
 
