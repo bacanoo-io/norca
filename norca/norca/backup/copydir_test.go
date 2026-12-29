@@ -211,25 +211,35 @@ func TestCopyDir_ReplacesNothing(t *testing.T) {
 	}
 }
 
-// A directory that the copy has made is removed only where it made it.
+// A directory that the copy has made is removed only where it made it. If its path leads elsewhere
+// after that, the error says that it is left.
 func TestCopyDir_NewAndElsewhere(t *testing.T) {
 	ci.Parallel(t)
-	base := t.TempDir()
-	before, after, parent := filepath.Join(base, "before"), filepath.Join(base, "after"), filepath.Join(base, "parent")
-	must.NoError(t, os.Mkdir(before, 0o700))
-	must.NoError(t, os.MkdirAll(filepath.Join(after, "copy"), 0o700))
-	link(t, before, parent)
+	for _, others := range []bool{false, true} {
+		t.Run(map[bool]string{false: "empty", true: "with a file of others"}[others], func(t *testing.T) {
+			base := t.TempDir()
+			before, after, parent := filepath.Join(base, "before"), filepath.Join(base, "after"), filepath.Join(base, "parent")
+			must.NoError(t, os.Mkdir(before, 0o700))
+			must.NoError(t, os.MkdirAll(filepath.Join(after, "copy"), 0o700))
+			link(t, before, parent)
 
-	d, err := openCopyDir(filepath.Join(parent, "copy"))
-	must.NoError(t, err)
-	defer d.close()
-	must.NoError(t, d.makeFolder("2026/12/29/a"))
-	must.NoError(t, os.Remove(parent))
-	link(t, after, parent)
-	must.EqError(t, d.undo(t.Context(), errors.New("no copy")), "no copy")
-	_, err = os.Stat(filepath.Join(after, "copy"))
-	must.NoError(t, err, must.Sprint("the directory of somebody else was removed"))
-	entries, err := os.ReadDir(filepath.Join(before, "copy"))
-	must.NoError(t, err)
-	must.SliceEmpty(t, entries)
+			dir := filepath.Join(parent, "copy")
+			d, err := openCopyDir(dir)
+			must.NoError(t, err)
+			defer d.close()
+			must.NoError(t, d.makeFolder("2026/12/29/a"))
+			expected := "no copy; an empty directory can be left, the one that was at " + quoted(dir) + " when this run made it"
+			if others {
+				must.NoError(t, os.WriteFile(filepath.Join(dir, "other"), nil, 0o600))
+				expected = "no copy"
+			}
+			must.NoError(t, os.Remove(parent))
+			link(t, after, parent)
+			must.EqError(t, d.undo(t.Context(), errors.New("no copy")), expected)
+			_, err = os.Stat(filepath.Join(after, "copy"))
+			must.NoError(t, err, must.Sprint("the directory of somebody else was removed"))
+			_, err = os.Stat(filepath.Join(before, "copy", "2026"))
+			must.ErrorIs(t, err, fs.ErrNotExist)
+		})
+	}
 }

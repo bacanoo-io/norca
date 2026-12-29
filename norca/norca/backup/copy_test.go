@@ -724,6 +724,7 @@ func TestCopyToDirectory_LeadsElsewhere(t *testing.T) {
 			_, err = CopyToDirectory(t.Context(), env.from, opts)
 			must.ErrorContains(t, err, tc.err)
 			must.StrNotContains(t, err.Error(), "delete")
+			must.StrNotContains(t, err.Error(), "empty directory") // it was there before
 			must.Eq(t, expected, contents(t, after))
 			entries, err := os.ReadDir(before)
 			must.NoError(t, err)

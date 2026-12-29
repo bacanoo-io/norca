@@ -199,6 +199,7 @@ type leftover struct {
 	changed []string // files that are not as the copy left them
 	err     error    // the first one of the removal
 	path    error    // says why the path does not lead to the directory any more
+	empty   bool     // the directory itself, which this copy made and does not find by its path
 }
 
 // undo removes what this copy has made, and nothing else. It returns the error that ended the
@@ -231,6 +232,9 @@ func (d *copyDir) undo(ctx context.Context, err error) error {
 	}
 	if len(left.changed) > 0 {
 		err = fmt.Errorf("%w; not removed, because another program may have changed it: %s", err, where(left.changed))
+	}
+	if left.empty {
+		err = fmt.Errorf("%w; an empty directory can be left, the one that was at %s when this run made it", err, quoted(d.root))
 	}
 	return err
 }
@@ -266,6 +270,10 @@ func (d *copyDir) removeMade() *leftover {
 	}
 	if d.held != nil {
 		left.path = d.checkPath()
+	}
+	if d.own && left.path != nil {
+		entries, err := fs.ReadDir(d.held.FS(), ".") // Linux gives an error for one that is removed
+		left.empty = err == nil && len(entries) == 0
 	}
 	if d.own && left.path == nil {
 		d.close() // or Windows does not remove it
