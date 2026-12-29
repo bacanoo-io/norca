@@ -128,7 +128,7 @@ The CLI and the API client read their settings from `NORCA_*` environment variab
 | --- | --- |
 | `NORCA_ADDR` | Address of the HTTP API, default `http://127.0.0.1:4646` |
 | `NORCA_TOKEN` | ACL token secret ID |
-| `NORCA_REGION` | Region to forward requests to |
+| `NORCA_REGION` | Region the commands are for. It must be the region of the agent at `NORCA_ADDR`, because no request is forwarded to another region |
 | `NORCA_NAMESPACE` | Target namespace |
 | `NORCA_HTTP_AUTH` | HTTP basic auth, `user:password` |
 | `NORCA_CACERT`, `NORCA_CAPATH` | CA certificate file or directory |
@@ -154,6 +154,9 @@ State of 2026-12-19. Every region is its own cluster: jobs, service discovery an
 | Storage: Raft log and client state on Badger, BoltDB kept as an option | Implemented (alpha) | [storage update][storage] |
 | Built-in autoscaler (on by default) | Implemented (alpha) | [development plan][plan] |
 | Autoscaling on application metrics | Implemented (alpha) | [application autoscaling plan][appscale] |
+| Built-in metrics store (every server keeps the history of the CPU and memory of task groups and nodes, of the capacity of the cluster, of the scheduler, Raft and the system bus in an embedded time-series store; kept for 30 days, and for 7 days for nodes and servers, unless set otherwise; used by the autoscaler and the charts of the web UI, and readable over the HTTP API; needs no Prometheus; on by default) | Implemented (alpha) | [metrics store](https://github.com/bacanoo-io/norca-doc/blob/main/content/docs/configuration/metrics_store.md) |
+| OpenTelemetry (every agent sends metrics, traces and logs over OTLP/gRPC, and the leader the events of the cluster; traces of API and RPC requests, of scheduling, of Raft and of the phases of an allocation; TLS and mTLS; off until the `otlp` block is set, logs and events have a switch of their own; Prometheus output stays as an option) | Implemented (alpha) | [OpenTelemetry](https://github.com/bacanoo-io/norca-doc/blob/main/content/docs/operations/opentelemetry.md) |
+| Audit records (the server that handles an operator write call logs the operation, its parameters and the result, also when it was refused, and with ACLs who made it; covers for example Raft peers, the scheduler configuration, keys, backups and node drains; never a secret; always on, in the log of the server) | Implemented (alpha) | [audit records](https://github.com/bacanoo-io/norca-doc/blob/main/content/docs/operations/audit-log.md) |
 | Rebalancer (drains an underused node of a fragmented node pool so that free capacity gathers on fewer nodes; targets checked and scored as the scheduler does, a limit on what an allocation may give up of its preferences, a report of replacements that changed datacenter, a trigger for blocked work, moves of one allocation; job opt-in, dry run, status, manual moves of a node; off by default) | Implemented (alpha) | [rebalancer](https://github.com/bacanoo-io/norca-doc/blob/main/content/docs/features/rebalancer.md) |
 | Node scaling (node groups, the `norca-nodescaler` operator, node identity with `norca-join`; mock and docker providers for labs) | Implemented (alpha), phases 0–4 | [cluster scaling plan][nodes] |
 | Node scaling: cloud providers (Hetzner Cloud, Scaleway, AWS, GCP) | Postponed | [cluster scaling plan][nodes] |
@@ -183,7 +186,7 @@ State of 2026-12-19. Every region is its own cluster: jobs, service discovery an
 | Deployer (`norca-deployer`: installs and maintains clusters on your own machines from a declarative plan, over SSH) and GitOps (Rigger stacks applied from Git repositories by the GitOps controller of the deployer; the platform workbook) | Implemented (alpha) | [deployer](https://github.com/bacanoo-io/norca-doc/blob/main/content/docs/features/deployer.md), [GitOps](https://github.com/bacanoo-io/norca-doc/blob/main/content/docs/gitops/_index.md) |
 | Approval gate for job versions (`gate { approval = true }`) | Implemented (alpha) | [gate](https://github.com/bacanoo-io/norca-doc/blob/main/content/docs/job-specification/gate.md) |
 | Service lookups (a task waits for the healthy instances of a catalog service and reads their addresses, `service_lookup`) | Implemented (alpha) | [service_lookup](https://github.com/bacanoo-io/norca-doc/blob/main/content/docs/job-specification/service_lookup.md) |
-| Embedded secret storage (seal, delivery, Vault compatibility, dynamic secrets, replication between regions) | Implemented (alpha); further external providers and seals on demand | [secrets plan][secrets] |
+| Embedded secret storage (seal, delivery, Vault compatibility, dynamic secrets; region-local) | Implemented (alpha); further external providers and seals on demand | [secrets plan][secrets] |
 | New web UI (Ember 6.12 LTS, Tabler, ECharts) | Implemented (alpha), phases 1–4 | [UI plan][ui] |
 
 [plan]: https://github.com/bacanoo-io/norca-doc/blob/main/content/docs/design/development-plan/index.md
