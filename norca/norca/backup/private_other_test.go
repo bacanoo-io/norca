@@ -24,6 +24,9 @@ func TestCheckOnlyOurs(t *testing.T) {
 	ci.Parallel(t)
 	dir := t.TempDir()
 	me := os.Geteuid()
+	if me == 0 {
+		must.NoError(t, os.Chown(dir, 1234, -1)) // or it would be the directory of root itself
+	}
 	for _, tc := range []struct {
 		mode fs.FileMode
 		euid int
