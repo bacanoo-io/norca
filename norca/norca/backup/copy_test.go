@@ -871,6 +871,42 @@ func TestCopyToDirectory_SlowWrite(t *testing.T) {
 	})
 }
 
+// A write to a network disk whose server is gone does not end. The command does, and says that it
+// does not know what is left.
+func TestCopyToDirectory_HangingWrite(t *testing.T) {
+	ci.Parallel(t)
+	env := newCopyEnv(t)
+	first := env.options(t, t.TempDir())
+	_, err := CopyToDirectory(t.Context(), env.from, first)
+	must.NoError(t, err)
+	opts := env.options(t, t.TempDir())
+
+	synctest.Test(t, func(t *testing.T) {
+		from, err := newDirDestination(&DestinationConfig{Name: "from", Path: first.Dir, Prefix: "/"}, "")
+		must.NoError(t, err)
+		ctx, cancel := context.WithCancel(t.Context())
+		answer := make(chan struct{})
+		hanging := &source{Destination: from, change: func(name string, rc io.ReadCloser) io.ReadCloser {
+			if name != KeyringKey {
+				return rc
+			}
+			return struct {
+				io.Reader
+				io.Closer
+			}{readerFunc(func([]byte) (int, error) {
+				cancel()
+				<-answer
+				return 0, io.EOF
+			}), rc}
+		}}
+		_, err = CopyToDirectory(ctx, hanging, opts)
+		must.ErrorIs(t, err, context.Canceled)
+		must.ErrorContains(t, err, "; files of this run can still be in "+quoted(opts.Dir)+": "+fileURL(opts.Dir)+" does not answer")
+		close(answer)
+		synctest.Wait()
+	})
+}
+
 // The copy is for the user only, also in a place that is open to everybody. Unix refuses such a
 // directory: others can put a link in the place of the one of the year.
 func TestCopyToDirectory_Private(t *testing.T) {
