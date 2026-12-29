@@ -767,6 +767,26 @@ func TestCopyToDirectory_OthersBackup(t *testing.T) {
 	}
 }
 
+// A directory that somebody makes after the check is not used: nobody has looked at its rights.
+func TestCopyToDirectory_AppearsAfterTheCheck(t *testing.T) {
+	ci.Parallel(t)
+	env := newCopyEnv(t)
+	opts := env.options(t, filepath.Join(t.TempDir(), "copy"))
+	env.from.before = func(name string) error {
+		if name == ManifestKey {
+			must.NoError(t, os.Mkdir(opts.Dir, 0o700))
+			openToAll(t, opts.Dir)
+		}
+		return nil
+	}
+	_, err := CopyToDirectory(t.Context(), env.from, opts)
+	must.ErrorContains(t, err, "can't copy a backup into "+opts.Dir)
+	must.ErrorIs(t, err, fs.ErrExist)
+	entries, err := os.ReadDir(opts.Dir)
+	must.NoError(t, err, must.Sprint("the directory of somebody else was removed"))
+	must.SliceEmpty(t, entries)
+}
+
 // When a file can't be removed after an error, the error says where it is and what to do. It never
 // says to delete the directory of the user, or something where its path leads to by then.
 func TestCopyToDirectory_NotRemoved(t *testing.T) {

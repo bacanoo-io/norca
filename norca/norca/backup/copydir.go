@@ -121,11 +121,12 @@ func (d *copyDir) checkPath() error {
 // that can't make the directory or the one of the year, or that finds another year beside its own.
 func (d *copyDir) makeFolder(folder string) error {
 	if d.held == nil {
+		// If it is there by now, somebody else has made it, and nobody has looked at its rights.
 		err := mkdirPrivate(d.root)
-		if err != nil && !errors.Is(err, fs.ErrExist) {
+		if err != nil {
 			return err
 		}
-		d.own = err == nil
+		d.own = true
 		if d.held, err = os.OpenRoot(d.root); err != nil {
 			return err
 		}
