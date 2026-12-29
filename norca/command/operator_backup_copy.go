@@ -9,12 +9,10 @@ import (
 	"fmt"
 	"io"
 	"net/url"
-	"os"
 	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/api"
@@ -70,16 +68,6 @@ func checkCopyFlags(given map[string]bool, copyTo, region string) error {
 		return errors.New("-copy-to needs -region <region>, the region that the backup must be of: no server is asked for it")
 	}
 	return nil
-}
-
-// interruptSignals are the signals that end the command. The one of a terminal that is closed is
-// not among them when the command was started to outlive it, as with nohup.
-func interruptSignals() []os.Signal {
-	signals := []os.Signal{os.Interrupt, syscall.SIGTERM}
-	if !signal.Ignored(syscall.SIGHUP) {
-		signals = append(signals, syscall.SIGHUP)
-	}
-	return signals
 }
 
 // copyBackup copies and checks a backup without a cluster, and prints what it is.

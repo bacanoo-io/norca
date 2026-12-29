@@ -384,20 +384,20 @@ func TestOperatorBackupCopy_Restore(t *testing.T) {
 // interruptEnv says to the test program that it is the command to interrupt, with its arguments.
 const interruptEnv = "NORCA_TEST_RESTORE_BOOTSTRAP_ARGS"
 
-func TestOperatorBackupCopy_InterruptedCommand(t *testing.T) {
+func TestOperatorBackupRestoreBootstrap_InterruptedCommand(t *testing.T) {
 	if os.Getenv(interruptEnv) == "" {
-		t.Skip("only run by TestOperatorBackupCopy_Interrupt, in a process of its own")
+		t.Skip("only run by interruptAt, in a process of its own")
 	}
 	var args []string
 	must.NoError(t, json.Unmarshal([]byte(os.Getenv(interruptEnv)), &args))
 	os.Exit((&OperatorBackupRestoreBootstrapCommand{Meta: Meta{Ui: &cli.BasicUi{Writer: os.Stdout, ErrorWriter: os.Stderr}}}).Run(args))
 }
 
-// An interrupt in the middle of the download ends the command, and leaves nothing of the backup.
-func TestOperatorBackupCopy_Interrupt(t *testing.T) {
-	b := newStoredBackup(t)
-
-	// A store that gives half of the keyring, and then nothing more.
+// interruptAt runs the command in a process of its own with a store that gives the first bytes of
+// an object and then nothing more, and interrupts it there. before is called first. It returns the
+// output, after a check that the command ended with an error and left no temporary file.
+func (b *storedBackup) interruptAt(t *testing.T, object string, before func(tmp string), args ...string) string {
+	t.Helper()
 	reached := make(chan struct{})
 	upstream, err := url.Parse(b.s3.Endpoint())
 	must.NoError(t, err)
@@ -414,7 +414,7 @@ func TestOperatorBackupCopy_Interrupt(t *testing.T) {
 			w.Header()[k] = v
 		}
 		w.WriteHeader(resp.StatusCode)
-		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/keyring.age") {
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/"+object) {
 			_, _ = io.CopyN(w, resp.Body, 100)
 			w.(http.Flusher).Flush()
 			if once.CompareAndSwap(false, true) {
@@ -427,12 +427,12 @@ func TestOperatorBackupCopy_Interrupt(t *testing.T) {
 	}))
 	defer store.Close()
 
-	dir, tmp := filepath.Join(t.TempDir(), "copy"), t.TempDir()
-	args, err := json.Marshal([]string{"-region", "global", "-age-identity", b.identityFile, "-copy-to", dir,
-		"-from", "s3://backups/norca/global/", "-endpoint", store.URL, "-force-path-style", "-s3-region", "us-east-1"})
+	tmp := t.TempDir()
+	env, err := json.Marshal(append([]string{"-region", "global", "-age-identity", b.identityFile,
+		"-from", "s3://backups/norca/global/", "-endpoint", store.URL, "-force-path-style", "-s3-region", "us-east-1"}, args...))
 	must.NoError(t, err)
-	cmd := exec.Command(os.Args[0], "-test.run=^TestOperatorBackupCopy_InterruptedCommand$")
-	cmd.Env = append(os.Environ(), interruptEnv+"="+string(args), "TMP="+tmp, "TEMP="+tmp, "TMPDIR="+tmp)
+	cmd := exec.Command(os.Args[0], "-test.run=^TestOperatorBackupRestoreBootstrap_InterruptedCommand$")
+	cmd.Env = append(os.Environ(), interruptEnv+"="+string(env), "TMP="+tmp, "TEMP="+tmp, "TMPDIR="+tmp)
 	var out strings.Builder
 	cmd.Stdout, cmd.Stderr = &out, &out
 	interruptible(cmd)
@@ -443,19 +443,43 @@ func TestOperatorBackupCopy_Interrupt(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		must.NoError(t, cmd.Process.Kill())
 		_ = cmd.Wait()
-		t.Fatalf("the command did not get to the keyring: %s", out.String())
+		t.Fatalf("the command did not get to %s: %s", object, out.String())
 	}
-	_, err = os.Stat(dir)
-	must.NoError(t, err)
+	before(tmp)
 	must.NoError(t, interrupt(cmd))
 	must.Error(t, cmd.Wait())
-	must.One(t, cmd.ProcessState.ExitCode(), must.Sprint(out.String()))
-	must.StrContains(t, out.String(), "Interrupted")
-	_, err = os.Stat(dir)
-	must.ErrorIs(t, err, fs.ErrNotExist)
 	entries, err := os.ReadDir(tmp)
 	must.NoError(t, err)
-	must.SliceEmpty(t, entries)
+	must.SliceEmpty(t, entries, must.Sprint("a temporary file is left"))
+	must.One(t, cmd.ProcessState.ExitCode(), must.Sprint(out.String()))
+	return out.String()
+}
+
+// An interrupt in the middle of the download ends the command, and leaves nothing of the backup.
+func TestOperatorBackupCopy_Interrupt(t *testing.T) {
+	b := newStoredBackup(t)
+	dir := filepath.Join(t.TempDir(), "copy")
+	out := b.interruptAt(t, "keyring.age", func(string) {
+		_, err := os.Stat(dir)
+		must.NoError(t, err)
+	}, "-copy-to", dir)
+	must.StrContains(t, out, "Interrupted")
+	_, err := os.Stat(dir)
+	must.ErrorIs(t, err, fs.ErrNotExist)
+}
+
+// The decrypted state is in a temporary file while a cluster is restored. An interrupt removes it.
+func TestOperatorBackupRestoreBootstrap_Interrupt(t *testing.T) {
+	b := newStoredBackup(t)
+	out := b.interruptAt(t, "keyring.age", func(tmp string) { // the state is there then
+		entries, err := os.ReadDir(tmp)
+		must.NoError(t, err)
+		must.Len(t, 1, entries)
+		info, err := os.Stat(filepath.Join(tmp, entries[0].Name())) // the entry has the size at the last close
+		must.NoError(t, err)
+		must.Positive(t, info.Size())
+	}, "-force")
+	must.StrNotContains(t, out, canary)
 }
 
 // The address of a copy names its directory, whatever characters that has.

@@ -118,6 +118,8 @@ BREAKING CHANGES:
 
 SECURITY:
 
+* backup: `norca operator backup restore-bootstrap` removes its temporary file with the decrypted state of the backup also when it is interrupted, as with Ctrl-C. Before, the file stayed on the machine of the administrator, readable for that user only. After an interrupted run of an older version, look for `norca-restore-*.snap` in the directory for temporary files and remove it.
+
 * core: The evaluations that go on with a long rekey of the variables stay in the memory of the leader, as the other evaluations of the servers' own work do, and are not stored.
 
 * client: A file of an allocation with the content type `text/xml` is sent as `text/plain`, as the other types that a browser could run.
