@@ -174,7 +174,13 @@ func writeCopy(ctx context.Context, from *heldDestination, to *dirDestination, r
 	yearDir := filepath.Join(to.root, year)
 	err = mkdirPrivate(to.root)
 	if err == nil {
-		undo = append(undo, func() error { return os.Remove(to.root) })
+		undo = append(undo, func() error {
+			err := os.Remove(to.root)
+			if entries, _ := os.ReadDir(to.root); len(entries) > 0 {
+				return nil // of somebody else: what is left of this run has an error of its own
+			}
+			return err
+		})
 	}
 	if err == nil || errors.Is(err, fs.ErrExist) {
 		err = mkdirPrivate(yearDir)

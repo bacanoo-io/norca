@@ -611,6 +611,25 @@ func TestCopyToDirectory_TwoRuns(t *testing.T) {
 	must.NoError(t, os.Remove(opts.Dir), must.Sprint("something of this run is left"))
 }
 
+// What somebody else puts into the directory, as a second run, stays there. Nobody is told to
+// delete it.
+func TestCopyToDirectory_OthersFile(t *testing.T) {
+	ci.Parallel(t)
+	env := newCopyEnv(t)
+	opts := env.options(t, filepath.Join(t.TempDir(), "copy"))
+	opts.ReadState = func(io.Reader) error {
+		must.NoError(t, os.WriteFile(filepath.Join(opts.Dir, "other"), nil, 0o600))
+		return errors.New("not a state")
+	}
+	_, err := CopyToDirectory(t.Context(), env.from, opts)
+	must.ErrorContains(t, err, "not a state")
+	must.StrNotContains(t, err.Error(), "delete")
+	entries, err := os.ReadDir(opts.Dir)
+	must.NoError(t, err)
+	must.Len(t, 1, entries)
+	must.Eq(t, "other", entries[0].Name())
+}
+
 // When a file can't be removed after an error, the error says where it is and what to do.
 func TestCopyToDirectory_NotRemoved(t *testing.T) {
 	ci.Parallel(t)
