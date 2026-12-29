@@ -40,29 +40,42 @@ type portAllocator struct {
 	next int
 }
 
+// maxRefused is how many ports may be in use for UDP while a call looks for free ones. More of them
+// mean that the system has no UDP. Windows can refuse some hundred in a row: it keeps whole ranges.
+const maxRefused = 5000
+
 func (a *portAllocator) Grab(n int) []int {
 	a.lock.Lock()
 	defer a.lock.Unlock()
 
 	ports := make([]int, 0, n)
+	refused := 0
 	for len(ports) < n {
 		for _, port := range a.system.Grab(n - len(ports)) {
-			if !slices.Contains(a.last[:], port) && freeForUDP(port) {
-				a.last[a.next] = port
-				a.next = (a.next + 1) % len(a.last)
-				ports = append(ports, port)
+			if slices.Contains(a.last[:], port) {
+				continue
 			}
+			if err := listenUDP(port); err != nil {
+				if refused++; refused == maxRefused {
+					panic(fmt.Sprintf("no port is free for UDP: %v", err))
+				}
+				continue
+			}
+			a.last[a.next] = port
+			a.next = (a.next + 1) % len(a.last)
+			ports = append(ports, port)
 		}
 	}
 	return ports
 }
 
-func freeForUDP(port int) bool {
+// listenUDP returns an error if a port is not free for UDP.
+func listenUDP(port int) error {
 	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})
 	if err != nil {
-		return false
+		return err
 	}
-	return conn.Close() == nil
+	return conn.Close()
 }
 
 func (a *portAllocator) One() int {
