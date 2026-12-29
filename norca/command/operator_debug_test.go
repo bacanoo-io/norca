@@ -1025,8 +1025,9 @@ func TestDebug_EventStream(t *testing.T) {
 
 	// Set duration for capture
 	duration := 5 * time.Second
-	// Fail with timeout if duration is exceeded by 5 seconds
-	timeout := duration + 5*time.Second
+	// Only stops a command that hangs: with the race detector on a busy
+	// computer the capture and the profiles take much longer than duration
+	timeout := 2 * time.Minute
 
 	// Run debug in a goroutine so we can start the capture before we run the test job
 	t.Logf("%s: Starting norca operator debug in goroutine\n", time.Since(start))
@@ -1069,7 +1070,7 @@ func TestDebug_EventStream(t *testing.T) {
 	case testOut = <-chOutput:
 		t.Logf("%s: goroutine is complete", time.Since(start))
 	case <-time.After(timeout):
-		t.Fatalf("timed out waiting for event stream event (duration: %s, timeout: %s", duration, timeout)
+		t.Fatalf("timed out waiting for the end of the debug command (duration: %s, timeout: %s)", duration, timeout)
 	}
 
 	t.Logf("Values from struct -- code: %d, len(out): %d, len(outerr): %d\n", testOut.code, len(testOut.output), len(testOut.error))
