@@ -42,6 +42,7 @@ node_pool "dev" {
 }`
 	file, err := os.CreateTemp(t.TempDir(), "node-pool-test-*.hcl")
 	must.NoError(t, err)
+	defer file.Close() // Windows does not remove an open file
 	_, err = file.WriteString(hclTestFile)
 	must.NoError(t, err)
 
@@ -89,6 +90,7 @@ node_pool "dev" {
 
 	file, err = os.CreateTemp(t.TempDir(), "node-pool-test-*.json")
 	must.NoError(t, err)
+	defer file.Close()
 	_, err = file.WriteString(jsonTestFile)
 	must.NoError(t, err)
 
