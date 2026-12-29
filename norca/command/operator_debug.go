@@ -833,7 +833,7 @@ func (c *OperatorDebugCommand) startEventStream(client *api.Client) {
 func (c *OperatorDebugCommand) captureEventStream(client *api.Client) error {
 	// Ensure output directory is present
 	path := clusterDir
-	if err := c.mkdir(c.path(path)); err != nil {
+	if err := c.mkdir(path); err != nil {
 		return err
 	}
 

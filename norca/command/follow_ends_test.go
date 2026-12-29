@@ -102,11 +102,13 @@ func TestOperatorDebugCommand_EventStreamEnds(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), testutil.Timeout(20*time.Second))
 	defer cancel()
 	cmd := &OperatorDebugCommand{Meta: Meta{Ui: cli.NewMockUi()}, ctx: ctx, collectDir: t.TempDir(), opts: new(api.QueryOptions)}
-	must.NoError(t, cmd.mkdir(clusterDir))
 
 	must.ErrorContains(t, cmd.captureEventStream(client), "EOF")
 	must.NoError(t, ctx.Err())
 	captured, err := os.ReadFile(cmd.path(clusterDir, "eventstream.json"))
 	must.NoError(t, err)
 	must.StrContains(t, string(captured), "JobRegistered")
+	entries, err := os.ReadDir(cmd.collectDir)
+	must.NoError(t, err)
+	must.Len(t, 1, entries)
 }
