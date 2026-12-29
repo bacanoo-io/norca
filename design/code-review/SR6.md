@@ -26,7 +26,7 @@ Read whole: `S/generic_sched.go`, `generic_sched_failures.go`, `scheduler_system
 | `TestSystemSched_Random`, seeds 0 to 699 | nothing but the open findings 001, 005, 006, 012 |
 | `golangci-lint --new-from-rev=0d068e8e5` on `./scheduler/ ./norca/` | 0 issues |
 
-The linter could not check the types of the client package on this machine; its one new test file was only compiled and run.
+The linter could not check the types of the client package; its one new test file was only compiled and run.
 
 Tests: `S/sr6_system_test.go`, `S/sr6_system_random_test.go`, `S/sr6_generic_random_test.go`, `S/tasks_updated_fields_test.go`, `N/system_node_change_test.go`, `C/allocrunner/taskrunner/update_in_place_test.go`.
 
@@ -497,7 +497,7 @@ da5f0c372 with 08b9d0e86 (without the commits for 023 and 024) and the five file
 On da5f0c372 with the tests of this review, Linux container, 4 vCPU, all green:
 - `./client/` with `HeartbeatStop|Reconnect`, 8 times, and `./client/logmon/...`, twice, with -race: no data race
 - `./scheduler/...` and `./norca/structs/` whole; `./norca/` with `Job|Plan|FSM|System|Reconcile|Summar`
-- lint of `./scheduler/ ./norca/`: 0 issues. The client packages could not be type-checked on this machine, so their lint says nothing.
+- lint of `./scheduler/ ./norca/`: 0 issues. The client packages could not be type-checked, so their lint says nothing.
 
 025, 026 and 027 are skipped without `NORCA_REVIEW_RED=1`. Not checked: the whole client package (the author ran it), Consul with Envoy, a real disconnection, Windows, the lab. The proposed fixes were not tried.
 

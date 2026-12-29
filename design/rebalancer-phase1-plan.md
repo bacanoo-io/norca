@@ -13,25 +13,25 @@ SPDX-License-Identifier: MPL-2.0
 
 **Tech Stack:** Go 1.27, go-msgpack codec (codecgen v1.1.5 through `norca/scripts/codecgen.sh`), `github.com/hashicorp/go-metrics`, go-memdb state snapshots. Deployer: Go and the plan YAML/HCL. Docs: Hugo. Lab: labctl and `run-tests.ps1`.
 
-**Spec:** `E:\orchestrate\norca\design\rebalancer.md`: sections 2, 4 (R1-R13), 5 and "Phase 1: opt-in and the rebalancer core (default off)" in section 8. The spec already carries the decisions listed in "Decisions" at the end of this plan. Tasks cite them as "Decision n".
+**Spec:** `design/rebalancer.md`: sections 2, 4 (R1-R13), 5 and "Phase 1: opt-in and the rebalancer core (default off)" in section 8. The spec already carries the decisions listed in "Decisions" at the end of this plan. Tasks cite them as "Decision n".
 
 **Grounding:** every path and line below is of norca `c603a1ef1` (origin/main), norca-deployer `b758bdb`, norca-doc `36f56e7` and norca-lab `ddd6f5d` (origin/main of each). Local checkouts of `main` may be behind; read through the worktrees.
 
 ## Global Constraints
 
-- **House rules.** Read `E:\orchestrate\wt\rebal1\norca\.superpowers\sdd\rebalancer-phase1-plan\house-rules.md` first. It prevails over this plan where they differ.
-- **Worktrees and branch.** Work only in `E:\orchestrate\wt\rebal1\norca`, `E:\orchestrate\wt\rebal1\norca-doc`, `E:\orchestrate\wt\rebal1\norca-deployer` and `E:\orchestrate\wt\rebal1\norca-lab`, on branch `feat/rebalancer-phase1`, based on origin/main. Never push and never merge: the controller pushes after review, and only on the user's word.
+- **House rules.** Read the house rules of the plan first. They prevail over this plan where they differ.
+- **Worktrees and branch.** Work only in `norca`, `norca-doc`, `norca-deployer` and `norca-lab`, on branch `feat/rebalancer-phase1`, based on origin/main. Never push and never merge: the controller pushes after review, and only on the user's word.
 - **Commits.** `git commit -s` with the trailer `Source-Rule: independent-development` (new feature) or `Source-Rule: independent-fix` (fixes), then `Co-Authored-By: <your own model> <noreply@anthropic.com>`. Fix commits name the failing check, the cause, why the fix works, and carry a "Manually reviewed:" line. Stage files by name, never `git add -A`. Never skip hooks.
 - **Source.** Norca's own tree, Go docs and third-party library docs only. No Nomad code or docs newer than v1.6.5, no web research on Nomad, no audit outputs.
-- **Tests.** Run in the Linux test container through `$TEMP/dt.sh`, from Git Bash: `dt.sh <worktree> <command...>`. It mounts the worktree (the repo root) at `/src`, works in `/src/norca` (the module root), and runs the command as given. All `go test` paths in this plan are relative to that module root.
-  - The usual form: `DT_BUILD=0 bash "$TEMP/dt.sh" E:/orchestrate/wt/rebal1/norca go test -race ./norca/rebalancer/`.
+- **Tests.** Run in the Linux test container through `dt.sh`, from Git Bash: `dt.sh <worktree> <command...>`. It mounts the worktree (the repo root) at `/src`, works in `/src/norca` (the module root), and runs the command as given. All `go test` paths in this plan are relative to that module root.
+  - The usual form: `DT_BUILD=0 bash dt.sh <worktree> go test -race ./norca/rebalancer/`.
   - `DT_BUILD=0` skips the agent build that `dt.sh` otherwise runs first (`go build -o /tmp/bin/norca .`). Leave it out only for tests that need the binary.
   - Defaults: `DT_CPUS=12`, `DT_CI=1` (the `CI` environment variable), `DT_IMAGE=norca-gotest:1.27-bookworm`.
   - The separate modules: `go test -C api ...`, `go test -C jobspec2 ...`, `go test -C ../rigger/cli ...`.
   - A run takes at most 5 minutes. Go TLS tests run only in the container, because the workstation intercepts TLS.
 - **CPU budget.** At most 24 vCPU for lab VMs plus test containers together (`DT_CPUS=8` while a lab runs). The lab has 11 VMs of 2 vCPU; never start all of them. The case `rebalance` uses 6.
 - **Codecs.** A task that adds fields or types to `norca/norca/structs` regenerates `structs.generated.go` with `generate.sh` (codecgen v1.1.5 from PATH, through `scripts/codecgen.sh`), in the container:
-  `DT_BUILD=0 bash "$TEMP/dt.sh" E:/orchestrate/wt/rebal1/norca bash -c 'export PATH=$PATH:$(go env GOPATH)/bin; command -v codecgen >/dev/null || go install github.com/hashicorp/go-msgpack/codec/codecgen@v1.1.5; cd norca/structs && bash generate.sh'`.
+  `DT_BUILD=0 bash dt.sh <worktree> bash -c 'export PATH=$PATH:$(go env GOPATH)/bin; command -v codecgen >/dev/null || go install github.com/hashicorp/go-msgpack/codec/codecgen@v1.1.5; cd norca/structs && bash generate.sh'`.
   It then runs the guard `go test ./norca/structs/ -run TestGeneratedCodec_CoversStructTypes`, with and without `-tags codegen_generated`. The workflow `generated.yml` fails on a stale file. `client/structs` is not touched in phase 1.
 - **Metrics.** Use `github.com/hashicorp/go-metrics` (R1). Keys start with `rebalancer` and are `[]string` literals, because `TestMetricFamilies` (`helper/telemetry/names_test.go`) reads them from the source and fails on a family missing from its table. The family row goes into the commit that first emits it (Task 8).
 - **Events.** Every state change publishes an event, tested with a subscription. The drain itself publishes the `Node` events of the FSM. The decisions go on the topic `Rebalance`.
@@ -605,7 +605,7 @@ A pass, in the order of spec 2.3:
 - [ ] **Step 3: Implement** the files listed under Files.
 - [ ] **Step 4: Run** `go test ./pkg/plan/ ./internal/engine/ -run "Rebalancer|NorcaBlocks"`, plus golangci-lint v2.15.0 as in the deployer CI. They pass.
 - [ ] **Step 5: Commit:** "plan, engine: the rebalancer block of the servers". Do not push: the controller pushes after review, the deployer before the doc, and only on the user's word.
-- [ ] **Step 6: Sync the Deployer docs into norca-doc.** Run `python3 scripts/sync-deployer-docs.py E:/orchestrate/wt/rebal1/norca-deployer` in the norca-doc worktree (it reads the local deployer worktree, so no push is needed), and never edit `content/docs/deployer` by hand. Commit "docs: sync the deployer section (rebalancer block)".
+- [ ] **Step 6: Sync the Deployer docs into norca-doc.** Run `python3 scripts/sync-deployer-docs.py ../norca-deployer` in the norca-doc worktree (it reads the local deployer worktree, so no push is needed), and never edit `content/docs/deployer` by hand. Commit "docs: sync the deployer section (rebalancer block)".
 
 ### Task 12: Lab case `rebalance`
 
@@ -642,7 +642,7 @@ The expected numbers:
 - `rb-large` fits only an empty node (1920 MB free).
 
 **Interfaces:**
-- Consumes: everything above. Build the lab binary from the norca worktree (`build.ps1 Binary -NorcaDir`) and the deployer from its worktree. Pass every `-XxxDir`, and `-BinDir E:\orchestrate\norca-lab\bin`.
+- Consumes: everything above. Build the lab binary from the norca worktree (`build.ps1 Binary -NorcaDir`) and the deployer from its worktree. Pass every `-XxxDir`.
 
 - [ ] **Step 1: Write `rebalance-dry`.** Register `rb-b` and `rb-a`, and record the alloc layout. Register `rb-large`: it stays blocked. Start the event stream `/v1/event/stream?topic=Rebalance` in the background, as `scaling_events.go:55-66` does. Wait 3 intervals. Checks:
   - `RebalancePlanned` with `DryRun: true` names an A-only node;

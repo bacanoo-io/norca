@@ -13,11 +13,11 @@ SPDX-License-Identifier: MPL-2.0
 
 **Tech Stack:** Go 1.27, go-msgpack codec (codecgen through `norca/scripts/codecgen.sh`), `crypto/tls`, `golang.org/x/crypto/blake2b`. Deployer: Go and the plan YAML. Docs: Hugo. Lab: labctl.
 
-**Spec:** `E:\orchestrate\norca\design\rebalancer.md`, sections 6.4 and 6.5 and "Phase 5: the direct path inside a datacenter" (approved by the user 2026-12-20).
+**Spec:** `design/rebalancer.md`, sections 6.4 and 6.5 and "Phase 5: the direct path inside a datacenter" (approved by the user 2026-12-20).
 
 ## Global Constraints
 
-- **Branches and base.** Branch `feat/alloc-migrate-direct` in the norca, norca-doc, norca-lab and norca-deployer worktrees under `E:\orchestrate\wt\allocdirect\`.
+- **Branches and base.** Branch `feat/alloc-migrate-direct` in the norca, norca-doc, norca-lab and norca-deployer worktrees.
   - norca, doc and lab are based on `feat/alloc-data-relay` (norca PR #43, doc #47, lab #5). If those are merged when the work starts, base on origin/main instead.
   - norca-deployer is based on its origin/main.
 - **Modes and defaults** are exactly `auto` (default), `direct`, `relay`. The port defaults to `4651`.
@@ -48,7 +48,7 @@ SPDX-License-Identifier: MPL-2.0
 - **Text rules.** Code, commits and docs are in English.
   - Public docs never link `norca/design`.
   - No "clean room", no Nomad migration wording, no Nomad API compatibility claim.
-- **Tests** run in the Linux container: `DT_BUILD=0 bash "$TEMP/dt.sh" <worktree> go test ...`.
+- **Tests** run in the Linux container: `DT_BUILD=0 bash dt.sh <worktree> go test ...`.
   - At most 5 min per run.
   - At most 24 vCPU for lab VMs plus test containers (`DT_CPUS=8` while a lab runs).
 - **Go work** loads cc-skills-golang (golang-how-to first).
@@ -93,7 +93,7 @@ SPDX-License-Identifier: MPL-2.0
 
     In all three cases `MigrateTokens` is unchanged.
 - [ ] **Step 2: Run them and see them fail** (undefined names).
-  `DT_BUILD=0 bash "$TEMP/dt.sh" E:/orchestrate/wt/allocdirect/norca go test ./norca/structs/ -run TestDirectMigrateToken && ... go test ./norca/ -run TestClientEndpoint_GetClientAllocs_DirectMigrates`
+  `DT_BUILD=0 bash dt.sh <worktree> go test ./norca/structs/ -run TestDirectMigrateToken && ... go test ./norca/ -run TestClientEndpoint_GetClientAllocs_DirectMigrates`
 - [ ] **Step 3: Implement the token.** It is blake2b-512, keyed with the node secret, over `"norca-alloc-migrate-direct\x00" + allocID + "\x00" + datacenter`, in URL-safe base64. The compare is constant-time, like `CompareMigrateToken`.
 - [ ] **Step 4: Fill `DirectMigrates` in `GetClientAllocs`.** Do it where the migrate token is made, from `allocNode.Datacenter` and `allocNode.Attributes[NodeAttrAllocMigrateAddress]`. Compare against the datacenter of the requesting node (`args.NodeID` looked up once before the loop).
 - [ ] **Step 5: Regenerate the codec** (`bash generate.sh` in `norca/norca/structs`). Run the Step 2 tests and `TestGeneratedCodec` with and without `-tags codegen_generated`: all pass.
@@ -242,7 +242,7 @@ SPDX-License-Identifier: MPL-2.0
 - Modify: `norca-lab/runs/README.md` and the run records.
 
 **Interfaces:**
-- Consumes: everything above. The lab binary is built from the norca worktree (`build.ps1 Binary -NorcaDir`), and the deployer from its worktree. Pass every `-XxxDir` and `-BinDir E:\orchestrate\norca-lab\bin`.
+- Consumes: everything above. The lab binary is built from the norca worktree (`build.ps1 Binary -NorcaDir`), and the deployer from its worktree. Pass every `-XxxDir`.
 
 - [ ] **Step 1: Extend `multidc-migrate`.**
   - (a) The job is pinned to `r1-dc1` and drained from one of its two nodes. The replacement in `r1-dc1` holds the first ID, and the client log of the new node says the path was direct (the attribute of the old node is set; the log line "migrated previous alloc" with `path=direct`).

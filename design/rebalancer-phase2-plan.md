@@ -13,25 +13,25 @@ SPDX-License-Identifier: MPL-2.0
 
 **Tech Stack:** Go 1.27, go-msgpack codec (codecgen v1.1.5 through `norca/scripts/codecgen.sh`), go-memdb snapshots; Ember Octane with ember-data-model-fragments, Mirage, QUnit; Hugo for the docs; labctl and `run-tests.ps1` for the lab.
 
-**Spec:** `E:\orchestrate\norca\design\rebalancer.md`: sections 2.0 (manual moves), 2.2-2.4, 4 (R1-R13), 5.2 (UI rows), the line about `node status` in section 4 ("Node status"), and "Phase 2: operator surface" in section 8. The phase 1 plan `rebalancer-phase1-plan.md` is the model and the record of the phase 1 decisions; its Decisions 1-13 stay in force. Where this plan changes the spec, its Decisions say so, and Task 12 writes them into the spec.
+**Spec:** `design/rebalancer.md`: sections 2.0 (manual moves), 2.2-2.4, 4 (R1-R13), 5.2 (UI rows), the line about `node status` in section 4 ("Node status"), and "Phase 2: operator surface" in section 8. The phase 1 plan `rebalancer-phase1-plan.md` is the model and the record of the phase 1 decisions; its Decisions 1-13 stay in force. Where this plan changes the spec, its Decisions say so, and Task 12 writes them into the spec.
 
-**Grounding:** every path and line below is of norca `2cc276d95` (worktree `E:\orchestrate\wt\rebal2\norca`, branch `feat/rebalancer-phase2`), norca-doc `9ac5ad6`, norca-lab `a03e6f0` and norca-deployer `c4e44fc` (origin/main of each). The local `main` checkouts of norca-doc and norca-lab are behind origin/main; read through the worktrees.
+**Grounding:** every path and line below is of norca `2cc276d95` (worktree `norca`, branch `feat/rebalancer-phase2`), norca-doc `9ac5ad6`, norca-lab `a03e6f0` and norca-deployer `c4e44fc` (origin/main of each). The local `main` checkouts of norca-doc and norca-lab are behind origin/main; read through the worktrees.
 
 ## Global Constraints
 
-- **Worktrees and branch.** Work in `E:\orchestrate\wt\rebal2\norca` (exists, branch `feat/rebalancer-phase2` at `2cc276d95`). Create `E:\orchestrate\wt\rebal2\norca-doc` and `E:\orchestrate\wt\rebal2\norca-lab` from origin/main on branches `feat/rebalancer-phase2`. The deployer doc edit of Task 10 is made in `E:\orchestrate\wt\rebal2\norca-deployer` (exists, branch `feat/rebalancer-phase2` from main `c4e44fc`). Never push and never merge: the controller pushes after review, and only on the user's word.
-- **Design folder.** `E:\orchestrate\norca\design\*.md` (the spec, `ui-design-review.md`) is edited in the main checkout and never committed: the user commits it (Task 12).
+- **Worktrees and branch.** Work in `norca` (exists, branch `feat/rebalancer-phase2` at `2cc276d95`). Create `norca-doc` and `norca-lab` from origin/main on branches `feat/rebalancer-phase2`. The deployer doc edit of Task 10 is made in `norca-deployer` (exists, branch `feat/rebalancer-phase2` from main `c4e44fc`). Never push and never merge: the controller pushes after review, and only on the user's word.
+- **Design folder.** `design/*.md` (the spec, `ui-design-review.md`) is edited in the main checkout and never committed: the user commits it (Task 12).
 - **Commits.** `git commit -s` with the trailer `Source-Rule: independent-development` (new feature) or `Source-Rule: independent-fix` (fixes), then `Co-Authored-By: <your own model> <noreply@anthropic.com>`. Fix commits name the failing check, the cause, why the fix works, and carry a "Manually reviewed:" line. Stage files by name, never `git add -A`. Never skip hooks.
 - **Source.** Norca's own tree, Go docs and third-party library docs only. External libraries are never patched.
-- **Tests.** Go tests run in the Linux test container through `$TEMP/dt.sh`, from Git Bash: `DT_BUILD=0 bash "$TEMP/dt.sh" E:/orchestrate/wt/rebal2/norca go test -race ./norca/rebalancer/`. Paths are relative to the module root `norca/`. `DT_BUILD=0` skips the agent build; leave it out only where a test needs the binary. A run stays within 5 minutes. TLS tests run only in the container.
+- **Tests.** Go tests run in the Linux test container through `dt.sh`, from Git Bash: `DT_BUILD=0 bash dt.sh <worktree> go test -race ./norca/rebalancer/`. Paths are relative to the module root `norca/`. `DT_BUILD=0` skips the agent build; leave it out only where a test needs the binary. A run stays within 5 minutes. TLS tests run only in the container.
 - **CPU budget.** At most 24 vCPU for lab VMs plus test containers together. The case `rebalance` uses 6 VMs of 2 vCPU; beside it run containers with `DT_CPUS=8`.
 - **Codecs.** A task that adds or changes types in `norca/norca/structs` regenerates `structs.generated.go` in the container:
-  `DT_BUILD=0 bash "$TEMP/dt.sh" E:/orchestrate/wt/rebal2/norca bash -c 'export PATH=$PATH:$(go env GOPATH)/bin; command -v codecgen >/dev/null || go install github.com/hashicorp/go-msgpack/codec/codecgen@v1.1.5; cd norca/structs && bash generate.sh'`,
+  `DT_BUILD=0 bash dt.sh <worktree> bash -c 'export PATH=$PATH:$(go env GOPATH)/bin; command -v codecgen >/dev/null || go install github.com/hashicorp/go-msgpack/codec/codecgen@v1.1.5; cd norca/structs && bash generate.sh'`,
   then runs `go test ./norca/structs/ -run TestGeneratedCodec_CoversStructTypes` with and without `-tags codegen_generated`.
 - **Events.** Every state change publishes an event, tested with a subscription (`broker.Subscribe` on `structs.TopicRebalance`, and `TopicNode` for the drain itself).
 - **Lint.** golangci-lint v2.15.0 on the touched modules before the controller pushes; the UI files through `npx eslint` and `npx ember-template-lint` in the `norca-uitest:chromium` container.
-- **UI.** A UI commit carries the regenerated `norca/command/agent/bindata_assetfs.go` (tracked in the norca repo; the brief's "norca-test" copy is this file): `E:\orchestrate\norca-lab\build.ps1 UiProd -NorcaDir E:\orchestrate\wt\rebal2\norca`. UI tests: `build.ps1 UiTest -NorcaDir E:\orchestrate\wt\rebal2\norca`, then from Git Bash
-  `MSYS_NO_PATHCONV=1 docker run --rm -e CI=1 -v norca-ui-src:/work -v "E:/orchestrate/wt/rebal2/norca/norca/ui/dist-test-linux:/work/dist-test-linux:ro" -v "E:/orchestrate/wt/rebal2/norca/norca/ui/testem.js:/work/testem.js:ro" -w /work norca-uitest:chromium bash -c 'npx ember test --path dist-test-linux --filter "<module>"'`.
+- **UI.** A UI commit carries the regenerated `norca/command/agent/bindata_assetfs.go` (tracked in the norca repo; the brief's "norca-test" copy is this file): `build.ps1 UiProd -NorcaDir <worktree>`. UI tests: `build.ps1 UiTest -NorcaDir <worktree>`, then from Git Bash
+  `MSYS_NO_PATHCONV=1 docker run --rm -e CI=1 -v norca-ui-src:/work -v "<worktree>/norca/ui/dist-test-linux:/work/dist-test-linux:ro" -v "<worktree>/norca/ui/testem.js:/work/testem.js:ro" -w /work norca-uitest:chromium bash -c 'npx ember test --path dist-test-linux --filter "<module>"'`.
   When the feature is done, `design/ui-design-review.md` is updated (Task 12).
 - **The UI is region-local.** It reads the rebalancer of the region the agent serves, with no `region` parameter and no fan-out under the "All regions" scope, and adds no multi-region view.
 - **Text rules.** Code, commits and docs in English. Docs never say "clean room", never mention Nomad or HashiCorp, contain no wording about moving from another orchestrator and no API-compatibility claim, and never link to `norca/design`.
@@ -547,7 +547,7 @@ So no field tells the two apart in every cluster, and this task adds the marker 
 - [ ] **Step 2: Build the test bundle and run them; see them fail.**
 - [ ] **Step 3: Implement** the files listed under Files.
 - [ ] **Step 4: Run** the modules `drain metadata`, `Clients::DrainOrigin`, `Clients::DrainDetails`, `Jobs::Placement`, `Client detail`, then the whole suite once. All pass. Run eslint and ember-template-lint on the changed files: no errors.
-- [ ] **Step 5: Run `build.ps1 UiProd -NorcaDir E:\orchestrate\wt\rebal2\norca`.**
+- [ ] **Step 5: Run `build.ps1 UiProd -NorcaDir <worktree>`.**
 - [ ] **Step 6: Commit** the UI files and `norca/command/agent/bindata_assetfs.go`: "ui: who started a drain and why on the client page, and the rebalancing opt-in in the placement panel".
 
 ### Task 9: UI: the rebalancer card on the servers page
@@ -586,12 +586,12 @@ So no field tells the two apart in every cluster, and this task adds the marker 
 - [ ] **Step 2: Build the test bundle and run them; see them fail.**
 - [ ] **Step 3: Implement** the component, the template change and the Mirage route.
 - [ ] **Step 4: Run** the module and the `Servers list` acceptance module, then the whole suite. All pass. Lint the files.
-- [ ] **Step 5: Run `build.ps1 UiProd -NorcaDir E:\orchestrate\wt\rebal2\norca`.**
+- [ ] **Step 5: Run `build.ps1 UiProd -NorcaDir <worktree>`.**
 - [ ] **Step 6: Commit** the UI files and `bindata_assetfs.go`: "ui: the rebalancer card on the servers page".
 
 ### Task 10: Docs and CHANGELOG
 
-**Files (norca-doc, worktree `E:\orchestrate\wt\rebal2\norca-doc`):**
+**Files (norca-doc, worktree `norca-doc`):**
 - Create: `content/docs/commands/operator/rebalancer/_index.md`, `status.md` and `move.md`, modelled on `commands/operator/bus/`.
   - Usage, flags, the ACL capability, example output, the exit codes 0/1/2 (move).
   - The checks of a move, and the ones it skips (Decision 2).
@@ -626,9 +626,9 @@ So no field tells the two apart in every cluster, and this task adds the marker 
   - manual moves publish an event for each refusal, dry run or start; a request that fails with an error (400, 404, not the leader) publishes none and is only audited.
 - Modify: `content/docs/features/web-ui/_index.md` "Pages" (31-68): the rebalancer card (operator read), the drain origin and last drain on the client page, the Rebalancing row of the placement panel.
 
-**Files (norca-deployer, worktree `E:\orchestrate\wt\rebal2\norca-deployer`; doc text only, Decision 15):**
+**Files (norca-deployer, worktree `norca-deployer`; doc text only, Decision 15):**
 - Modify: `doc/configuration.md`, the `rebalancer` table: the `enabled` row (264) says that `false` stops planning while the drains the rebalancer started are still supervised and restored; the `node_cooldown` row (273) says it counts after a drain of the rebalancer or an operator, not after a node's own shutdown drain.
-- Then in norca-doc: `python3 scripts/sync-deployer-docs.py E:/orchestrate/wt/rebal2/norca-deployer`, and `--check` reports the section in sync. The diff of `content/docs/deployer/configuration.md` is these two rows only.
+- Then in norca-doc: `python3 scripts/sync-deployer-docs.py ../norca-deployer`, and `--check` reports the section in sync. The diff of `content/docs/deployer/configuration.md` is these two rows only.
 
 **Files (norca):**
 - Modify: `norca/CHANGELOG.md`:
@@ -641,7 +641,7 @@ So no field tells the two apart in every cluster, and this task adds the marker 
 
 ### Task 11: Lab case `rebalance` reads the status and does a manual move
 
-**Files (norca-lab, worktree `E:\orchestrate\wt\rebal2\norca-lab`):**
+**Files (norca-lab, worktree `norca-lab`):**
 - Modify: `cases/rebalance/_plan.tmpl`. The `rb` template takes its arguments as a dict (`L`, `DryRun`, `Scope`); it gains a fourth key, `Enabled`, written as `rebalancer.enabled` in place of the fixed `enabled: true` (line 64). Update the three existing callers to pass `"Enabled" true`.
 - Create: `cases/rebalance/manual.yaml.tmpl`, with `Enabled false`, `DryRun false` and `Scope datacenter`.
 - Modify: `labctl/rebalance.go`:
@@ -653,7 +653,7 @@ So no field tells the two apart in every cluster, and this task adds the marker 
 - Modify: `runs/README.md`, and add the run record.
 
 **Interfaces:**
-- Consumes: Tasks 5-7 through the binary built from `E:\orchestrate\wt\rebal2\norca` (`build.ps1 Binary -NorcaDir ...`); run with every `-XxxDir` pointing at the worktrees and `-BinDir E:\orchestrate\norca-lab\bin`.
+- Consumes: Tasks 5-7 through the binary built from `norca` (`build.ps1 Binary -NorcaDir ...`); run with every `-XxxDir` pointing at the worktrees.
 
 - [ ] **Step 1: Extend `rebalance-dry`.**
   - The status API has `Mode "dry_run"`, `Config.DryRun true`, and `LastPass.Plans` with the node of the first `RebalancePlanned`.
@@ -690,7 +690,7 @@ So no field tells the two apart in every cluster, and this task adds the marker 
 
 ### Task 12: The design folder (edit only; the user commits)
 
-**Files (main checkout `E:\orchestrate\norca\design`, not committed):**
+**Files (main checkout `design/`, not committed):**
 - Modify: `rebalancer.md`:
   - 2.0 (the Off row: no goroutine once no drain of the rebalancer is left; the manual move checks of Decision 2; refused under `dry_run`);
   - 2.3:

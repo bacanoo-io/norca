@@ -1099,8 +1099,7 @@ credentials on after a redirect. The credentials of a host are given apart
 One large public registry on the model of `opentofu/registry`, as the
 maintainer set out (2026-11-15): **the modules that users define move into
 it, and users add stacks that build on it.** Its repository is
-`github.com/bacanoo-io/norca-global-registry` (created, empty; checked out at
-`E:\orchestrate\norca-global-registry`). It is the default registry of
+`github.com/bacanoo-io/norca-global-registry` (created, empty). It is the default registry of
 Rigger: `source = "acme/nats"` means the module `nats` of the namespace `acme`
 in the global registry.
 

@@ -622,7 +622,7 @@ disruption budget keeps others up). Job-level only would force all-or-nothing.
   the event stream page (topic `Rebalance`), `commands/operator/rebalancer.md` (phase 2).
 - `norca/CHANGELOG.md` `## Unreleased` entries.
 
-**norca-deployer** (`E:\orchestrate\norca-deployer`)
+**norca-deployer**
 
 - Jobs: the deployer submits no jobs of its own with `migrate` blocks (its workbook examples under
   `examples/workbook/` may show the field; optional).
@@ -637,7 +637,7 @@ disruption budget keeps others up). Job-level only would force all-or-nothing.
 - Data movement (section 6): no change. The relay needs no new port, and the firewall keeps the client HTTP
   port closed between clients.
 
-**Rigger** (`E:\orchestrate\norca\rigger`)
+**Rigger** (`rigger/`)
 
 - **No code change.** Rigger decodes job blocks with Norca's own `jobspec2.DecodeJob`
   (`rigger/cli/norcaapi/jobdecoder.go`) into Norca's API job, through local `replace` directives
@@ -868,7 +868,7 @@ are signed off (`-s`) and name failing checks and causes.
 - Docs: `features/rebalancer.md`, `configuration/server.md`, `job-specification/migrate.md`,
   `api/json-jobs.md`, metrics reference, event stream topic; CHANGELOG.
 - Deployer: plan block `rebalancer:` and generator; doc + norca-doc sync (deployer pushed before norca-doc).
-- Lab (`E:\orchestrate\norca-lab`): new case `rebalance`: one pool, one datacenter, 4 clients sized so the
+- Lab: new case `rebalance`: one pool, one datacenter, 4 clients sized so the
   free space fragments; jobs A (opted in, count 6, disruption `max_unavailable = 1`) and B (not opted in).
   Checks: dry run reports and starts nothing; real mode drains only a node holding A only; B never moves; the
   budget holds during the drain; a blocked evaluation cancels the drain and restores eligibility; after

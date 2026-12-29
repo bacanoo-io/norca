@@ -325,4 +325,4 @@ Compared and equal: the defaults of `update`, `migrate` and both `reschedule` po
 
 ## Waits for the harness (session 2)
 
-Listed with the events and checks in the work report, `wt\schedrev\reports\SR5.md`.
+Listed with the events and checks in the work report.
