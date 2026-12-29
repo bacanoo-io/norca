@@ -1,0 +1,259 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package backup
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"maps"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/bacanoo-io/norca/norca/norca/admission"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+)
+
+// maxHeldSize is the largest manifest, and the largest signature, that is read.
+const maxHeldSize = 2 << 20
+
+// CopyOptions says which backup CopyToDirectory copies, where to, and what it checks.
+type CopyOptions struct {
+	// ID of the backup; empty copies the latest one.
+	ID string
+
+	// Dir gets the copy: a directory that is empty, or one that is not there yet.
+	Dir string
+
+	// Region is the one that the backup must be of.
+	Region string
+
+	// Trusted are the keys of which one must have signed the backup; without any its origin
+	// is not checked.
+	Trusted []*admission.TrustedKey
+
+	// Identities open the backup.
+	Identities Identities
+
+	// ReadState reads the decrypted snapshot archive of the state. An error refuses the backup.
+	ReadState func(archive io.Reader) error
+}
+
+// CopyToDirectory copies a whole backup into a directory, encrypted as it is, and checks it. The
+// directory has the layout of a destination without a prefix, with this backup as its latest one.
+// The objects are checked as they are in the copy, so what a restore reads from there is what was
+// checked. No server is needed, and nothing decrypted is written.
+//
+// The manifest is the last file: without it there is no backup, so a copy that is not complete,
+// or not checked, is none. After an error the directory is as it was before.
+func CopyToDirectory(ctx context.Context, from Destination, opts *CopyOptions) (*structs.BackupRecord, error) {
+	dir, err := filepath.Abs(opts.Dir)
+	if err == nil {
+		err = checkEmpty(dir)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("can't copy a backup into %s: %w", opts.Dir, err)
+	}
+	to, err := newDirDestination(&DestinationConfig{Name: "copy", Path: dir, Prefix: "/"}, "")
+	if err != nil {
+		return nil, err
+	}
+
+	id := opts.ID
+	if id == "" {
+		if id, err = ReadLatest(ctx, from); err != nil {
+			return nil, fmt.Errorf("failed to read which backup is the latest: %w", err)
+		}
+	}
+	from = &heldDestination{Destination: from, held: make(map[string][]byte)}
+	record, err := ReadRecord(ctx, from, id, opts.Trusted)
+	if errors.Is(err, ErrNotFound) {
+		return nil, fmt.Errorf("backup %s not found: %w", id, err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := CheckRestorable(record, opts.Region, false); err != nil {
+		return nil, err
+	}
+	for name, obj := range record.Destinations[0].Objects {
+		if obj.SHA256 == "" || obj.Size <= 0 {
+			return nil, fmt.Errorf("the manifest of backup %s does not say the checksum and the size of its %s object", id, name)
+		}
+	}
+	// Before the download, which can take long.
+	if err := CheckIdentity(ctx, from, record, record.Destinations[0], opts.Identities); err != nil {
+		return nil, err
+	}
+	if err := writeCopy(ctx, from, to, record, opts); err != nil {
+		return nil, err
+	}
+	return record, nil
+}
+
+// checkEmpty returns an error unless there is an empty directory, or none yet in a directory that
+// exists.
+func checkEmpty(dir string) error {
+	info, err := os.Stat(dir)
+	isNew := errors.Is(err, fs.ErrNotExist)
+	if isNew {
+		dir = filepath.Dir(dir)
+		info, err = os.Stat(dir)
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%s is not a directory", dir)
+	}
+	if isNew {
+		return nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err == nil && len(entries) > 0 {
+		return fmt.Errorf("it must be new or empty, but it has %q", entries[0].Name())
+	}
+	return err
+}
+
+// writeCopy writes the files of a backup and checks them. It removes what it made if there is an
+// error.
+func writeCopy(ctx context.Context, from Destination, to *dirDestination, record *structs.BackupRecord, opts *CopyOptions) (err error) {
+	var undo []func() error
+	defer func() {
+		if err == nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+		defer cancel()
+		if uerr := to.do(ctx, func() error {
+			var errs []error
+			for _, f := range slices.Backward(undo) {
+				errs = append(errs, f())
+			}
+			return errors.Join(errs...)
+		}); uerr != nil {
+			err = fmt.Errorf("%w; what was written could not be removed: %w", err, uerr)
+		}
+	}()
+
+	// The first two directories are made here and not by the first file: so they are private,
+	// and of two runs with the same directory one ends before it writes anything.
+	year, _, _ := strings.Cut(record.Path, "/")
+	yearDir := filepath.Join(to.root, year)
+	err = mkdirPrivate(to.root)
+	if err == nil {
+		undo = append(undo, func() error { return os.Remove(to.root) })
+	}
+	if err == nil || errors.Is(err, fs.ErrExist) {
+		err = mkdirPrivate(yearDir)
+	}
+	if err != nil {
+		return fmt.Errorf("can't copy a backup into %s: %w", to.root, err)
+	}
+	undo = append(undo, func() error { return os.RemoveAll(yearDir) })
+
+	st := record.Destinations[0]
+	for _, name := range slices.Sorted(maps.Keys(st.Objects)) {
+		if err := copyObject(ctx, from, to, path.Join(record.Path, st.Objects[name].Key), st.Objects[name].Size); err != nil {
+			return err
+		}
+	}
+	if err := checkCopy(ctx, to, record, opts); err != nil {
+		return err
+	}
+
+	err = copyObject(ctx, from, to, path.Join(record.Path, SignatureKey), maxHeldSize)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	undo = append(undo, func() error { return os.RemoveAll(filepath.Join(to.root, LatestKey)) })
+	if err := putLatest(ctx, to, record); err != nil {
+		return err
+	}
+	return copyObject(ctx, from, to, path.Join(record.Path, ManifestKey), maxHeldSize)
+}
+
+// copyObject copies one file as it is. A file that is larger than its size is cut one byte after
+// it, which the check of the copy finds: a store can't fill the disk.
+func copyObject(ctx context.Context, from, to Destination, key string, size int64) error {
+	rc, err := from.Get(ctx, key)
+	if err != nil {
+		return err
+	}
+	defer rc.Close()
+	return to.Put(ctx, key, io.LimitReader(rc, size+1), -1, "")
+}
+
+// checkCopy decrypts every object of a copy, compares its checksum, and has the state read.
+func checkCopy(ctx context.Context, copied Destination, record *structs.BackupRecord, opts *CopyOptions) error {
+	st := record.Destinations[0]
+	for _, name := range slices.Sorted(maps.Keys(st.Objects)) {
+		if name == structs.BackupObjectState {
+			continue
+		}
+		rc, err := OpenObject(ctx, copied, record, st, name, opts.Identities)
+		if err == nil {
+			_, err = io.Copy(io.Discard, rc)
+			rc.Close()
+		}
+		if err != nil {
+			return fmt.Errorf("failed to check the %s object of backup %s: %w", name, record.ID, err)
+		}
+	}
+
+	r, w := io.Pipe()
+	downloaded := make(chan error, 1)
+	go func() {
+		_, err := DownloadState(ctx, copied, record, st, opts.Identities, w)
+		w.CloseWithError(err)
+		downloaded <- err
+	}()
+	err := opts.ReadState(r)
+	// To the end, whatever was read: only then the checksum is compared. An error of the state
+	// comes first, as the reader fails after it too.
+	_, _ = io.Copy(io.Discard, r)
+	if derr := <-downloaded; derr != nil {
+		return derr
+	}
+	if err != nil {
+		return fmt.Errorf("failed to read the state of backup %s: %w", record.ID, err)
+	}
+	return nil
+}
+
+// heldDestination keeps the manifest and the signature of a backup from the first read on. So
+// the ones that were checked are the ones that are copied.
+type heldDestination struct {
+	Destination
+	held map[string][]byte
+}
+
+func (d *heldDestination) Get(ctx context.Context, key string) (io.ReadCloser, error) {
+	if name := path.Base(key); name != ManifestKey && name != SignatureKey {
+		return d.Destination.Get(ctx, key)
+	}
+	content, ok := d.held[key]
+	if !ok {
+		rc, err := d.Destination.Get(ctx, key)
+		if err != nil {
+			return nil, err
+		}
+		defer rc.Close()
+		if content, err = io.ReadAll(io.LimitReader(rc, maxHeldSize+1)); err != nil {
+			return nil, fmt.Errorf("failed to read %s: %w", d.Location(key), err)
+		}
+		if len(content) > maxHeldSize {
+			return nil, fmt.Errorf("%s is too large", d.Location(key))
+		}
+		d.held[key] = content
+	}
+	return io.NopCloser(bytes.NewReader(content)), nil
+}

@@ -1,0 +1,617 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package backup
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+
+	"filippo.io/age"
+	"github.com/shoenig/test/must"
+
+	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/consulkv"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+)
+
+// source is a store that tells of each read, before it answers.
+type source struct {
+	Destination
+	got    []string
+	before func(name string) error
+}
+
+func (s *source) Get(ctx context.Context, key string) (io.ReadCloser, error) {
+	s.got = append(s.got, key)
+	if s.before != nil {
+		if err := s.before(path.Base(key)); err != nil {
+			return nil, err
+		}
+	}
+	return s.Destination.Get(ctx, key)
+}
+
+// copyEnv is a signed backup with every object, in an S3 store and in a directory.
+type copyEnv struct {
+	*testEnv
+	record  *structs.BackupRecord
+	from    *source
+	bucket  string
+	folder  string // of the backup in the bucket, with a slash at its end
+	trusted string
+}
+
+func newCopyEnv(t *testing.T) *copyEnv {
+	t.Helper()
+	env := newTestEnv(t, 100_000)
+	env.deps.SecretStoreKey = func() ([]byte, error) { return bytes.Repeat([]byte{7}, 32), nil }
+	kv, err := consulkv.Encode(&consulkv.Export{Bucket: "consul-kv"})
+	must.NoError(t, err)
+	env.deps.ConsulKV = func(context.Context) ([]byte, error) { return kv, nil }
+
+	key, public := testKey(t)
+	cfg := env.config("primary")
+	cfg.Signing = &SigningConfig{KeyFile: key}
+	m := lead(t, New(cfg, env.deps))
+	record, err := m.Save(SaveOptions{})
+	must.NoError(t, err)
+	must.MapLen(t, 4, record.Destinations[0].Objects)
+	dest, err := m.Destination("primary")
+	must.NoError(t, err)
+	return &copyEnv{testEnv: env, record: record, from: &source{Destination: dest}, bucket: "bucket-primary",
+		folder: "norca/eu/" + record.Path + "/", trusted: public}
+}
+
+// options are those of a copy that works.
+func (env *copyEnv) options(t *testing.T, dir string) *CopyOptions {
+	t.Helper()
+	trusted, err := ParseTrustedKeys(env.trusted)
+	must.NoError(t, err)
+	return &CopyOptions{Dir: dir, Region: "eu", Trusted: trusted, Identities: env.identities(t),
+		ReadState: func(io.Reader) error { return nil }}
+}
+
+// changeManifest writes the manifest in the store again, without a new signature.
+func (env *copyEnv) changeManifest(t *testing.T, change func(*Manifest)) {
+	t.Helper()
+	var manifest Manifest
+	must.NoError(t, json.Unmarshal(env.s3.Object(env.bucket, env.folder+ManifestKey), &manifest))
+	change(&manifest)
+	buf, err := json.Marshal(&manifest)
+	must.NoError(t, err)
+	env.s3.PutObject(env.bucket, env.folder+ManifestKey, buf)
+}
+
+func (env *copyEnv) damage(t *testing.T, key string) {
+	t.Helper()
+	data := env.s3.Object(env.bucket, env.folder+key)
+	must.NotNil(t, data)
+	data[len(data)-1] ^= 1
+	env.s3.PutObject(env.bucket, env.folder+key, data)
+}
+
+func TestCopyToDirectory(t *testing.T) {
+	ci.Parallel(t)
+	env := newCopyEnv(t)
+
+	for _, tc := range []struct {
+		name string
+		id   string
+		dir  func(t *testing.T) string
+	}{
+		{name: "latest, a new directory", dir: func(t *testing.T) string {
+			dir := filepath.Join(t.TempDir(), "a b%20#c")
+			must.NoError(t, os.WriteFile(dir+".txt", nil, 0o600)) // only the directory itself has to be empty
+			return dir
+		}},
+		{name: "a long path", dir: func(t *testing.T) string {
+			parent := filepath.Join(t.TempDir(), strings.Repeat("a", 200))
+			must.NoError(t, os.Mkdir(parent, 0o700))
+			return filepath.Join(parent, strings.Repeat("b", 200))
+		}},
+		{name: "by ID, an empty directory", id: env.record.ID, dir: func(t *testing.T) string { return t.TempDir() }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := tc.dir(t)
+			opts := env.options(t, dir)
+			opts.ID = tc.id
+			var archive []byte
+			opts.ReadState = func(r io.Reader) (err error) {
+				archive, err = io.ReadAll(r)
+				return err
+			}
+			record, err := CopyToDirectory(t.Context(), env.from, opts)
+			must.NoError(t, err)
+			must.Eq(t, env.record.ID, record.ID)
+			must.Eq(t, env.record.SignedBy, record.SignedBy)
+			must.True(t, bytes.Equal(env.snapshot, archive), must.Sprint("the state was not the one of the backup"))
+
+			// The files have the layout and the content of the store, still encrypted.
+			var expected []string
+			for _, key := range env.s3.Keys(env.bucket) {
+				key = strings.TrimPrefix(key, "norca/eu/")
+				expected = append(expected, key)
+				content, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(key)))
+				must.NoError(t, err)
+				must.True(t, bytes.Equal(env.s3.Object(env.bucket, "norca/eu/"+key), content), must.Sprint(key))
+			}
+			slices.Sort(expected)
+			must.Eq(t, expected, files(t, dir))
+
+			// And the copy can be copied: it is a store itself.
+			again, err := newDirDestination(&DestinationConfig{Name: "copy", Path: dir, Prefix: "/"}, "")
+			must.NoError(t, err)
+			_, err = CopyToDirectory(t.Context(), again, env.options(t, filepath.Join(t.TempDir(), "again")))
+			must.NoError(t, err)
+		})
+	}
+}
+
+// A name relative to the working directory, as on a command line.
+func TestCopyToDirectory_Relative(t *testing.T) {
+	env := newCopyEnv(t)
+	t.Chdir(t.TempDir())
+	_, err := CopyToDirectory(t.Context(), env.from, env.options(t, "copy"))
+	must.NoError(t, err)
+	must.SliceLen(t, 7, files(t, "copy"))
+}
+
+// An older backup is the latest one of its copy.
+func TestCopyToDirectory_NotTheLatest(t *testing.T) {
+	ci.Parallel(t)
+	env := newCopyEnv(t)
+	env.s3.PutObject(env.bucket, "norca/eu/"+LatestKey, []byte(`{"id":"20200101T000000Z-1"}`))
+	opts := env.options(t, t.TempDir())
+	opts.ID = env.record.ID
+	_, err := CopyToDirectory(t.Context(), env.from, opts)
+	must.NoError(t, err)
+
+	dest, err := newDirDestination(&DestinationConfig{Name: "copy", Path: opts.Dir, Prefix: "/"}, "")
+	must.NoError(t, err)
+	id, err := ReadLatest(t.Context(), dest)
+	must.NoError(t, err)
+	must.Eq(t, env.record.ID, id)
+}
+
+// A backup without a signature is copied when nobody asks for one, and the signature goes along
+// also when it was not checked.
+func TestCopyToDirectory_Unchecked(t *testing.T) {
+	ci.Parallel(t)
+	env := newCopyEnv(t)
+	opts := env.options(t, t.TempDir())
+	opts.Trusted = nil
+	record, err := CopyToDirectory(t.Context(), env.from, opts)
+	must.NoError(t, err)
+	must.Eq(t, "", record.SignedBy)
+	must.SliceContains(t, files(t, opts.Dir), env.record.Path+"/"+SignatureKey)
+
+	must.NoError(t, env.from.DeletePrefix(t.Context(), env.record.Path+"/"+SignatureKey))
+	opts.Dir = t.TempDir()
+	_, err = CopyToDirectory(t.Context(), env.from, opts)
+	must.NoError(t, err)
+	must.SliceNotContains(t, files(t, opts.Dir), env.record.Path+"/"+SignatureKey)
+}
+
+// Whatever is wrong with a backup, nothing of it is left, and nothing was written elsewhere.
+func TestCopyToDirectory_Refused(t *testing.T) {
+	ci.Parallel(t)
+	other, err := age.GenerateX25519Identity()
+	must.NoError(t, err)
+	otherIDs, err := ParseIdentities(other.String())
+	must.NoError(t, err)
+	_, otherPublic := testKey(t)
+	otherKeys, err := ParseTrustedKeys(otherPublic)
+	must.NoError(t, err)
+
+	unsigned := func(change func(*Manifest)) func(*testing.T, *copyEnv, *CopyOptions) {
+		return func(t *testing.T, env *copyEnv, opts *CopyOptions) {
+			opts.Trusted = nil
+			env.changeManifest(t, change)
+		}
+	}
+	object := func(name, key string) func(*testing.T, *copyEnv, *CopyOptions) {
+		return unsigned(func(m *Manifest) { m.Objects[name] = &ManifestObject{Key: key, Size: 1, SHA256: "00"} })
+	}
+	damaged := func(key string) func(*testing.T, *copyEnv, *CopyOptions) {
+		return func(t *testing.T, env *copyEnv, _ *CopyOptions) { env.damage(t, key) }
+	}
+	missing := func(key string) func(*testing.T, *copyEnv, *CopyOptions) {
+		return func(t *testing.T, env *copyEnv, _ *CopyOptions) {
+			must.NoError(t, env.from.DeletePrefix(t.Context(), env.record.Path+"/"+key))
+		}
+	}
+	latest := func(id string) func(*testing.T, *copyEnv, *CopyOptions) {
+		return func(t *testing.T, env *copyEnv, _ *CopyOptions) {
+			buf, err := json.Marshal(&Latest{ID: id, Path: "../../evil/"})
+			must.NoError(t, err)
+			env.s3.PutObject(env.bucket, "norca/eu/"+LatestKey, buf)
+		}
+	}
+
+	const any = -1
+	for name, tc := range map[string]struct {
+		change func(*testing.T, *copyEnv, *CopyOptions)
+		err    string
+
+		// objects is how many reads of objects there were before the error; any does not matter.
+		objects int
+	}{
+		"another identity": {
+			change: func(_ *testing.T, _ *copyEnv, o *CopyOptions) { o.Identities = otherIDs },
+			err:    "the age identity does not match", objects: 1, // its header
+		},
+		"another key": {
+			change: func(_ *testing.T, _ *copyEnv, o *CopyOptions) { o.Trusted = otherKeys },
+			err:    "no trusted key signed it",
+		},
+		"no signature": {change: missing(SignatureKey), err: "it is not signed"},
+		"changed after the signature": {
+			change: func(t *testing.T, env *copyEnv, _ *CopyOptions) {
+				env.changeManifest(t, func(m *Manifest) { m.RaftIndex++ })
+			},
+			err: "its manifest was changed after it was signed",
+		},
+		"another region": {
+			change: func(_ *testing.T, _ *copyEnv, o *CopyOptions) { o.Region = "us" },
+			err:    `is of region "eu", not "us"`,
+		},
+		"a newer Norca": {
+			change: unsigned(func(m *Manifest) { m.NorcaVersion = "99.0.0" }),
+			err:    "can't be restored by the older Norca",
+		},
+		"no backup":        {change: latest("20200101T000000Z-1"), err: "backup 20200101T000000Z-1 not found"},
+		"no latest backup": {change: func(t *testing.T, env *copyEnv, _ *CopyOptions) { env.from.Destination = emptyStore(t) }, err: "latest.json"},
+		"no manifest":      {change: missing(ManifestKey), err: "not found"},
+		"no state":         {change: unsigned(func(m *Manifest) { delete(m.Objects, structs.BackupObjectState) }), err: "has no state object"},
+		"no checksum": {
+			change: unsigned(func(m *Manifest) { m.Objects[structs.BackupObjectKeyring].SHA256 = "" }),
+			err:    "does not say the checksum and the size of its keyring object",
+		},
+		"no size": {
+			change: unsigned(func(m *Manifest) { m.Objects[structs.BackupObjectKeyring].Size = 0 }),
+			err:    "does not say the checksum and the size of its keyring object",
+		},
+		"damaged state":             {change: damaged(StateKey), err: "failed to download the state", objects: any},
+		"damaged keyring":           {change: damaged(KeyringKey), err: "failed to check the keyring object", objects: any},
+		"damaged secret store key":  {change: damaged(SecretStoreKeyKey), err: "failed to check the secret_store_key object", objects: any},
+		"damaged Consul KV":         {change: damaged(ConsulKVKey), err: "failed to check the consul_kv object", objects: any},
+		"no keyring in the store":   {change: missing(KeyringKey), err: "object not found", objects: any},
+		"no state in the store":     {change: missing(StateKey), err: "object not found", objects: any},
+		"another checksum":          {change: unsigned(func(m *Manifest) { m.Objects[structs.BackupObjectKeyring].SHA256 = "00" }), err: "checksum mismatch", objects: any},
+		"the state of another time": {change: unsigned(func(m *Manifest) { m.RaftIndex++ }), err: "is not the one its manifest describes", objects: any},
+		"a state that can't be read": {
+			change: func(_ *testing.T, _ *copyEnv, o *CopyOptions) {
+				o.ReadState = func(io.Reader) error { return errors.New("not a state") }
+			},
+			err: "not a state", objects: any,
+		},
+
+		"a huge manifest": {
+			change: func(_ *testing.T, env *copyEnv, _ *CopyOptions) {
+				content := env.s3.Object(env.bucket, env.folder+ManifestKey)
+				env.s3.PutObject(env.bucket, env.folder+ManifestKey, append(content, bytes.Repeat([]byte{' '}, maxHeldSize)...))
+			},
+			err: "manifest.json is too large",
+		},
+
+		// Names that lead out of the directory, on every system.
+		"key up":            {change: object(structs.BackupObjectKeyring, "../../../../../evil"), err: `invalid object "keyring"`},
+		"key up, backslash": {change: object(structs.BackupObjectKeyring, `..\..\..\..\..\evil`), err: `invalid object "keyring"`},
+		"absolute key":      {change: object(structs.BackupObjectKeyring, "/evil"), err: `invalid object "keyring"`},
+		"key with a drive":  {change: object(structs.BackupObjectKeyring, `C:\evil`), err: `invalid object "keyring"`},
+		"device as key":     {change: object(structs.BackupObjectKeyring, "NUL"), err: `invalid object "keyring"`},
+		"stream as key":     {change: object(structs.BackupObjectKeyring, "keyring.age:evil"), err: `invalid object "keyring"`},
+		"name up":           {change: object("../evil", "../evil"), err: `invalid object "../evil"`},
+		"manifest as key":   {change: object(structs.BackupObjectManifest, ManifestKey), err: `invalid object "manifest"`},
+		"latest up":         {change: latest("../../evil"), err: `invalid backup ID "../../evil"`},
+		"latest, a device":  {change: latest("20200101T000000Z-1/NUL"), err: "invalid backup ID"},
+		"another ID":        {change: unsigned(func(m *Manifest) { m.ID = "../../evil" }), err: `has ID "../../evil"`},
+	} {
+		for _, exists := range []bool{false, true} {
+			t.Run(name+map[bool]string{false: ", new", true: ", empty"}[exists], func(t *testing.T) {
+				ci.Parallel(t)
+				env := newCopyEnv(t)
+				parent := t.TempDir()
+				dir := filepath.Join(parent, "a", "copy")
+				must.NoError(t, os.Mkdir(filepath.Dir(dir), 0o700))
+				if exists {
+					must.NoError(t, os.Mkdir(dir, 0o700))
+				}
+				opts := env.options(t, dir)
+				tc.change(t, env, opts)
+
+				record, err := CopyToDirectory(t.Context(), env.from, opts)
+				must.ErrorContains(t, err, tc.err)
+				must.Nil(t, record)
+				must.StrNotContains(t, err.Error(), env.identity.String())
+
+				if exists {
+					must.NoError(t, os.Remove(dir), must.Sprint("the directory is not empty as before"))
+				}
+				must.NoError(t, os.Remove(filepath.Dir(dir)), must.Sprint("something is left"))
+				must.SliceEmpty(t, files(t, parent))
+
+				if tc.objects != any {
+					got := slices.DeleteFunc(env.from.got, func(key string) bool { return path.Ext(key) != ".age" })
+					must.SliceLen(t, tc.objects, got)
+				}
+			})
+		}
+	}
+}
+
+func emptyStore(t *testing.T) Destination {
+	d, _ := testDirDestination(t)
+	return d
+}
+
+// A directory with anything in it is refused before the store is asked, and is left as it is.
+func TestCopyToDirectory_NotEmpty(t *testing.T) {
+	ci.Parallel(t)
+	env := newCopyEnv(t)
+	for name, prepare := range map[string]func(dir string) error{
+		"a file":      func(dir string) error { return os.WriteFile(filepath.Join(dir, "note.txt"), nil, 0o600) },
+		"a directory": func(dir string) error { return os.Mkdir(filepath.Join(dir, "note.txt"), 0o700) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			must.NoError(t, prepare(dir))
+			env.from.got = nil
+			_, err := CopyToDirectory(t.Context(), env.from, env.options(t, dir))
+			must.ErrorContains(t, err, `must be new or empty, but it has "note.txt"`)
+			must.SliceEmpty(t, env.from.got)
+			_, err = os.Stat(filepath.Join(dir, "note.txt"))
+			must.NoError(t, err)
+		})
+	}
+
+	// The path of a file, and one in a directory that is not there.
+	file := filepath.Join(t.TempDir(), "file")
+	must.NoError(t, os.WriteFile(file, []byte("x"), 0o600))
+	none := filepath.Join(t.TempDir(), "none")
+	env.from.got = nil
+	for dir, expected := range map[string]string{
+		file:                        file + " is not a directory",
+		filepath.Join(file, "copy"): "not a directory",
+		filepath.Join(none, "copy"): none + ":", // which one is missing
+	} {
+		_, err := CopyToDirectory(t.Context(), env.from, env.options(t, dir))
+		must.ErrorContains(t, err, expected)
+		must.SliceEmpty(t, env.from.got)
+	}
+	content, err := os.ReadFile(file)
+	must.NoError(t, err)
+	must.Eq(t, "x", string(content))
+}
+
+// Until the last file is written the copy is no backup: neither as the latest one nor by its ID.
+// So a run that was killed leaves nothing that a restore would take.
+func TestCopyToDirectory_CompleteAtTheEnd(t *testing.T) {
+	ci.Parallel(t)
+	env := newCopyEnv(t)
+	opts := env.options(t, t.TempDir())
+	copied, err := newDirDestination(&DestinationConfig{Name: "copy", Path: opts.Dir, Prefix: "/"}, "")
+	must.NoError(t, err)
+	checks := 0
+	check := func() {
+		checks++
+		_, err := ReadRecord(context.Background(), copied, env.record.ID, nil)
+		must.ErrorIs(t, err, ErrNotFound)
+	}
+	env.from.before = func(string) error {
+		check()
+		return nil
+	}
+	opts.ReadState = func(r io.Reader) error {
+		check()
+		must.SliceLen(t, 4, files(t, opts.Dir)) // all objects, and nothing that says so
+		return nil
+	}
+	_, err = CopyToDirectory(t.Context(), env.from, opts)
+	must.NoError(t, err)
+	must.Greater(t, 6, checks)
+	_, err = ReadRecord(t.Context(), copied, env.record.ID, nil)
+	must.NoError(t, err)
+}
+
+// An end in the middle leaves the directory as it was, and a second run works.
+func TestCopyToDirectory_Stopped(t *testing.T) {
+	ci.Parallel(t)
+	for _, name := range []string{StateKey, KeyringKey, SignatureKey, LatestKey, ManifestKey} {
+		for _, how := range []string{"no write", "interrupt"} {
+			t.Run(name+", "+how, func(t *testing.T) {
+				ci.Parallel(t)
+				env := newCopyEnv(t)
+				opts := env.options(t, t.TempDir())
+				opts.Trusted = nil // the signature is read when it is written
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				stop := func() {
+					if how == "interrupt" {
+						cancel()
+						return
+					}
+					// A directory in the place of the file: writing it fails, as on a full disk.
+					obstacle := filepath.Join(opts.Dir, filepath.FromSlash(env.record.Path), name)
+					if name == LatestKey {
+						obstacle = filepath.Join(opts.Dir, name)
+					}
+					must.NoError(t, os.MkdirAll(filepath.Join(obstacle, "x"), 0o700))
+				}
+				identityRead := false
+				env.from.before = func(got string) error {
+					if got == name && name != ManifestKey {
+						if name == StateKey && !identityRead {
+							identityRead = true // the first read is for the header only
+							return nil
+						}
+						stop()
+					}
+					return nil
+				}
+				if name == LatestKey || name == ManifestKey {
+					opts.ReadState = func(io.Reader) error {
+						stop()
+						return nil
+					}
+				}
+
+				opts.ID = env.record.ID
+				_, err := CopyToDirectory(ctx, env.from, opts)
+				must.Error(t, err)
+				if how == "interrupt" {
+					must.ErrorIs(t, err, context.Canceled)
+				} else {
+					must.ErrorContains(t, err, "failed to write")
+				}
+				entries, err := os.ReadDir(opts.Dir)
+				must.NoError(t, err)
+				must.SliceEmpty(t, entries)
+
+				env.from.before = nil
+				opts.ReadState = func(io.Reader) error { return nil }
+				_, err = CopyToDirectory(t.Context(), env.from, opts)
+				must.NoError(t, err)
+			})
+		}
+	}
+}
+
+// What was made before by somebody else is not removed: here by another run that began at the
+// same time.
+func TestCopyToDirectory_TwoRuns(t *testing.T) {
+	ci.Parallel(t)
+	env := newCopyEnv(t)
+	opts := env.options(t, t.TempDir())
+	env.from.before = func(name string) error {
+		if name == ManifestKey {
+			env.from.before = nil
+			_, err := CopyToDirectory(t.Context(), env.from, env.options(t, opts.Dir))
+			must.NoError(t, err)
+		}
+		return nil
+	}
+	_, err := CopyToDirectory(t.Context(), env.from, opts)
+	must.ErrorContains(t, err, "can't copy a backup into")
+	must.SliceLen(t, 7, files(t, opts.Dir))
+}
+
+// The copy is for the user only, also in a place that is open to everybody.
+func TestCopyToDirectory_Private(t *testing.T) {
+	ci.Parallel(t)
+	env := newCopyEnv(t)
+	for _, exists := range []bool{false, true} {
+		t.Run(map[bool]string{false: "new", true: "empty"}[exists], func(t *testing.T) {
+			parent := t.TempDir()
+			openToAll(t, parent)
+			dir := filepath.Join(parent, "copy")
+			if exists {
+				must.NoError(t, os.Mkdir(dir, 0o700))
+				openToAll(t, dir)
+				must.False(t, private(t, dir))
+			}
+			_, err := CopyToDirectory(t.Context(), env.from, env.options(t, dir))
+			must.NoError(t, err)
+			checked := 0
+			must.NoError(t, filepath.WalkDir(dir, func(p string, _ fs.DirEntry, err error) error {
+				must.NoError(t, err)
+				if exists && (p == dir || runtime.GOOS == "windows" && filepath.Base(p) == LatestKey) {
+					return nil // the rights of the directory that was there, which latest.json has too on Windows
+				}
+				checked++
+				must.True(t, private(t, p), must.Sprint(p))
+				return nil
+			}))
+			must.Greater(t, 9, checked)
+		})
+	}
+}
+
+// A file in the store that does not end does not fill the disk.
+func TestCopyToDirectory_Endless(t *testing.T) {
+	ci.Parallel(t)
+	env := newCopyEnv(t)
+	opts := env.options(t, t.TempDir())
+	endless := &endlessStore{Destination: env.from.Destination}
+	_, err := CopyToDirectory(t.Context(), endless, opts)
+	must.ErrorContains(t, err, "failed to check the keyring object")
+	must.Positive(t, endless.read)
+	must.Less(t, 1<<20, endless.read)
+}
+
+type endlessStore struct {
+	Destination
+	read int64
+}
+
+func (s *endlessStore) Get(ctx context.Context, key string) (io.ReadCloser, error) {
+	rc, err := s.Destination.Get(ctx, key)
+	if err != nil || path.Base(key) != KeyringKey {
+		return rc, err
+	}
+	return struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(rc, readerFunc(func(p []byte) (int, error) {
+		s.read += int64(len(p))
+		return len(p), nil
+	})), rc}, nil
+}
+
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
+
+// The manifest that was checked is the one in the copy, also when the store changes meanwhile.
+func TestCopyToDirectory_ManifestReadOnce(t *testing.T) {
+	ci.Parallel(t)
+	env := newCopyEnv(t)
+	opts := env.options(t, t.TempDir())
+	checked := make(map[string][]byte)
+	for _, name := range []string{ManifestKey, SignatureKey} {
+		checked[name] = env.s3.Object(env.bucket, env.folder+name)
+	}
+	env.from.before = func(name string) error {
+		if name == KeyringKey {
+			env.changeManifest(t, func(m *Manifest) { m.RaftIndex++ })
+			env.damage(t, SignatureKey)
+		}
+		return nil
+	}
+	_, err := CopyToDirectory(t.Context(), env.from, opts)
+	must.NoError(t, err)
+	for name, expected := range checked {
+		content, err := os.ReadFile(filepath.Join(opts.Dir, filepath.FromSlash(env.record.Path), name))
+		must.NoError(t, err)
+		must.True(t, bytes.Equal(expected, content), must.Sprint(name))
+	}
+}
+
+// What is checked is the copy and not the store: here an object is damaged on its way once.
+func TestCopyToDirectory_DamagedOnTheWay(t *testing.T) {
+	ci.Parallel(t)
+	env := newCopyEnv(t)
+	good := env.s3.Object(env.bucket, env.folder+KeyringKey)
+	env.damage(t, KeyringKey)
+	env.from.before = func(name string) error {
+		if name == StateKey && slices.Contains(env.from.got, env.record.Path+"/"+KeyringKey) {
+			env.s3.PutObject(env.bucket, env.folder+KeyringKey, good) // the keyring is copied already
+		}
+		return nil
+	}
+	_, err := CopyToDirectory(t.Context(), env.from, env.options(t, t.TempDir()))
+	must.ErrorContains(t, err, "failed to check the keyring object")
+	must.True(t, bytes.Equal(good, env.s3.Object(env.bucket, env.folder+KeyringKey)))
+}

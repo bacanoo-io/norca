@@ -1207,7 +1207,12 @@ func (m *Manager) writeManifest(ctx context.Context, dest Destination, record *s
 	if !latest {
 		return nil
 	}
-	buf, err = json.MarshalIndent(&Latest{ID: record.ID, Path: record.Path + "/", CreatedAt: record.CompletedAt}, "", "  ")
+	return putLatest(ctx, dest, record)
+}
+
+// putLatest writes the pointer that makes a backup the latest one of a destination.
+func putLatest(ctx context.Context, dest Destination, record *structs.BackupRecord) error {
+	buf, err := json.MarshalIndent(&Latest{ID: record.ID, Path: record.Path + "/", CreatedAt: record.CompletedAt}, "", "  ")
 	if err != nil {
 		return err
 	}
