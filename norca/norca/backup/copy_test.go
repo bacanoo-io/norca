@@ -88,6 +88,10 @@ func newCopyEnv(t *testing.T) *copyEnv {
 // options are those of a copy that works.
 func (env *copyEnv) options(t *testing.T, dir string) *CopyOptions {
 	t.Helper()
+	if _, err := os.Stat(dir); err == nil {
+		// Those of the tests have the rights that the umask of the computer leaves.
+		must.NoError(t, os.Chmod(dir, 0o700)) //nolint:gosec // G302: a directory
+	}
 	trusted, err := ParseTrustedKeys(env.trusted)
 	must.NoError(t, err)
 	return &CopyOptions{Dir: dir, Region: "eu", Trusted: trusted, Identities: env.identities(t),
@@ -612,7 +616,9 @@ func TestCopyToDirectory_NotRemoved(t *testing.T) {
 	ci.Parallel(t)
 	env := newCopyEnv(t)
 	opts := env.options(t, t.TempDir())
-	opts.ReadState = func(io.Reader) error {
+	opts.ReadState = func(r io.Reader) error {
+		_, err := io.Copy(io.Discard, r) // the last file of the copy is open now
+		must.NoError(t, err)
 		keepFiles(t, opts.Dir, filepath.Join(opts.Dir, filepath.FromSlash(env.record.Path), KeyringKey))
 		return errors.New("not a state")
 	}
@@ -658,7 +664,8 @@ func TestCopyToDirectory_SlowWrite(t *testing.T) {
 	})
 }
 
-// The copy is for the user only, also in a place that is open to everybody.
+// The copy is for the user only, also in a place that is open to everybody. Unix refuses such a
+// directory: others can put a link in the place of the one of the year.
 func TestCopyToDirectory_Private(t *testing.T) {
 	ci.Parallel(t)
 	env := newCopyEnv(t)
@@ -667,18 +674,24 @@ func TestCopyToDirectory_Private(t *testing.T) {
 			parent := t.TempDir()
 			openToAll(t, parent)
 			dir := filepath.Join(parent, "copy")
+			opts := env.options(t, dir)
 			if exists {
 				must.NoError(t, os.Mkdir(dir, 0o700))
 				openToAll(t, dir)
 				must.False(t, private(t, dir))
 			}
-			_, err := CopyToDirectory(t.Context(), env.from, env.options(t, dir))
+			_, err := CopyToDirectory(t.Context(), env.from, opts)
+			if exists && runtime.GOOS != "windows" {
+				must.ErrorContains(t, err, "others can write to it: run chmod go-w "+dir+", or name a new directory")
+				must.SliceEmpty(t, files(t, dir))
+				return
+			}
 			must.NoError(t, err)
 			checked := 0
 			must.NoError(t, filepath.WalkDir(dir, func(p string, _ fs.DirEntry, err error) error {
 				must.NoError(t, err)
-				if exists && (p == dir || runtime.GOOS == "windows" && filepath.Base(p) == LatestKey) {
-					return nil // the rights of the directory that was there, which latest.json has too on Windows
+				if exists && (p == dir || filepath.Base(p) == LatestKey) {
+					return nil // the rights of the directory that was there, which latest.json has too
 				}
 				checked++
 				must.True(t, private(t, p), must.Sprint(p))

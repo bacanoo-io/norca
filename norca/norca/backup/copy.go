@@ -119,8 +119,8 @@ func CopyToDirectory(ctx context.Context, from Destination, opts *CopyOptions) (
 	return copied, nil
 }
 
-// checkEmpty returns an error unless there is an empty directory, or none yet in a directory that
-// exists.
+// checkEmpty returns an error unless there is an empty directory that others can't change, or none
+// yet in a directory that exists.
 func checkEmpty(dir string) error {
 	info, err := os.Stat(dir)
 	isNew := errors.Is(err, fs.ErrNotExist)
@@ -136,6 +136,9 @@ func checkEmpty(dir string) error {
 	}
 	if isNew {
 		return nil
+	}
+	if err := checkOnlyOurs(dir, info, os.Geteuid()); err != nil {
+		return err
 	}
 	return checkNothingBut(dir, "")
 }

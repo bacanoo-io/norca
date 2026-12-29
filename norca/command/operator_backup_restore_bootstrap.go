@@ -143,6 +143,8 @@ Restore Bootstrap Options:
   -copy-to <dir>
     Copy the backup into this directory and check it there, without a
     cluster. The directory must be empty, or new in a directory that exists.
+    One that exists must be yours, and nobody else may write to it: on
+    Windows this is not checked, so name a new one there.
     -region is required: it is the region that the backup must be of. The
     options for the connection to a server have no effect. Without
     -trusted-keys the store is trusted, also for the size of the backup.
