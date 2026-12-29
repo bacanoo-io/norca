@@ -1,5 +1,17 @@
 # Norca
 
+## About Norca
+
+An independent, open source workload scheduler and orchestrator built on the HashiCorp Nomad v1.6.5 source code (MPL 2.0), with its own extensions: a built-in autoscaler, namespace quotas, admission policies, backup and restore, service discovery and native mTLS without Consul, links between regions, package management, a deployer and a new web UI.
+
+> [!IMPORTANT]
+> **Norca is not a drop-in replacement for Nomad.** It started from the Nomad v1.6.5 source. Its HTTP API grew out of the Nomad 1.6.5 API and many endpoints keep that shape, but it is Norca's own API, extended and changed; clients and tools written for the Nomad API are not tested with Norca. The rest is Norca's own too: the binary and CLI are `norca`, the environment variables are `NORCA_*` (also the ones injected into workloads), job files use the `.norca.hcl` suffix, the built-in DNS and the TLS and mTLS names use the `.norca` domain, and the many additions change behaviour and configuration. An existing Nomad cluster, its job files, certificates and configuration cannot be switched to Norca without changes, and Norca makes no promise of compatibility with future Nomad releases.
+
+**This project is not a product of HashiCorp or IBM and is not affiliated with, endorsed by or sponsored by them.** "Nomad", "Consul", "Vault" and "HashiCorp" are trademarks of their respective owners; they appear here only to describe the origin of the code and the software Norca works with. All other product names mentioned here (for example Kubernetes, Envoy, NATS, Traefik and Prometheus) are trademarks of their respective owners.
+
+**Note on internal identifiers:** because the code grew out of Nomad 1.6.5, and to allow gradual refactoring, technical identifiers in the code and its interfaces may still contain `nomad`: type and function names, CLI flags, HCL and JSON configuration parameters, HTTP API endpoints and metric names. They are technical names inherited from that code base and do not imply any association with HashiCorp, Inc. or IBM.
+
+
 ## Project status
 
 | Status | Description | Note |
@@ -33,17 +45,6 @@ The run of the checkpoint covered these areas:
 | Platforms | Debian 12 and Alpine Linux |
 
 The lab does not cover Windows nodes, machines of a cloud provider, large clusters or load over several days.
-
-## About Norca
-
-An independent, open source workload scheduler and orchestrator built on the HashiCorp Nomad v1.6.5 source code (MPL 2.0), with its own extensions: a built-in autoscaler, namespace quotas, admission policies, backup and restore, service discovery and native mTLS without Consul, links between regions, package management, a deployer and a new web UI.
-
-> [!IMPORTANT]
-> **Norca is not a drop-in replacement for Nomad.** It started from the Nomad v1.6.5 source. Its HTTP API grew out of the Nomad 1.6.5 API and many endpoints keep that shape, but it is Norca's own API, extended and changed; clients and tools written for the Nomad API are not tested with Norca. The rest is Norca's own too: the binary and CLI are `norca`, the environment variables are `NORCA_*` (also the ones injected into workloads), job files use the `.norca.hcl` suffix, the built-in DNS and the TLS and mTLS names use the `.norca` domain, and the many additions change behaviour and configuration. An existing Nomad cluster, its job files, certificates and configuration cannot be switched to Norca without changes, and Norca makes no promise of compatibility with future Nomad releases.
-
-**This project is not a product of HashiCorp or IBM and is not affiliated with, endorsed by or sponsored by them.** "Nomad", "Consul", "Vault" and "HashiCorp" are trademarks of their respective owners; they appear here only to describe the origin of the code and the software Norca works with. All other product names mentioned here (for example Kubernetes, Envoy, NATS, Traefik and Prometheus) are trademarks of their respective owners.
-
-**Note on internal identifiers:** because the code grew out of Nomad 1.6.5, and to allow gradual refactoring, technical identifiers in the code and its interfaces may still contain `nomad`: type and function names, CLI flags, HCL and JSON configuration parameters, HTTP API endpoints and metric names. They are technical names inherited from that code base and do not imply any association with HashiCorp, Inc. or IBM.
 
 ## Documentation
 
