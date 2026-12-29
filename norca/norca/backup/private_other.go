@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/user"
+	"strconv"
 	"strings"
 	"syscall"
 )
@@ -33,10 +35,15 @@ func quoted(p string) string {
 // link in the place of one below it, and the files would go elsewhere. Root may use a directory
 // of any user, but not one that others can write to either.
 func checkOnlyOurs(dir string, info fs.FileInfo, euid int) error {
-	if st, ok := info.Sys().(*syscall.Stat_t); ok && euid != 0 && int(st.Uid) != euid {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if ok && euid != 0 && int(st.Uid) != euid {
 		return errors.New("it belongs to another user: name a new directory")
 	}
-	if info.Mode().Perm()&0o022 != 0 {
+	others := info.Mode().Perm() & 0o022
+	if others == 0o020 && ok && int(st.Uid) == euid && ownGroup(euid, st.Gid) {
+		others = 0
+	}
+	if others != 0 {
 		if info.Mode()&fs.ModeSticky != 0 {
 			// As /tmp, which has to stay open.
 			return errors.New("others can write to it: name a new directory")
@@ -44,4 +51,16 @@ func checkOnlyOurs(dir string, info fs.FileInfo, euid int) error {
 		return fmt.Errorf("others can write to it: run chmod go-w %s, or name a new directory", quoted(dir))
 	}
 	return nil
+}
+
+// ownGroup reports whether a group is the one that the system has made for a user alone: the primary
+// group of the user, with the name of the user. A system with such groups lets them write to what
+// the user makes (umask 002), and looks at the same names for that.
+func ownGroup(uid int, gid uint32) bool {
+	u, err := user.LookupId(strconv.Itoa(uid))
+	if err != nil || u.Gid != strconv.FormatUint(uint64(gid), 10) {
+		return false
+	}
+	g, err := user.LookupGroupId(u.Gid)
+	return err == nil && g.Name == u.Username
 }

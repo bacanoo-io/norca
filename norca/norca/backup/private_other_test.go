@@ -8,7 +8,10 @@ package backup
 import (
 	"io/fs"
 	"os"
+	"os/user"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -64,6 +67,63 @@ func TestCheckOnlyOurs(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Many systems give each user a group with the name of the user, and let it write to what the user
+// makes: a directory from mkdir has the mode 0775 there. Nobody else is in this group.
+func TestCheckOnlyOurs_OwnGroup(t *testing.T) {
+	ci.Parallel(t)
+	uid, gid := systemUser(t, true)
+	other, otherGroup := systemUser(t, false)
+	const refused = "others can write to it: run chmod go-w '/srv/backup', or name a new directory"
+	for name, tc := range map[string]struct {
+		dir  directory
+		euid int
+		err  string
+	}{
+		"the group of the user":        {directory{mode: 0o775, uid: uid, gid: gid}, uid, ""},
+		"others can write too":         {directory{mode: 0o777, uid: uid, gid: gid}, uid, refused},
+		"only others can write":        {directory{mode: 0o757, uid: uid, gid: gid}, uid, refused},
+		"another group":                {directory{mode: 0o775, uid: uid, gid: otherGroup}, uid, refused},
+		"a group for several users":    {directory{mode: 0o775, uid: other, gid: otherGroup}, other, refused},
+		"root, the group of a user":    {directory{mode: 0o775, uid: uid, gid: gid}, 0, refused},
+		"root, a user with its group":  {directory{mode: 0o775, uid: uid, gid: 0}, 0, refused},
+		"a user that the system lacks": {directory{mode: 0o775, uid: 1234567, gid: 1234567}, 1234567, refused},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := checkOnlyOurs("/srv/backup", tc.dir, tc.euid)
+			if tc.err == "" {
+				must.NoError(t, err)
+			} else {
+				must.EqError(t, err, tc.err)
+			}
+		})
+	}
+}
+
+// systemUser returns a user of this system, but not root, and the primary group of that user, which
+// has the name of the user or another one.
+func systemUser(t *testing.T, ownGroup bool) (uid, gid int) {
+	t.Helper()
+	content, err := os.ReadFile("/etc/passwd")
+	must.NoError(t, err)
+	for line := range strings.Lines(string(content)) {
+		fields := strings.Split(line, ":")
+		if len(fields) < 4 {
+			continue
+		}
+		g, err := user.LookupGroupId(fields[3])
+		if err != nil || (g.Name == fields[0]) != ownGroup {
+			continue
+		}
+		uid, uerr := strconv.Atoi(fields[2])
+		gid, gerr := strconv.Atoi(fields[3])
+		if uerr == nil && gerr == nil && uid > 0 && gid >= 0 {
+			return uid, gid
+		}
+	}
+	t.Fatalf("no user in /etc/passwd with a group of the same name: %t", ownGroup)
+	return 0, 0
 }
 
 // keepFiles has the removal of the files of a backup fail, also for root: there is a file in the place
