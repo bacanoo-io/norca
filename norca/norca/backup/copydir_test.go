@@ -69,7 +69,7 @@ func TestCopyDir_ChangedByOthers(t *testing.T) {
 
 			expected := "no copy"
 			if tc.told {
-				expected += "; not removed, because it is not as this run wrote it any more: " + quoted(file)
+				expected += "; not removed, because another program may have changed it: " + quoted(file)
 			}
 			must.EqError(t, d.undo(t.Context(), errors.New("no copy")), expected)
 			after, err := os.Stat(file)
@@ -83,6 +83,21 @@ func TestCopyDir_ChangedByOthers(t *testing.T) {
 			must.NoError(t, os.Remove(dir))
 		})
 	}
+}
+
+// If the system did not say which file this run made, the one that is there can be of others.
+func TestCopyDir_FileNotKnown(t *testing.T) {
+	ci.Parallel(t)
+	dir := t.TempDir()
+	d, err := openCopyDir(dir)
+	must.NoError(t, err)
+	defer d.close()
+	d.made = []*madeFile{{name: LatestKey}}
+	file := filepath.Join(dir, LatestKey)
+	must.NoError(t, os.WriteFile(file, nil, 0o600))
+	must.EqError(t, d.undo(t.Context(), errors.New("no copy")),
+		"no copy; not removed, because another program may have changed it: "+quoted(file))
+	must.Eq(t, []string{LatestKey}, files(t, dir))
 }
 
 // What somebody else has removed already is not left.
@@ -110,40 +125,90 @@ func TestDirectory_InterruptAtTheEndOfAFile(t *testing.T) {
 	must.NoError(t, err)
 	defer d.close()
 	server, _ := testDirDestination(t)
-	for name, dest := range map[string]Destination{"a copy": d, "a server": server} {
+	for name, tc := range map[string]struct {
+		dest Destination
+		undo func(error) error
+	}{
+		"a copy":   {d, func(err error) error { return d.undo(t.Context(), err) }},
+		"a server": {server, func(err error) error { return err }},
+	} {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			err := dest.Put(ctx, LatestKey, readerFunc(func([]byte) (int, error) {
+			err := tc.dest.Put(ctx, LatestKey, readerFunc(func([]byte) (int, error) {
 				cancel()
 				return 0, io.EOF
 			}), 0, "")
 			must.ErrorIs(t, err, context.Canceled)
-			_, err = dest.Get(t.Context(), LatestKey)
+			must.EqError(t, tc.undo(err), err.Error())
+			_, err = tc.dest.Get(t.Context(), LatestKey)
 			must.ErrorIs(t, err, ErrNotFound)
 		})
 	}
 }
 
-// A file of others is not replaced, not even one that has come while this one was written.
+// A file of others is not replaced and not removed, whenever it comes.
 func TestCopyDir_ReplacesNothing(t *testing.T) {
 	ci.Parallel(t)
-	dir := t.TempDir()
-	d, err := openCopyDir(dir)
-	must.NoError(t, err)
-	defer d.close()
-	must.NoError(t, d.makeFolder("2026/12/29/a"))
-	file := filepath.Join(dir, LatestKey)
-	content := strings.NewReader("content")
-	err = d.Put(t.Context(), LatestKey, readerFunc(func(p []byte) (int, error) {
-		must.NoError(t, os.WriteFile(file, []byte("of others"), 0o600))
-		return content.Read(p)
-	}), 7, "")
-	must.ErrorContains(t, err, LatestKey+": it is there already, and not from this run")
-	must.EqError(t, d.undo(t.Context(), err), err.Error())
-	must.Eq(t, map[string]string{LatestKey: "of others"}, contents(t, dir))
-	_, err = os.Stat(filepath.Join(dir, "2026"))
-	must.ErrorIs(t, err, fs.ErrNotExist)
+	putByOthers := func(t *testing.T, file string) {
+		f, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		must.NoError(t, err)
+		_, err = f.WriteString("of others")
+		must.NoError(t, err)
+		must.NoError(t, f.Close())
+	}
+	for name, tc := range map[string]struct {
+		before func(t *testing.T, file string)
+		during func(t *testing.T, file string)
+		err    string // empty when the copy gets its file
+		told   bool
+	}{
+		"there before": {before: putByOthers, err: "it is there already, and not from this run"},
+		// So a program that replaces nothing either can't lose its file.
+		"the name is taken from the start": {during: func(t *testing.T, file string) {
+			_, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+			must.ErrorIs(t, err, fs.ErrExist)
+		}},
+		"put in the place while it is written": {during: func(t *testing.T, file string) {
+			must.NoError(t, os.Remove(file))
+			putByOthers(t, file)
+		}, err: "another program has put its own file there", told: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			d, err := openCopyDir(dir)
+			must.NoError(t, err)
+			defer d.close()
+			must.NoError(t, d.makeFolder("2026/12/29/a"))
+			file := filepath.Join(dir, LatestKey)
+			if tc.before != nil {
+				tc.before(t, file)
+			}
+			content := strings.NewReader("content")
+			err = d.Put(t.Context(), LatestKey, readerFunc(func(p []byte) (int, error) {
+				if tc.during != nil && content.Len() == 7 {
+					tc.during(t, file)
+				}
+				return content.Read(p)
+			}), 7, "")
+			if tc.err == "" {
+				must.NoError(t, err)
+				must.Eq(t, map[string]string{LatestKey: "content"}, contents(t, dir))
+				must.EqError(t, d.undo(t.Context(), errors.New("no copy")), "no copy")
+				must.MapEmpty(t, contents(t, dir))
+				return
+			}
+			must.ErrorContains(t, err, LatestKey+": "+tc.err)
+			expected := err.Error()
+			if tc.told {
+				expected += "; not removed, because another program may have changed it: " + quoted(file)
+			}
+			must.EqError(t, d.undo(t.Context(), err), expected)
+			must.Eq(t, map[string]string{LatestKey: "of others"}, contents(t, dir))
+			_, err = os.Stat(filepath.Join(dir, "2026"))
+			must.ErrorIs(t, err, fs.ErrNotExist)
+		})
+	}
 }
 
 // A directory that the copy has made is removed only where it made it.

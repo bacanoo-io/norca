@@ -5,7 +5,6 @@ package backup
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -37,7 +36,7 @@ type madeFile struct {
 	name string // below the directory of the copy, with slashes
 	dir  bool
 
-	// info is the one of a file that is complete.
+	// info is the one that a file had when this copy closed it.
 	info fs.FileInfo
 
 	// others is set when it is, or has, something that this copy did not write.
@@ -142,7 +141,9 @@ func (d *copyDir) makeFolder(folder string) error {
 	return d.checkNothingBut(d.made[0].name)
 }
 
-// Put writes an object as a directory destination does, but does not replace a file.
+// Put writes an object under its own name from the start. A rename from a temporary name could
+// replace a file of somebody else, and half a file does no harm: without the manifest, which is the
+// last one, there is no backup.
 func (d *copyDir) Put(ctx context.Context, key string, r io.Reader, size int64, _ string) error {
 	return d.do(ctx, func() error {
 		if err := d.write(ctx, key, r, size); err != nil {
@@ -153,26 +154,32 @@ func (d *copyDir) Put(ctx context.Context, key string, r io.Reader, size int64, 
 }
 
 func (d *copyDir) write(ctx context.Context, key string, r io.Reader, size int64) error {
-	tmp := path.Join(path.Dir(key), "."+path.Base(key)+tmpMarker+rand.Text())
-	f, err := d.held.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	f, err := d.held.OpenFile(key, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, fs.ErrExist) {
+		return errors.New("it is there already, and not from this run")
+	}
 	if err != nil {
 		return err
 	}
-	file := &madeFile{name: tmp}
+	file := &madeFile{name: key}
 	d.made = append(d.made, file)
-	if err := writeObject(ctx, f, r, size); err != nil {
+	if file.info, err = f.Stat(); err != nil {
+		f.Close()
 		return err
 	}
-	if _, err := d.held.Lstat(key); err == nil {
-		return errors.New("it is there already, and not from this run")
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return err
+	werr := writeObject(ctx, f, r, size)
+	// Only now, and also after an error: a network disk can change the time at the close.
+	info, err := d.held.Lstat(key)
+	if err == nil && !os.SameFile(file.info, info) {
+		err = errors.New("another program has put its own file there")
 	}
-	if err := d.held.Rename(tmp, key); err != nil {
-		return err
+	if err == nil {
+		file.info = info
 	}
-	file.name = key
-	if file.info, err = d.held.Lstat(key); err != nil {
+	if werr != nil {
+		return werr
+	}
+	if err != nil {
 		return err
 	}
 	return syncDir(d.held.Open, path.Dir(key))
@@ -189,7 +196,7 @@ const removeTime = 3 * time.Second
 // leftover is what is still there after the removal of a copy.
 type leftover struct {
 	own     []string // could not be removed; a directory has nothing of others in it
-	changed []string // files that are not as the copy wrote them any more
+	changed []string // files that are not as the copy left them
 	err     error    // the first one of the removal
 	path    error    // says why the path does not lead to the directory any more
 }
@@ -223,7 +230,7 @@ func (d *copyDir) undo(ctx context.Context, err error) error {
 		err = fmt.Errorf("%w; before the next run delete %s, which this run could not remove: %w", err, where(left.own), left.err)
 	}
 	if len(left.changed) > 0 {
-		err = fmt.Errorf("%w; not removed, because it is not as this run wrote it any more: %s", err, where(left.changed))
+		err = fmt.Errorf("%w; not removed, because another program may have changed it: %s", err, where(left.changed))
 	}
 	return err
 }
@@ -283,7 +290,7 @@ func (d *copyDir) remove(file *madeFile) error {
 	if err != nil {
 		return err
 	}
-	if info.IsDir() != file.dir || file.info != nil && !unchanged(file.info, info) {
+	if info.IsDir() != file.dir || !file.dir && !unchanged(file.info, info) {
 		file.others = true
 		return nil
 	}
@@ -296,7 +303,8 @@ func (d *copyDir) remove(file *madeFile) error {
 }
 
 // unchanged reports whether a file is the same one, with the same content as far as its size and
-// its time tell.
+// its time tell. The time is needed: a program that writes over a file, as cp does, leaves the same
+// one, and two files with the name latest.json often have the same size.
 func unchanged(before, now fs.FileInfo) bool {
 	return os.SameFile(before, now) && before.Size() == now.Size() && before.ModTime().Equal(now.ModTime())
 }

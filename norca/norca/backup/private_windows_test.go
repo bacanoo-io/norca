@@ -91,9 +91,9 @@ func TestCopyToDirectory_NotRemovedBesideOthers(t *testing.T) {
 	must.Eq(t, expected, left)
 }
 
-// A virus scanner reads the temporary file of an object when it gets its name. That fails then, and
-// the file is removed as soon as the scanner is done. If it never is, the error names the file.
-func TestCopyDir_ScannerAtTheRename(t *testing.T) {
+// A virus scanner that reads a file while it is written does no harm to the write. The file is
+// removed as soon as the scanner is done. If it never is, the error names the file.
+func TestCopyDir_ScannerAtTheWrite(t *testing.T) {
 	ci.Parallel(t)
 	for _, ends := range []bool{true, false} {
 		t.Run(map[bool]string{true: "it ends", false: "it does not end"}[ends], func(t *testing.T) {
@@ -104,16 +104,13 @@ func TestCopyDir_ScannerAtTheRename(t *testing.T) {
 			defer d.close()
 			must.NoError(t, d.makeFolder("2026/12/29/a"))
 
+			file := filepath.Join(dir, LatestKey)
 			var scanner *os.File
-			err = d.Put(t.Context(), LatestKey, readerFunc(func([]byte) (int, error) {
-				tmp, err := filepath.Glob(filepath.Join(dir, "."+LatestKey+tmpMarker+"*"))
-				must.NoError(t, err)
-				must.Len(t, 1, tmp)
-				scanner, err = os.Open(tmp[0])
+			must.NoError(t, d.Put(t.Context(), LatestKey, readerFunc(func([]byte) (int, error) {
+				scanner, err = os.Open(file)
 				must.NoError(t, err)
 				return 0, io.EOF
-			}), 0, "")
-			must.ErrorIs(t, err, windows.ERROR_SHARING_VIOLATION)
+			}), 0, ""))
 			t.Cleanup(func() { scanner.Close() })
 
 			if ends {
@@ -124,8 +121,8 @@ func TestCopyDir_ScannerAtTheRename(t *testing.T) {
 				return
 			}
 			must.ErrorContains(t, d.undo(t.Context(), errors.New("no copy")),
-				"no copy; before the next run delete "+quoted(scanner.Name())+", which this run could not remove: ")
-			must.Len(t, 1, files(t, dir))
+				"no copy; before the next run delete "+quoted(file)+", which this run could not remove: ")
+			must.Eq(t, []string{LatestKey}, files(t, dir))
 		})
 	}
 }
