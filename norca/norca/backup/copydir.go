@@ -82,7 +82,8 @@ func (d *copyDir) open(ctx context.Context) error {
 		if info, err = d.held.Stat("."); err != nil {
 			return err
 		}
-		if err := checkOnlyOurs(dir, info, os.Geteuid()); err != nil {
+		err = checkOnlyOurs(dir, info, os.Geteuid(), func() (bool, error) { return hasACL(d.held) })
+		if err != nil {
 			return err
 		}
 		return d.checkNothingBut("")

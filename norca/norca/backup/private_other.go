@@ -34,12 +34,23 @@ func quoted(p string) string {
 // checkOnlyOurs returns an error if somebody else can change what is in a directory: they could put a
 // link in the place of one below it, and the files would go elsewhere. Root may use a directory
 // of any user, but not one that others can write to either.
-func checkOnlyOurs(dir string, info fs.FileInfo, euid int) error {
+func checkOnlyOurs(dir string, info fs.FileInfo, euid int, hasACL func() (bool, error)) error {
 	st, ok := info.Sys().(*syscall.Stat_t)
 	if ok && euid != 0 && int(st.Uid) != euid {
 		return errors.New("it belongs to another user: name a new directory")
 	}
 	others := info.Mode().Perm() & 0o022
+	if others&0o020 != 0 {
+		// With an access control list these are not the rights of the group, but the most that the
+		// list gives to anybody but the owner.
+		acl, err := hasACL()
+		if err != nil {
+			return fmt.Errorf("its access control list (ACL) can't be read: %w: name a new directory", err)
+		}
+		if acl {
+			return errors.New("others may write to it by its access control list (ACL): name a new directory")
+		}
+	}
 	if others == 0o020 && ok && int(st.Uid) == euid && ownGroup(euid, st.Gid) {
 		others = 0
 	}
@@ -53,9 +64,9 @@ func checkOnlyOurs(dir string, info fs.FileInfo, euid int) error {
 	return nil
 }
 
-// ownGroup reports whether a group is the one that the system has made for a user alone: the primary
-// group of the user, with the name of the user. A system with such groups lets them write to what
-// the user makes (umask 002), and looks at the same names for that.
+// ownGroup reports whether a group is the primary group of a user and has the name of the user. Many
+// systems make such a group for each user, let it write to what the user makes (umask 002), and look
+// at the same names for that. Usually nobody else is in it, but this does not look at who was added.
 func ownGroup(uid int, gid uint32) bool {
 	u, err := user.LookupId(strconv.Itoa(uid))
 	if err != nil || u.Gid != strconv.FormatUint(uint64(gid), 10) {

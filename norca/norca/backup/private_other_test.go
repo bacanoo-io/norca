@@ -30,10 +30,14 @@ type directory struct {
 	fs.FileInfo
 	mode     fs.FileMode
 	uid, gid int
+	acl      bool
+	aclErr   error
 }
 
 func (d directory) Mode() fs.FileMode { return fs.ModeDir | d.mode }
 func (d directory) Sys() any          { return &syscall.Stat_t{Uid: uint32(d.uid), Gid: uint32(d.gid)} }
+
+func (d directory) hasACL() (bool, error) { return d.acl, d.aclErr }
 
 func TestCheckOnlyOurs(t *testing.T) {
 	ci.Parallel(t)
@@ -41,25 +45,34 @@ func TestCheckOnlyOurs(t *testing.T) {
 		me       = 1234567 // nobody has this ID
 		dir      = "/srv/it's a backup"
 		openToIt = `others can write to it: run chmod go-w '/srv/it'\''s a backup', or name a new directory`
+		byList   = "others may write to it by its access control list (ACL): name a new directory"
 	)
 	for name, tc := range map[string]struct {
 		dir  directory
 		euid int
 		err  string
 	}{
-		"private":                    {directory{mode: 0o700, uid: me}, me, ""},
-		"others can read":            {directory{mode: 0o755, uid: me}, me, ""},
-		"the group can write":        {directory{mode: 0o775, uid: me}, me, openToIt},
-		"others can write":           {directory{mode: 0o757, uid: me}, me, openToIt},
-		"of another user":            {directory{mode: 0o700, uid: me + 1}, me, "it belongs to another user: name a new directory"},
-		"of another user, writable":  {directory{mode: 0o777, uid: me + 1}, me, "it belongs to another user: name a new directory"},
-		"root, of a user":            {directory{mode: 0o700, uid: me}, 0, ""},
-		"root, others can write":     {directory{mode: 0o757, uid: me}, 0, openToIt},
-		"open to all, as tmp is":     {directory{mode: fs.ModeSticky | 0o777, uid: me}, me, "others can write to it: name a new directory"},
-		"private, with a sticky bit": {directory{mode: fs.ModeSticky | 0o700, uid: me}, me, ""},
+		"private":                     {directory{mode: 0o700, uid: me}, me, ""},
+		"others can read":             {directory{mode: 0o755, uid: me}, me, ""},
+		"the group can write":         {directory{mode: 0o775, uid: me}, me, openToIt},
+		"others can write":            {directory{mode: 0o757, uid: me}, me, openToIt},
+		"of another user":             {directory{mode: 0o700, uid: me + 1}, me, "it belongs to another user: name a new directory"},
+		"of another user, writable":   {directory{mode: 0o777, uid: me + 1}, me, "it belongs to another user: name a new directory"},
+		"root, of a user":             {directory{mode: 0o700, uid: me}, 0, ""},
+		"root, others can write":      {directory{mode: 0o757, uid: me}, 0, openToIt},
+		"open to all, as tmp is":      {directory{mode: fs.ModeSticky | 0o777, uid: me}, me, "others can write to it: name a new directory"},
+		"private, with a sticky bit":  {directory{mode: fs.ModeSticky | 0o700, uid: me}, me, ""},
+		"a list, the group can write": {directory{mode: 0o775, uid: me, acl: true}, me, byList},
+		"a list, all can write":       {directory{mode: 0o777, uid: me, acl: true}, me, byList},
+		"root, a list":                {directory{mode: 0o775, uid: me, acl: true}, 0, byList},
+		// The rights of the group are the most that a list gives.
+		"a list, nobody can write":      {directory{mode: 0o755, uid: me, acl: true}, me, ""},
+		"a list, of another user":       {directory{mode: 0o775, uid: me + 1, acl: true}, me, "it belongs to another user: name a new directory"},
+		"a list that can't be read":     {directory{mode: 0o775, uid: me, aclErr: fs.ErrPermission}, me, "its access control list (ACL) can't be read: permission denied: name a new directory"},
+		"private, no answer for a list": {directory{mode: 0o700, uid: me, aclErr: fs.ErrPermission}, me, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
-			err := checkOnlyOurs(dir, tc.dir, tc.euid)
+			err := checkOnlyOurs(dir, tc.dir, tc.euid, tc.dir.hasACL)
 			if tc.err == "" {
 				must.NoError(t, err)
 			} else {
@@ -70,7 +83,7 @@ func TestCheckOnlyOurs(t *testing.T) {
 }
 
 // Many systems give each user a group with the name of the user, and let it write to what the user
-// makes: a directory from mkdir has the mode 0775 there. Nobody else is in this group.
+// makes: a directory from mkdir has the mode 0775 there. Usually nobody else is in this group.
 func TestCheckOnlyOurs_OwnGroup(t *testing.T) {
 	ci.Parallel(t)
 	uid, gid := systemUser(t, true)
@@ -82,6 +95,7 @@ func TestCheckOnlyOurs_OwnGroup(t *testing.T) {
 		err  string
 	}{
 		"the group of the user":        {directory{mode: 0o775, uid: uid, gid: gid}, uid, ""},
+		"others by a list":             {directory{mode: 0o775, uid: uid, gid: gid, acl: true}, uid, "others may write to it by its access control list (ACL): name a new directory"},
 		"others can write too":         {directory{mode: 0o777, uid: uid, gid: gid}, uid, refused},
 		"only others can write":        {directory{mode: 0o757, uid: uid, gid: gid}, uid, refused},
 		"another group":                {directory{mode: 0o775, uid: uid, gid: otherGroup}, uid, refused},
@@ -91,7 +105,7 @@ func TestCheckOnlyOurs_OwnGroup(t *testing.T) {
 		"a user that the system lacks": {directory{mode: 0o775, uid: 1234567, gid: 1234567}, 1234567, refused},
 	} {
 		t.Run(name, func(t *testing.T) {
-			err := checkOnlyOurs("/srv/backup", tc.dir, tc.euid)
+			err := checkOnlyOurs("/srv/backup", tc.dir, tc.euid, tc.dir.hasACL)
 			if tc.err == "" {
 				must.NoError(t, err)
 			} else {

@@ -98,4 +98,4 @@ func quoted(p string) string {
 
 // checkOnlyOurs accepts every directory. Who can write to one follows from a list of rights, and
 // often includes every user of the computer: the documentation says to name a new directory.
-func checkOnlyOurs(string, fs.FileInfo, int) error { return nil }
+func checkOnlyOurs(string, fs.FileInfo, int, func() (bool, error)) error { return nil }
