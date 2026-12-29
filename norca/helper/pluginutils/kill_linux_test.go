@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/ci"
 	hclog "github.com/hashicorp/go-hclog"
 	plugin "github.com/hashicorp/go-plugin"
 	"github.com/shoenig/test/must"
@@ -86,7 +87,7 @@ func TestKill(t *testing.T) {
 
 	t.Run("a process that stands still is killed", func(t *testing.T) {
 		client, pid := startPlugin(t, nil)
-		must.NoError(t, syscall.Kill(pid, syscall.SIGSTOP))
+		ci.Freeze(t, pid)
 		start := time.Now()
 		must.True(t, kill(client, ask, wait))
 		must.Less(t, wait, time.Since(start))
@@ -97,7 +98,7 @@ func TestKill(t *testing.T) {
 		client, pid := startPlugin(t, nil)
 		again, samePID := startPlugin(t, client.ReattachConfig())
 		must.Eq(t, pid, samePID)
-		must.NoError(t, syscall.Kill(pid, syscall.SIGSTOP))
+		ci.Freeze(t, pid)
 		must.True(t, kill(again, ask, wait))
 		must.True(t, again.Exited())
 	})
@@ -110,7 +111,7 @@ func TestKill(t *testing.T) {
 // A process that does not end holds the caller for the two limits only.
 func TestKill_Limit(t *testing.T) {
 	client, pid := startPlugin(t, nil)
-	must.NoError(t, syscall.Kill(pid, syscall.SIGSTOP))
+	ci.Freeze(t, pid)
 	start := time.Now()
 	must.False(t, kill(client, 100*time.Millisecond, 0))
 	must.Less(t, 5*time.Second, time.Since(start))

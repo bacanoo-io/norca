@@ -17,6 +17,7 @@ import (
 	"github.com/shoenig/test/must"
 	"github.com/shoenig/test/wait"
 
+	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/drivers/shared/leftover"
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
@@ -52,7 +53,7 @@ func TestStopTask_ExecutorHangs(t *testing.T) {
 			executorPid := client.ReattachConfig().Pid
 			trace := leftover.TraceOf(ps.Pid, executorPid)
 
-			must.NoError(t, syscall.Kill(executorPid, syscall.SIGSTOP))
+			ci.Freeze(t, executorPid)
 			t.Cleanup(func() { _ = syscall.Kill(executorPid, syscall.SIGCONT) }) // before client.Kill
 			ended := make(chan error, 1)
 			go func() { ended <- stop(logger, e, client, cfg, trace) }()
