@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/iotest"
 	"testing/synctest"
@@ -38,6 +39,7 @@ type source struct {
 	got    []string
 	before func(name string) error
 	change func(name string, content io.ReadCloser) io.ReadCloser
+	open   atomic.Int32 // files that nobody has closed yet
 }
 
 func (s *source) Get(ctx context.Context, key string) (io.ReadCloser, error) {
@@ -51,8 +53,22 @@ func (s *source) Get(ctx context.Context, key string) (io.ReadCloser, error) {
 	if err == nil && s.change != nil {
 		rc = s.change(path.Base(key), rc)
 	}
-	return rc, err
+	if err != nil {
+		return nil, err
+	}
+	s.open.Add(1)
+	return struct {
+		io.Reader
+		io.Closer
+	}{rc, closerFunc(func() error {
+		s.open.Add(-1)
+		return rc.Close()
+	})}, nil
 }
+
+type closerFunc func() error
+
+func (f closerFunc) Close() error { return f() }
 
 // copyEnv is a signed backup with every object, in an S3 store and in a directory.
 type copyEnv struct {
@@ -81,7 +97,9 @@ func newCopyEnv(t *testing.T) *copyEnv {
 	must.MapLen(t, 4, record.Destinations[0].Objects)
 	dest, err := m.Destination("primary")
 	must.NoError(t, err)
-	return &copyEnv{testEnv: env, record: record, from: &source{Destination: dest}, bucket: "bucket-primary",
+	from := &source{Destination: dest}
+	t.Cleanup(func() { must.Zero(t, from.open.Load(), must.Sprint("a file of the store is left open")) })
+	return &copyEnv{testEnv: env, record: record, from: from, bucket: "bucket-primary",
 		folder: "norca/eu/" + record.Path + "/", trusted: public}
 }
 
@@ -634,20 +652,24 @@ func TestCopyToDirectory_OthersFile(t *testing.T) {
 func TestCopyToDirectory_NotRemoved(t *testing.T) {
 	ci.Parallel(t)
 	env := newCopyEnv(t)
-	opts := env.options(t, t.TempDir())
-	opts.ReadState = func(r io.Reader) error {
-		_, err := io.Copy(io.Discard, r) // the last file of the copy is open now
-		must.NoError(t, err)
-		keepFiles(t, opts.Dir, filepath.Join(opts.Dir, filepath.FromSlash(env.record.Path), KeyringKey))
-		return errors.New("not a state")
+	for name, dir := range map[string]string{"empty": t.TempDir(), "new": filepath.Join(t.TempDir(), "copy")} {
+		t.Run(name, func(t *testing.T) {
+			opts := env.options(t, dir)
+			opts.ReadState = func(r io.Reader) error {
+				_, err := io.Copy(io.Discard, r) // the last file of the copy is open now
+				must.NoError(t, err)
+				keepFiles(t, opts.Dir, filepath.Join(opts.Dir, filepath.FromSlash(env.record.Path), KeyringKey))
+				return errors.New("not a state")
+			}
+			_, err := CopyToDirectory(t.Context(), env.from, opts)
+			must.ErrorContains(t, err, "not a state")
+			must.ErrorContains(t, err, "delete "+opts.Dir+" before the next run, as not everything in it could be removed: ")
+		})
 	}
-	_, err := CopyToDirectory(t.Context(), env.from, opts)
-	must.ErrorContains(t, err, "not a state")
-	must.ErrorContains(t, err, "delete "+opts.Dir+" before the next run, as not everything in it could be removed: ")
 }
 
-// An interrupt does not wait for a write that goes on for long, as to a slow disk. The files are
-// removed when it has ended.
+// After an interrupt a write can go on for long, as to a slow disk. The files are removed as soon
+// as it has ended.
 func TestCopyToDirectory_SlowWrite(t *testing.T) {
 	ci.Parallel(t)
 	env := newCopyEnv(t)
@@ -674,7 +696,9 @@ func TestCopyToDirectory_SlowWrite(t *testing.T) {
 				return 0, io.EOF
 			}), rc), rc}
 		}}
+		start := time.Now()
 		_, err = CopyToDirectory(ctx, slow, opts)
+		must.Less(t, cleanupTimeout, time.Since(start), must.Sprint("it waited longer than the write"))
 		must.ErrorContains(t, err, "does not answer")
 		must.ErrorIs(t, err, context.Canceled)
 		must.StrNotContains(t, err.Error(), "delete")
