@@ -4,7 +4,9 @@
 package backup
 
 import (
+	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -79,6 +81,46 @@ func TestCopyDir_ChangedByOthers(t *testing.T) {
 				must.NoError(t, os.Remove(p))
 			}
 			must.NoError(t, os.Remove(dir))
+		})
+	}
+}
+
+// What somebody else has removed already is not left.
+func TestCopyDir_RemovedByOthers(t *testing.T) {
+	ci.Parallel(t)
+	dir := filepath.Join(t.TempDir(), "copy")
+	d, err := openCopyDir(dir)
+	must.NoError(t, err)
+	defer d.close()
+	must.NoError(t, d.makeFolder("2026/12/29/a"))
+	for _, key := range []string{"2026/12/29/a/" + StateKey, LatestKey} {
+		must.NoError(t, d.Put(t.Context(), key, strings.NewReader("content"), 7, ""))
+	}
+	must.NoError(t, os.RemoveAll(filepath.Join(dir, "2026")))
+	must.NoError(t, os.Remove(filepath.Join(dir, LatestKey)))
+	must.EqError(t, d.undo(t.Context(), errors.New("no copy")), "no copy")
+	_, err = os.Stat(dir)
+	must.ErrorIs(t, err, fs.ErrNotExist)
+}
+
+// An interrupt while the last bytes are written ends the write: nobody waits for the file any more.
+func TestDirectory_InterruptAtTheEndOfAFile(t *testing.T) {
+	ci.Parallel(t)
+	d, err := openCopyDir(t.TempDir())
+	must.NoError(t, err)
+	defer d.close()
+	server, _ := testDirDestination(t)
+	for name, dest := range map[string]Destination{"a copy": d, "a server": server} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			err := dest.Put(ctx, LatestKey, readerFunc(func([]byte) (int, error) {
+				cancel()
+				return 0, io.EOF
+			}), 0, "")
+			must.ErrorIs(t, err, context.Canceled)
+			_, err = dest.Get(t.Context(), LatestKey)
+			must.ErrorIs(t, err, ErrNotFound)
 		})
 	}
 }

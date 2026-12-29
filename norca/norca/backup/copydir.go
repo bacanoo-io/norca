@@ -260,12 +260,12 @@ func (d *copyDir) removeMade() *leftover {
 	if d.held != nil {
 		left.path = d.checkPath()
 	}
-	if d.own && len(left.own) == 0 && left.path == nil {
+	if d.own && left.path == nil {
 		d.close() // or Windows does not remove it
 		try(".", func() error {
 			err := syscall.Rmdir(d.root) // os.Remove would remove a file too
 			if entries, _ := os.ReadDir(d.root); len(entries) > 0 {
-				return nil // of somebody else
+				return nil // it is in use, or what is left in it is told already
 			}
 			return err
 		})
