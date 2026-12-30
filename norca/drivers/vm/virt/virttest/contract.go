@@ -65,6 +65,7 @@ var hypervisorTests = []hypervisorTest{
 	{"capabilities", testCapabilities},
 	{"define_start_state", testDefineStartState},
 	{"define_twice_replaces", testDefineTwice},
+	{"wrong_cpu_weight_is_error", testCPUWeight},
 	{"start_of_running_is_error", testStartOfRunning},
 	{"shutdown_is_reason_shutdown", testShutdown},
 	{"shutdown_of_stopped_changes_nothing", testShutdownOfStopped},
@@ -144,6 +145,34 @@ func testDefineTwice(t testing.TB, h *Host) {
 	h.powerOff(t, spec)
 	must.NoError(t, h.Hypervisor.Define(h.ctx(t), spec))
 	h.mustState(t, spec, defined)
+}
+
+// testCPUWeight: a number in another unit must not be taken as a weight.
+func testCPUWeight(t testing.TB, h *Host) {
+	spec := h.NewSpec(t)
+	h.removeAtEnd(t, spec)
+	for _, weight := range []uint64{0, virt.CPUWeightMax + 1} {
+		wrong := *spec
+		wrong.CPU.Weight = weight
+		must.Error(t, h.Hypervisor.Define(h.ctx(t), &wrong), must.Sprintf("Define with the weight %d", weight))
+		must.SliceEmpty(t, h.list(t, spec.ID))
+	}
+
+	setter, ok := h.Hypervisor.(virt.CPUSetter)
+	if !ok {
+		return
+	}
+	spec = h.start(t)
+	for _, weight := range []uint64{0, virt.CPUWeightMax + 1} {
+		wrong := spec.CPU
+		wrong.Weight = weight
+		must.Error(t, setter.SetCPUs(h.ctx(t), spec.ID, wrong), must.Sprintf("SetCPUs with the weight %d", weight))
+	}
+	for _, weight := range []uint64{virt.CPUWeightMin, virt.CPUWeightMax} {
+		right := spec.CPU
+		right.Weight = weight
+		must.NoError(t, setter.SetCPUs(h.ctx(t), spec.ID, right), must.Sprintf("SetCPUs with the weight %d", weight))
+	}
 }
 
 func testStartOfRunning(t testing.TB, h *Host) {
@@ -360,6 +389,7 @@ func testContextEndsCall(t testing.TB, h *Host) {
 func testLostHost(t testing.TB, h *Host) {
 	need(t, "Lose", h.Lose != nil)
 	stopped, spec, unseen := h.define(t), h.start(t), h.NewSpec(t)
+	h.removeAtEnd(t, unseen)
 	events, err := h.Hypervisor.Events(t.Context())
 	must.NoError(t, err)
 
@@ -501,6 +531,12 @@ func (h *Host) define(t testing.TB) *virt.Spec {
 
 func (h *Host) defineSpec(t testing.TB, spec *virt.Spec) *virt.Spec {
 	t.Helper()
+	h.removeAtEnd(t, spec)
+	must.NoError(t, h.Hypervisor.Define(h.ctx(t), spec))
+	return spec
+}
+
+func (h *Host) removeAtEnd(t testing.TB, spec *virt.Spec) {
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), h.Timeout)
 		defer cancel()
@@ -518,8 +554,6 @@ func (h *Host) defineSpec(t testing.TB, spec *virt.Spec) *virt.Spec {
 			}
 		}
 	})
-	must.NoError(t, h.Hypervisor.Define(h.ctx(t), spec))
-	return spec
 }
 
 func (h *Host) start(t testing.TB) *virt.Spec {

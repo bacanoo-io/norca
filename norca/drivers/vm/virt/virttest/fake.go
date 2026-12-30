@@ -174,6 +174,9 @@ func (f *Fake) Capabilities(ctx context.Context) (*virt.Capabilities, error) {
 
 func (f *Fake) Define(ctx context.Context, spec *virt.Spec) error {
 	return f.locked(ctx, "Define", func() error {
+		if err := checkWeight(spec.CPU); err != nil {
+			return err
+		}
 		if old := f.vms[spec.ID]; old != nil && old.runs() {
 			return fmt.Errorf("the VM %s runs", spec.ID)
 		}
@@ -317,6 +320,9 @@ func (f *Fake) SetCPUs(ctx context.Context, id virt.VMID, cpu virt.CPU) error {
 		if err != nil {
 			return err
 		}
+		if err := checkWeight(cpu); err != nil {
+			return err
+		}
 		vm.spec.CPU = cloneCPU(cpu)
 		return nil
 	})
@@ -408,6 +414,13 @@ type console struct {
 func (c *console) Close() error {
 	c.closed(c)
 	return c.Conn.Close()
+}
+
+func checkWeight(cpu virt.CPU) error {
+	if cpu.Weight < virt.CPUWeightMin || cpu.Weight > virt.CPUWeightMax {
+		return fmt.Errorf("the CPU weight %d is not between %d and %d", cpu.Weight, virt.CPUWeightMin, virt.CPUWeightMax)
+	}
+	return nil
 }
 
 func cloneSpec(s *virt.Spec) *virt.Spec {

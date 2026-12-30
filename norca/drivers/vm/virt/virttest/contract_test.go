@@ -65,7 +65,7 @@ func newSpec(task string) *virt.Spec {
 			NodeID: "node", Namespace: "default", JobID: "job", AllocID: alloc, Task: task, Start: alloc + "/" + task + "/1",
 		},
 		VCPUs:       2,
-		CPU:         virt.CPU{Weight: 1000, Shared: []int{0, 1}},
+		CPU:         virt.CPU{Weight: 100, Shared: []int{0, 1}},
 		MemoryBytes: 512 * virt.MiB,
 		LimitBytes:  1 * virt.GiB,
 		Firmware:    virt.FirmwareUEFI,
@@ -96,6 +96,16 @@ var wrongHypervisors = []struct {
 			}
 			return f.Define(ctx, s)
 		}}
+	}},
+	{"define_takes_every_weight", "wrong_cpu_weight_is_error", func(f *Fake, _ <-chan struct{}) virt.Hypervisor {
+		return wrongDefine{f, func(ctx context.Context, s *virt.Spec) error {
+			right := *s
+			right.CPU.Weight = min(max(s.CPU.Weight, virt.CPUWeightMin), virt.CPUWeightMax)
+			return f.Define(ctx, &right)
+		}}
+	}},
+	{"set_cpus_takes_every_weight", "wrong_cpu_weight_is_error", func(f *Fake, _ <-chan struct{}) virt.Hypervisor {
+		return anyWeight{f}
 	}},
 	{"start_of_running_is_quiet", "start_of_running_is_error", func(f *Fake, _ <-chan struct{}) virt.Hypervisor {
 		return quietStart{f}
@@ -363,6 +373,13 @@ type wrongDefine struct {
 }
 
 func (h wrongDefine) Define(ctx context.Context, s *virt.Spec) error { return h.define(ctx, s) }
+
+type anyWeight struct{ *Fake }
+
+func (h anyWeight) SetCPUs(ctx context.Context, id virt.VMID, cpu virt.CPU) error {
+	cpu.Weight = min(max(cpu.Weight, virt.CPUWeightMin), virt.CPUWeightMax)
+	return h.Fake.SetCPUs(ctx, id, cpu)
+}
 
 type wrongRemove struct {
 	*Fake

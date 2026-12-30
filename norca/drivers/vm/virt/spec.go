@@ -46,7 +46,11 @@ type Owner struct {
 
 // CPU is the share of a VM in the cores of the host.
 type CPU struct {
-	// Weight counts against the other VMs of the host when the cores are busy.
+	// Weight counts against the other VMs of the host when the cores are busy. It
+	// has the unit of the file cpu.weight of a control group: from CPUWeightMin to
+	// CPUWeightMax, and CPUWeightNormal is normal. The driver computes it from what
+	// the job reserves, and the hypervisor uses it as it is. Another number is an
+	// error.
 	Weight uint64
 	// Dedicated has one core of the host for each vCPU, in this order. If it is
 	// empty, the vCPUs run on Shared.
@@ -55,6 +59,13 @@ type CPU struct {
 	// empty, these are all cores.
 	Shared []int
 }
+
+// Limits of CPU.Weight.
+const (
+	CPUWeightMin    = 1
+	CPUWeightNormal = 100
+	CPUWeightMax    = 10000
+)
 
 // Firmware is what starts the guest.
 type Firmware string
