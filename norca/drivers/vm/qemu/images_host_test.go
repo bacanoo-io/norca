@@ -7,12 +7,14 @@ package qemu
 
 import (
 	"encoding/binary"
+	"fmt"
 	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/shoenig/test/must"
 )
@@ -84,16 +86,42 @@ func TestHostImages_FromImageToDisk(t *testing.T) {
 		t.Run(image.name, func(t *testing.T) {
 			ctx, dir := t.Context(), t.TempDir()
 			base, dst := filepath.Join(dir, "base"), filepath.Join(dir, "dst")
+			var times []string
+			step := func(name string, work func()) {
+				start := time.Now()
+				work()
+				times = append(times, fmt.Sprintf("%s %.2fs", name, time.Since(start).Seconds()))
+			}
+			defer func() { t.Logf("times: %s", strings.Join(times, ", ")) }()
+
+			// plain is what qemu-img makes without the driver. The first read of the
+			// image has a line of its own, so the two conversions can be compared.
+			plain := filepath.Join(dir, "plain")
+			step("read the image", func() { tool(t, "cksum", image.path) })
+			step("plain conversion", func() {
+				tool(t, "qemu-img", "convert", "-f", image.format, "-O", "qcow2", image.path, plain)
+			})
+			step("sync of it", func() { tool(t, "sync", plain) })
 			good := func(path string) {
 				t.Helper()
-				must.StrContains(t, tool(t, "qemu-img", "check", "-f", "qcow2", path), "No errors")
-				tool(t, "qemu-img", "compare", "-f", image.format, "-F", "qcow2", image.path, path)
+				step("check", func() {
+					must.StrContains(t, tool(t, "qemu-img", "check", "-f", "qcow2", path), "No errors")
+				})
+				step("compare", func() { tool(t, "qemu-img", "compare", "-f", "qcow2", "-F", "qcow2", plain, path) })
 			}
 
-			size, err := disks.Inspect(ctx, image.path, image.format)
+			var size int64
+			var err error
+			step("Inspect", func() { size, err = disks.Inspect(ctx, image.path, image.format) })
 			must.NoError(t, err)
-			must.NoError(t, disks.Convert(ctx, image.path, image.format, base))
+			step("Convert", func() { err = disks.Convert(ctx, image.path, image.format, base) })
+			must.NoError(t, err)
 			good(base)
+			// Once with the image itself, and not each time: that reads and unpacks the
+			// whole image again.
+			step("compare with the image", func() {
+				tool(t, "qemu-img", "compare", "-f", image.format, "-F", "qcow2", image.path, base)
+			})
 			same, err := disks.Inspect(ctx, base, "qcow2")
 			must.NoError(t, err)
 			must.Eq(t, size, same)
@@ -104,7 +132,8 @@ func TestHostImages_FromImageToDisk(t *testing.T) {
 
 			// Another program says if this file system has reflinks.
 			hasReflinks := !toolFails("cp", "--reflink=always", base, filepath.Join(dir, "probe"))
-			shared, err := disks.Clone(ctx, base, dst, 20<<30)
+			var shared bool
+			step("Clone", func() { shared, err = disks.Clone(ctx, base, dst, 20<<30) })
 			must.NoError(t, err)
 			must.Eq(t, !hasReflinks, shared)
 			t.Logf("size %d, reflinks: %v", size, hasReflinks)
