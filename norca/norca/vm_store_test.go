@@ -6,7 +6,8 @@ package norca
 import (
 	"context"
 	"fmt"
-	"runtime"
+	"runtime/pprof"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -243,12 +244,24 @@ func TestVMStore_LockAfterTheRights(t *testing.T) {
 	}
 	// Both have passed the first check of their rights when they wait.
 	testutil.WaitForResultUntil(30*time.Second, func() (bool, error) {
-		buf := make([]byte, 16<<20)
-		stacks := string(buf[:runtime.Stack(buf, true)])
+		var profile strings.Builder
+		if err := pprof.Lookup("goroutine").WriteTo(&profile, 1); err != nil {
+			return false, err
+		}
+		// Each part has "<count> @ <addresses>" and the frames of the stack.
 		waiting := 0
-		for stack := range strings.SplitSeq(stacks, "\n\n") {
-			if strings.Contains(stack, "TestVMStore_LockAfterTheRights.func") && strings.Contains(stack, "sync.(*Mutex).Lock") {
-				waiting++
+		for part := range strings.SplitSeq(profile.String(), "\n\n") {
+			if !strings.Contains(part, "TestVMStore_LockAfterTheRights.func") || !strings.Contains(part, "sync.(*Mutex).Lock") {
+				continue
+			}
+			for line := range strings.Lines(part) {
+				if count, _, found := strings.Cut(line, " @ "); found {
+					n, err := strconv.Atoi(count)
+					if err != nil {
+						return false, err
+					}
+					waiting += n
+				}
 			}
 		}
 		return waiting == 2, fmt.Errorf("%d writes wait for the lock, not 2", waiting)
