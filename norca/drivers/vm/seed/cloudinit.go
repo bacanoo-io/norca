@@ -87,7 +87,15 @@ func unpack(data []byte) ([]byte, error) {
 // text in it.
 var yamlLine = regexp.MustCompile(`^yaml: line ([0-9]+):`)
 
+// yamlVersion finds the line of a version. The reader here takes only 1.1, and the one
+// of cloud-init each 1.x, which it reads as 1.1 too.
+var yamlVersion = regexp.MustCompile(`(?m)^%YAML +1\.[0-9]+`)
+
+// templateHint is the most likely reason of some faults.
+const templateHint = `was a template such as "{{ name }}" not filled in?`
+
 func checkYAML(data []byte, root yaml.Kind) error {
+	data = yamlVersion.ReplaceAllLiteral(data, []byte("%YAML 1.1"))
 	// A node is the text as it is. No alias is replaced, so a small text stays small.
 	var doc, next yaml.Node
 	d := yaml.NewDecoder(bytes.NewReader(data))
@@ -96,11 +104,14 @@ func checkYAML(data []byte, root yaml.Kind) error {
 		return nil // only comments
 	}
 	if err != nil {
-		near := ""
+		text := "user data: it is not valid YAML"
 		if m := yamlLine.FindStringSubmatch(err.Error()); m != nil {
-			near = ", near line " + m[1]
+			text += ", near line " + m[1]
 		}
-		return errors.New("user data: it is not valid YAML" + near)
+		if bytes.Contains(data, []byte("{{")) {
+			text += "; " + templateHint
+		}
+		return errors.New(text)
 	}
 	if len(doc.Content) != 1 || doc.Content[0].Kind != root {
 		want := "a map of keys and values"
@@ -112,8 +123,77 @@ func checkYAML(data []byte, root yaml.Kind) error {
 	if d.Decode(&next) != io.EOF {
 		return errors.New("user data: more than one document of YAML, and cloud-init reads only one")
 	}
+	if err := checkNode(doc.Content[0]); err != nil {
+		return fmt.Errorf("user data: %w", err)
+	}
+	if doc.Content[0].Tag == "!!set" {
+		return errors.New("user data: the YAML has to be a map of keys and values, not a set")
+	}
 	return nil
 }
+
+// yamlTags has the tags that cloud-init can make a value of. For another one it drops
+// all of the user data.
+var yamlTags = map[yaml.Kind][]string{
+	yaml.ScalarNode:   {"!!str", "!!int", "!!float", "!!bool", "!!null", "!!timestamp", "!!binary"},
+	yaml.SequenceNode: {"!!seq", "!!omap", "!!pairs"},
+	yaml.MappingNode:  {"!!map", "!!set"},
+}
+
+const mergeTag = "!!merge" // of the key <<
+
+// checkNode checks that cloud-init can make values of the YAML, which is more than to
+// read it. It does not look for all faults: a date that does not exist passes. An error
+// has the line and nothing of what is there.
+func checkNode(n *yaml.Node) error {
+	if n.Kind == yaml.AliasNode {
+		return nil // what it stands for is checked in its own place
+	}
+	if !slices.Contains(yamlTags[n.Kind], n.Tag) {
+		return fmt.Errorf(`line %d: cloud-init does not know this tag, or it does not fit to the value; a text that begins with "!" or is "<<" needs quotes`, n.Line)
+	}
+	if n.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			if err := checkEntry(n.Content[i], n.Content[i+1]); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for _, c := range n.Content {
+		if err := checkNode(c); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkEntry(key, value *yaml.Node) error {
+	if key.Tag == mergeTag {
+		if !isMap(value) && !(target(value).Kind == yaml.SequenceNode && !slices.ContainsFunc(target(value).Content, isNoMap)) {
+			return fmt.Errorf(`line %d: "<<" needs a map, or a list of maps`, key.Line)
+		}
+		return checkNode(value)
+	}
+	if target(key).Kind != yaml.ScalarNode {
+		return fmt.Errorf(`line %d: a key is a map or a list, and it has to be a text; %s A text that begins with "{" or "[" needs quotes`, key.Line, templateHint)
+	}
+	if err := checkNode(key); err != nil {
+		return err
+	}
+	return checkNode(value)
+}
+
+// target returns the node that an alias stands for, and another node as it is.
+func target(n *yaml.Node) *yaml.Node {
+	if n.Kind == yaml.AliasNode {
+		return n.Alias
+	}
+	return n
+}
+
+func isMap(n *yaml.Node) bool   { return target(n).Kind == yaml.MappingNode }
+func isNoMap(n *yaml.Node) bool { return !isMap(n) }
 
 func metaData(c *Content) ([]byte, error) {
 	if c.InstanceID == "" {

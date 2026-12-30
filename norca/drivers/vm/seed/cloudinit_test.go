@@ -6,6 +6,9 @@ package seed
 import (
 	"bytes"
 	"compress/gzip"
+	_ "embed"
+	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -79,6 +82,38 @@ func TestCheckUserData(t *testing.T) {
 		must.Error(t, err, must.Sprint(name))
 		must.StrNotContains(t, err.Error(), secret)
 		must.StrContains(t, err.Error(), c.want, must.Sprint(name))
+	}
+}
+
+// userDataTable has user data with the answer of CheckUserData. The script beside it,
+// userdata.py, asks cloud-init the same.
+//
+//go:embed testdata/userdata.json
+var userDataTable []byte
+
+func TestCheckUserData_Table(t *testing.T) {
+	ci.Parallel(t)
+	var table []struct {
+		Name, Data string
+		Accepted   bool
+		Line       int
+	}
+	must.NoError(t, json.Unmarshal(userDataTable, &table))
+	must.Greater(t, 50, len(table))
+	for _, c := range table {
+		t.Run(c.Name, func(t *testing.T) {
+			err := CheckUserData([]byte(c.Data))
+			if c.Accepted {
+				must.NoError(t, err)
+				return
+			}
+			must.Error(t, err)
+			t.Log(err)
+			must.StrNotContains(t, err.Error(), "hunter2") // it is in the data
+			if c.Line != 0 {
+				must.StrContains(t, err.Error(), fmt.Sprintf(" line %d:", c.Line))
+			}
+		})
 	}
 }
 
