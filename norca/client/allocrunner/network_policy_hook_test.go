@@ -869,6 +869,119 @@ func TestNetworkPolicyHook_VMNeverWithoutRules(t *testing.T) {
 	})
 }
 
+// The rules have to hold at each start of a VM, not only at the first one of the
+// allocation.
+func TestNetworkPolicyHook_BeforeVMStart(t *testing.T) {
+	const bestEffort = structs.NetworkPolicyEnforcementBestEffort
+	noNftables := errors.New("no nftables")
+	rules := testNetPolicyRules(bestEffort)
+	others := testNetPolicyRules(bestEffort)
+	others.Policies[0].Egress[0].Ports = []string{"80/tcp"}
+
+	type env struct {
+		*networkPolicyHook
+		rpc     *fakeNetPolicyRPC
+		backend *fakeNetPolicyBackend
+	}
+	setErr := func(e *env, err error) {
+		e.backend.mu.Lock()
+		defer e.backend.mu.Unlock()
+		e.backend.applyErr = err
+	}
+	refused := func(t *testing.T, e *env, text string) {
+		t.Helper()
+		must.ErrorContains(t, e.beforeVMStart(), text)
+	}
+	lastPort := func(t *testing.T, e *env) uint16 {
+		t.Helper()
+		applied := e.backend.appliedRulesets()
+		must.SliceNotEmpty(t, applied)
+		return applied[len(applied)-1].Egress.Allow[0].Ports[0].From
+	}
+	run := func(name string, first *structs.NetworkPolicyAllocRules, f func(*testing.T, *env)) {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				t.Cleanup(func() { time.Sleep(time.Hour) }) // the last query ends
+				rpc := newFakeNetPolicyRPC()
+				rpc.inFull = true
+				if first != nil {
+					rpc.push(10, first)
+				}
+				h, backend, _ := newTestNetPolicyHook(t, testNetPolicyVMAlloc("bridge"), rpc)
+				f(t, &env{h, rpc, backend})
+			})
+		})
+	}
+
+	run("the rules are there", rules, func(t *testing.T, e *env) {
+		must.NoError(t, e.Prerun())
+		must.NoError(t, e.beforeVMStart())
+		must.Len(t, 1, e.backend.appliedRulesets())
+	})
+	run("newer rules could not be written", rules, func(t *testing.T, e *env) {
+		must.NoError(t, e.Prerun())
+		setErr(e, noNftables)
+		e.rpc.push(11, others)
+		synctest.Wait()
+		refused(t, e, "no nftables")
+		setErr(e, nil)
+		must.NoError(t, e.beforeVMStart()) // does not wait for the next try
+		must.Eq(t, 80, lastPort(t, e))
+	})
+	run("the first policy could not be written", &structs.NetworkPolicyAllocRules{}, func(t *testing.T, e *env) {
+		must.NoError(t, e.Prerun())
+		setErr(e, noNftables)
+		must.NoError(t, e.beforeVMStart())
+		e.rpc.push(11, rules)
+		synctest.Wait()
+		refused(t, e, "no nftables")
+	})
+	run("somebody removed the rules", rules, func(t *testing.T, e *env) {
+		must.NoError(t, e.Prerun())
+		e.backend.mu.Lock()
+		e.backend.lost = true
+		e.backend.mu.Unlock()
+		must.NoError(t, e.beforeVMStart())
+		must.Len(t, 2, e.backend.appliedRulesets())
+	})
+	run("no policy", &structs.NetworkPolicyAllocRules{}, func(t *testing.T, e *env) {
+		setErr(e, noNftables)
+		must.NoError(t, e.Prerun())
+		must.NoError(t, e.beforeVMStart())
+	})
+	run("another task ran on while the client was away, and the VM did not", rules, func(t *testing.T, e *env) {
+		clientRestarted(e.networkPolicyHook)
+		setErr(e, noNftables)
+		must.NoError(t, e.Prerun())
+		refused(t, e, "no nftables")
+		setErr(e, nil)
+		must.NoError(t, e.beforeVMStart())
+	})
+	// The rules that the tasks ran on with stay until the servers answer. A VM that
+	// starts gets the last known ones.
+	run("the servers are away after a restart of the client", nil, func(t *testing.T, e *env) {
+		must.NoError(t, e.store.PutNetworkPolicyRules(e.alloc.ID, &arstate.NetworkPolicyRules{Rules: others, Index: 5}))
+		clientRestarted(e.networkPolicyHook)
+		e.rpc.setErr(errors.New("no servers"))
+		must.NoError(t, e.Prerun())
+		must.Len(t, 0, e.backend.appliedRulesets())
+		must.NoError(t, e.beforeVMStart())
+		must.Eq(t, 80, lastPort(t, e))
+	})
+	run("the rules are not known", nil, func(t *testing.T, e *env) {
+		clientRestarted(e.networkPolicyHook)
+		e.rpc.setErr(errors.New("no servers"))
+		must.NoError(t, e.Prerun())
+		refused(t, e, "not known")
+	})
+	run("host network", nil, func(t *testing.T, e *env) {
+		e.alloc = testNetPolicyVMAlloc("")
+		must.NoError(t, e.Prerun())
+		must.NoError(t, e.beforeVMStart())
+		must.Len(t, 0, e.backend.appliedRulesets())
+	})
+}
+
 // With a card in a network of the operator the runtime takes the default route off
 // the interface of the allocation, so later nobody can read there where the health
 // checks of the node come from. What was found before the first start is used.

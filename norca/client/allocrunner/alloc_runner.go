@@ -245,6 +245,9 @@ type allocRunner struct {
 	// checks is the hook that runs the checks (Norca)
 	checks *checksHook
 
+	// networkPolicies is the hook that enforces the network policies (Norca)
+	networkPolicies *networkPolicyHook
+
 	// checkStore contains check status information
 	checkStore checkstore.Shim
 
@@ -377,6 +380,10 @@ func (ar *allocRunner) initTaskRunners(tasks []*structs.Task) error {
 			RPCClient:           ar.taskRPCClient,
 			ServersGoneCh:       ar.serversGone.gone,
 			Starts:              func() { ar.checks.taskStarts(task.Name) },
+		}
+
+		if task.Driver == vmDriver {
+			trConfig.NetworkPolicies = ar.networkPolicies.beforeVMStart
 		}
 
 		if ar.cpusetManager != nil {

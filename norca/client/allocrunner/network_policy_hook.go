@@ -122,7 +122,7 @@ func (a allocTaskEvents) EmitTaskEvents(event *structs.TaskEvent) {
 // ingress rules also into the one of the node (netpolicy.Firewall), and keeps
 // it up to date with a blocking query of the effective rules. If a task of the
 // group is a VM, the rules hold for the traffic that the namespace forwards for it
-// too, and the VM does not start without them. The hook does
+// too, and the VM does not start without them (Prerun and beforeVMStart). The hook does
 // nothing for allocations without a network namespace (host mode) and
 // writes no rules when no policy selects the allocation.
 type networkPolicyHook struct {
@@ -146,6 +146,12 @@ type networkPolicyHook struct {
 	gateways []netip.Addr
 
 	publishMetrics bool
+
+	// writeLock is held while the rules are written. latest are the newest ones that
+	// are known, written or not, nil before there are any. Only an allocation with a
+	// VM has them, for the next start of the VM: they may be large.
+	writeLock sync.Mutex
+	latest    *structs.NetworkPolicyAllocRules
 
 	mu    sync.Mutex
 	alloc *structs.Allocation
@@ -305,6 +311,8 @@ func (h *networkPolicyHook) Prerun() error {
 			return err
 		}
 		known, keptIndex = true, kept.Index
+	} else if kept != nil {
+		h.setLatest(kept.Rules) // for a VM that starts before the servers answer
 	}
 
 	rules, index, err := h.firstRules(known, keptIndex)
@@ -327,6 +335,39 @@ func (h *networkPolicyHook) Prerun() error {
 		go h.collectCounters(target)
 	}
 	return nil
+}
+
+// beforeVMStart makes sure that the latest rules are there, before each start of a
+// VM of the allocation. Prerun does not see a VM that starts again, or that starts
+// after the client while another task ran on. Rules that could not be written, or that
+// somebody removed, are written now.
+func (h *networkPolicyHook) beforeVMStart() error {
+	target := h.target()
+	if target.NSPath == "" {
+		return nil
+	}
+	h.writeLock.Lock()
+	defer h.writeLock.Unlock()
+	if h.latest == nil {
+		return errors.New("the network policies of the allocation are not known yet")
+	}
+	if err := h.write(target, h.latest); err != nil && !h.latest.Empty() {
+		return fmt.Errorf("failed to enforce network policies: %w", err)
+	}
+	return nil
+}
+
+// setLatest remembers the rules for the next start of a VM of the allocation.
+func (h *networkPolicyHook) setLatest(rules *structs.NetworkPolicyAllocRules) {
+	if h.forward() == netpolicy.ForwardNone {
+		return
+	}
+	if rules == nil {
+		rules = &structs.NetworkPolicyAllocRules{}
+	}
+	h.writeLock.Lock()
+	defer h.writeLock.Unlock()
+	h.latest = rules
 }
 
 // Update records allocation updates; the effective rules follow from the
@@ -615,6 +656,14 @@ func requiresEnforcement(rules *structs.NetworkPolicyAllocRules) bool {
 // older than those in the kernel.
 func (h *networkPolicyHook) sync(target netpolicy.Alloc, rules *structs.NetworkPolicyAllocRules, index uint64) error {
 	h.keep(rules, index)
+	h.setLatest(rules)
+	h.writeLock.Lock()
+	defer h.writeLock.Unlock()
+	return h.write(target, rules)
+}
+
+// write writes the rules if they are not there. The caller holds writeLock.
+func (h *networkPolicyHook) write(target netpolicy.Alloc, rules *structs.NetworkPolicyAllocRules) error {
 	err := h.trySync(target, rules)
 	h.mu.Lock()
 	h.synced = err == nil
