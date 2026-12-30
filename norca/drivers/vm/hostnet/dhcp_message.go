@@ -98,9 +98,7 @@ func newLease(guest, serverMAC mac, server netip.Addr, g *guestNetwork, mtu int,
 			left = append(left, "address "+a.String())
 		}
 	}
-	for _, p := range g.more {
-		left = append(left, "route to "+p.String())
-	}
+	left = append(left, g.lost...)
 	var routes []byte
 	for _, r := range g.classless() {
 		route := classlessRoute(r)

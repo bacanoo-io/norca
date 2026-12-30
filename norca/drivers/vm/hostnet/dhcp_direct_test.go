@@ -90,7 +90,7 @@ func TestNewLease_Routes(t *testing.T) {
 func TestNewLease_MoreAddresses(t *testing.T) {
 	g := &guestNetwork{addr: netip.MustParsePrefix("10.98.0.2/24"),
 		own:  []netip.Addr{netip.MustParseAddr("10.98.0.2"), netip.MustParseAddr("10.98.0.3"), netip.MustParseAddr("fd00::2")},
-		own6: []netip.Prefix{netip.MustParsePrefix("fd00::2/64")}, more: []netip.Prefix{netip.MustParsePrefix("fd05::/64")}}
+		own6: []netip.Prefix{netip.MustParsePrefix("fd00::2/64")}, lost: []string{"route to fd05::/64"}}
 	_, left := newLease(testGuest, testGateway, testNetwork.gateway, g, 1500, &virt.CardConfig{})
 	must.Eq(t, []string{"address 10.98.0.3", "route to fd05::/64"}, left)
 }

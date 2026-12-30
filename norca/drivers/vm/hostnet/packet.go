@@ -65,7 +65,7 @@ func openPacketSocket(link netlink.Link) (*os.File, error) {
 func (k *card) serve() error {
 	l, left := newLease(k.guest, gatewayMAC, gatewayAddr.Addr(), k.lan, k.mtu, k.config)
 	if len(left) > 0 {
-		k.log.Warn("a VM does not get all settings of its network by DHCP", "vm", k.config.ID, "missing", left)
+		k.log.Warn("a VM does not get all settings of its network", "vm", k.config.ID, "missing", left)
 	}
 	if old, ok := k.servers[k.tap]; ok {
 		old.close()

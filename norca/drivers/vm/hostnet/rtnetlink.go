@@ -72,6 +72,9 @@ const (
 	attributeAlignment = 4
 )
 
+// refusingKinds are blackhole, unreachable and prohibit.
+var refusingKinds = []byte{6, 7, 8}
+
 var errMessage = errors.New("the kernel lists something that cannot be read")
 
 // attribute is one attribute of a message.

@@ -273,6 +273,7 @@ func (h *testHost) furnish(t *testing.T, a *testAlloc) {
 				{LinkIndex: index, Gw: net.ParseIP("10.98.0.6"), Hops: 2}, {LinkIndex: index, Gw: net.ParseIP("10.77.0.6")}}},
 			{Dst: cidr("0.0.0.0/0"), Gw: net.ParseIP("10.77.0.1"), Table: 100, Src: net.ParseIP("10.77.0.2")},
 			{Dst: cidr("0.0.0.0/0"), Gw: net.ParseIP("10.77.0.1"), Priority: 900},
+			{Dst: cidr("10.60.0.0/16"), Type: unix.RTN_UNREACHABLE},
 		} {
 			if err := l.RouteAppend(r); err != nil {
 				return fmt.Errorf("%s: %w", r, err)
@@ -306,6 +307,7 @@ func (h *testHost) furnish(t *testing.T, a *testAlloc) {
 			{Dst: cidr("::/0"), Gw: net.ParseIP(nodeAddr6), LinkIndex: index},
 			{Dst: cidr("fd00:50::/64"), Gw: net.ParseIP("fd00:98::7"), LinkIndex: index, Src: net.ParseIP(ownAddr6), Priority: 77},
 			{Dst: cidr("fd00:51::/64"), LinkIndex: index},
+			{Dst: cidr("fd00:60::/64"), Type: unix.RTN_BLACKHOLE},
 		} {
 			if err := l.RouteAdd(r); err != nil {
 				return fmt.Errorf("%s: %w", r, err)
@@ -1200,6 +1202,13 @@ func TestDirect_RestoredOnDisconnect(t *testing.T) {
 	before := [][]string{h.exact(t, a), h.snapshot(t, h.node), h.files(t)}
 	conn := mustConnect(t, h.network(t), config)
 	reaches(t, h.outside, fmt.Sprintf("%s:%d", hostAddr, a.hostPort), h.guest(t, conn).name+" sees "+outsideAddr)
+	rec, err := copyOf(conn)
+	must.NoError(t, err)
+	refused := []netip.Prefix{netip.MustParsePrefix("10.60.0.0/16")}
+	if h.hasIPv6() {
+		refused = append(refused, netip.MustParsePrefix("fd00:60::/64"))
+	}
+	must.SliceEqOp(t, refused, rec.Interface.Refused)
 	for range 2 {
 		must.NoError(t, h.network(t).Disconnect(t.Context(), conn))
 		must.Eq(t, before, [][]string{h.exact(t, a), h.snapshot(t, h.node), h.files(t)})

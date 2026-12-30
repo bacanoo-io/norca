@@ -23,6 +23,9 @@ type linkState struct {
 	Addresses [][]byte
 	Routes    [][]byte
 	Neighbors [][]byte
+	// Refused are the targets that the namespace lets nobody reach. That does not hold for
+	// the guest.
+	Refused []netip.Prefix `json:",omitempty"`
 }
 
 // keep takes what belongs to the interface out of the lists of the kernel.
@@ -48,6 +51,9 @@ func (s *linkState) keep(now uint32, addresses, routes, neighbors [][]byte) erro
 		r, err := readRoute(m)
 		if err != nil {
 			return err
+		}
+		if slices.Contains(refusingKinds, r.kind) && r.protocol != protocolKernel {
+			s.Refused = append(s.Refused, r.dest)
 		}
 		// The kernel makes and removes those of the table "local" with the addresses.
 		// A route by another interface goes too if it has an address of this one.
@@ -128,11 +134,13 @@ type guestNetwork struct {
 	gateway netip.Addr // not valid if there is none
 	routes  []guestRoute
 
-	// DHCP says nothing about IPv6. In more are the targets that the guest cannot reach by
-	// these addresses and this gateway alone.
+	// DHCP says nothing about IPv6.
 	own6     []netip.Prefix
 	gateway6 netip.Addr
-	more     []netip.Prefix
+
+	// lost names for the log what the interface had and the guest does not get, neither
+	// by DHCP nor in these two.
+	lost []string
 }
 
 // guestRoute is a route of a guest. via is not valid if it needs no gateway.
@@ -184,7 +192,11 @@ func (s *linkState) guest(addr netip.Addr) (*guestNetwork, error) {
 	var six []guestRoute
 	for _, r := range routes {
 		ipv4 := r.dest.Addr().Is4()
-		if r.kind != kindUnicast || !r.leadsTo(s.Index) || known[r.dest] || r.via.IsValid() && r.via.Is4() != ipv4 {
+		if r.kind != kindUnicast || !r.leadsTo(s.Index) || known[r.dest] {
+			continue
+		}
+		if r.via.IsValid() && r.via.Is4() != ipv4 { // DHCP cannot name such a gateway
+			g.lost = append(g.lost, "route to "+r.dest.String())
 			continue
 		}
 		known[r.dest] = true
@@ -202,6 +214,18 @@ func (s *linkState) guest(addr netip.Addr) (*guestNetwork, error) {
 			*gateway = r.via
 		}
 		*list = append(*list, guestRoute{r.dest, r.via})
+	}
+	neighbors, err := readAll(s.Neighbors, readNeighbor)
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range neighbors {
+		if a.hand {
+			g.lost = append(g.lost, "neighbor "+a.addr.String())
+		}
+	}
+	for _, dest := range s.Refused {
+		g.lost = append(g.lost, "refused route to "+dest.String())
 	}
 	// The network of an address can be out of reach without the gateway.
 	reach := func(p netip.Prefix) netip.Prefix {
@@ -223,7 +247,7 @@ func (s *linkState) guest(addr netip.Addr) (*guestNetwork, error) {
 		itself := !r.via.IsValid() && (r.dest.Addr() == g.gateway6 && r.dest.IsSingleIP() || r.dest.Addr().IsLinkLocalUnicast() ||
 			slices.ContainsFunc(g.own6, func(p netip.Prefix) bool { return p.Masked() == r.dest }))
 		if !byGateway && !itself {
-			g.more = append(g.more, r.dest)
+			g.lost = append(g.lost, "route to "+r.dest.String())
 		}
 	}
 	return g, nil
