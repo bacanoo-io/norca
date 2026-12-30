@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -301,42 +302,52 @@ func TestCache_SmallFileLargeImage(t *testing.T) {
 	nothingLeft(t, s)
 }
 
-// Two conversions at once do not get the same space.
+// Two conversions at once do not get the same space: the second one waits, and gets
+// what is left then.
 func TestCache_TwoImagesAtOnce(t *testing.T) {
-	parallel(t)
 	most := fullDisk(3 * MiB) // what one conversion books
 	for _, tc := range []struct {
 		name       string
 		total      int64
 		overcommit float64
 		maxSize    string
+		text       string // of the error of the second one
 	}{
 		// Both files that come fit, and one conversion.
-		{"free space", 2*3*MiB + most, 1000, "50GiB"},
-		// One VM fits, with its image and the file that came.
-		{"promised space", 2*3*MiB + most, 1, "50GiB"},
-		{"size of the cache", GiB, 1, fmt.Sprint(most)},
+		{"free space", 2*3*MiB + most, 1000, "50GiB", ""},
+		// Two VMs fit with one image, and not the second one.
+		{"promised space", 2*3*MiB + most, 1, "50GiB", `the pool "local" has no space for an image: it needs 3.0 MiB, and 1.0 MiB are left`},
+		{"size of the cache", GiB, 1, fmt.Sprint(most), "the disk of"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			setup := newSetup(t)
-			setup.space.other.total, setup.space.count = tc.total, true
-			setup.pools[0].Overcommit = tc.overcommit
-			setup.cache.MaxSize = tc.maxSize
-			s := setup.open(t)
-			one := setup.web.file("/one", content("one", 3*MiB))
-			two := setup.web.file("/two", content("two", 3*MiB))
+			bubble(t, func(t *testing.T, setup *setup) {
+				setup.space.other.total, setup.space.count = tc.total, true
+				setup.pools[0].Overcommit = tc.overcommit
+				setup.cache.MaxSize = tc.maxSize
+				s := setup.open(t)
+				one := setup.web.file("/one", content("one", 3*MiB))
+				two := setup.web.file("/two", content("two", 3*MiB))
 
-			release := setup.format.Hang("Convert")
-			defer release()
-			first := inBackground(func() error { return s.Image(t.Context(), request("1", one, 3*MiB)) })
-			eventually(t, "the conversion runs", func() bool { return setup.format.Calls("Convert") == 1 })
-
-			err := s.Image(t.Context(), request("2", two, 3*MiB))
-			must.ErrorIs(t, err, ErrNoSpace)
-			release()
-			must.NoError(t, result(t, first))
-			must.Eq(t, 1, setup.format.Calls("Convert"))
-			nothingLeft(t, s)
+				release := setup.format.Hang("Convert")
+				defer release()
+				first := inBackground(func() error { return s.Image(t.Context(), request("1", one, 3*MiB)) })
+				synctest.Wait()
+				second := inBackground(func() error { return s.Image(t.Context(), request("2", two, 3*MiB)) })
+				synctest.Wait()
+				must.Eq(t, 1, setup.format.Calls("Convert"))
+				must.Eq(t, 0, len(second))
+				release()
+				must.NoError(t, result(t, first))
+				err := result(t, second)
+				if tc.text == "" {
+					must.NoError(t, err)
+				} else {
+					must.ErrorIs(t, err, ErrNoSpace)
+					must.ErrorContains(t, err, tc.text)
+				}
+				synctest.Wait()
+				nothingLeft(t, s)
+			})
 		})
 	}
 }
@@ -360,9 +371,7 @@ func TestCache_DigestInCapitals(t *testing.T) {
 	// The disk and its image are known as one.
 	s.Release("a")
 	s.Release("b")
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	must.SliceEmpty(t, s.look().unused(s.cache))
+	must.SliceEmpty(t, evictable(t, s))
 }
 
 func TestCache_RefusesARequest(t *testing.T) {
@@ -474,7 +483,11 @@ func TestCache_NewCallerAfterTheLastOne(t *testing.T) {
 			setup := newSetup(t)
 			reached, goOn := make(chan struct{}), make(chan struct{})
 			var stopped atomic.Bool
+			var named atomic.Int32
 			s := setup.steps(t, func(name string) error {
+				if name == "image-named" {
+					named.Add(1)
+				}
 				if name == step && !stopped.Swap(true) {
 					close(reached)
 					<-goOn
@@ -488,16 +501,20 @@ func TestCache_NewCallerAfterTheLastOne(t *testing.T) {
 			giveUp()
 			must.ErrorIs(t, result(t, old), context.Canceled)
 
+			// An old conversion has its space until it ends.
 			next := inBackground(func() error { return s.Image(t.Context(), request("next", src, GiB)) })
-			must.NoError(t, result(t, next))
-			must.Eq(t, 2, setup.web.asked("/debian"))
+			if step == "loaded" {
+				must.NoError(t, result(t, next))
+			}
+			eventually(t, "the next one is loaded", func() bool { return setup.web.asked("/debian") == 2 })
+			close(goOn)
+			if step != "loaded" {
+				must.NoError(t, result(t, next))
+			}
 
 			// The old one does not bring its image any more.
-			s.Release("next")
-			must.NoError(t, os.Remove(imagePath(setup.dir, src)))
-			close(goOn)
 			nothingLeft(t, s)
-			must.SliceEmpty(t, names(t, filepath.Join(setup.dir, "images")))
+			must.Eq(t, 1, named.Load())
 		})
 	}
 }
@@ -627,7 +644,7 @@ func TestStore_KilledAtEachStep(t *testing.T) {
 		t.Run(order.StopAt+order.HalfOf, func(t *testing.T) {
 			setup := newSetup(t)
 			src := setup.web.file("/debian", []byte("image"))
-			order.Dir, order.Source, order.Owner = setup.dir, src, "vm"
+			order.Dir, order.State, order.Source, order.Owner = setup.dir, setup.state, src, "vm"
 			must.Eq(t, childStopped, runOrder(t, setup, order))
 
 			s := setup.open(t)
@@ -729,5 +746,6 @@ func TestStore_ManyAtOnce(t *testing.T) {
 	must.Positive(t, started)
 	nothingLeft(t, s)
 	must.MapEmpty(t, s.holds)
+	must.MapEmpty(t, s.promises)
 	must.SliceEmpty(t, names(t, filepath.Join(setup.dir, "vms")))
 }

@@ -72,7 +72,7 @@ func (s *Store) download(l *load, b *booking) (err error) {
 		return webError("the source has something that is not an address")
 	}
 	if address.Scheme != "https" {
-		return errNotHTTPS
+		return lasting(errNotHTTPS)
 	}
 
 	ctx, cancel := context.WithCancelCause(l.ctx)
@@ -101,10 +101,12 @@ func (s *Store) download(l *load, b *booking) (err error) {
 	case encoding != "" && encoding != "identity":
 		return errors.New("the server sends the file compressed, and its digest would not fit")
 	case length > s.maxCache:
-		return fmt.Errorf("the file has %s, and max_size of the image cache is %s", human(length), human(s.maxCache))
+		return lasting(fmt.Errorf("the file has %s, and max_size of the image cache is %s", human(length), human(s.maxCache)))
 	}
+	l.whole = length >= 0 || answer.ProtoMajor > 1 || len(answer.TransferEncoding) > 0
 	if length > 0 {
-		if err := s.book(b, length, length); err != nil {
+		patience.Stop()
+		if err := s.bookFile(ctx, l, b, length, length); err != nil {
 			return err
 		}
 	}
@@ -118,7 +120,16 @@ func (s *Store) download(l *load, b *booking) (err error) {
 	if err = errors.Join(err, file.Close()); err != nil {
 		return err
 	}
-	return checkSum(sum, l.digest)
+	return l.wrongFile(checkSum(sum, l.digest))
+}
+
+// wrongFile is for an error of the content. An old server only closes the connection at
+// the end of a file. So the file can be one that was cut off, and the next try can work.
+func (l *load) wrongFile(err error) error {
+	if err == nil || !l.whole {
+		return err
+	}
+	return lasting(err)
 }
 
 // receive copies a file in pieces. The server has the time of patience for each of
@@ -146,16 +157,16 @@ func (s *Store) receive(ctx context.Context, l *load, b *booking, from io.Reader
 		if got == 0 {
 			virtual, err := sizeInHeader(piece[:n], l.src.Format, length)
 			if err != nil {
-				return err
+				return l.wrongFile(err)
 			}
 			s.update(l, func(now *status) { now.virtual = virtual })
 		}
 		got += int64(n)
 		if got > s.maxCache {
-			return fmt.Errorf("the file has more than %s, and that is max_size of the image cache", human(s.maxCache))
+			return lasting(fmt.Errorf("the file has more than %s, and that is max_size of the image cache", human(s.maxCache)))
 		}
 		if got > b.bytes {
-			if err := s.book(b, got, min(got+stepSize, s.maxCache)); err != nil {
+			if err := s.bookFile(ctx, l, b, got, min(got+stepSize, s.maxCache)); err != nil {
 				return err
 			}
 		}
@@ -169,7 +180,7 @@ func (s *Store) receive(ctx context.Context, l *load, b *booking, from io.Reader
 
 		if readErr != nil {
 			// A file without a length can have more space than it needs.
-			return s.book(b, got, got)
+			return s.bookFile(ctx, l, b, got, got)
 		}
 		if time.Since(shown) >= progressEvery {
 			shown = time.Now()
@@ -180,6 +191,23 @@ func (s *Store) receive(ctx context.Context, l *load, b *booking, from io.Reader
 			s.update(l, func(now *status) { now.text = text })
 		}
 	}
+}
+
+// bookFile books the space for the file that comes. The server has no part in how long
+// this takes.
+func (s *Store) bookFile(ctx context.Context, l *load, b *booking, least, wanted int64) error {
+	before, waits := "", false
+	tell := func(reason string) {
+		s.update(l, func(now *status) {
+			before, waits = now.text, true
+			now.text = "the image " + l.src.Name + " waits for space, because " + reason
+		})
+	}
+	err := s.whenSpace(ctx, tell, func() error { return s.book(ctx, b, least, wanted, wanted) })
+	if waits {
+		s.update(l, func(now *status) { now.text = before })
+	}
+	return err
 }
 
 // fill reads until the piece is full. Other than io.ReadFull, it returns the error

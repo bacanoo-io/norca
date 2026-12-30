@@ -14,6 +14,7 @@ import (
 
 	"github.com/hashicorp/go-metrics"
 
+	"github.com/bacanoo-io/norca/norca/drivers/vm/virt"
 	"github.com/bacanoo-io/norca/norca/lib/file"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
@@ -43,6 +44,12 @@ type load struct {
 	ctx    context.Context // ends when nobody waits any more
 	cancel context.CancelFunc
 
+	// These belong to the work that loads.
+	dir        string   // in tmp/
+	came, made *booking // the file as it comes, and the disk of the cache
+	conversion *conversion
+	whole      bool // the server says where the file ends, so a part of it is no whole one
+
 	// These need Store.mu.
 	waiters map[*waiter]struct{}
 	status  status
@@ -60,7 +67,13 @@ type status struct {
 }
 
 // Image makes sure that the image is in the cache, and holds it for the owner until
-// Release. After an error the owner holds what it held before.
+// Release. It also keeps the space for the root disk, until NewRootDisk or Release.
+// After an error the owner has what it had before.
+//
+// A VM that gets no disk loses all this after some minutes. Its task can end between
+// the two calls, and then nobody calls Release.
+//
+// An error that is the same at the next try is not recoverable, see structs.Recoverable.
 //
 // VMs that need the same image at the same time share one load. It goes on as long
 // as one of them waits. Each caller asks its own source first, so what one of them
@@ -70,28 +83,34 @@ type status struct {
 func (s *Store) Image(ctx context.Context, r *ImageRequest) (err error) {
 	digest, p, err := s.checkRequest(r)
 	if err != nil {
-		return err
+		return lasting(err)
 	}
-	defer s.holdAsBefore(r.Owner)(&err)
+	defer s.keepHold(r.Owner)(true)
+	defer s.asBefore(r.Owner)(&err)
 
-	switch found, err := s.holdCached(r.Owner, digest); {
-	case err != nil:
+	var found bool
+	err = s.decide(ctx, func() (err error) {
+		found, err = s.hold(ctx, r.Owner, digest)
 		return err
-	case found:
-		return s.checkCached(ctx, r, digest)
-	}
-	src, err := askSource(ctx, r, digest)
+	})
 	if err != nil {
 		return err
 	}
-	done, err := s.promise(r, p)
+	var src *structs.VMImageSource
+	if found {
+		err = s.checkCached(ctx, r, digest)
+	} else {
+		src, err = askSource(ctx, r, digest)
+	}
 	if err != nil {
 		return err
 	}
-	defer done()
+	if err := s.keepSpace(ctx, r, p); err != nil || found {
+		return err
+	}
 
 	for {
-		l, w, err := s.join(r.Owner, digest, src)
+		l, w, err := s.join(ctx, r.Owner, digest, src)
 		if err != nil {
 			return err
 		}
@@ -108,12 +127,52 @@ func (s *Store) Image(ctx context.Context, r *ImageRequest) (err error) {
 	}
 }
 
-// Release ends the hold of an owner. Its disk still needs the image, and that alone
-// keeps it in the cache.
+// Release ends the hold of an owner, and gives the space free that was kept for its
+// disk. A disk that it has still needs the image, and that alone keeps it in the cache.
 func (s *Store) Release(owner string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.holds, owner)
+	delete(s.promises, owner)
+	s.stopTimer(owner)
+}
+
+// keepHold lets an owner keep what it has during a call. The result is for the end of
+// the call: what is held then ends some time later if there is no other call. So a
+// call that comes late loads the image again, and that is all.
+func (s *Store) keepHold(owner string) (end func(isLimited bool)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stopTimer(owner)
+	return func(isLimited bool) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.stopTimer(owner)
+		if s.closed || !isLimited || s.holds[owner] == "" && s.promises[owner] == nil {
+			return
+		}
+		var timer *time.Timer
+		timer = time.AfterFunc(s.sys.hold, func() {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if s.timers[owner] != timer {
+				return // another call came
+			}
+			delete(s.holds, owner)
+			delete(s.promises, owner)
+			delete(s.timers, owner)
+			s.log.Info("a VM has its image and did not get a disk, so its image and its space are free again", "owner", owner)
+		})
+		s.timers[owner] = timer
+	}
+}
+
+// stopTimer needs s.mu.
+func (s *Store) stopTimer(owner string) {
+	if timer := s.timers[owner]; timer != nil {
+		timer.Stop()
+		delete(s.timers, owner)
+	}
 }
 
 func (s *Store) checkRequest(r *ImageRequest) (digest string, _ *pool, _ error) {
@@ -145,32 +204,36 @@ func askSource(ctx context.Context, r *ImageRequest, digest string) (*structs.VM
 	}
 	switch sum, err := parseDigest(src.Digest); {
 	case err != nil:
-		return nil, fmt.Errorf("the image %s: %w", src.Name, err)
+		return nil, lasting(fmt.Errorf("the image %s: %w", src.Name, err))
 	case sum != digest:
-		return nil, fmt.Errorf("the source has another image with the name %s now: %s, and this VM needs %s%s",
-			src.Name, src.Digest, digestPrefix, digest)
+		return nil, lasting(fmt.Errorf("the source has another image with the name %s now: %s, and this VM needs %s%s",
+			src.Name, src.Digest, digestPrefix, digest))
 	case src.Format != structs.VMImageFormatQCOW2 && src.Format != structs.VMImageFormatRaw:
-		return nil, fmt.Errorf("the image %s has the format %q, which is not supported", src.Name, src.Format)
+		return nil, lasting(fmt.Errorf("the image %s has the format %q, which is not supported", src.Name, src.Format))
 	}
 	return &src, nil
 }
 
-// holdAsBefore returns a function that gives the owner back what it holds now, if
-// there was an error.
-func (s *Store) holdAsBefore(owner string) func(err *error) {
+// asBefore returns a function that gives the owner back what it has now, if there was
+// an error.
+func (s *Store) asBefore(owner string) func(err *error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	before, held := s.holds[owner]
+	digest, held := s.holds[owner]
+	space := s.promises[owner]
 	return func(err *error) {
 		if *err == nil {
 			return
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		delete(s.holds, owner)
+		delete(s.promises, owner)
 		if held {
-			s.holds[owner] = before
-		} else {
-			delete(s.holds, owner)
+			s.holds[owner] = digest
+		}
+		if space != nil {
+			s.promises[owner] = space
 		}
 	}
 }
@@ -179,52 +242,72 @@ func (s *Store) imagePath(digest string) string {
 	return filepath.Join(s.cache.dir(imagesDir), digest+"."+s.format.Name())
 }
 
-// cached returns the path of an image in the cache. It needs s.mu.
-func (s *Store) cached(digest string) (path string, found bool, _ error) {
-	if err := s.cache.check(); err != nil {
-		return "", false, err
-	}
-	path = s.imagePath(digest)
-	info, err := os.Lstat(path)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return "", false, nil
-	case err != nil:
-		return "", false, err
-	case !info.Mode().IsRegular():
-		return "", false, fmt.Errorf("%s is not a file", path)
-	}
-	return path, true, nil
+// cached returns the path of an image in the cache, in decide.
+func (s *Store) cached(ctx context.Context, digest string) (path string, found bool, _ error) {
+	return s.cachedAnd(ctx, digest, func(string) {})
 }
 
-// holdCached holds an image if it is in the cache.
-func (s *Store) holdCached(owner, digest string) (found bool, _ error) {
+func (s *Store) cachedAnd(ctx context.Context, digest string, then func(path string)) (path string, found bool, _ error) {
+	path, err := ask(ctx, s.cache, func() (string, error) {
+		if err := s.cache.ready(); err != nil {
+			return "", err
+		}
+		path := s.imagePath(digest)
+		info, err := os.Lstat(path)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return "", nil
+		case err != nil:
+			return "", err
+		case !info.Mode().IsRegular():
+			return "", fmt.Errorf("%s is not a file", path)
+		}
+		then(path)
+		return path, nil
+	})
+	return path, path != "", err
+}
+
+// hold holds an image if it is in the cache, in decide.
+func (s *Store) hold(ctx context.Context, owner, digest string) (found bool, _ error) {
+	_, found, err := s.cachedAnd(ctx, digest, func(path string) {
+		// The time of the file says when it was used for the last time, also to the
+		// next agent.
+		now := time.Now()
+		if err := os.Chtimes(path, now, now); err != nil {
+			s.log.Warn("cannot set the time of an image", "path", path, "error", err)
+		}
+	})
+	if err != nil || !found {
+		return false, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return false, errClosed
 	}
-	return s.hold(owner, digest)
-}
-
-func (s *Store) hold(owner, digest string) (found bool, _ error) {
-	path, found, err := s.cached(digest)
-	if err != nil || !found {
-		return false, err
-	}
 	s.holds[owner] = digest
-	// The time of the file says when it was used for the last time, also to the next
-	// agent.
-	now := time.Now()
-	if err := os.Chtimes(path, now, now); err != nil {
-		s.log.Warn("cannot set the time of an image", "path", path, "error", err)
-	}
 	return true, nil
 }
 
 // checkCached compares an image that the owner holds with the size of its disk.
 func (s *Store) checkCached(ctx context.Context, r *ImageRequest, digest string) error {
-	virtual, err := s.format.Inspect(ctx, s.imagePath(digest), s.format.Name())
+	var virtual int64
+	var err error
+	done := make(chan struct{})
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return errClosed
+	}
+	s.goOn(func() {
+		defer close(done)
+		virtual, err = s.format.Inspect(ctx, s.imagePath(digest), s.format.Name())
+	}, s.cache)
+	s.mu.Unlock()
+	if err := s.await(ctx, s.cache, done); err != nil {
+		return err
+	}
 	if err != nil {
 		return err
 	}
@@ -233,54 +316,58 @@ func (s *Store) checkCached(ctx context.Context, r *ImageRequest, digest string)
 
 func checkRootSize(name string, virtual, rootSize int64) error {
 	if virtual > rootSize {
-		return fmt.Errorf("the image %s needs a disk of at least %s, and root_size is %s", name, human(virtual), human(rootSize))
+		return lasting(fmt.Errorf("the image %s needs a disk of at least %s, and root_size is %s", name, human(virtual), human(rootSize)))
 	}
 	return nil
 }
 
-// promise keeps the space for the disk of a VM while its image comes. So the image
-// does not take it, and a VM without space learns it before the load.
-func (s *Store) promise(r *ImageRequest, p *pool) (done func(), _ error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.admitDisk(p, r.Owner, r.RootSize); err != nil {
-		return nil, err
+// keepSpace keeps the space for the disk of a VM. So its image and other VMs do not
+// take it, and a VM without space learns it before the load.
+func (s *Store) keepSpace(ctx context.Context, r *ImageRequest, p *pool) error {
+	tell := func(reason string) {
+		if r.Progress != nil {
+			r.Progress(fmt.Sprintf("waiting for space in the pool %q, because %s", p.name, reason))
+		}
 	}
-	w := &promise{pool: p, owner: r.Owner, size: r.RootSize}
-	s.promises[w] = struct{}{}
-	return func() {
+	return s.whenSpace(ctx, tell, func() error {
+		if err := s.admitDisk(ctx, p, r.Owner, r.RootSize); err != nil {
+			return err
+		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		delete(s.promises, w)
-	}, nil
+		s.promises[r.Owner] = &promise{pool: p, size: r.RootSize}
+		return nil
+	})
 }
 
 // join adds a caller to the load of an image, or begins one. The load is nil if the
 // image came meanwhile. The owner holds it then.
-func (s *Store) join(owner, digest string, src *structs.VMImageSource) (*load, *waiter, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return nil, nil, errClosed
-	}
-	if found, err := s.hold(owner, digest); err != nil || found {
-		return nil, nil, err
-	}
-	l := s.loads[digest]
-	if l == nil {
-		ctx, cancel := context.WithCancel(s.ctx)
-		l = &load{
-			digest: digest, src: *src, ctx: ctx, cancel: cancel,
-			waiters: map[*waiter]struct{}{},
-			status:  status{text: "loading the image " + src.Name},
-			changed: make(chan struct{}),
+func (s *Store) join(ctx context.Context, owner, digest string, src *structs.VMImageSource) (l *load, w *waiter, err error) {
+	err = s.decide(ctx, func() error {
+		if found, err := s.hold(ctx, owner, digest); err != nil || found {
+			return err
 		}
-		s.loads[digest] = l
-		s.work.Go(func() { s.run(l) })
-	}
-	w := &waiter{owner: owner}
-	l.waiters[w] = struct{}{}
-	return l, w, nil
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.closed {
+			return errClosed
+		}
+		if l = s.loads[digest]; l == nil {
+			ctx, cancel := context.WithCancel(s.ctx)
+			l = &load{
+				digest: digest, src: *src, ctx: ctx, cancel: cancel,
+				waiters: map[*waiter]struct{}{},
+				status:  status{text: "loading the image " + src.Name},
+				changed: make(chan struct{}),
+			}
+			s.loads[digest] = l
+			s.goOn(func() { s.run(l) }, s.cache)
+		}
+		w = &waiter{owner: owner}
+		l.waiters[w] = struct{}{}
+		return nil
+	})
+	return l, w, err
 }
 
 // wait returns when the load ends, or when it has no use for this caller. failed
@@ -302,10 +389,8 @@ func (s *Store) wait(ctx context.Context, l *load, w *waiter, r *ImageRequest) (
 		if now.done {
 			return now.err != nil, now.err
 		}
-		select {
-		case <-changed:
-		case <-ctx.Done():
-			return false, ctx.Err()
+		if err := s.await(ctx, s.cache, changed); err != nil {
+			return false, err
 		}
 	}
 }
@@ -338,6 +423,12 @@ func (s *Store) run(l *load) {
 	defer l.cancel()
 	start := time.Now()
 	err := s.loadImage(l)
+	// If the pool hangs, this waits until it answers. The callers have left then.
+	s.removeTmp(s.cache, l.dir) // first the files, then their space
+	s.unbook(l.came)
+	if l.conversion != nil {
+		s.endConversion(l.conversion)
+	}
 	switch {
 	case err == nil:
 		metrics.MeasureSince([]string{"client", "vm", "image_load"}, start)
@@ -358,78 +449,84 @@ func (s *Store) run(l *load) {
 }
 
 // loadImage loads the file of an image, checks it, and makes a clean disk from it.
-// Nothing reads the file before its digest is right.
+// Nothing reads the file before its digest is right. The caller takes away what stays.
 func (s *Store) loadImage(l *load) error {
-	dir, err := s.newLoadDir()
+	l.dir = s.tmpName(s.cache, "load")
+	l.came = &booking{pool: s.cache, path: filepath.Join(l.dir, "download")}
+	l.made = &booking{pool: s.cache, path: filepath.Join(l.dir, "image"), isImage: true}
+	_, err := ask(l.ctx, s.cache, func() (struct{}, error) {
+		if err := s.cache.ready(); err != nil {
+			return struct{}{}, err
+		}
+		return struct{}{}, os.Mkdir(l.dir, 0o700)
+	})
 	if err != nil {
 		return err
 	}
-	came := &booking{pool: s.cache, path: filepath.Join(dir, "download")}
-	made := &booking{pool: s.cache, path: filepath.Join(dir, "image"), isImage: true}
-	defer func() {
-		s.removeTmp(dir) // first the files, then their space
-		s.unbook(came)
-		s.unbook(made)
-	}()
 	if err := s.sys.step("load-made"); err != nil {
 		return err
 	}
 
-	if err := s.download(l, came); err != nil {
+	if err := s.download(l, l.came); err != nil {
 		return err
 	}
 	if err := s.sys.step("loaded"); err != nil {
 		return err
 	}
 
-	if err := s.convert(l, came.path, made); err != nil {
+	if err := s.convert(l); err != nil {
 		return err
 	}
 	if err := s.sys.step("converted"); err != nil {
 		return err
 	}
-	if err := s.giveToGroup(made.path); err != nil {
+	if err := s.cache.giveToGroup(l.made.path); err != nil {
 		return err
 	}
 	if err := s.sys.step("image-ready"); err != nil {
 		return err
 	}
 
-	if err := s.nameImage(l, made); err != nil {
+	if err := s.nameImage(l); err != nil {
 		return err
 	}
 	return errors.Join(file.SyncDir(s.cache.dir(imagesDir)), s.sys.step("image-named"))
 }
 
-func (s *Store) newLoadDir() (string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.cache.check(); err != nil {
-		return "", err
-	}
-	return os.MkdirTemp(s.cache.dir(tmpDir), "load-")
-}
-
 // convert makes the disk of the cache. Nothing of the header of a stranger is in it.
-func (s *Store) convert(l *load, from string, made *booking) error {
+func (s *Store) convert(l *load) error {
+	from, made := l.came.path, l.made
 	virtual, err := s.format.Inspect(l.ctx, from, l.src.Format)
+	if errors.Is(err, virt.ErrBadImage) {
+		return lasting(err)
+	}
 	if err != nil {
 		return err
 	}
-	s.update(l, func(now *status) {
-		now.virtual = virtual
-		now.text = "converting the image " + l.src.Name
-	})
-
-	// A small file can become a disk of any size. So it gets the space that a full
-	// disk needs, or what the pool can spare if that is less: most images are mostly
-	// empty. The space is taken while it runs, so that two of them do not get the
-	// same.
-	if err := s.book(made, 1, fullDisk(virtual)); err != nil {
+	s.update(l, func(now *status) { now.virtual = virtual })
+	if l.conversion, err = s.beginConversion(l, made); err != nil {
 		return err
 	}
-	err = s.format.Convert(l.ctx, from, l.src.Format, made.path, made.bytes)
-	if err != nil && made.short != nil && l.ctx.Err() == nil {
+	s.update(l, func(now *status) { now.text = "converting the image " + l.src.Name })
+
+	// A small file can become a disk of any size. So it gets the space that a full
+	// disk needs, or what the pool can spare if that is less. But most images are mostly
+	// empty. So only if a usual size is too little, all images that nobody uses go.
+	full := fullDisk(virtual)
+	for _, enough := range []int64{min(full, fullDisk(3*l.came.bytes)), full} {
+		before := made.bytes
+		if bookErr := s.decide(l.ctx, func() error { return s.book(l.ctx, made, 1, enough, full) }); bookErr != nil {
+			return errors.Join(err, bookErr)
+		}
+		if made.bytes <= before {
+			break
+		}
+		err = s.format.Convert(l.ctx, from, l.src.Format, made.path, made.bytes)
+		if !errors.Is(err, virt.ErrNeedsMore) {
+			return err
+		}
+	}
+	if made.short != nil {
 		return &spaceError{fmt.Sprintf("%v (%v)", err, made.short), err}
 	}
 	return err
@@ -445,43 +542,24 @@ func fullDisk(virtual int64) int64 {
 	return virtual + virtual/1024 + tables
 }
 
-// giveToGroup lets the user of the VMs read an image, and nothing more. The agent
-// stays its owner. The image is on the disk with its rights then.
-func (s *Store) giveToGroup(path string) error {
-	if s.imageGroup < 0 {
-		return nil
-	}
-	image, err := os.OpenFile(path, os.O_RDWR, 0)
-	if err != nil {
-		return err
-	}
-	// The group first, or another one could read it for a moment.
-	err = image.Chown(-1, s.imageGroup)
-	if err == nil {
-		err = image.Chmod(0o640)
-	}
-	if err == nil {
-		err = image.Sync()
-	}
-	return errors.Join(err, image.Close())
-}
-
 // nameImage gives a complete image its name, and all that wait for it hold it.
-func (s *Store) nameImage(l *load, made *booking) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := l.ctx.Err(); err != nil {
-		return err
-	}
-	if err := s.cache.check(); err != nil {
-		return err
-	}
-	if err := os.Rename(made.path, s.imagePath(l.digest)); err != nil {
-		return err
-	}
-	delete(s.bookings, made)
-	for w := range l.waiters {
-		s.holds[w.owner] = l.digest
-	}
-	return nil
+func (s *Store) nameImage(l *load) error {
+	return s.decide(l.ctx, func() error {
+		// Not with the context: this is over at once.
+		_, err := ask(context.Background(), s.cache, func() (struct{}, error) {
+			if err := s.cache.ready(); err != nil {
+				return struct{}{}, err
+			}
+			return struct{}{}, os.Rename(l.made.path, s.imagePath(l.digest))
+		})
+		if err != nil {
+			return err
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for w := range l.waiters {
+			s.holds[w.owner] = l.digest
+		}
+		return nil
+	})
 }

@@ -179,11 +179,11 @@ func TestOpen_TwoAgents(t *testing.T) {
 	must.ErrorContains(t, err, `another agent uses the pool "local"`)
 	// The other one is another program as a rule.
 	src := setup.web.file("/debian", []byte("image"))
-	must.Eq(t, 1, runOrder(t, setup, childOrder{Dir: setup.dir, OnlySee: true, Source: src}))
+	must.Eq(t, 1, runOrder(t, setup, childOrder{Dir: setup.dir, State: setup.state, OnlySee: true, Source: src}))
 	must.FileExists(t, half)
 
 	must.NoError(t, s.Close())
-	must.Eq(t, 0, runOrder(t, setup, childOrder{Dir: setup.dir, OnlySee: true, Source: src}))
+	must.Eq(t, 0, runOrder(t, setup, childOrder{Dir: setup.dir, State: setup.state, OnlySee: true, Source: src}))
 }
 
 func TestRootDisk_Made(t *testing.T) {
@@ -422,17 +422,18 @@ func TestPool_BookingAndItsFile(t *testing.T) {
 	setup.pools[0].Overcommit = 1000
 	setup.space.other.total, setup.space.count = 10*MiB, true
 	s := setup.open(t)
+	book := func(b *booking, bytes int64) error { return s.book(t.Context(), b, bytes, bytes, bytes) }
 	tmp := filepath.Join(setup.dir, "tmp")
 	b := &booking{pool: s.cache, path: filepath.Join(tmp, "b")}
-	must.NoError(t, s.book(b, 7*MiB, 7*MiB))
+	must.NoError(t, book(b, 7*MiB))
 	must.NoError(t, os.WriteFile(b.path, content("b", 6*MiB), 0o600))
 
 	other := &booking{pool: s.cache, path: filepath.Join(tmp, "other")}
-	must.ErrorIs(t, s.book(other, 4*MiB, 4*MiB), ErrNoSpace) // 4 are free, and b needs one more
-	must.NoError(t, s.book(other, 2*MiB, 2*MiB))
-	must.ErrorIs(t, s.book(b, 9*MiB, 9*MiB), ErrNoSpace)
+	must.ErrorIs(t, book(other, 4*MiB), ErrNoSpace) // 4 are free, and b needs one more
+	must.NoError(t, book(other, 2*MiB))
+	must.ErrorIs(t, book(b, 9*MiB), ErrNoSpace)
 	s.unbook(other)
-	must.NoError(t, s.book(b, 9*MiB, 9*MiB))
+	must.NoError(t, book(b, 9*MiB))
 	s.unbook(b)
 }
 
@@ -531,6 +532,28 @@ func TestPool_Space(t *testing.T) {
 	must.Eq(t, "", got[0].Problem)
 }
 
+func infoOf(t *testing.T, dir string) os.FileInfo {
+	t.Helper()
+	file, err := os.Open(dir)
+	must.NoError(t, err)
+	defer file.Close()
+	info, err := file.Stat()
+	must.NoError(t, err)
+	return info
+}
+
+// setInfo lets a pool think that it was opened as another directory.
+func setInfo(p *pool, info os.FileInfo) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.opened.info = info
+}
+
+func replace(t *testing.T, p *pool, dir string) {
+	t.Helper()
+	setInfo(p, infoOf(t, dir))
+}
+
 // The directory below a mount is another one than the mount.
 func TestPool_MountIsGone(t *testing.T) {
 	parallel(t)
@@ -545,13 +568,8 @@ func TestPool_MountIsGone(t *testing.T) {
 	_, err := s.NewRootDisk(t.Context(), "vm", src.Digest, "disks", GiB)
 	must.NoError(t, err)
 
-	below, err := dirInfo(t.TempDir())
-	must.NoError(t, err)
-	disks := s.pools[1]
-	mounted := disks.info
-	s.mu.Lock()
-	disks.info = below
-	s.mu.Unlock()
+	below, mounted := t.TempDir(), infoOf(t, other)
+	replace(t, s.pools[1], below)
 
 	const text = `the pool "disks" is gone`
 	_, err = s.NewRootDisk(t.Context(), "vm2", src.Digest, "disks", GiB)
@@ -570,19 +588,15 @@ func TestPool_MountIsGone(t *testing.T) {
 	// The other pool works. But nobody knows any more which images are in use.
 	_, err = s.NewRootDisk(t.Context(), "vm3", src.Digest, "local", GiB)
 	must.NoError(t, err)
-	s.mu.Lock()
-	must.SliceEmpty(t, s.look().unused(s.cache))
-	disks.info = mounted
-	must.Len(t, 1, s.look().unused(s.cache))
-	s.mu.Unlock()
+	must.SliceEmpty(t, evictable(t, s))
+	setInfo(s.pools[1], mounted)
+	must.Len(t, 1, evictable(t, s))
 
 	// The pool of the cache goes while an image comes.
 	late, open, _ := setup.web.gate("/late", content("late", 3*MiB), 1)
 	call := inBackground(func() error { return s.Image(t.Context(), request("vm4", late, GiB)) })
 	eventually(t, "it waits", func() bool { return s.waiting(late.Digest) == 1 })
-	s.mu.Lock()
-	s.pools[0].info = below
-	s.mu.Unlock()
+	replace(t, s.pools[0], below)
 	close(open)
 	must.ErrorContains(t, result(t, call), `the pool "local" is gone`)
 	must.ErrorContains(t, s.Image(t.Context(), request("vm5", src, GiB)), `the pool "local" is gone`)
@@ -595,19 +609,16 @@ func TestPool_MountIsGoneAtTheEnd(t *testing.T) {
 	for step, dir := range map[string]string{"image-ready": "images", "disk-recorded": "vms"} {
 		t.Run(step, func(t *testing.T) {
 			setup := newSetup(t)
-			below, err := dirInfo(t.TempDir())
-			must.NoError(t, err)
+			below := infoOf(t, t.TempDir())
 			var s *Store
 			s = setup.steps(t, func(name string) error {
 				if name == step {
-					s.mu.Lock()
-					s.pools[0].info = below
-					s.mu.Unlock()
+					setInfo(s.pools[0], below)
 				}
 				return nil
 			})
 			src := setup.web.file("/debian", []byte("image"))
-			err = s.Image(t.Context(), request("vm", src, GiB))
+			err := s.Image(t.Context(), request("vm", src, GiB))
 			if dir == "vms" {
 				must.NoError(t, err)
 				_, err = s.NewRootDisk(t.Context(), "vm", src.Digest, "", GiB)

@@ -17,6 +17,10 @@
 // is on the disk is the truth: the store reads it each time and remembers only
 // what is going on.
 //
+// A file system can stop to answer, or be unmounted. Then its pool is away, and the
+// others go on. So nobody looks at the files of a pool with a lock that others need,
+// see ask. What the store took for a file stays taken until the file is gone.
+//
 // The disk of a VM is deleted only by RemoveRootDisk. A disk that nobody knows is
 // reported by Strays. Images are only copies, and one that nobody uses can go at
 // any time.
@@ -39,6 +43,7 @@ import (
 	"github.com/hashicorp/go-hclog"
 
 	"github.com/bacanoo-io/norca/norca/drivers/vm/virt"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
 // ErrNoSpace says that a pool cannot take a disk or an image now. Another host may.
@@ -79,16 +84,21 @@ type Store struct {
 
 	ctx  context.Context // ends with Close
 	stop context.CancelCauseFunc
-	work sync.WaitGroup // all that writes files
 
-	mu       sync.Mutex // also for each look at the files, so that it fits to the rest
-	closed   bool
-	loads    map[string]*load      // by digest
-	holds    map[string]string     // the digest that an owner needs
-	making   map[string]*newDisk   // disks that are not complete, by owner
-	promises map[*promise]struct{} // disks of VMs that wait for their image
-	bookings map[*booking]struct{} // files that are being written
-	removed  int                   // counts the disks, for names that are not in use
+	deciding   chan struct{} // see decide
+	converting chan struct{} // one image at a time, see conversion
+
+	mu         sync.Mutex // never held while somebody looks at a file
+	closed     bool
+	loads      map[string]*load       // by digest
+	holds      map[string]string      // the digest that an owner needs
+	promises   map[string]*promise    // disks that will come, by owner
+	making     map[string]*newDisk    // disks that are not complete, by owner
+	removals   map[*removal]struct{}  // disks that are not gone yet
+	bookings   map[*booking]struct{}  // files that are being written
+	conversion *conversion            // the one that runs, or nil
+	timers     map[string]*time.Timer // end the holds of VMs that get no disk, by owner
+	names      int                    // counts the names in tmp/
 }
 
 // system is what a test replaces.
@@ -102,23 +112,40 @@ type system struct {
 
 	// step is called at each step that leaves something on the disk.
 	step func(name string) error
+
+	// answer is how long a file system may take for a look at a file.
+	answer time.Duration
+
+	// hold is how long the store waits for the disk of a VM that has its image.
+	hold time.Duration
+
+	mounted func(dir *os.File) (bool, error)
+	owner   func(os.FileInfo) int
 }
 
 // Open opens the pools and takes away what an agent left unfinished in them. No
-// other agent can have them open.
+// other agent can have them open. If the file system of a pool is not mounted or does
+// not answer, Open goes on without it, and Space says so. The pool comes back alone.
+//
+// stateDir is a directory of the agent that outlives it, and is not in a pool. The
+// store remembers there which pools are mounts.
 //
 // imageGroup is the group of the user that runs the VMs, or -1. The images belong
 // to the agent, and this group can read them. So a guest that breaks out of its VM
 // cannot change the image of the next one.
-func Open(pools []PoolConfig, cache CacheConfig, imageGroup int, format virt.DiskFormat, log hclog.Logger) (*Store, error) {
-	return open(pools, cache, imageGroup, format, log, system{
+func Open(pools []PoolConfig, cache CacheConfig, stateDir string, imageGroup int, format virt.DiskFormat, log hclog.Logger) (*Store, error) {
+	return open(pools, cache, stateDir, imageGroup, format, log, system{
 		space:    spaceOf,
 		web:      newWebClient(),
 		patience: time.Minute,
+		answer:   5 * time.Second,
+		hold:     10 * time.Minute,
+		mounted:  isMount,
+		owner:    ownerOf,
 	})
 }
 
-func open(pools []PoolConfig, cache CacheConfig, imageGroup int, format virt.DiskFormat, log hclog.Logger, sys system) (_ *Store, err error) {
+func open(pools []PoolConfig, cache CacheConfig, stateDir string, imageGroup int, format virt.DiskFormat, log hclog.Logger, sys system) (_ *Store, err error) {
 	if sys.step == nil {
 		sys.step = func(string) error { return nil }
 	}
@@ -127,8 +154,12 @@ func open(pools []PoolConfig, cache CacheConfig, imageGroup int, format virt.Dis
 		loads:    map[string]*load{},
 		holds:    map[string]string{},
 		making:   map[string]*newDisk{},
-		promises: map[*promise]struct{}{},
+		promises: map[string]*promise{},
+		timers:   map[string]*time.Timer{},
+		removals: map[*removal]struct{}{},
 		bookings: map[*booking]struct{}{},
+
+		deciding: make(chan struct{}, 1), converting: make(chan struct{}, 1),
 	}
 	s.ctx, s.stop = context.WithCancelCause(context.Background())
 	defer func() {
@@ -148,20 +179,15 @@ func open(pools []PoolConfig, cache CacheConfig, imageGroup int, format virt.Dis
 	if err != nil || s.maxCache == 0 {
 		return nil, fmt.Errorf(`image_cache: max_size %q is not a size above 0, as "50GiB"`, cache.MaxSize)
 	}
-	for _, p := range s.pools {
-		space, err := sys.space(p.path)
-		if err != nil {
-			return nil, fmt.Errorf("the space of the pool %q: %w", p.name, err)
-		}
-		if p.reserved.of(space.total) >= space.total {
-			return nil, fmt.Errorf("the pool %q has %s, and all of it is reserved", p.name, human(space.total))
-		}
+	remembered, err := readMemory(stateDir)
+	if err != nil {
+		return nil, err
 	}
-
 	for _, p := range s.pools {
-		if err := p.take(); err != nil {
-			return nil, err
-		}
+		p.sys, p.log, p.memory, p.imageGroup = &s.sys, log, remembered, imageGroup
+	}
+	if err := s.openPools(); err != nil {
+		return nil, err
 	}
 	if err := s.tidyImages(); err != nil {
 		return nil, err
@@ -169,20 +195,90 @@ func open(pools []PoolConfig, cache CacheConfig, imageGroup int, format virt.Dis
 	return s, nil
 }
 
-// Close ends the loads and gives the pools free. A call that still runs returns
-// with an error.
+// openPools opens all pools that are there. An error is one that an operator has to
+// repair.
+func (s *Store) openPools() error {
+	there := map[*pool]found{}
+	for _, p := range s.pools {
+		now, err := ask(s.ctx, p, p.find)
+		if _, isKnown := p.memory.of(p.config.Path); isSilent(err) || err != nil && isKnown {
+			p.report(err)
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("pool %q: %w", p.name, err)
+		}
+		there[p] = now
+	}
+	for i, p := range s.pools {
+		for _, other := range s.pools[:i] {
+			a, okA := there[p]
+			b, okB := there[other]
+			if !okA || !okB {
+				continue // see take
+			}
+			if _, err := ask(s.ctx, p, func() (struct{}, error) { return struct{}{}, apart(p, a, other, b) }); err != nil {
+				return err
+			}
+		}
+	}
+
+	// Until here nothing was changed on the disk.
+	for _, change := range []bool{false, true} {
+		for _, p := range s.pools {
+			now, ok := there[p]
+			if !ok {
+				continue
+			}
+			_, err := ask(s.ctx, p, func() (struct{}, error) {
+				if err := p.lost(now); err != nil {
+					return struct{}{}, p.ready()
+				}
+				if !change {
+					return struct{}{}, p.hasSpace(now)
+				}
+				if err := p.open(); err != nil {
+					return struct{}{}, fmt.Errorf("opening the pool %q: %w", p.name, err)
+				}
+				return struct{}{}, nil
+			})
+			if err != nil && !isAway(err) {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// Close ends the loads and gives the pools free. A call that still runs returns with
+// an error. Work in a pool that hangs cannot be ended: Close does not wait for it, and
+// the error says so. No other store gets the pool until then.
 func (s *Store) Close() error {
 	s.mu.Lock()
 	s.closed = true
 	s.mu.Unlock()
 	s.stop(errClosed)
-	s.work.Wait()
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var errs []error
+	var ends []<-chan error
 	for _, p := range s.pools {
-		errs = append(errs, p.giveFree())
+		ends = append(ends, p.shut())
+	}
+	limit, cancel := context.WithTimeout(context.Background(), 2*s.sys.answer)
+	defer cancel()
+	var errs []error
+	for i, p := range s.pools {
+		var err error
+		select {
+		case err = <-ends[i]:
+		case <-limit.Done():
+			select {
+			case err = <-ends[i]:
+			default:
+				err = fmt.Errorf("the pool %q has calls that do not return. "+
+					"It stays locked until they do, or until the agent ends", p.name)
+			}
+		}
+		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }
@@ -200,27 +296,28 @@ type PoolSpace struct {
 
 // Space returns the space of all pools.
 func (s *Store) Space() []PoolSpace {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	var all []PoolSpace
 	for _, p := range s.pools {
 		answer := PoolSpace{Name: p.name}
-		if space, err := s.spaceOf(p); err != nil {
-			answer.Problem = err.Error()
-		} else {
+		err := s.decide(s.ctx, func() error {
+			space, err := ask(s.ctx, p, p.space)
 			answer.TotalBytes, answer.FreeBytes = space.total, space.free
+			return err
+		})
+		if err != nil {
+			answer.Problem = err.Error()
 		}
 		all = append(all, answer)
 	}
 	return all
 }
 
-// spaceOf looks at the file system of a pool that is still there.
-func (s *Store) spaceOf(p *pool) (fileSystem, error) {
-	if err := p.check(); err != nil {
+// space looks at the file system of a pool that is there.
+func (p *pool) space() (fileSystem, error) {
+	if err := p.ready(); err != nil {
 		return fileSystem{}, err
 	}
-	space, err := s.sys.space(p.path)
+	space, err := p.sys.space(p.current().path)
 	if err != nil {
 		return fileSystem{}, fmt.Errorf("the space of the pool %q: %w", p.name, err)
 	}
@@ -256,6 +353,10 @@ func checkOwner(owner string) error {
 	return nil
 }
 
+// lasting marks an error that is the same at the next try. The task does not begin
+// again then. All others have no mark, as those of a network or of a full pool.
+func lasting(err error) error { return structs.NewRecoverableError(err, false) }
+
 const digestPrefix = "sha256:"
 
 var validSum = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -290,9 +391,18 @@ func (p *pool) ifFull(err error) error {
 // human writes bytes for people. What is missing is no space.
 func human(bytes int64) string { return humanize.IBytes(uint64(max(bytes, 0))) }
 
-// removeTmp takes away what a call wrote into tmp/. What stays is taken by the next
-// Open.
-func (s *Store) removeTmp(path string) {
+// tmpName returns a name in tmp/ that was not in use since the pool was opened.
+func (s *Store) tmpName(p *pool, kind string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.names++
+	return filepath.Join(p.dir(tmpDir), fmt.Sprintf("%s-%d", kind, s.names))
+}
+
+// removeTmp takes away what a call wrote into tmp/, however long that takes. What
+// stays is taken by the next Open.
+func (s *Store) removeTmp(p *pool, path string) {
+	p.settle() // it can still be made
 	if err := os.RemoveAll(path); err != nil {
 		s.log.Warn("a temporary file of a pool stays until the next start", "path", path, "error", err)
 	}
@@ -309,5 +419,3 @@ func writeSynced(path string, data []byte) error {
 	}
 	return errors.Join(err, file.Close())
 }
-
-func (p *pool) dir(name string) string { return filepath.Join(p.path, name) }

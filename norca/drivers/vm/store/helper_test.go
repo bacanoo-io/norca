@@ -13,7 +13,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
-	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -23,7 +22,9 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
@@ -96,6 +97,72 @@ func (d *diskSpace) take(bytes int64) {
 	d.other.taken = bytes
 }
 
+// files plays what can happen to the file system of a pool.
+type files struct {
+	mu     sync.Mutex
+	hang   map[string]chan struct{} // by the directory of the pool
+	mounts map[string]bool
+}
+
+// stop lets each look at a pool wait until it goes on again.
+func (f *files) stop(dir string) (goOn func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	hang := make(chan struct{})
+	f.hang[dir] = hang
+	return sync.OnceFunc(func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		delete(f.hang, dir)
+		close(hang)
+	})
+}
+
+func (f *files) wait(dir string) {
+	f.mu.Lock()
+	hang := f.hang[dir]
+	f.mu.Unlock()
+	if hang != nil {
+		<-hang
+	}
+}
+
+func (f *files) mount(dir string, is bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.mounts[dir] = is
+}
+
+func (f *files) isMount(dir string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.mounts[dir]
+}
+
+// bubble runs a test whose time goes on only when all wait. So it can wait for a
+// long time, and a slow computer is no slow disk.
+func bubble(t *testing.T, test func(t *testing.T, setup *setup)) {
+	t.Helper()
+	parallel(t)
+	synctest.Test(t, func(t *testing.T) {
+		w := &web{files: map[string]http.HandlerFunc{}, requests: map[string]int{}}
+		w.Server = httptest.NewTestServer(t, w)
+		client := newWebClient()
+		client.Transport = w.Client().Transport
+		w.URL = "https://images.example.com"
+		test(t, setupWith(t, w, client))
+	})
+}
+
+// second adds a pool with a file system of its own, and returns its directory.
+func (s *setup) second(t *testing.T, name string) string {
+	t.Helper()
+	dir := realDir(t, t.TempDir())
+	s.pools = append(s.pools, PoolConfig{Name: name, Path: dir, Reserved: "0%", Overcommit: 1})
+	s.space.fs[dir] = &fakeFS{id: uint64(len(s.pools)), total: 1024 * GiB}
+	return dir
+}
+
 // diskFormat is the fake, and it remembers the limits of the conversions. An
 // image can also look larger than its file, and need more than it.
 type diskFormat struct {
@@ -120,7 +187,7 @@ func (d *diskFormat) Convert(ctx context.Context, src, format, dst string, maxBy
 	d.limits = append(d.limits, maxBytes)
 	d.mu.Unlock()
 	if d.needs > maxBytes {
-		return errors.New("the image needs more than the pool can give")
+		return fmt.Errorf("the image needs more than the pool can give: %w", virt.ErrNeedsMore)
 	}
 	return d.Disks.Convert(ctx, src, format, dst, maxBytes)
 }
@@ -160,23 +227,57 @@ type setup struct {
 	group  int
 	log    *lockedBuffer
 	web    *web
+	state  string // the directory of the agent
+	files  *files
+}
+
+// hangOnce lets one look at a pool wait: the first one when it is time.
+func (s *setup) hangOnce(dir string, isTime func() bool) (goOn func()) {
+	hang, mounted := make(chan struct{}), s.sys.mounted
+	var once atomic.Bool
+	s.sys.mounted = func(of *os.File) (bool, error) {
+		if of.Name() == dir && !once.Load() && isTime() && !once.Swap(true) {
+			<-hang
+		}
+		return mounted(of)
+	}
+	return sync.OnceFunc(func() { close(hang) })
 }
 
 func newSetup(t *testing.T) *setup {
 	t.Helper()
+	w := newWeb(t)
+	return setupWith(t, w, w.client())
+}
+
+func setupWith(t *testing.T, w *web, client *http.Client) *setup {
+	t.Helper()
 	dir := realDir(t, t.TempDir())
 	space := &diskSpace{other: &fakeFS{id: 1, total: 1024 * GiB}, fs: map[string]*fakeFS{}}
-	w := newWeb(t)
+	f := &files{hang: map[string]chan struct{}{}, mounts: map[string]bool{}}
 	return &setup{
 		dir:    dir,
+		state:  t.TempDir(),
+		files:  f,
 		pools:  []PoolConfig{{Name: "local", Path: dir, Reserved: "0%", Overcommit: 1}},
 		cache:  CacheConfig{Pool: "local", MaxSize: "50GiB"},
 		format: &diskFormat{Disks: virttest.NewDisks()},
 		space:  space,
-		sys:    system{space: space.get, web: w.client(), patience: time.Minute},
-		group:  -1,
-		log:    &lockedBuffer{},
-		web:    w,
+		sys: system{
+			space: func(dir string) (fileSystem, error) {
+				f.wait(dir)
+				return space.get(dir)
+			},
+			web: client, patience: time.Minute, answer: 5 * time.Second, hold: 10 * time.Minute,
+			owner: func(os.FileInfo) int { return os.Geteuid() },
+			mounted: func(dir *os.File) (bool, error) {
+				f.wait(dir.Name())
+				return f.isMount(dir.Name()), nil
+			},
+		},
+		group: -1,
+		log:   &lockedBuffer{},
+		web:   w,
 	}
 }
 
@@ -191,7 +292,7 @@ func realDir(t *testing.T, dir string) string {
 
 func (s *setup) tryOpen() (*Store, error) {
 	log := hclog.New(&hclog.LoggerOptions{Level: hclog.Trace, Output: s.log})
-	return open(s.pools, s.cache, s.group, s.format, log, s.sys)
+	return open(s.pools, s.cache, s.state, s.group, s.format, log, s.sys)
 }
 
 func (s *setup) open(t *testing.T) *Store {
@@ -354,11 +455,28 @@ func nothingLeft(t *testing.T, s *Store) {
 	eventually(t, "the loads end", func() bool {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		return len(s.loads)+len(s.bookings)+len(s.promises)+len(s.making) == 0
+		return len(s.loads)+len(s.bookings)+len(s.removals)+len(s.making)+len(s.converting) == 0 && s.conversion == nil
 	})
 	for _, p := range s.pools {
-		eventually(t, "tmp is empty", func() bool { return len(names(t, filepath.Join(p.path, "tmp"))) == 0 })
+		eventually(t, "tmp is empty", func() bool { return len(names(t, p.dir("tmp"))) == 0 })
 	}
+}
+
+// evictable returns the images that could leave the cache.
+func evictable(t *testing.T, s *Store) []image {
+	t.Helper()
+	var images []image
+	must.NoError(t, s.decide(t.Context(), func() error {
+		v, err := s.look(t.Context())
+		if err != nil {
+			return err
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		images = v.unused(s.cache)
+		return nil
+	}))
+	return images
 }
 
 func eventually(t *testing.T, what string, is func() bool) {
@@ -404,6 +522,7 @@ const childEnv = "NORCA_VM_STORE_TEST_CHILD"
 
 type childOrder struct {
 	Dir     string
+	State   string // the directory of the agent
 	StopAt  string // the step at which the program ends
 	Source  *structs.VMImageSource
 	Cert    []byte
@@ -451,7 +570,8 @@ func runChild(text string) {
 
 	space := &diskSpace{other: &fakeFS{id: 1, total: 1024 * GiB}}
 	sys := system{
-		space: space.get, web: clientWith(cert), patience: time.Minute,
+		space: space.get, web: clientWith(cert), patience: time.Minute, answer: time.Minute,
+		mounted: func(*os.File) (bool, error) { return false, nil }, owner: func(os.FileInfo) int { return os.Geteuid() },
 		step: func(name string) error {
 			if name == order.StopAt {
 				os.Exit(childStopped)
@@ -460,7 +580,7 @@ func runChild(text string) {
 		},
 	}
 	s, err := open([]PoolConfig{{Name: "local", Path: order.Dir, Reserved: "0%", Overcommit: 1}},
-		CacheConfig{Pool: "local", MaxSize: "50GiB"}, -1,
+		CacheConfig{Pool: "local", MaxSize: "50GiB"}, order.State, -1,
 		&halfFormat{Disks: virttest.NewDisks(), in: order.HalfOf}, hclog.NewNullLogger(), sys)
 	fail(err)
 	if !order.OnlySee {
@@ -478,4 +598,12 @@ func onWindows() bool { return runtime.GOOS == "windows" }
 func parallel(t *testing.T) {
 	t.Helper()
 	ci.Parallel(t)
+}
+
+// withoutLength serves data, and does not say how much it is.
+func withoutLength(data []byte) http.HandlerFunc {
+	return func(rw http.ResponseWriter, _ *http.Request) {
+		rw.(http.Flusher).Flush()
+		_, _ = rw.Write(data)
+	}
 }

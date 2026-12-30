@@ -156,6 +156,7 @@ func TestDownload_NoLength(t *testing.T) {
 		_, _ = rw.Write(image)
 	})
 	must.NoError(t, s.Image(t.Context(), request("vm", setup.web.source("/debian", image), 50*MiB)))
+	s.Release("vm") // it needs no space for its disk any more
 
 	ended := make(chan struct{})
 	setup.web.handle("/endless", endless(ended))

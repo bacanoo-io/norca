@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"testing"
 
@@ -58,12 +59,12 @@ func TestStore_Rights(t *testing.T) {
 	for _, mask := range []int{0, 0o077} {
 		setup := newSetup(t)
 		setup.group = guests
+		src := setup.web.file("/debian", []byte("image"))
 		func() {
 			defer syscall.Umask(syscall.Umask(mask))
 			s, err := setup.tryOpen()
 			must.NoError(t, err)
 			defer s.Close()
-			src := setup.web.file("/debian", []byte("image"))
 			must.NoError(t, s.Image(t.Context(), request("vm", src, GiB)))
 			root, err := s.NewRootDisk(t.Context(), "vm", src.Digest, "", GiB)
 			must.NoError(t, err)
@@ -90,8 +91,11 @@ func TestStore_Rights(t *testing.T) {
 			must.NoError(t, s.Close())
 		}()
 
-		// The next agent has another group.
+		// The next agent has another group, and somebody gave the image away.
 		setup.group = guests + 1
+		must.NoError(t, os.Chown(imagePath(setup.dir, src), nobody, nobody))
+		must.NoError(t, os.Chmod(imagePath(setup.dir, src), 0o666))
+		setup.sys.owner = ownerOf
 		s := setup.open(t)
 		entries := names(t, filepath.Join(setup.dir, "images"))
 		must.Len(t, 1, entries)
@@ -151,7 +155,7 @@ func TestOpen_WithTheRealSystem(t *testing.T) {
 	must.NoError(t, first.Close())
 
 	setup.pools[0].Reserved = "25%"
-	s, err := Open(setup.pools, setup.cache, -1, setup.format, first.log)
+	s, err := Open(setup.pools, setup.cache, setup.state, -1, setup.format, first.log)
 	must.NoError(t, err)
 	defer s.Close()
 	must.Eq(t, 64*MiB, s.Space()[0].TotalBytes)
@@ -250,4 +254,138 @@ func TestOpen_BindMount(t *testing.T) {
 	setup.pools = append(setup.pools, PoolConfig{Name: "second", Path: other, Reserved: "0%", Overcommit: 1})
 	_, err := setup.tryOpen()
 	must.ErrorContains(t, err, "same directory")
+}
+
+// bind mounts a directory at another one, and returns the way back.
+func bind(t *testing.T, from, to string) (unmount func()) {
+	t.Helper()
+	if err := unix.Mount(from, to, "", unix.MS_BIND, ""); err != nil {
+		t.Skip("needs the right to mount:", err)
+	}
+	unmount = sync.OnceFunc(func() { must.NoError(t, unix.Unmount(to, unix.MNT_DETACH)) })
+	t.Cleanup(unmount)
+	return unmount
+}
+
+func TestIsMount(t *testing.T) {
+	parallel(t)
+	needRoot(t)
+	is := func(dir string) bool {
+		file, err := os.Open(dir)
+		must.NoError(t, err)
+		defer file.Close()
+		mount, err := isMount(file)
+		must.NoError(t, err)
+		return mount
+	}
+	plain, bound, own := realDir(t, t.TempDir()), realDir(t, t.TempDir()), mountTmpfs(t, "8m")
+	below := filepath.Join(own, "below")
+	must.NoError(t, os.Mkdir(below, 0o700))
+	must.False(t, is(plain))
+	must.False(t, is(bound))
+	must.True(t, is(own))
+	must.False(t, is(below))
+	must.True(t, is("/"))
+	unmount := bind(t, plain, bound) // the same file system
+	must.True(t, is(bound))
+	must.False(t, is(plain))
+	unmount()
+	must.False(t, is(bound))
+}
+
+// The mount of a pool is missing at the start, comes, goes while the agent runs, and
+// comes again. Nothing of the system is replaced but the format and the server.
+func TestOpen_RealMount(t *testing.T) {
+	parallel(t)
+	needRoot(t)
+	setup := newSetup(t)
+	files, far := realDir(t, t.TempDir()), realDir(t, t.TempDir())
+	setup.pools = append(setup.pools, PoolConfig{Name: "far", Path: far, Reserved: "0%", Overcommit: 1000})
+	setup.pools[0].Overcommit = 1000
+	setup.sys.space, setup.sys.mounted, setup.sys.owner = spaceOf, isMount, ownerOf
+	unmount := bind(t, files, far)
+	s := setup.open(t)
+	src := setup.web.file("/debian", []byte("image"))
+	cacheImage(t, s, src)
+	_, err := s.NewRootDisk(t.Context(), "vm", src.Digest, "far", MiB)
+	must.NoError(t, err)
+	must.NoError(t, s.Close())
+	unmount()
+
+	text := "the file system of " + far + " is not mounted"
+	s = setup.open(t)
+	must.StrContains(t, s.Space()[1].Problem, text)
+	must.ErrorContains(t, s.RemoveRootDisk("vm"), text)
+	must.SliceEmpty(t, names(t, far))
+
+	unmount = bind(t, files, far)
+	must.Eq(t, "", s.Space()[1].Problem)
+	must.Eq(t, []string{filepath.Join(far, "vms", "vm")}, s.Strays(func(string) bool { return false }))
+	unmount()
+	must.ErrorContains(t, s.RemoveRootDisk("vm"), text)
+	_, err = s.NewRootDisk(t.Context(), "vm2", src.Digest, "far", MiB)
+	must.ErrorContains(t, err, text)
+	must.SliceEmpty(t, names(t, far))
+
+	unmount = bind(t, files, far)
+	must.NoError(t, s.RemoveRootDisk("vm"))
+	must.SliceEmpty(t, names(t, filepath.Join(files, "vms")))
+	must.NoError(t, s.Close())
+	unmount()
+
+	// The mount is given up.
+	must.NoError(t, os.WriteFile(filepath.Join(far, markerName), nil, 0o600))
+	s = setup.open(t)
+	must.Eq(t, "", s.Space()[1].Problem)
+	must.NoError(t, s.Close())
+}
+
+// A new file system is at the path of a pool while the agent runs.
+func TestPool_NewFileSystemWhileItRuns(t *testing.T) {
+	parallel(t)
+	setup := newSetup(t)
+	setup.dir = mountTmpfs(t, "64m")
+	setup.pools[0].Path = setup.dir
+	setup.sys.space, setup.sys.mounted = spaceOf, isMount
+	s := setup.open(t)
+	src := setup.web.file("/debian", []byte("image"))
+	cacheImage(t, s, src)
+	must.NoError(t, unix.Unmount(setup.dir, unix.MNT_DETACH))
+	must.StrContains(t, s.Space()[0].Problem, "is not mounted")
+	must.NoError(t, unix.Mount("tmpfs", setup.dir, "tmpfs", 0, "size=32m"))
+	must.Eq(t, 32*MiB, s.Space()[0].TotalBytes)
+	must.StrContains(t, setup.log.String(), "another file system is mounted at the pool")
+	must.NoError(t, s.Image(t.Context(), request("vm", src, MiB)))
+	must.Eq(t, 2, setup.web.asked("/debian"))
+}
+
+// The files of a disk cannot be deleted. It has left its place, and its space is
+// taken until a later call deletes them.
+func TestRootDisk_RemovedLater(t *testing.T) {
+	parallel(t)
+	needRoot(t)
+	setup := newSetup(t)
+	busy := ""
+	s := setup.steps(t, func(name string) error {
+		if name != "disk-gone" || busy != "" {
+			return nil
+		}
+		tmp := filepath.Join(setup.dir, "tmp")
+		busy = filepath.Join(tmp, names(t, tmp)[0], "busy")
+		must.NoError(t, os.Mkdir(busy, 0o700))
+		return unix.Mount("tmpfs", busy, "tmpfs", 0, "size=1m")
+	})
+	unmount := sync.OnceFunc(func() { must.NoError(t, unix.Unmount(busy, unix.MNT_DETACH)) })
+	src := setup.web.file("/a", content("a", MiB))
+	cacheImage(t, s, src)
+	_, err := s.NewRootDisk(t.Context(), "vm", src.Digest, "", 600*GiB)
+	must.NoError(t, err)
+	must.ErrorIs(t, s.RemoveRootDisk("vm"), unix.EBUSY)
+	defer unmount()
+	must.SliceEmpty(t, names(t, filepath.Join(setup.dir, "vms")))
+	must.ErrorIs(t, s.Image(t.Context(), request("other", src, 600*GiB)), ErrNoSpace)
+	unmount()
+	must.NoError(t, s.RemoveRootDisk("vm"))
+	nothingLeft(t, s)
+	must.NoError(t, s.Image(t.Context(), request("other", src, 600*GiB)))
 }

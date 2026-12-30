@@ -6,14 +6,20 @@ package store
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/dustin/go-humanize"
+	"github.com/hashicorp/go-hclog"
+
+	"github.com/bacanoo-io/norca/norca/helper/uuid"
+	"github.com/bacanoo-io/norca/norca/lib/file"
 )
 
 const (
@@ -25,6 +31,7 @@ const (
 	// pool has a lock on it.
 	markerName = "norca-pool"
 	markerText = "This directory has the disks of VMs of Norca. Its directory tmp is emptied at each start of the agent.\n"
+	markerID   = "ID: "
 )
 
 // passMode is for directories that the user of the VMs has to pass. It cannot list
@@ -34,12 +41,37 @@ const passMode fs.FileMode = 0o711
 // pool is a directory for disks.
 type pool struct {
 	name       string
-	path       string // without links
+	config     PoolConfig
 	reserved   reserve
 	overcommit float64
+	imageGroup int // see Open
 
-	info os.FileInfo // of the directory when it was opened
-	lock *os.File    // nil until the pool is taken
+	sys    *system
+	log    hclog.Logger
+	memory *memory
+	others []*pool
+
+	mu      sync.Mutex // never held while somebody looks at a file
+	job     *job       // the one that runs, or nil
+	running int        // jobs, and work in the background
+	idle    *sync.Cond // running is 0
+	closed  bool
+	opened  *opened // nil until the pool was there once
+	problem string  // that the log has, empty if there is none
+}
+
+// opened is a pool that this agent has.
+type opened struct {
+	found
+	lock    *os.File
+	foreign map[string]bool // digests of images that belonged to another user
+}
+
+// found is the directory of a pool as it is now.
+type found struct {
+	path  string // without links
+	info  os.FileInfo
+	mount bool // it is a mount of its own
 }
 
 // fileSystem is the space where a pool is. Two pools with the same id share it.
@@ -82,7 +114,7 @@ func parseSize(text string) (int64, error) {
 	return int64(bytes), nil
 }
 
-// readPools checks the configuration. It changes nothing on the disk.
+// readPools checks the configuration. It does not look at the disk.
 func readPools(configs []PoolConfig) ([]*pool, error) {
 	if len(configs) == 0 {
 		return nil, errors.New("no pool for the disks of VMs is configured")
@@ -94,11 +126,18 @@ func readPools(configs []PoolConfig) ([]*pool, error) {
 			return nil, fmt.Errorf("pool %q: %w", c.Name, err)
 		}
 		for _, other := range pools {
-			if err := apart(p, other); err != nil {
-				return nil, err
+			if other.name == p.name {
+				return nil, fmt.Errorf("two pools have the name %q", p.name)
 			}
 		}
 		pools = append(pools, p)
+	}
+	for _, p := range pools {
+		for _, other := range pools {
+			if other != p {
+				p.others = append(p.others, other)
+			}
+		}
 	}
 	return pools, nil
 }
@@ -117,142 +156,282 @@ func readPool(c PoolConfig) (*pool, error) {
 	if !filepath.IsAbs(c.Path) {
 		return nil, fmt.Errorf("%q is not a full path", c.Path)
 	}
-	path, err := filepath.EvalSymlinks(c.Path)
+	p := &pool{name: c.Name, config: c, reserved: reserved, overcommit: c.Overcommit}
+	p.idle = sync.NewCond(&p.mu)
+	return p, nil
+}
+
+// find looks at the directory of the pool. It is opened for that: on Windows, os.Stat
+// would look at the identity of the directory only later, and on Linux it can be a
+// mount that comes when somebody opens it.
+func (p *pool) find() (found, error) {
+	path, err := filepath.EvalSymlinks(p.config.Path)
 	if errors.Is(err, fs.ErrNotExist) {
 		// Making it would hide a mount that is missing, and fill the disk of the system.
-		return nil, fmt.Errorf("the directory %s does not exist. Is its file system mounted?", c.Path)
+		return found{}, fmt.Errorf("the directory %s does not exist. Is its file system mounted?", p.config.Path)
 	}
 	if err != nil {
-		return nil, err
+		return found{}, err
 	}
-	info, err := dirInfo(path)
+	dir, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return found{}, err
 	}
-	return &pool{name: c.Name, path: path, reserved: reserved, overcommit: c.Overcommit, info: info}, nil
+	defer dir.Close()
+	info, err := dir.Stat()
+	if err != nil {
+		return found{}, err
+	}
+	if !info.IsDir() {
+		return found{}, fmt.Errorf("%s is not a directory", path)
+	}
+	mount, err := p.sys.mounted(dir)
+	return found{path, info, mount}, err
 }
 
 // apart refuses two pools that would count and clean the same files.
-func apart(a, b *pool) error {
+func apart(p *pool, a found, other *pool, b found) error {
 	switch {
-	case a.name == b.name:
-		return fmt.Errorf("two pools have the name %q", a.name)
 	case os.SameFile(a.info, b.info):
-		return fmt.Errorf("the pools %q and %q are the same directory", b.name, a.name)
+		return fmt.Errorf("the pools %q and %q are the same directory", p.name, other.name)
 	case inside(a, b):
-		return fmt.Errorf("the pool %q is inside of the pool %q", a.name, b.name)
+		return fmt.Errorf("the pool %q is inside of the pool %q", p.name, other.name)
 	case inside(b, a):
-		return fmt.Errorf("the pool %q is inside of the pool %q", b.name, a.name)
+		return fmt.Errorf("the pool %q is inside of the pool %q", other.name, p.name)
 	}
 	return nil
 }
 
 // inside compares the directories and not their names, because one directory can
 // have several.
-func inside(p, outer *pool) bool {
-	for dir := p.path; ; {
+func inside(in, outer found) bool {
+	for dir := in.path; ; {
 		parent := filepath.Dir(dir)
 		if parent == dir {
 			return false
 		}
-		if info, err := dirInfo(parent); err == nil && os.SameFile(info, outer.info) {
+		if info, err := os.Stat(parent); err == nil && os.SameFile(info, outer.info) {
 			return true
 		}
 		dir = parent
 	}
 }
 
-// dirInfo describes a directory. It is opened for that: on Windows, os.Stat would
-// look at the identity of the directory only later.
-func dirInfo(path string) (os.FileInfo, error) {
-	dir, err := os.Open(path)
+// ready says if the pool can be used. It is the first step of each job. The
+// directory has to be the one that was opened: if a file system is gone, the
+// directory below its mount is there, and it is on the disk of the system. A pool
+// that was away and is there again is opened here.
+func (p *pool) ready() error {
+	err := p.open()
 	if err != nil {
-		return nil, err
+		err = &awayError{text: fmt.Sprintf("the pool %q is gone: %v", p.name, err)}
 	}
-	defer dir.Close()
-	info, err := dir.Stat()
-	if err == nil && !info.IsDir() {
-		err = fmt.Errorf("%s is not a directory", path)
-	}
-	return info, err
+	p.report(err)
+	return err
 }
 
-// check says if the directory is still that one which was opened. If the file
-// system of a pool is gone, the directory below its mount is there, and it is on
-// the disk of the system.
-func (p *pool) check() error {
-	info, err := dirInfo(p.path)
-	if err == nil && !os.SameFile(info, p.info) {
-		err = errors.New("another directory is there now")
-	}
+// report writes each change into the log once.
+func (p *pool) report(err error) {
+	problem := ""
 	if err != nil {
-		return fmt.Errorf("the pool %q is gone, is the file system of %s mounted? %w", p.name, p.path, err)
+		problem = err.Error()
 	}
-	return nil
+	p.mu.Lock()
+	before := p.problem
+	p.problem = problem
+	p.mu.Unlock()
+	switch {
+	case problem == before:
+	case problem == "":
+		p.log.Info("the pool can be used again", "pool", p.name, "path", p.config.Path)
+	default:
+		p.log.Warn("a pool cannot be used", "pool", p.name, "path", p.config.Path, "error", problem)
+	}
 }
 
-// take makes the directory a pool of this agent, and empties tmp.
-func (p *pool) take() error {
-	err := p.takeLock()
-	for _, name := range []string{imagesDir, vmsDir, tmpDir} {
-		if err == nil {
-			err = makeDir(p.dir(name))
-		}
-	}
-	if err == nil {
-		err = p.emptyTmp()
-	}
-	if err != nil {
-		return fmt.Errorf("opening the pool %q: %w", p.name, p.ifFull(err))
-	}
-	return nil
+func (p *pool) current() *opened {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.opened
 }
 
-func (p *pool) takeLock() error {
-	path := p.dir(markerName)
-	file, err := os.OpenFile(path, os.O_RDWR, 0)
-	if errors.Is(err, fs.ErrNotExist) {
-		if err = p.checkUnused(); err == nil {
-			file, err = os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
-		}
-	}
+func (p *pool) open() error {
+	now, err := p.find()
 	if err != nil {
 		return err
 	}
-	switch err := lockFile(file); {
-	case errors.Is(err, errLocked):
-		return errors.Join(fmt.Errorf("another agent uses the pool %q", p.name), file.Close())
-	case err != nil:
-		return errors.Join(fmt.Errorf("locking %s: %w", path, err), file.Close())
+	before := p.current()
+	if before != nil {
+		if before.path == now.path && os.SameFile(before.info, now.info) {
+			return nil
+		}
+		// While the agent runs, only a file system comes and goes.
+		if known, _ := p.memory.of(p.config.Path); !now.mount && !known.Mount {
+			return fmt.Errorf("another directory is at %s now", p.config.Path)
+		}
 	}
-	p.lock = file
-	_, err = file.WriteAt([]byte(markerText), 0)
-	return err
+	return p.take(now, before)
+}
+
+// take makes the directory a pool of this agent, and empties tmp.
+func (p *pool) take(now found, before *opened) (err error) {
+	for _, other := range p.others {
+		if o := other.current(); o != nil {
+			if err := apart(p, now, other, o.found); err != nil {
+				return err
+			}
+		}
+	}
+	if err := p.lost(now); err != nil {
+		return err
+	}
+	if err := p.hasSpace(now); err != nil {
+		return err
+	}
+	if before != nil {
+		// The former file system can be unmounted now, or it is this one in a new mount.
+		p.mu.Lock()
+		p.opened = nil
+		p.mu.Unlock()
+		if err := before.lock.Close(); err != nil {
+			p.log.Warn("cannot close the former directory of a pool", "pool", p.name, "error", err)
+		}
+	}
+	lock, err := p.takeMarker(now)
+	if err != nil {
+		return p.ifFull(err)
+	}
+	o := &opened{found: now, lock: lock, foreign: map[string]bool{}}
+	for _, name := range []string{imagesDir, vmsDir, tmpDir} {
+		if err == nil {
+			err = makeDir(filepath.Join(now.path, name))
+		}
+	}
+	if err == nil {
+		err = emptyDir(filepath.Join(now.path, tmpDir))
+	}
+	if err == nil {
+		err = p.takeImages(o)
+	}
+	if err != nil {
+		return errors.Join(p.ifFull(err), lock.Close())
+	}
+
+	p.mu.Lock()
+	p.opened = o
+	p.mu.Unlock()
+	return nil
+}
+
+func (p *pool) hasSpace(now found) error {
+	space, err := p.sys.space(now.path)
+	if err != nil {
+		return fmt.Errorf("the space of the pool %q: %w", p.name, err)
+	}
+	if p.reserved.of(space.total) >= space.total {
+		return fmt.Errorf("the pool %q has %s, and all of it is reserved", p.name, human(space.total))
+	}
+	return nil
+}
+
+// lost says if the file system of the pool is not mounted. What is found then is on
+// the disk of the system, and nothing is written there.
+func (p *pool) lost(now found) error {
+	known, _ := p.memory.of(p.config.Path)
+	if now.mount || !known.Mount {
+		return nil
+	}
+	// Only an operator makes an empty marker. Another one is no proof: the directory
+	// below a mount can be an older pool, or even a copy of this one.
+	path := filepath.Join(now.path, markerName)
+	info, err := os.Lstat(path)
+	if err == nil && info.Size() == 0 {
+		return nil
+	}
+	return fmt.Errorf("the file system of %s is not mounted, and it was before. Mount it, and the pool is there again. "+
+		"If the pool has to be in the directory itself from now on, make an empty file %s, in place of one that is there",
+		p.config.Path, path)
+}
+
+// takeMarker locks the marker of a pool, and makes one in a new pool.
+func (p *pool) takeMarker(now found) (_ *os.File, err error) {
+	path := filepath.Join(now.path, markerName)
+	known, isKnown := p.memory.of(p.config.Path)
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+		if err := checkUnused(now.path); err != nil {
+			return nil, err
+		}
+	}
+	marker, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, marker.Close())
+		}
+	}()
+	switch err := lockFile(marker); {
+	case errors.Is(err, errLocked):
+		return nil, fmt.Errorf("another agent uses the pool %q", p.name)
+	case err != nil:
+		return nil, fmt.Errorf("locking %s: %w", path, err)
+	}
+	id, err := markerIDOf(marker)
+	if err != nil {
+		return nil, err
+	}
+	if id == "" {
+		id = uuid.Generate()
+		if _, err := marker.WriteAt([]byte(markerText+markerID+id+"\n"), 0); err != nil {
+			return nil, err
+		}
+		if err := errors.Join(marker.Sync(), file.SyncDir(now.path)); err != nil {
+			return nil, err
+		}
+	}
+
+	warn := func(text string) { p.log.Warn(text, "pool", p.name, "path", p.config.Path) }
+	switch {
+	case isKnown && now.mount && id != known.ID:
+		warn("another file system is mounted at the pool, and it is a new pool now")
+	case isKnown && !now.mount && id != known.ID:
+		warn("the pool was here before, and its files are gone. It begins new. If a file system belongs there, it is not mounted")
+	case !isKnown && !now.mount:
+		warn("a new pool begins in a directory that is no mount of its own. If a file system belongs there, it is not mounted")
+	}
+	// Before anything else is written there.
+	return marker, p.memory.set(p.config.Path, knownPool{ID: id, Mount: now.mount})
+}
+
+// markerIDOf reads the ID of a pool. It is empty if an operator made the marker.
+func markerIDOf(marker *os.File) (string, error) {
+	text, err := io.ReadAll(io.NewSectionReader(marker, 0, 4096))
+	if err != nil {
+		return "", err
+	}
+	for line := range strings.Lines(string(text)) {
+		if id, found := strings.CutPrefix(strings.TrimSpace(line), markerID); found {
+			return id, nil
+		}
+	}
+	return "", nil
 }
 
 // checkUnused refuses a directory where somebody else has the names of a pool. With
 // "/" as a pool, tmp would be that of the system, and it is emptied.
-func (p *pool) checkUnused() error {
+func checkUnused(dir string) error {
 	for _, name := range []string{imagesDir, vmsDir, tmpDir} {
-		_, err := os.Lstat(p.dir(name))
+		_, err := os.Lstat(filepath.Join(dir, name))
 		if err == nil {
 			return fmt.Errorf("%s is no pool of Norca, but it has a directory %q. Take another directory. "+
-				"If it is a pool, make an empty file %q in it", p.path, name, markerName)
+				"If it is a pool, make an empty file %q in it", dir, name, markerName)
 		}
 		if !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 	}
 	return nil
-}
-
-func (p *pool) giveFree() error {
-	if p.lock == nil {
-		return nil
-	}
-	err := p.lock.Close() // this ends the lock
-	p.lock = nil
-	return err
 }
 
 // makeDir makes a directory of a pool, or takes the one that is there. It does not
@@ -271,15 +450,77 @@ func makeDir(path string) error {
 	return os.Chmod(path, passMode) // Mkdir follows the umask of the agent
 }
 
-func (p *pool) emptyTmp() error {
-	entries, err := os.ReadDir(p.dir(tmpDir))
+func emptyDir(path string) error {
+	entries, err := os.ReadDir(path)
 	if err != nil {
 		return err
 	}
 	for _, e := range entries {
-		if err := os.RemoveAll(filepath.Join(p.dir(tmpDir), e.Name())); err != nil {
+		if err := os.RemoveAll(filepath.Join(path, e.Name())); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// takeImages gives the images their owner and their rights back. The group can be
+// another one since the last start, and somebody can have given an image away.
+func (p *pool) takeImages(o *opened) error {
+	dir := filepath.Join(o.path, imagesDir)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		digest, _, _ := strings.Cut(e.Name(), ".")
+		if !validSum.MatchString(digest) || !e.Type().IsRegular() {
+			continue
+		}
+		p.alive()
+		info, err := e.Info()
+		if err != nil {
+			return err
+		}
+		if user := p.sys.owner(info); user != os.Geteuid() {
+			o.foreign[digest] = true
+			p.log.Warn("an image belonged to another user, who could change it. It stays only if a disk needs it",
+				"pool", p.name, "digest", digestPrefix+digest, "uid", user)
+		}
+		if err := p.giveToGroup(filepath.Join(dir, e.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// giveToGroup lets the user of the VMs read an image, and nothing more. It belongs to
+// the agent. The image is on the disk with its rights then.
+func (p *pool) giveToGroup(path string) error {
+	image, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	mode := fs.FileMode(0o600)
+	if p.imageGroup >= 0 {
+		mode = 0o640
+	}
+	// The group first, or another one could read it for a moment.
+	if user := os.Geteuid(); user >= 0 { // not on Windows
+		err = image.Chown(user, p.imageGroup)
+	}
+	if err == nil {
+		err = image.Chmod(mode)
+	}
+	if err == nil {
+		err = image.Sync()
+	}
+	return errors.Join(err, image.Close())
+}
+
+// dir is a directory of a pool that was opened.
+func (p *pool) dir(name string) string {
+	if o := p.current(); o != nil {
+		return filepath.Join(o.path, name)
+	}
+	return filepath.Join(p.config.Path, name)
 }
