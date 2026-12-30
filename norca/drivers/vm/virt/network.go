@@ -19,6 +19,11 @@ import (
 // the changes, as with a restart of the host. And it counts only for the network
 // in which it was made: a new network for the same allocation, also one with the
 // same name, never gets the address or MAC of the old one.
+//
+// After each error of Connect the driver calls Disconnect, with a context of its own:
+// the work of a call that was given up can go on after the call.
+//
+// virttest.RunNetworkTests is the contract as tests.
 type HostNetwork interface {
 	// Check says what the network of this host can do. An error means that no VM
 	// can have a network here.
@@ -38,6 +43,22 @@ type HostNetwork interface {
 	// after the connection was lost. Without a name it is for all cards of the VM.
 	// It is no error if nothing is there any more.
 	Disconnect(ctx context.Context, c *Connection) error
+
+	// Cards returns the cards that are written down at this host, in no order. The
+	// client can lose what it knew of its tasks, and nobody would ever call
+	// Disconnect for their cards. So at its start the driver asks for all, and takes
+	// away those that belong to no task.
+	Cards(ctx context.Context) ([]KnownCard, error)
+}
+
+// KnownCard is a card that Connect wrote down.
+type KnownCard struct {
+	ID      VMID
+	Name    string
+	Network string
+	// Counts is false if the network is gone, or if it is a new one with the same
+	// name. The guest is cut off then. Disconnect takes away what is left.
+	Counts bool
 }
 
 // CardMode is the way of a card into the network of its allocation.

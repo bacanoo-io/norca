@@ -15,10 +15,12 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/drivers/vm/virt"
+	"github.com/bacanoo-io/norca/norca/drivers/vm/virt/virttest"
 	"github.com/containernetworking/plugins/pkg/ns"
 	"github.com/shoenig/test/must"
 	"github.com/vishvananda/netlink"
@@ -50,18 +52,16 @@ func TestConnect_ReachAndReturn(t *testing.T) {
 	must.Eq(t, virt.Card{Name: "main", Device: conn.Card.Device, MAC: "52:54:00:01:02:03", MTU: testMTU}, conn.Card)
 	must.Eq(t, allocSettings, conn.Restore)
 	in(t, a, func(*netlink.Handle) error {
-		for _, settings := range []map[string]string{guestSettings, changedSettings} {
-			for name, want := range settings {
-				got, err := os.ReadFile(filepath.Join(h.proc, "sys/net", name))
-				if os.IsNotExist(err) && strings.HasPrefix(name, "ipv6/") {
-					continue // the kernel has none
-				}
-				if err != nil {
-					return err
-				}
-				if strings.TrimSpace(string(got)) != want {
-					return fmt.Errorf("%s is %s", name, got)
-				}
+		for _, s := range slices.Concat(guestSettings, changedSettings) {
+			got, err := os.ReadFile(filepath.Join(h.proc, "sys/net", s.name))
+			if os.IsNotExist(err) && strings.HasPrefix(s.name, "ipv6/") {
+				continue // the kernel has none
+			}
+			if err != nil {
+				return err
+			}
+			if strings.TrimSpace(string(got)) != s.value {
+				return fmt.Errorf("%s is %s", s.name, got)
 			}
 		}
 		return nil
@@ -168,6 +168,26 @@ func TestConnect_WrongSender(t *testing.T) {
 	a, other := h.alloc(t), h.alloc(t)
 	vm := h.guest(t, mustConnect(t, h.network(t), a.config("a", macA)))
 	outside := receive(t, h.outside, 9999)
+	// Else the kernel would not take a wrong neighbor in the first second.
+	h.set(t, a, map[string]string{"ipv4/neigh/" + guestInterface + "/locktime": "0"})
+
+	// wrongNeighbor says if the namespace learned something else than where the guest is.
+	wrongNeighbor := func() (wrong string) {
+		in(t, a, func(l *netlink.Handle) error {
+			link, err := l.LinkByName(guestInterface)
+			if err != nil {
+				return err
+			}
+			neighbors, err := l.NeighList(link.Attrs().Index, netlink.FAMILY_V4)
+			for _, n := range neighbors {
+				if len(n.HardwareAddr) == 6 && n.State&unix.NUD_NOARP == 0 && (n.IP.String() != "192.0.0.2" || mac(n.HardwareAddr) != macA) {
+					wrong += fmt.Sprintf("%s is at %s ", n.IP, n.HardwareAddr)
+				}
+			}
+			return err
+		})
+		return wrong
+	}
 
 	udp := func(from mac, source, text string) []byte {
 		return frame(gatewayMAC, from, etherIPv4, packet(source, outsideAddr, 9999, text))
@@ -225,27 +245,17 @@ func TestConnect_WrongSender(t *testing.T) {
 			}
 			return nil
 		})
-		must.False(t, outside.has(tc.name), must.Sprintf("%s arrived", tc.name))
-		must.Eq(t, before+1, counters(t, a)[tc.counter], must.Sprint(tc.name))
+		// The test goes on, to see for each frame what it does.
+		if outside.has(tc.name) {
+			t.Errorf("%s: the packet arrived", tc.name)
+		}
+		if wrong := wrongNeighbor(); wrong != "" {
+			t.Errorf("%s: the namespace learned that %s", tc.name, wrong)
+		}
+		if got := counters(t, a)[tc.counter]; got != before+1 {
+			t.Errorf("%s: the counter %s went from %d to %d", tc.name, tc.counter, before, got)
+		}
 	}
-
-	// The namespace learned nothing wrong.
-	in(t, a, func(l *netlink.Handle) error {
-		link, err := l.LinkByName(guestInterface)
-		if err != nil {
-			return err
-		}
-		neighbors, err := l.NeighList(link.Attrs().Index, netlink.FAMILY_V4)
-		if err != nil {
-			return err
-		}
-		for _, n := range neighbors {
-			if len(n.HardwareAddr) == 6 && n.State&unix.NUD_NOARP == 0 && (n.IP.String() != "192.0.0.2" || mac(n.HardwareAddr) != macA) {
-				return fmt.Errorf("%s is at %s", n.IP, n.HardwareAddr)
-			}
-		}
-		return nil
-	})
 	reaches(t, h.outside, fmt.Sprintf("%s:%d", hostAddr, a.hostPort), "a sees "+outsideAddr)
 }
 
@@ -458,14 +468,35 @@ func TestConnect_RulesOfTheNamespaceHold(t *testing.T) {
 // did not translate.
 func TestConnect_ForwardsNothingElse(t *testing.T) {
 	h := newTestHost(t)
-	a := h.alloc(t)
+	a, behind := h.alloc(t), h.alloc(t)
+
+	// The way from the node to another allocation leads through this one. It works as
+	// long as there is no card. UDP, because the answers would take another way.
+	in(t, h.node, func(l *netlink.Handle) error { return addRoute(l, "203.0.113.0/24", a.addr) })
+	in(t, a, func(l *netlink.Handle) error { return addRoute(l, "203.0.113.0/24", behind.addr) })
+	in(t, behind, func(l *netlink.Handle) error { return setUp(l, "lo", "203.0.113.1/32") })
+	h.set(t, a, map[string]string{"ipv4/ip_forward": "1", "ipv4/conf/all/send_redirects": "0", "ipv4/conf/eth0/send_redirects": "0"})
+	target := receive(t, behind, 9999)
+	eventually(t, "through the namespace", func() error {
+		sendTo(t, h.node, "203.0.113.1:9999", "without a card")
+		time.Sleep(10 * time.Millisecond)
+		if !target.has("without a card") {
+			return fmt.Errorf("it did not arrive")
+		}
+		return nil
+	})
+
 	vm := h.guest(t, mustConnect(t, h.network(t), a.config("a", macA)))
 	reaches(t, h.node, fmt.Sprintf("%s:%d", a.addr, webPort), "a sees "+bridgeAddr)
 	before := counters(t, a)[counterNotForwarded]
-
-	in(t, h.node, func(l *netlink.Handle) error { return addRoute(l, "203.0.113.0/24", a.addr) })
-	blocked(t, h.node, "203.0.113.1:80")
-	must.Greater(t, before, counters(t, a)[counterNotForwarded])
+	sendTo(t, h.node, "203.0.113.1:9999", "with a card")
+	eventually(t, "the packet is dropped or arrives", func() error {
+		if !target.has("with a card") && counters(t, a)[counterNotForwarded] == before {
+			return fmt.Errorf("neither")
+		}
+		return nil
+	})
+	must.False(t, target.has("with a card"), must.Sprint("the namespace forwarded a packet"))
 
 	// The end of a connection that nobody knows.
 	before = counters(t, a)[counterNotForwarded]
@@ -680,7 +711,7 @@ func TestResume_AnswersAgain(t *testing.T) {
 func TestConnect_NewNetworkWithTheSamePath(t *testing.T) {
 	h := newTestHost(t)
 	first, second := h.alloc(t), h.alloc(t)
-	other := map[string]string{"ipv4/ip_forward": "1", "ipv4/conf/all/send_redirects": "0"}
+	other := map[string]string{"ipv4/ip_forward": "1", "ipv4/conf/all/send_redirects": "0", "ipv4/conf/all/accept_redirects": "1"}
 	h.set(t, second, other)
 	before := h.snapshot(t, second)
 	path := filepath.Join(t.TempDir(), "network")
@@ -764,6 +795,137 @@ func TestConnect_GivenUp(t *testing.T) {
 		must.Eq(t, before, [][]string{h.snapshot(t, h.node), h.snapshot(t, a), h.files(t)}, must.Sprintf("after %d", after))
 	}
 	mustConnect(t, n, a.config("a", macA))
+}
+
+// lastMoment is a context that ends when somebody asks it for the last time, and gives
+// that answer only after the caller is gone.
+type lastMoment struct {
+	context.Context
+	last  int // the number of that question
+	asked atomic.Int64
+	ended chan struct{}
+	gone  chan struct{}
+}
+
+func (c *lastMoment) Done() <-chan struct{} { return c.ended }
+
+func (c *lastMoment) Err() error {
+	switch n := int(c.asked.Add(1)); {
+	case n < c.last:
+		return nil
+	case n == c.last:
+		close(c.ended)
+		<-c.gone
+		return nil
+	default:
+		return context.Canceled
+	}
+}
+
+// A Connect that nobody waits for any more when all is there takes the card away too.
+func TestConnect_GivenUpAtTheEnd(t *testing.T) {
+	h := newTestHost(t)
+	a := h.alloc(t)
+	n := h.network(t)
+	before := [][]string{h.snapshot(t, h.node), h.snapshot(t, a), h.files(t)}
+	ctx := &lastMoment{Context: t.Context(), last: len((&card{}).steps()) + 2, ended: make(chan struct{}), gone: make(chan struct{})}
+	conn, err := n.Connect(ctx, a.config("a", macA))
+	close(ctx.gone)
+	must.ErrorIs(t, err, context.Canceled)
+	must.Nil(t, conn)
+
+	// The next call waits until all is done.
+	cards, err := n.Cards(t.Context())
+	must.NoError(t, err)
+	must.SliceEmpty(t, cards)
+	must.MapEmpty(t, n.servers)
+	must.Eq(t, before, [][]string{h.snapshot(t, h.node), h.snapshot(t, a), h.files(t)})
+}
+
+// A neighbor in the network of the allocation does not reach the guest by its private
+// address. The way by the address of the allocation works.
+func TestConnect_PrivateAddressFromOutside(t *testing.T) {
+	h := newTestHost(t)
+	a := h.alloc(t)
+	vm := h.guest(t, mustConnect(t, h.network(t), a.config("a", macA)))
+	guest := receive(t, vm, 9999)
+	in(t, h.node, func(l *netlink.Handle) error { return addRoute(l, "192.0.0.2/32", a.addr) })
+	reaches(t, h.node, fmt.Sprintf("%s:%d", a.addr, webPort), "a sees "+bridgeAddr)
+	before := counters(t, a)[counterNotForwarded]
+
+	sendTo(t, h.node, "192.0.0.2:9999", "private")
+	eventually(t, "the packet is dropped or arrives", func() error {
+		if !guest.has("private") && counters(t, a)[counterNotForwarded] == before {
+			return fmt.Errorf("neither")
+		}
+		return nil
+	})
+	must.False(t, guest.has("private"))
+	blocked(t, h.node, fmt.Sprintf("192.0.0.2:%d", webPort))
+	reaches(t, h.node, fmt.Sprintf("%s:%d", a.addr, webPort), "a sees "+bridgeAddr)
+}
+
+// Somebody took the redirect of one interface away. All interfaces are there, but the
+// guest is cut off.
+func TestResume_NoRedirect(t *testing.T) {
+	h := newTestHost(t)
+	a := h.alloc(t)
+	n := h.network(t)
+	conn := mustConnect(t, n, a.config("a", macA))
+	tap, pair := deviceNames(conn.Config.ID, conn.Config.Name)
+	for _, name := range []string{tap, pair} {
+		conn = mustConnect(t, n, a.config("a", macA))
+		must.NoError(t, n.Resume(t.Context(), conn))
+		in(t, h.node, func(l *netlink.Handle) error {
+			link, err := l.LinkByName(name)
+			if err != nil {
+				return err
+			}
+			filters, err := l.FilterList(link, netlink.HANDLE_MIN_INGRESS)
+			if err != nil {
+				return err
+			}
+			for _, f := range filters {
+				if err := l.FilterDel(f); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		must.ErrorContains(t, n.Resume(t.Context(), conn), "the frames of "+name+" are not redirected")
+	}
+}
+
+// The contract of virt.HostNetwork, with cards in real networks.
+func TestContract(t *testing.T) {
+	requireRoot(t)
+	virttest.RunNetworkTests(t, func(tb testing.TB) *virttest.NetworkHost {
+		t := tb.(*testing.T)
+		h := newTestHost(t)
+		dir := t.TempDir()
+		var client *Network
+		return &virttest.NetworkHost{
+			Client: func(testing.TB) virt.HostNetwork {
+				if client != nil {
+					die(client)
+				}
+				client = h.network(t)
+				return client
+			},
+			NewConfig: func(testing.TB) *virt.CardConfig {
+				a := h.alloc(t)
+				c := a.config(fmt.Sprint(h.allocs), macA)
+				c.Network = filepath.Join(dir, fmt.Sprint(h.allocs))
+				must.NoError(t, os.Symlink(pathOf(a), c.Network))
+				return c
+			},
+			EndNetwork: func(_ testing.TB, network string) { must.NoError(t, os.Remove(network)) },
+			RenewNetwork: func(_ testing.TB, network string) {
+				must.NoError(t, os.Remove(network))
+				must.NoError(t, os.Symlink(pathOf(h.alloc(t)), network))
+			},
+		}
+	})
 }
 
 // The new network with the same path has the card of another VM. Resume does not take
@@ -893,9 +1055,11 @@ func TestCheck(t *testing.T) {
 
 // The names of the settings are those that the snapshots of the tests look at.
 func TestChangedSettings(t *testing.T) {
-	for name := range changedSettings {
-		must.MapContainsKey(t, allocSettings, name)
-		must.False(t, strings.HasPrefix(name, "/"))
+	for _, s := range changedSettings {
+		must.MapContainsKey(t, allocSettings, s.name)
+		must.False(t, strings.HasPrefix(s.name, "/"))
 	}
+	// The kernel sets others with it.
+	must.Eq(t, "ipv4/ip_forward", changedSettings[0].name)
 	must.MapLen(t, len(changedSettings), allocSettings)
 }

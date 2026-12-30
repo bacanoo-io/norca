@@ -28,6 +28,7 @@ type Network struct {
 	mu    sync.Mutex
 	made  int
 	cards map[cardKey]virt.Connection
+	ended map[cardKey]bool // the network of the card is gone
 }
 
 type cardKey struct {
@@ -40,6 +41,7 @@ func NewNetwork() *Network {
 	return &Network{
 		faults: newFaults(reflect.TypeFor[virt.HostNetwork]()),
 		cards:  map[cardKey]virt.Connection{},
+		ended:  map[cardKey]bool{},
 	}
 }
 
@@ -58,6 +60,30 @@ func (n *Network) Connections() []virt.Connection {
 	return all
 }
 
+// EndNetwork takes the network of an allocation away, while its cards are still
+// connected. A network that Connect gets later is a new one, also with this name.
+func (n *Network) EndNetwork(network string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for key, c := range n.cards {
+		if c.Config.Network == network {
+			n.ended[key] = true
+		}
+	}
+}
+
+func (n *Network) Cards(ctx context.Context) ([]virt.KnownCard, error) {
+	return answer(ctx, n.faults, "Cards", func() ([]virt.KnownCard, error) {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		var all []virt.KnownCard
+		for key, c := range n.cards {
+			all = append(all, virt.KnownCard{ID: key.id, Name: key.name, Network: c.Config.Network, Counts: !n.ended[key]})
+		}
+		return all, nil
+	})
+}
+
 func (n *Network) Check(ctx context.Context) (map[string]bool, error) {
 	return answer(ctx, n.faults, "Check", func() (map[string]bool, error) {
 		return map[string]bool{string(virt.CardTranslated): true, string(virt.CardDirect): true}, nil
@@ -73,7 +99,8 @@ func (n *Network) Connect(ctx context.Context, c *virt.CardConfig) (*virt.Connec
 		}
 		key := cardKey{c.ID, c.Name}
 		conn, ok := n.cards[key]
-		if !ok || conn.Config.Network != c.Network {
+		if !ok || n.ended[key] || conn.Config.Network != c.Network {
+			delete(n.ended, key)
 			n.made++
 			conn = virt.Connection{}
 			conn.Card = virt.Card{Name: c.Name, Device: fmt.Sprintf("card%d", n.made), MTU: 1500}

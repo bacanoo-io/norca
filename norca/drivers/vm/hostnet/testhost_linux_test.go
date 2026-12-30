@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -90,7 +91,13 @@ func in(t testing.TB, n ns.NetNS, f func(h *netlink.Handle) error) {
 func (h *testHost) set(t *testing.T, n ns.NetNS, settings map[string]string) {
 	t.Helper()
 	in(t, n, func(*netlink.Handle) error {
-		for name, value := range settings {
+		// The kernel sets others with ip_forward, so this one is first.
+		const first = "ipv4/ip_forward"
+		for _, name := range slices.Concat([]string{first}, slices.Collect(maps.Keys(settings))) {
+			value, ok := settings[name]
+			if !ok {
+				continue
+			}
 			if err := os.WriteFile(filepath.Join(h.proc, "sys/net", name), []byte(value), 0o644); err != nil {
 				return err
 			}
@@ -202,8 +209,9 @@ type testAlloc struct {
 	hostPort int
 }
 
-// The settings that a new namespace has here, whatever the machine of the test has.
-var allocSettings = map[string]string{"ipv4/ip_forward": "0", "ipv4/conf/all/send_redirects": "1"}
+// The settings that a new namespace has here, whatever the machine of the test has. The
+// host does not take redirects.
+var allocSettings = map[string]string{"ipv4/ip_forward": "0", "ipv4/conf/all/send_redirects": "1", "ipv4/conf/all/accept_redirects": "0"}
 
 func (h *testHost) alloc(t *testing.T) *testAlloc {
 	t.Helper()
@@ -519,6 +527,20 @@ func receive(t *testing.T, n ns.NetNS, port int) *inbox {
 		}
 	}()
 	return b
+}
+
+// sendTo sends one packet of UDP.
+func sendTo(t *testing.T, from ns.NetNS, addr, text string) {
+	t.Helper()
+	in(t, from, func(*netlink.Handle) error {
+		c, err := net.Dial("udp4", addr)
+		if err != nil {
+			return err
+		}
+		defer c.Close()
+		_, err = c.Write([]byte(text))
+		return err
+	})
 }
 
 // The frames that a test makes by hand.

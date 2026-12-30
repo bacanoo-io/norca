@@ -51,6 +51,10 @@ func TestRecords(t *testing.T) {
 
 	// Another agent finds them.
 	r = records{r.dir}
+	every, damaged, err := r.list()
+	must.NoError(t, err)
+	must.SliceEmpty(t, damaged)
+	must.SliceContainsAll(t, []*record{first, second, other}, every)
 	got, err := r.read(testID, "main")
 	must.NoError(t, err)
 	must.Eq(t, first, got)
@@ -92,6 +96,10 @@ func TestRecords_Damaged(t *testing.T) {
 	_, err := r.read(testID, "main")
 	must.ErrorContains(t, err, r.path(testID, "main"))
 	all, damaged, err := r.all(other.ID)
+	must.NoError(t, err)
+	must.Len(t, 1, damaged)
+	must.Eq(t, []*record{other}, all)
+	all, damaged, err = r.list()
 	must.NoError(t, err)
 	must.Len(t, 1, damaged)
 	must.Eq(t, []*record{other}, all)

@@ -90,8 +90,13 @@ func (k *card) addTranslation(conn *nftables.Conn) {
 	// Nothing translates a packet that belongs to no connection, so it would leave the
 	// allocation with the private address.
 	r.add(forward, state(expr.CtStateBitINVALID), count(counterNotForwarded), verdict(expr.VerdictDrop))
-	for _, way := range [][2]string{{guestInterface, outer}, {outer, guestInterface}, {guestInterface, guestInterface}} {
-		r.add(forward, comesFrom(way[0]), goesTo(way[1]), verdict(expr.VerdictAccept))
+	for _, to := range []string{outer, guestInterface} {
+		r.add(forward, comesFrom(guestInterface), goesTo(to), verdict(expr.VerdictAccept))
+	}
+	// Who uses the private address from outside gets no answer. The guest has only the
+	// address of the allocation there.
+	for _, known := range [][]expr.Any{state(expr.CtStateBitESTABLISHED | expr.CtStateBitRELATED), wasTranslated()} {
+		r.add(forward, comesFrom(outer), goesTo(guestInterface), known, verdict(expr.VerdictAccept))
 	}
 	r.add(forward, count(counterNotForwarded), verdict(expr.VerdictDrop))
 }
@@ -195,10 +200,19 @@ func translate(kind expr.NATType, to netip.Addr) []expr.Any {
 }
 
 // state matches a packet that has one of the states of connection tracking.
-func state(bits uint32) []expr.Any {
+func state(bits uint32) []expr.Any { return tracked(expr.CtKeySTATE, bits) }
+
+// wasTranslated matches a packet of a connection whose target was translated.
+func wasTranslated() []expr.Any {
+	const targetTranslated = 1 << 5 // IPS_DST_NAT
+	return tracked(expr.CtKeySTATUS, targetTranslated)
+}
+
+// tracked matches a packet for which connection tracking has one of these bits.
+func tracked(key expr.CtKey, bits uint32) []expr.Any {
 	none := binaryutil.NativeEndian.PutUint32(0)
 	return []expr.Any{
-		&expr.Ct{Register: 1, Key: expr.CtKeySTATE},
+		&expr.Ct{Register: 1, Key: key},
 		&expr.Bitwise{SourceRegister: 1, DestRegister: 1, Len: 4, Mask: binaryutil.NativeEndian.PutUint32(bits), Xor: none},
 		&expr.Cmp{Op: expr.CmpOpNeq, Register: 1, Data: none},
 	}

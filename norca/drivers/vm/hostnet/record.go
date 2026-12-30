@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/bacanoo-io/norca/norca/drivers/vm/virt"
@@ -121,9 +122,9 @@ func (r records) remove(id virt.VMID, card string) error {
 	return nil
 }
 
-// all returns the records of the cards of a VM, and the errors of those that nobody
-// can read, whose VM is not known.
-func (r records) all(id virt.VMID) (recs []*record, damaged []error, err error) {
+// list returns all records, and the errors of those that nobody can read, whose VM is
+// not known.
+func (r records) list() (recs []*record, damaged []error, err error) {
 	entries, err := os.ReadDir(r.dir)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, nil, err
@@ -137,9 +138,15 @@ func (r records) all(id virt.VMID) (recs []*record, damaged []error, err error) 
 		case errors.Is(err, fs.ErrNotExist):
 		case err != nil:
 			damaged = append(damaged, err)
-		case rec.ID == id:
+		default:
 			recs = append(recs, rec)
 		}
 	}
 	return recs, damaged, nil
+}
+
+// all is list for the cards of one VM.
+func (r records) all(id virt.VMID) (recs []*record, damaged []error, err error) {
+	recs, damaged, err = r.list()
+	return slices.DeleteFunc(recs, func(rec *record) bool { return rec.ID != id }), damaged, err
 }

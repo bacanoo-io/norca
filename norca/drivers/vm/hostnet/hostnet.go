@@ -85,8 +85,9 @@ func New(log hclog.Logger, dir string) *Network {
 
 // do calls f when it is its turn, and returns with ctx at the latest. The kernel cannot
 // be interrupted, so f then goes on until it looks at ctx itself. The next call waits
-// for it, so nothing comes late.
-func (n *Network) do(ctx context.Context, f func() error) error {
+// for it, so nothing comes late. If f ends well and the caller did not wait for that,
+// undo is called, unless it is nil.
+func (n *Network) do(ctx context.Context, f func() error, undo func()) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -95,13 +96,20 @@ func (n *Network) do(ctx context.Context, f func() error) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	done := make(chan error, 1)
+	result := make(chan error) // without room, so f knows if the caller got it
 	go func() {
 		defer func() { <-n.turn }()
-		done <- f()
+		err := f()
+		select {
+		case result <- err:
+		case <-ctx.Done():
+			if err == nil && undo != nil {
+				undo()
+			}
+		}
 	}()
 	select {
-	case err := <-done:
+	case err := <-result:
 		return err
 	case <-ctx.Done():
 		return ctx.Err()
@@ -109,7 +117,8 @@ func (n *Network) do(ctx context.Context, f func() error) error {
 }
 
 // Connect connects a card. What an earlier try left behind is taken away first, so
-// it does not matter where that one ended. If it fails, nothing is left.
+// it does not matter where that one ended. If it fails, nothing is left. If ctx ends,
+// that is so before the next call begins.
 func (n *Network) Connect(ctx context.Context, c *virt.CardConfig) (*virt.Connection, error) {
 	config := *c // the caller can change it when it gave up, and f still runs
 	c = &config
@@ -128,6 +137,10 @@ func (n *Network) Connect(ctx context.Context, c *virt.CardConfig) (*virt.Connec
 		}
 		conn = &virt.Connection{Card: k.card(), Config: *c, Restore: maps.Clone(k.before)}
 		return nil
+	}, func() {
+		if err := n.disconnectOwn(c.ID, c.Name, c.Network); err != nil {
+			n.log.Warn("failed to take away a card that nobody waited for", "vm", c.ID, "error", err)
+		}
 	})
 	if err != nil {
 		return nil, err
@@ -152,7 +165,7 @@ func (n *Network) Resume(ctx context.Context, c *virt.Connection) error {
 			return err
 		}
 		return errors.Join(k.addRules(), k.serve())
-	})
+	}, nil)
 }
 
 // Disconnect takes a card away, or all cards of a VM.
@@ -169,15 +182,44 @@ func (n *Network) Disconnect(ctx context.Context, c *virt.Connection) error {
 		if err != nil {
 			return err
 		}
-		for _, err := range damaged {
-			n.log.Warn("cannot tell to which VM a card belongs", "error", err)
-		}
+		n.warnOf(damaged)
 		var errs []error
 		for _, rec := range recs {
 			errs = append(errs, n.disconnectOwn(id, rec.Card, rec.Network))
 		}
 		return errors.Join(errs...)
-	})
+	}, nil)
+}
+
+// Cards returns the cards that have a record. One that nobody can read is only named
+// in the log.
+func (n *Network) Cards(ctx context.Context) ([]virt.KnownCard, error) {
+	var cards []virt.KnownCard
+	err := n.do(ctx, func() error {
+		recs, damaged, err := n.records.list()
+		if err != nil {
+			return err
+		}
+		n.warnOf(damaged)
+		for _, rec := range recs {
+			counts, err := n.counts(rec)
+			if err != nil {
+				return fmt.Errorf("failed to look at the network of the VM %s: %w", rec.ID, err)
+			}
+			cards = append(cards, virt.KnownCard{ID: rec.ID, Name: rec.Card, Network: rec.Network, Counts: counts})
+		}
+		return nil
+	}, nil)
+	if err != nil {
+		return nil, err
+	}
+	return cards, nil
+}
+
+func (n *Network) warnOf(damaged []error) {
+	for _, err := range damaged {
+		n.log.Warn("cannot tell to which VM a card belongs", "error", err)
+	}
 }
 
 // disconnectOwn is disconnect for a caller to whom it is all the same if somebody else
@@ -343,26 +385,17 @@ func (n *Network) putBack(network string, rec *record) error {
 	if network == "" {
 		return nil
 	}
-	netNS, err := ns.GetNS(network)
-	var gone ns.NSPathNotExistErr
-	var other ns.NSPathNotNSErr // the file stays for a moment longer than the network
-	if errors.As(err, &gone) || errors.As(err, &other) {
-		return nil
-	}
-	if err != nil {
+	netNS, err := openNetwork(network)
+	if netNS == nil || err != nil {
 		return err
 	}
 	defer netNS.Close()
-	return inNetwork(netNS, func(h *netlink.Handle) error {
-		if rec != nil {
-			where, err := n.place()
-			if err != nil {
-				return err
-			}
-			if where != rec.Where {
-				return nil
-			}
+	if rec != nil {
+		if same, err := n.isAt(rec.Where, netNS); !same || err != nil {
+			return err
 		}
+	}
+	return inNetwork(netNS, func(h *netlink.Handle) error {
 		// The one of this card is gone by now.
 		_, err := h.LinkByName(guestInterface)
 		if err == nil {
@@ -379,6 +412,36 @@ func (n *Network) putBack(network string, rec *record) error {
 		}
 		return n.restoreSettings(rec.Before)
 	})
+}
+
+// openNetwork opens the network with this path. It is nil if there is none any more.
+func openNetwork(path string) (ns.NetNS, error) {
+	network, err := ns.GetNS(path)
+	var gone ns.NSPathNotExistErr
+	var other ns.NSPathNotNSErr // the file stays for a moment longer than the network
+	if errors.As(err, &gone) || errors.As(err, &other) {
+		return nil, nil
+	}
+	return network, err
+}
+
+// counts says if the network of a record is still the one in which it was made.
+func (n *Network) counts(rec *record) (bool, error) {
+	network, err := openNetwork(rec.Network)
+	if network == nil || err != nil {
+		return false, err
+	}
+	defer network.Close()
+	return n.isAt(rec.Where, network)
+}
+
+func (n *Network) isAt(p place, network ns.NetNS) (same bool, err error) {
+	err = inNetwork(network, func(*netlink.Handle) error {
+		where, err := n.place()
+		same = where == p
+		return err
+	})
+	return same && err == nil, err
 }
 
 // place returns the network namespace of this thread.

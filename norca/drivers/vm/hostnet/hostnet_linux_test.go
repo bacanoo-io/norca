@@ -50,7 +50,7 @@ func TestConnect_Refuses(t *testing.T) {
 }
 
 // TestDo: a call ends with its context, and the next one waits until the work of the
-// one before is really over.
+// one before is really over. What nobody waited for is undone.
 func TestDo(t *testing.T) {
 	n := New(testlog.HCLogger(t), t.TempDir())
 	ctx, giveUp := context.WithCancel(t.Context())
@@ -63,16 +63,16 @@ func TestDo(t *testing.T) {
 			<-release
 			steps = append(steps, "first")
 			return nil
-		})
+		}, func() { steps = append(steps, "undo") })
 	}()
 	<-started
 	giveUp()
 	must.ErrorIs(t, <-result, context.Canceled)
 
-	must.ErrorIs(t, n.do(ctx, func() error { t.Error("called"); return nil }), context.Canceled)
+	must.ErrorIs(t, n.do(ctx, func() error { t.Error("called"); return nil }, nil), context.Canceled)
 	waits, end := context.WithCancel(t.Context())
 	go func() {
-		result <- n.do(waits, func() error { t.Error("called"); return nil })
+		result <- n.do(waits, func() error { t.Error("called"); return nil }, nil)
 	}()
 	end()
 	must.ErrorIs(t, <-result, context.Canceled)
@@ -81,11 +81,36 @@ func TestDo(t *testing.T) {
 		result <- n.do(t.Context(), func() error {
 			steps = append(steps, "second")
 			return os.ErrExist
-		})
+		}, func() { t.Error("a call that failed has nothing to undo") })
 	}()
 	close(release)
 	must.ErrorIs(t, <-result, os.ErrExist)
-	must.Eq(t, []string{"first", "second"}, steps)
+	must.Eq(t, []string{"first", "undo", "second"}, steps)
+
+	// Who got the answer keeps what was made.
+	must.NoError(t, n.do(t.Context(), func() error { return nil }, func() { t.Error("called") }))
+	must.NoError(t, n.do(t.Context(), func() error { return nil }, nil))
+}
+
+// TestCards_NoNetwork: the records of networks that are gone, and one that nobody can
+// read.
+func TestCards_NoNetwork(t *testing.T) {
+	n := New(testlog.HCLogger(t), t.TempDir())
+	cards, err := n.Cards(t.Context())
+	must.NoError(t, err)
+	must.SliceEmpty(t, cards)
+
+	file := filepath.Join(t.TempDir(), "network")
+	must.NoError(t, os.WriteFile(file, nil, 0o600)) // the file is there for a moment longer
+	must.NoError(t, n.records.write(&record{ID: testID, Card: "main", Network: "/nothing/here"}))
+	must.NoError(t, n.records.write(&record{ID: testID, Card: "storage", Network: file}))
+	must.NoError(t, os.WriteFile(n.records.path(testID, "damaged"), []byte("{"), 0o600))
+	cards, err = n.Cards(t.Context())
+	must.NoError(t, err)
+	must.SliceContainsAll(t, []virt.KnownCard{
+		{ID: testID, Name: "main", Network: "/nothing/here"},
+		{ID: testID, Name: "storage", Network: file},
+	}, cards)
 }
 
 func TestCheck_MissingModule(t *testing.T) {

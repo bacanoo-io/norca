@@ -5,6 +5,7 @@ package virttest
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/drivers/vm/virt"
@@ -108,6 +109,25 @@ func TestNetwork_NewNetwork(t *testing.T) {
 	must.NotEq(t, first.Restore, second.Restore)
 	must.NotEq(t, first.Card.Device, second.Card.Device)
 	must.Eq(t, []virt.Connection{*second}, n.Connections())
+}
+
+// TestNetwork_Contract: the fake keeps what the interface promises.
+func TestNetwork_Contract(t *testing.T) {
+	RunNetworkTests(t, func(testing.TB) *NetworkHost {
+		n := NewNetwork()
+		made := 0
+		end := func(_ testing.TB, network string) { n.EndNetwork(network) }
+		return &NetworkHost{
+			Client: func(testing.TB) virt.HostNetwork { return n },
+			NewConfig: func(testing.TB) *virt.CardConfig {
+				made++
+				return &virt.CardConfig{ID: virt.VMID(fmt.Sprintf("norca-%d-vm", made)), Name: "main",
+					Mode: virt.CardTranslated, Network: fmt.Sprintf("network%d", made)}
+			},
+			EndNetwork:   end,
+			RenewNetwork: end,
+		}
+	})
 }
 
 func TestNetwork_Fail(t *testing.T) {

@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/containernetworking/plugins/pkg/ns"
@@ -18,22 +19,29 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// setting is a file below /proc/sys/net.
+type setting struct{ name, value string }
+
 // changedSettings are the settings of the whole network of an allocation that a card
-// needs, below /proc/sys/net. They are put back.
-var changedSettings = map[string]string{
-	"ipv4/ip_forward": "1",
+// needs. They are put back. Both happen in this order: when ip_forward changes, the
+// kernel sets accept_redirects too, to 1 if it is turned off.
+var changedSettings = []setting{
+	{"ipv4/ip_forward", "1"},
+	{"ipv4/conf/all/accept_redirects", "0"},
 	// The way to the own address of the allocation leads back where it came from. That
-	// is no mistake of the guest.
-	"ipv4/conf/all/send_redirects": "0",
+	// is no mistake of the guest. Without this the kernel makes redirects. On Linux 6.1
+	// they get lost on the way out, but by no rule of ours, so nothing promises that.
+	// Likely the address translation of the kernel drops them.
+	{"ipv4/conf/all/send_redirects", "0"},
 }
 
 // guestSettings are those of vm0. They go with it. The namespace takes them from the
 // host when it is made, so nothing is certain about them.
-var guestSettings = map[string]string{
-	"ipv4/conf/" + guestInterface + "/send_redirects":      "0",
-	"ipv4/conf/" + guestInterface + "/accept_redirects":    "0",
-	"ipv4/conf/" + guestInterface + "/accept_source_route": "0", // it would lead past a policy
-	"ipv6/conf/" + guestInterface + "/disable_ipv6":        "1",
+var guestSettings = []setting{
+	{"ipv4/conf/" + guestInterface + "/send_redirects", "0"},
+	{"ipv4/conf/" + guestInterface + "/accept_redirects", "0"},
+	{"ipv4/conf/" + guestInterface + "/accept_source_route", "0"}, // it would lead past a policy
+	{"ipv6/conf/" + guestInterface + "/disable_ipv6", "1"},
 }
 
 // inNetwork calls f in a network namespace. All of f that is about a network has to be
@@ -80,20 +88,20 @@ func (n *Network) setSetting(name, value string) error {
 
 func (n *Network) readSettings() (map[string]string, error) {
 	out := map[string]string{}
-	for name := range changedSettings {
-		data, err := os.ReadFile(n.setting(name))
+	for _, s := range changedSettings {
+		data, err := os.ReadFile(n.setting(s.name))
 		if err != nil {
 			return nil, err
 		}
-		out[name] = strings.TrimSpace(string(data))
+		out[s.name] = strings.TrimSpace(string(data))
 	}
 	return out, nil
 }
 
 func (n *Network) restoreSettings(before map[string]string) error {
-	for name := range changedSettings {
-		if value, ok := before[name]; ok {
-			if err := n.setSetting(name, value); err != nil {
+	for _, s := range changedSettings {
+		if value, ok := before[s.name]; ok {
+			if err := n.setSetting(s.name, value); err != nil {
 				return err
 			}
 		}
@@ -108,11 +116,9 @@ func (n *Network) bootID() (string, error) {
 
 func (k *card) changeSettings() error {
 	return k.inside(func(*netlink.Handle) error {
-		for _, settings := range []map[string]string{guestSettings, changedSettings} {
-			for name, value := range settings {
-				if err := k.setSetting(name, value); err != nil {
-					return err
-				}
+		for _, s := range slices.Concat(guestSettings, changedSettings) {
+			if err := k.setSetting(s.name, s.value); err != nil {
+				return err
 			}
 		}
 		return nil
@@ -246,17 +252,39 @@ func (n *Network) removeLinks(names ...string) error {
 	})
 }
 
+// isRedirected returns an error if the frames that come in at an interface do not all go
+// to the other one.
+func isRedirected(h *netlink.Handle, from, to netlink.Link) error {
+	filters, err := h.FilterList(from, netlink.HANDLE_MIN_INGRESS)
+	if err != nil {
+		return fmt.Errorf("failed to list the filters of %s: %w", from.Attrs().Name, err)
+	}
+	if len(filters) == 1 { // another one could take frames before it
+		if all, ok := filters[0].(*netlink.MatchAll); ok && len(all.Actions) == 1 {
+			action, ok := all.Actions[0].(*netlink.MirredAction)
+			if ok && action.MirredAction == netlink.TCA_EGRESS_REDIR && action.Ifindex == to.Attrs().Index {
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("the frames of %s are not redirected to %s", from.Attrs().Name, to.Attrs().Name)
+}
+
 // isThere returns an error if the card is not connected any more. The network of the
 // allocation can be a new one with the same path, so the ends of the pair have to know
-// each other.
+// each other. Without the redirects the guest is cut off, although all interfaces are
+// there.
 func (k *card) isThere() error {
 	var pair, inside netlink.Link
-	err := k.outside(func(h *netlink.Handle) (err error) {
-		if _, err = h.LinkByName(k.tap); err != nil {
+	err := k.outside(func(h *netlink.Handle) error {
+		tap, err := h.LinkByName(k.tap)
+		if err != nil {
 			return err
 		}
-		pair, err = h.LinkByName(k.pair)
-		return err
+		if pair, err = h.LinkByName(k.pair); err != nil {
+			return err
+		}
+		return errors.Join(isRedirected(h, tap, pair), isRedirected(h, pair, tap))
 	})
 	if err == nil {
 		err = k.inside(func(h *netlink.Handle) (err error) {
