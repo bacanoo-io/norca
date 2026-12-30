@@ -4,6 +4,7 @@
 package client
 
 import (
+	"context"
 	"fmt"
 	"os"
 
@@ -37,4 +38,31 @@ func newCpusetManager(cfg *config.Config, logger hclog.Logger) (cgutil.CpusetMan
 		return nil, fmt.Errorf("client cannot run tasks without its cgroups: %w", err)
 	}
 	return m, nil
+}
+
+// weighRestored tells the weigher of the restored allocations before their runners run and before
+// it looks: the VMs of the client before this one must not look like ended ones. The runners tell
+// it again, and of the end.
+//
+// must be called while holding c.allocLock
+func (c *Client) weighRestored() {
+	for _, ar := range c.allocs {
+		if !ar.AllocState().ClientTerminalStatus() {
+			c.sliceWeigher.AddAlloc(ar.Alloc())
+		}
+	}
+}
+
+// weighSlices runs the weigher of the tasks and the VMs until the client shuts down.
+func (c *Client) weighSlices() {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		select {
+		case <-c.shutdownCh:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	c.sliceWeigher.Run(ctx)
 }
