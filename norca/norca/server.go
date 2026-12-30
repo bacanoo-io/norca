@@ -482,6 +482,11 @@ type Server struct {
 	rebalancerSecret     string
 	rebalancerSecretLock sync.Mutex
 
+	// vmStoreLock is held while a source of VM images is written: whether
+	// another source is the default one is read before the write, and two
+	// writes at the same time would not see each other.
+	vmStoreLock sync.Mutex
+
 	// clusterIDLock ensures the server does not try to concurrently establish
 	// a cluster ID, racing against itself in calls of ClusterID
 	clusterIDLock sync.Mutex
