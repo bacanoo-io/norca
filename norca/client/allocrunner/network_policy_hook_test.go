@@ -145,6 +145,7 @@ type fakeNetPolicyBackend struct {
 
 	nodeAddrsErr error
 	gateways     []netip.Addr // of the network namespace of the allocation, now
+	gatewaysErr  error
 }
 
 func (b *fakeNetPolicyBackend) Apply(target netpolicy.Alloc, rs *netpolicy.Ruleset) error {
@@ -189,7 +190,7 @@ func (b *fakeNetPolicyBackend) NodeAddrs(netpolicy.Alloc) ([]netip.Addr, error) 
 func (b *fakeNetPolicyBackend) Gateways(netpolicy.Alloc) ([]netip.Addr, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.gateways, b.nodeAddrsErr
+	return b.gateways, b.gatewaysErr
 }
 
 func (b *fakeNetPolicyBackend) setGateways(addrs ...string) {
@@ -854,6 +855,24 @@ func TestNetworkPolicyHook_VMNeverWithoutRules(t *testing.T) {
 	run("VM without a policy", testNetPolicyVMAlloc("bridge"), &structs.NetworkPolicyAllocRules{}, func(t *testing.T, h *networkPolicyHook, b *fakeNetPolicyBackend) {
 		b.applyErr = noNftables
 		must.NoError(t, h.Prerun())
+	})
+	// After the start they can be gone, so a policy that comes later would refuse the
+	// health checks of the node for good.
+	run("VM without a policy, gateways not known", testNetPolicyVMAlloc("cni/vlan20"), &structs.NetworkPolicyAllocRules{}, func(t *testing.T, h *networkPolicyHook, b *fakeNetPolicyBackend) {
+		b.gatewaysErr = errors.New("interrupted")
+		must.ErrorContains(t, h.Prerun(), "interrupted")
+	})
+	run("another driver, gateways not known", testNetPolicyAlloc("cni/vlan20"), testNetPolicyRules(bestEffort), func(t *testing.T, h *networkPolicyHook, b *fakeNetPolicyBackend) {
+		b.gatewaysErr = errors.New("interrupted")
+		must.NoError(t, h.Prerun())
+	})
+	run("VM that ran on, gateways not known", testNetPolicyVMAlloc("cni/vlan20"), testNetPolicyRules(bestEffort), func(t *testing.T, h *networkPolicyHook, b *fakeNetPolicyBackend) {
+		gateway := netip.MustParseAddr("10.20.0.1")
+		must.NoError(t, h.store.PutNetworkPolicyRules(h.alloc.ID, &arstate.NetworkPolicyRules{Rules: testNetPolicyRules(bestEffort), Index: 5, NodeAddrs: []netip.Addr{gateway}}))
+		clientRestarted(h)
+		b.gatewaysErr = errors.New("interrupted")
+		must.NoError(t, h.Prerun())
+		must.Eq(t, []netip.Addr{gateway}, h.gateways)
 	})
 	// It has the rules from before, and is no reason to end the VM. They are tried
 	// again.

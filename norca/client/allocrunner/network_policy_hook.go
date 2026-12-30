@@ -302,7 +302,13 @@ func (h *networkPolicyHook) Prerun() error {
 	// cases the kept ones hold until then.
 	kept := h.keptRules()
 	if h.forward() != netpolicy.ForwardNone {
-		h.findGateways(target, kept)
+		if err := h.findGateways(target, kept); err != nil {
+			err = fmt.Errorf("failed to look up the gateways of the allocation network: %w", err)
+			if startsVM {
+				return err
+			}
+			h.logger.Warn("the gateways that were found before the start of the VM stay allowed", "error", err)
+		}
 	}
 	known := ranOn
 	var keptIndex uint64
@@ -414,12 +420,10 @@ func (h *networkPolicyHook) keptRules() *arstate.NetworkPolicyRules {
 
 // findGateways sets the gateways of the network namespace of a VM. The runtime can
 // take the routes away when it connects the card of the VM, so those that were
-// found before count as long as the network is the same.
-func (h *networkPolicyHook) findGateways(target netpolicy.Alloc, kept *arstate.NetworkPolicyRules) {
+// found before count as long as the network is the same. An error leaves only them:
+// a VM must not start then, because the gateways could never be found again.
+func (h *networkPolicyHook) findGateways(target netpolicy.Alloc, kept *arstate.NetworkPolicyRules) error {
 	found, err := h.backend.Gateways(target)
-	if err != nil {
-		h.logger.Warn("failed to look up the gateways of the allocation network", "error", err)
-	}
 	if kept != nil && !h.network.networkCreated() {
 		found = mergeAddrs(kept.NodeAddrs, found)
 	}
@@ -429,6 +433,7 @@ func (h *networkPolicyHook) findGateways(target netpolicy.Alloc, kept *arstate.N
 		h.isKept = false // the same rules are stored again, with these
 		h.keepLock.Unlock()
 	}
+	return err
 }
 
 // mergeAddrs returns the addresses of a, and those of b that are not in a.
