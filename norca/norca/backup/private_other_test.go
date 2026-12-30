@@ -6,6 +6,7 @@
 package backup
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"os/user"
@@ -138,6 +139,23 @@ func systemUser(t *testing.T, ownGroup bool) (uid, gid int) {
 	}
 	t.Fatalf("no user in /etc/passwd with a group of the same name: %t", ownGroup)
 	return 0, 0
+}
+
+// A named pipe in the place of a file is not opened: this would wait for a program that writes to it.
+func TestCopyDir_PipeOfOthers(t *testing.T) {
+	ci.Parallel(t)
+	dir := t.TempDir()
+	d, err := openCopyDir(t.Context(), dir)
+	must.NoError(t, err)
+	defer d.close()
+	must.NoError(t, d.Put(t.Context(), LatestKey, strings.NewReader("content"), 7, ""))
+	file := filepath.Join(dir, LatestKey)
+	must.NoError(t, os.Remove(file))
+	if err := syscall.Mkfifo(file, 0o600); err != nil {
+		t.Skipf("the file system of the test has no named pipes: %v", err)
+	}
+	must.EqError(t, d.undo(t.Context(), errors.New("no copy")),
+		"no copy; not removed, because another program may have changed it: "+quoted(file))
 }
 
 // keepFiles has the removal of the files of a backup fail, also for root: there is a file in the place

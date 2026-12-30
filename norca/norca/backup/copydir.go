@@ -183,7 +183,15 @@ func (d *copyDir) write(ctx context.Context, key string, r io.Reader, size int64
 	}
 	werr := writeObject(ctx, f, r, size)
 	// Only now, and also after an error: a network disk can change the time at the close.
-	info, err := d.held.Lstat(key)
+	info, err := d.look(key)
+	if err == nil && os.SameFile(file.info, info) {
+		// A time that no later write gives, also where the clock goes in steps of two seconds, as on
+		// a USB disk. Some network disks refuse it, and then the time of the write has to do.
+		at := time.Now().Add(-2 * time.Second).Truncate(time.Second)
+		if d.held.Chtimes(key, time.Time{}, at) == nil {
+			info, err = d.look(key)
+		}
+	}
 	if err == nil && !os.SameFile(file.info, info) {
 		err = errors.New("another program has put its own file there")
 	}
@@ -197,6 +205,21 @@ func (d *copyDir) write(ctx context.Context, key string, r io.Reader, size int64
 		return err
 	}
 	return syncDir(d.held.Open, path.Dir(key))
+}
+
+// look returns what is at a name now. It opens a file for that: the client of a network disk can go on
+// for a while with a time of its own for a file that it wrote, but at an open it asks the server.
+func (d *copyDir) look(name string) (fs.FileInfo, error) {
+	info, err := d.held.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() {
+		return info, err
+	}
+	f, err := d.held.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return f.Stat()
 }
 
 // Get opens an object of the copy.
@@ -305,7 +328,7 @@ func (d *copyDir) removeMade() *leftover {
 // remove removes a file if it is still the one that this copy wrote, and a directory if nobody
 // else has something in it.
 func (d *copyDir) remove(file *madeFile) error {
-	info, err := d.held.Lstat(file.name)
+	info, err := d.look(file.name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}

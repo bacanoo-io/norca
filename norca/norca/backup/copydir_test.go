@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -83,6 +84,25 @@ func TestCopyDir_ChangedByOthers(t *testing.T) {
 			must.NoError(t, os.Remove(dir))
 		})
 	}
+}
+
+// The clock of a file system goes in steps: two programs that write one after the other can give a
+// file the same time.
+func TestCopyDir_WrittenOverAtOnce(t *testing.T) {
+	ci.Parallel(t)
+	dir := t.TempDir()
+	d, err := openCopyDir(t.Context(), dir)
+	must.NoError(t, err)
+	defer d.close()
+	expected := make(map[string]string)
+	for i := range 50 {
+		name := strconv.Itoa(i)
+		must.NoError(t, d.Put(t.Context(), name, strings.NewReader("content"), 7, ""))
+		must.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("CONTENT"), 0o600))
+		expected[name] = "CONTENT"
+	}
+	must.ErrorContains(t, d.undo(t.Context(), errors.New("no copy")), "another program may have changed it")
+	must.Eq(t, expected, contents(t, dir))
 }
 
 // If the system did not say which file this run made, the one that is there can be of others.
@@ -177,12 +197,14 @@ func TestDirectory_InterruptAtTheEndOfAFile(t *testing.T) {
 // A file of others is not replaced and not removed, whenever it comes.
 func TestCopyDir_ReplacesNothing(t *testing.T) {
 	ci.Parallel(t)
+	theirs := time.Date(2026, 1, 2, 3, 4, 6, 0, time.UTC)
 	putByOthers := func(t *testing.T, file string) {
 		f, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 		must.NoError(t, err)
 		_, err = f.WriteString("of others")
 		must.NoError(t, err)
 		must.NoError(t, f.Close())
+		must.NoError(t, os.Chtimes(file, theirs, theirs))
 	}
 	for name, tc := range map[string]struct {
 		before func(t *testing.T, file string)
@@ -232,6 +254,9 @@ func TestCopyDir_ReplacesNothing(t *testing.T) {
 			}
 			must.EqError(t, d.undo(t.Context(), err), expected)
 			must.Eq(t, map[string]string{LatestKey: "of others"}, contents(t, dir))
+			info, err := os.Stat(file)
+			must.NoError(t, err)
+			must.True(t, theirs.Equal(info.ModTime()), must.Sprint("the time of their file has changed"))
 			_, err = os.Stat(filepath.Join(dir, "2026"))
 			must.ErrorIs(t, err, fs.ErrNotExist)
 		})
