@@ -372,6 +372,7 @@ func TestObjectDeletionDestroys(t *testing.T) {
 		{"node provider", operators(structs.NodeProviderKind, map[string]any{}), false},
 		{"load balancer", operators("LoadBalancer", map[string]any{}), false},
 		{"DNS record", operators("DNSRecord", map[string]any{}), false},
+		{"source of VM images", &structs.CustomObject{Group: structs.VMGroup, Kind: structs.VMStoreKind, Name: "x"}, true},
 		{"tenant of another group", &structs.CustomObject{Group: testOwnerGroup, Kind: structs.TenantKind, Name: "x"}, false},
 		{"custom kind", &structs.CustomObject{Group: testOwnerGroup, Kind: testOwnerKind, Name: "x"}, false},
 	}

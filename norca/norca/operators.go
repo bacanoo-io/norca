@@ -99,6 +99,7 @@ func newOperatorManager(srv *Server, logger hclog.Logger) *operatorManager {
 		newTenantOperator(srv, m.logger),
 		newRiggerRegistryOperator(srv, m.logger),
 		newRiggerOperationOperator(srv, m.logger),
+		vmStoreOperator{},
 	}
 	return m
 }
