@@ -41,8 +41,8 @@ const (
 )
 
 // busEventsLeader runs the bus loops of the leader until stopCh closes: the
-// key-value bucket of the Consul KV, and with events enabled the event
-// stream of the region.
+// key-value bucket of the Consul KV and the root keys of its values, and with
+// events enabled the event stream of the region.
 func (s *Server) busEventsLeader(stopCh chan struct{}) {
 	if s.bus == nil {
 		return
@@ -67,6 +67,7 @@ func (s *Server) busEventsLeader(stopCh chan struct{}) {
 		}()
 	}
 	run("keeping the Consul KV bucket", s.keepConsulKVBucket)
+	run("keeping the root keys of the Consul KV", s.keepConsulKVRootKeys)
 	run("keeping the telemetry stream", s.keepTelemetryStream)
 	run("keeping the stream of the Rigger operation logs", s.keepRiggerLogStream)
 	run("keeping the object store of the Rigger bundles", s.keepRiggerBundleStore)

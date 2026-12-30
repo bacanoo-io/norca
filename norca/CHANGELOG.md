@@ -402,6 +402,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* backup: Every server of a cluster that `norca operator backup restore-bootstrap` built can read its Consul KV. Before, only the server that the backup was restored into could: the values were encrypted with the root key of that server from before the restore, the other servers never got this key, and the Consul KV was lost with that server. The same is repaired after a full restore and after `norca operator snapshot restore` in a running region, when the root key was rotated since the backup and values of the Consul KV stay that were written after it. The leader writes the root keys that such values need into the restored state, as inactive keys: `norca operator root keyring list` shows them until nothing uses them any more, as after a rotation with `-full`.
+
 * releases: A dry run of a release, as `norca rigger stack plan` and a GitOps binding that only plans send it, stores nothing in the cluster. Before, the first one of a cluster, and the first one after an update of the servers, registered the built-in object kinds of the releases, also with a token that may only read.
 
 * keyring: After two rotations of the root key in a short time, the old keys can be removed at once. The leader encrypts the private key of the certificate authority of the native mTLS with the new root key after each rotation. It missed a rotation that came while it did so for the one before, and `norca operator root keyring remove` refused the old key for up to one minute.

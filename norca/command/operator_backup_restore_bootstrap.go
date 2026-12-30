@@ -439,8 +439,10 @@ func (c *OperatorBackupRestoreBootstrapCommand) Run(args []string) int {
 	}
 
 	// 2. The Consul KV bucket of the system bus (Norca). It is not in the
-	// Raft state, and the token of this command ends with that restore. A
-	// failure does not stop the restore of the state.
+	// Raft state, and the token of this command ends with that restore. The
+	// server seals the values with its own root key, which the restored state
+	// does not have: the leader writes it there after the restore. A failure
+	// does not stop the restore of the state.
 	if consulKV != nil {
 		entries := make([]*api.ConsulKVRestoreEntry, 0, len(consulKV.Entries))
 		for _, e := range consulKV.Entries {

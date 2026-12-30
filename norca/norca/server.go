@@ -149,6 +149,11 @@ type Server struct {
 	restoreResults       restoreResults
 	restoreReconcileLock sync.Mutex
 
+	// restoreLock is held for reading by each restore of the Raft state that
+	// this server runs, and for writing by what must not look at the state of
+	// before and write into the restored one (addConsulKVRootKeys).
+	restoreLock sync.RWMutex
+
 	// nodeResyncLock lets one node resync mark be committed at a time, so
 	// two requests of a node that both found no open mark commit only one
 	// (node_resync.go).
