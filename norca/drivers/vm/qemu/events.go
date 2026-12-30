@@ -29,14 +29,19 @@ type rawEvent struct {
 	// a domain wrongly for a moment, so the reader lists again a little later.
 	connected bool
 
-	// The others are set if connected is not.
+	// lost says that the connection has ended. What happens from now on is not
+	// seen, until the next mark.
+	lost bool
+
+	// The others are set if none of the two is.
 	dom    golibvirt.Domain
 	event  int32 // golibvirt.DomainEventType
 	detail int32 // its meaning depends on event
 }
 
 // events sends what happens to all domains of the host until ctx ends. Then the
-// channel is closed. If the connection ends, a new one is opened. The connection
+// channel is closed. If the connection ends, the reader learns it at once, and a
+// new one is opened. The connection
 // is not one of those for calls, so an event does not wait for a call.
 func (p *pool) events(ctx context.Context) <-chan rawEvent {
 	ctx, cancel := context.WithCancel(ctx)
@@ -99,6 +104,9 @@ func (p *pool) follow(ctx context.Context, q *queue) {
 	}
 	c.close()
 	close(ended)
+	if p.usable(ctx) == nil {
+		q.push(rawEvent{lost: true})
+	}
 	ping.Wait()
 }
 

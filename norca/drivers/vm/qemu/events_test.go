@@ -92,8 +92,11 @@ func TestEvents_HangIsFound(t *testing.T) {
 		must.Eq(t, 1, d.dialed())
 
 		release := d.hang(proc(callVersion))
-		time.Sleep(pingEvery + limitCall + awayPause)
-		must.True(t, next(t, events).connected, must.Sprint("events can be missing, and nobody says it"))
+		time.Sleep(pingEvery + limitCall)
+		must.True(t, next(t, events).lost, must.Sprint("events can be missing, and nobody says it"))
+		none(t, events)
+		time.Sleep(awayPause)
+		must.True(t, next(t, events).connected)
 		must.Eq(t, 2, d.dialed())
 		release()
 		time.Sleep(time.Minute)
@@ -137,7 +140,9 @@ func TestEvents_AnAnswerThatCannotBeRead(t *testing.T) {
 		d.garbles = proc(callVersion)
 		events := p.events(t.Context())
 		must.True(t, next(t, events).connected)
-		time.Sleep(pingEvery + awayPause)
+		time.Sleep(pingEvery)
+		must.True(t, next(t, events).lost)
+		time.Sleep(awayPause)
 		must.True(t, next(t, events).connected)
 	})
 }
@@ -156,10 +161,14 @@ func TestEvents_ConnectAgain(t *testing.T) {
 		d.emit("a", started, 0)
 		synctest.Wait()
 		d.stop()
+		// At once, and not only when the daemon is back. It comes after the events
+		// of the connection.
+		must.Eq(t, "a", next(t, events).dom.Name)
+		must.True(t, next(t, events).lost)
+		time.Sleep(time.Minute)
+		none(t, events)
 		d.start()
 		time.Sleep(2 * awayPause)
-		// The mark comes after the events of the old connection.
-		must.Eq(t, "a", next(t, events).dom.Name)
 		must.True(t, next(t, events).connected)
 		d.emit("b", started, 0)
 		must.Eq(t, "b", next(t, events).dom.Name)
