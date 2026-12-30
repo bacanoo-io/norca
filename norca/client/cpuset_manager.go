@@ -4,6 +4,7 @@
 package client
 
 import (
+	"context"
 	"fmt"
 	"os"
 
@@ -37,4 +38,18 @@ func newCpusetManager(cfg *config.Config, logger hclog.Logger) (cgutil.CpusetMan
 		return nil, fmt.Errorf("client cannot run tasks without its cgroups: %w", err)
 	}
 	return m, nil
+}
+
+// weighSlices runs the weigher of the tasks and the VMs until the client shuts down.
+func (c *Client) weighSlices() {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		select {
+		case <-c.shutdownCh:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	c.sliceWeigher.Run(ctx)
 }

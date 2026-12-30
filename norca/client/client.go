@@ -433,6 +433,10 @@ type Client struct {
 	// cpusetManager configures cpusets on supported platforms
 	cpusetManager cgutil.CpusetManager
 
+	// sliceWeigher shares the CPU between the tasks and the VMs of the node (Norca). It
+	// learns of the allocations from the cpusetManager.
+	sliceWeigher *cgutil.SliceWeigher
+
 	// EnterpriseClient is used to set and check enterprise features for clients
 	EnterpriseClient *EnterpriseClient
 
@@ -482,6 +486,7 @@ func NewClient(cfg *config.Config, consulCatalog consul.CatalogAPI, consulProxie
 	if err != nil {
 		return nil, err
 	}
+	sliceWeigher := cgutil.NewSliceWeigher(cfg.CgroupParent, logger)
 
 	// Create the client
 	c := &Client{
@@ -513,7 +518,8 @@ func NewClient(cfg *config.Config, consulCatalog consul.CatalogAPI, consulProxie
 		serversContactedOnce: sync.Once{},
 		registeredCh:         make(chan struct{}),
 		registeredOnce:       sync.Once{},
-		cpusetManager:        cpusetManager,
+		cpusetManager:        cgutil.WithSliceWeigher(cpusetManager, sliceWeigher),
+		sliceWeigher:         sliceWeigher,
 		getter:               getter.New(cfg.Artifact, logger),
 		EnterpriseClient:     newEnterpriseClient(logger),
 		allocrunnerFactory:   cfg.AllocRunnerFactory,
@@ -721,6 +727,10 @@ func NewClient(cfg *config.Config, consulCatalog consul.CatalogAPI, consulProxie
 		logger.Error("corrupt state is often caused by a bug: please report it with as much information as possible")
 		return nil, fmt.Errorf("failed to restore state")
 	}
+
+	// Weigh the tasks and the VMs against each other, from here on with the
+	// restored allocations (Norca).
+	c.shutdownGroup.Go(c.weighSlices)
 
 	// Serve the data of the restored allocations to their replacements in
 	// the datacenter. Without the listener they pull through the servers.
