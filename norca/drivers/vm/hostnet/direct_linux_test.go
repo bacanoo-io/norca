@@ -567,7 +567,23 @@ func TestDirect_WrongSender(t *testing.T) {
 	}
 	icmp := func(kind byte) []byte { return []byte{kind, 0, 0, 0, 1, 2, 0, 9, 10, 98, 0, 2, 0, 0, 0, 7} }
 	router := []byte{134, 0, 0, 0, 64, 0, 7, 8, 0, 0, 0, 0, 0, 0, 0, 0}
-
+	// As a machine sends it: to one hop, and with the option that says that a router reads it.
+	groups := func(source, dest string, kind byte) []byte {
+		ip := ipPacket(source, dest, unix.IPPROTO_IGMP, []byte{kind, 0, 0, 0, 239, 1, 2, 3})
+		ip = slices.Insert(ip, ipLen, 0x94, 4, 0, 0)
+		ip[0], ip[8], ip[10], ip[11] = 0x46, 1, 0, 0
+		binary.BigEndian.PutUint16(ip[2:], uint16(len(ip)))
+		binary.BigEndian.PutUint16(ip[10:], ^onesSum(ip[:ipLen+4]))
+		return ip
+	}
+	part := func(ip []byte, offset byte, more bool) []byte { // of a packet without options
+		ip[6], ip[7], ip[10], ip[11] = 0, offset, 0, 0
+		if more {
+			ip[6] = 0x20
+		}
+		binary.BigEndian.PutUint16(ip[10:], ^onesSum(ip[:ipLen]))
+		return ip
+	}
 	for _, withIPv6 := range []bool{false, true} {
 		t.Run(fmt.Sprintf("IPv6 %t", withIPv6), func(t *testing.T) {
 			h := newTestHost(t)
@@ -592,6 +608,10 @@ func TestDirect_WrongSender(t *testing.T) {
 				{"the own address", four(packet(own, bridgeAddr, 1000, "own")), true, ""},
 				{"asks with ARP", frame(broadcast, vm.mac, unix.ETH_P_ARP, arp(arpAsk, vm.mac, own, bridgeAddr)), true, ""},
 				{"asks if an address is free", frame(broadcast, vm.mac, unix.ETH_P_ARP, arp(arpAsk, vm.mac, "0.0.0.0", own)), true, ""},
+				{"says which group it wants", four(groups(own, "239.1.2.3", 0x16)), true, ""},
+				{"the same as version 1", four(groups(own, "239.1.2.3", 0x12)), true, ""},
+				{"the same as version 3", four(groups(own, "224.0.0.22", 0x22)), true, ""},
+				{"leaves a group", four(groups(own, "224.0.0.2", 0x17)), true, ""},
 				{"announces its MAC", frame(broadcast, vm.mac, unix.ETH_P_RARP, rarp(vm.mac)), true, ""},
 				{"a ping", four(ipPacket(own, bridgeAddr, unix.IPPROTO_ICMP, icmp(8))), true, ""},
 				{"asks for a router", four(ipPacket(own, bridgeAddr, unix.IPPROTO_ICMP, icmp(10))), true, ""},
@@ -600,10 +620,21 @@ func TestDirect_WrongSender(t *testing.T) {
 				{"another MAC", frame(macB, macA, unix.ETH_P_IP, packet(own, bridgeAddr, 1000, "mac")), false, counterWrongSender},
 				{"ARP for another address", frame(broadcast, vm.mac, unix.ETH_P_ARP, arp(arpAnswer, vm.mac, bridgeAddr, "10.98.0.9")), false, counterWrongSender},
 				{"ARP for another MAC", frame(broadcast, vm.mac, unix.ETH_P_ARP, arp(arpAnswer, macA, own, "10.98.0.9")), false, counterWrongSender},
+				{"names a group with another address", four(groups("10.98.0.9", "239.1.2.3", 0x16)), false, counterWrongSender},
 				{"announces another MAC", frame(broadcast, vm.mac, unix.ETH_P_RARP, rarp(macA)), false, counterNotIPv4},
 				{"a tag of a VLAN", tagged(four(packet(own, bridgeAddr, 1000, "tagged"))), false, counterNotIPv4},
 				{"says it is a router", four(ipPacket(own, "224.0.0.1", unix.IPPROTO_ICMP, icmp(9))), false, counterAsRouter},
 				{"says there is a shorter way", four(ipPacket(own, bridgeAddr, unix.IPPROTO_ICMP, icmp(5))), false, counterAsRouter},
+				{"asks for the groups", four(groups(own, "224.0.0.1", 0x11)), false, counterAsRouter},
+				{"says that it routes groups", four(groups(own, "224.0.0.106", 0x30)), false, counterAsRouter},
+				{"asks who routes groups", four(groups(own, "224.0.0.2", 0x31)), false, counterAsRouter},
+				{"does not route groups any more", four(groups(own, "224.0.0.106", 0x32)), false, counterAsRouter},
+				{"the groups of an old router", four(groups(own, "224.0.0.2", 0x14)), false, counterAsRouter},
+				{"a later part about groups", four(part(ipPacket(own, "224.0.0.1", unix.IPPROTO_IGMP, []byte{0x16, 0, 0, 0, 239, 1, 2, 4}), 1, false)), false, counterAsRouter},
+				{"PIM", four(ipPacket(own, "224.0.0.13", 103, []byte{0x20, 0, 0, 0, 0, 1, 0, 2, 0, 105})), false, counterAsRouter},
+				{"PIM in parts", four(part(ipPacket(own, "224.0.0.13", 103, []byte{0x20, 0, 0, 0, 0, 1, 0, 3}), 0, true)), false, counterAsRouter},
+				{"VRRP", four(ipPacket(own, "224.0.0.18", 112, []byte{0x21, 7, 255, 1, 0, 1, 0, 0, 10, 98, 0, 1})), false, counterAsRouter},
+				{"OSPF", four(ipPacket(own, "224.0.0.5", 89, []byte{2, 1, 0, 44, 10, 98, 0, 2, 0, 0, 0, 0})), false, counterAsRouter},
 				{"answers DHCP", four(ipPacket(own, "255.255.255.255", unix.IPPROTO_UDP, udp(67, 68, "offer"))), false, counterAsRouter},
 				{"asks another DHCP server", four(ipPacket(own, bridgeAddr, unix.IPPROTO_UDP, udp(68, 67, "request"))), false, ""},
 			} {
@@ -643,6 +674,11 @@ func TestDirect_WrongSender(t *testing.T) {
 				{"a first part that does not say what it is", ip6Packet(linkOwn, "ff02::1", unix.IPPROTO_FRAGMENT,
 					append(fragment(unix.IPPROTO_DSTOPTS, 0, 1), hopByHop...)), false, counterAsRouter},
 				{"says there is a shorter way", icmp6(linkOwn, ownAddr6, about(137, nodeAddr6)), false, counterAsRouter},
+				{"PIM", ip6Packet(linkOwn, "ff02::d", 103, []byte{0x20, 0, 0, 0, 0, 1, 0, 4}), false, counterAsRouter},
+				{"PIM behind another header", ip6Packet(linkOwn, "ff02::d", 0, append(slices.Concat([]byte{103}, hopByHop[1:]), 0x20, 0, 0, 0, 0, 1, 0, 5)), false, counterAsRouter},
+				{"VRRP", ip6Packet(linkOwn, "ff02::12", 112, []byte{0x31, 7, 255, 1, 0, 100, 0, 6}), false, counterAsRouter},
+				{"OSPF", ip6Packet(linkOwn, "ff02::5", 89, []byte{3, 1, 0, 36, 0, 0, 0, 7}), false, counterAsRouter},
+				{"OSPF as a first part", ip6Packet(linkOwn, "ff02::5", unix.IPPROTO_FRAGMENT, append(fragment(89, 0, 1), 3, 1, 0, 36, 0, 0, 0, 8)), false, counterAsRouter},
 				{"asks for the groups", icmp6(linkOwn, "ff02::1", about(130, "::")), false, counterAsRouter},
 				{"answers DHCP", ip6Packet(linkOwn, nodeAddr6, unix.IPPROTO_UDP, udp(547, 546, "offer6")), false, counterAsRouter},
 				{"asks for DHCP", ip6Packet(linkOwn, "ff02::1:2", unix.IPPROTO_UDP, udp(546, 547, "request6")), false, ""},

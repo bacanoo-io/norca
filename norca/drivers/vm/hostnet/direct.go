@@ -373,6 +373,10 @@ var routerKinds = []byte{
 	routerAdvertisement, 137, 138, // redirect, other addresses for all
 }
 
+// routerProtocols are those that only routers speak with each other: OSPF, PIM and VRRP.
+// By VRRP a guest could take the address of the gateway.
+var routerProtocols = []byte{89, unix.IPPROTO_PIM, 112}
+
 const (
 	dhcpv6Server = 547
 	headerIPv6   = 40
@@ -382,16 +386,29 @@ const (
 // operator has others for that.
 func (k *card) addRouterCheck(r ruleset, chain *nftables.Chain) {
 	const network = expr.PayloadBaseNetworkHeader
+	each := func(protocol byte) []expr.Any {
+		return join(frameType(unix.ETH_P_IP), field(network, 9, expr.CmpOpEq, []byte{protocol}))
+	}
 	// The first part of a packet has the ports, and without it nobody uses the others.
 	first := func(protocol byte) []expr.Any {
-		return join(frameType(unix.ETH_P_IP), field(network, 9, expr.CmpOpEq, []byte{protocol}),
-			masked(network, 6, []byte{0x1f, 0xff}, expr.CmpOpEq, []byte{0, 0}))
+		return join(each(protocol), masked(network, 6, []byte{0x1f, 0xff}, expr.CmpOpEq, []byte{0, 0}))
+	}
+	for _, p := range routerProtocols {
+		r.add(chain, each(p), count(counterAsRouter), verdict(expr.VerdictDrop))
+	}
+	// A machine says only which groups it wants. The rest of IGMP is for routers.
+	for _, a := range k.lan.ipv4() {
+		from := field(network, 12, expr.CmpOpEq, a.AsSlice())
+		for _, kind := range []byte{0x12, 0x16, 0x17, 0x22} {
+			r.add(chain, first(unix.IPPROTO_IGMP), from, messageKind(kind), verdict(expr.VerdictAccept))
+		}
+		r.add(chain, each(unix.IPPROTO_IGMP), from, count(counterAsRouter), verdict(expr.VerdictDrop))
 	}
 	r.add(chain, first(unix.IPPROTO_UDP), port(0, serverPort), count(counterAsRouter), verdict(expr.VerdictDrop))
 	// The own server got a request before this. No other one has to answer.
 	r.add(chain, first(unix.IPPROTO_UDP), port(2, serverPort), verdict(expr.VerdictDrop))
 	for _, kind := range []byte{routerAdvertisementIPv4, redirectIPv4} {
-		r.add(chain, first(unix.IPPROTO_ICMP), icmpKind(kind), count(counterAsRouter), verdict(expr.VerdictDrop))
+		r.add(chain, first(unix.IPPROTO_ICMP), messageKind(kind), count(counterAsRouter), verdict(expr.VerdictDrop))
 	}
 }
 
@@ -413,23 +430,26 @@ func (k *card) addIPv6Check(r ruleset, chain *nftables.Chain) {
 	// Before it has an address: is it free, and which groups does the guest want.
 	unknown := join(packet, field(network, 8, expr.CmpOpEq, netip.IPv6Unspecified().AsSlice()), protocol(unix.IPPROTO_ICMPV6))
 	for _, a := range own {
-		r.add(chain, unknown, icmpKind(neighborSolicitation), about(a), verdict(expr.VerdictAccept))
+		r.add(chain, unknown, messageKind(neighborSolicitation), about(a), verdict(expr.VerdictAccept))
 	}
 	for _, kind := range []byte{131, 143} {
-		r.add(chain, unknown, icmpKind(kind), verdict(expr.VerdictAccept))
+		r.add(chain, unknown, messageKind(kind), verdict(expr.VerdictAccept))
 	}
 	r.add(chain, packet, count(counterWrongIPv6), verdict(expr.VerdictDrop))
 
 	// A later part of a packet. It is of no use without the first one.
 	r.add(known, field(network, 6, expr.CmpOpEq, []byte{unix.IPPROTO_FRAGMENT}),
 		masked(network, headerIPv6+2, []byte{0xff, 0xf8}, expr.CmpOpNeq, []byte{0, 0}), verdict(expr.VerdictAccept))
+	for _, p := range routerProtocols {
+		r.add(known, protocol(p), count(counterAsRouter), verdict(expr.VerdictDrop))
+	}
 	for _, kind := range routerKinds {
-		r.add(known, protocol(unix.IPPROTO_ICMPV6), icmpKind(kind), count(counterAsRouter), verdict(expr.VerdictDrop))
+		r.add(known, protocol(unix.IPPROTO_ICMPV6), messageKind(kind), count(counterAsRouter), verdict(expr.VerdictDrop))
 	}
 	for _, a := range own {
-		r.add(known, protocol(unix.IPPROTO_ICMPV6), icmpKind(neighborAdvertisement), about(a), verdict(expr.VerdictAccept))
+		r.add(known, protocol(unix.IPPROTO_ICMPV6), messageKind(neighborAdvertisement), about(a), verdict(expr.VerdictAccept))
 	}
-	r.add(known, protocol(unix.IPPROTO_ICMPV6), icmpKind(neighborAdvertisement), count(counterWrongIPv6), verdict(expr.VerdictDrop))
+	r.add(known, protocol(unix.IPPROTO_ICMPV6), messageKind(neighborAdvertisement), count(counterWrongIPv6), verdict(expr.VerdictDrop))
 	r.add(known, protocol(unix.IPPROTO_UDP), port(0, dhcpv6Server), count(counterAsRouter), verdict(expr.VerdictDrop))
 	r.add(known, protocol(unix.IPPROTO_UDP), port(2, dhcpv6Server), verdict(expr.VerdictDrop))
 	// A guest can put so much before the kind or the port that it is in no first part.
@@ -446,7 +466,8 @@ func frameType(t uint16) []expr.Any {
 	return field(expr.PayloadBaseLLHeader, 12, expr.CmpOpEq, binaryutil.BigEndian.PutUint16(t))
 }
 
-func icmpKind(kind byte) []expr.Any {
+// messageKind compares the kind of a message of ICMP or IGMP.
+func messageKind(kind byte) []expr.Any {
 	return field(expr.PayloadBaseTransportHeader, 0, expr.CmpOpEq, []byte{kind})
 }
 
