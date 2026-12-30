@@ -4,6 +4,7 @@
 package norca
 
 import (
+	"maps"
 	"net/http"
 
 	"github.com/bacanoo-io/norca/norca/norca/state"
@@ -21,6 +22,11 @@ import (
 // object API. obj has the defaults of its schema. The caller holds
 // Server.vmStoreLock.
 func checkVMStoreApply(snap *state.StateSnapshot, obj *structs.CustomObject) error {
+	// The error of the decoder has the names of the images in it.
+	images, _ := obj.Spec["image"].(map[string]any)
+	if err := structs.ValidateVMImageNames(maps.Keys(images)); err != nil {
+		return structs.NewErrRPCCodedf(http.StatusBadRequest, "invalid VMStore: %v", err)
+	}
 	spec := &structs.VMStoreSpec{}
 	if err := structs.DecodeObjectPart(obj.Spec, spec); err != nil {
 		return structs.NewErrRPCCodedf(http.StatusBadRequest, "invalid VMStore: %v", err)

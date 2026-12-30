@@ -6,6 +6,7 @@ package structs
 import (
 	"errors"
 	"fmt"
+	"iter"
 	"maps"
 	"net/url"
 	"regexp"
@@ -77,7 +78,7 @@ type VMStoreImage struct {
 	Format string `json:"format,omitempty"`
 }
 
-// Validate checks the spec. Its errors name the image, and never repeat an
+// Validate checks the spec. Its errors name the image, but never repeat an
 // address, because somebody can have written a password into it.
 func (s *VMStoreSpec) Validate() error {
 	if s.Use != VMStoreUseImages {
@@ -98,12 +99,24 @@ func (s *VMStoreSpec) Validate() error {
 	if len(s.Image) == 0 {
 		return errors.New("the source has no image")
 	}
+	if err := ValidateVMImageNames(maps.Keys(s.Image)); err != nil {
+		return err
+	}
 	for _, name := range slices.Sorted(maps.Keys(s.Image)) {
-		if !validVMImageName.MatchString(name) {
-			return fmt.Errorf("image %q: invalid name, must match regex %s", name, validVMImageName)
-		}
 		if err := s.Image[name].validate(); err != nil {
 			return fmt.Errorf("image %q: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// ValidateVMImageNames checks the names of the images of a source. The error
+// does not repeat a name that is wrong, because it can be an address with a
+// password.
+func ValidateVMImageNames(names iter.Seq[string]) error {
+	for name := range names {
+		if !validVMImageName.MatchString(name) {
+			return fmt.Errorf("the name of an image is invalid, it must match regex %s", validVMImageName)
 		}
 	}
 	return nil

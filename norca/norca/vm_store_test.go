@@ -209,6 +209,8 @@ func TestVMStore_OnlyWhatPhaseOneHas(t *testing.T) {
 		{"key in capitals", func(s map[string]any) { s["Default"] = true }, "Default"},
 		{"default is a text", func(s map[string]any) { s["default"] = "true" }, "default"},
 		{"no image", func(s map[string]any) { delete(s, "image") }, "image"},
+		{"image name is an address", func(s map[string]any) { s["image"] = map[string]any{"https://h/?t=s3cret": map[string]any{}} }, "name of an image"},
+		{"address with an address", func(s map[string]any) { s["image"] = map[string]any{"https://h/?t=s3cret": "https://h/?t=s3cret"} }, "image"},
 		{"image is null", func(s map[string]any) { s["image"] = map[string]any{"debian-13": nil} }, "debian-13"},
 		{"empty list of namespaces", func(s map[string]any) { s["namespaces"] = []any{} }, "leave it out to open the source to every namespace"},
 		{"namespaces is null", func(s map[string]any) { s["namespaces"] = nil }, "namespaces"},
@@ -223,6 +225,7 @@ func TestVMStore_OnlyWhatPhaseOneHas(t *testing.T) {
 			must.Error(t, err)
 			must.Eq(t, 400, errCode(t, err))
 			must.ErrorContains(t, err, tt.want)
+			must.StrNotContains(t, err.Error(), "s3cret")
 			must.Nil(t, c.vmStore("company"))
 		})
 	}
