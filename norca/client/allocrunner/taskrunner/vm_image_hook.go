@@ -28,6 +28,9 @@ const (
 	// imageProgressInterval is the least time between two events of one load. Each
 	// event goes to the servers.
 	imageProgressInterval = 5 * time.Second
+
+	// imageEndTimeout is how long a driver can take to end a load before the log says it
+	imageEndTimeout = 10 * time.Second
 )
 
 var _ interfaces.TaskPrestartHook = (*vmImageHook)(nil)
@@ -57,6 +60,8 @@ func (h *vmImageHook) Prestart(ctx context.Context, req *interfaces.TaskPrestart
 	hidden := &addressFilter{}
 	progress := &imageProgress{event: h.event}
 	begin := time.Now()
+	returned := make(chan struct{})
+	go h.warnOfLongEnd(ctx, returned, req.Task)
 	err := h.driver.PrepareImage(ctx, &drivers.ImageRequest{
 		AllocID: req.Alloc.ID,
 		Task:    req.Task.Name,
@@ -70,6 +75,7 @@ func (h *vmImageHook) Prestart(ctx context.Context, req *interfaces.TaskPrestart
 		},
 		Progress: func(text string) { progress.report(hidden.clean(text)) },
 	})
+	close(returned)
 	progress.close()
 
 	switch {
@@ -82,6 +88,23 @@ func (h *vmImageHook) Prestart(ctx context.Context, req *interfaces.TaskPrestart
 	}
 	h.logger.Debug("the image is on the host", "duration", time.Since(begin))
 	return nil
+}
+
+// warnOfLongEnd writes a warning if the driver has not returned some time after the end of
+// ctx. The kill of the task, a drain and the end of the client wait for it, without a limit.
+// The logger has the names of the allocation and the task.
+func (h *vmImageHook) warnOfLongEnd(ctx context.Context, returned <-chan struct{}, task *structs.Task) {
+	select {
+	case <-ctx.Done():
+	case <-returned:
+		return
+	}
+	select {
+	case <-time.After(imageEndTimeout):
+		h.logger.Warn("the task was killed or the client ends, and both wait: the driver has not ended the load of the image",
+			"driver", task.Driver, "waited", imageEndTimeout)
+	case <-returned:
+	}
 }
 
 // source asks the servers for the source of the image. The RPC cannot be cancelled, so it

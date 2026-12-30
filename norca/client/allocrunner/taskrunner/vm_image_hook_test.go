@@ -230,6 +230,11 @@ func TestVMImageHook_OtherDriversHaveNoHook(t *testing.T) {
 		if want {
 			// A template that waits for its data does not hold the image back for nothing
 			must.Eq(t, templateHookName, names[i-1])
+			// What it logs has the name of the task already
+			implied := tr.runnerHooks[i].(*vmImageHook).logger.ImpliedArgs()
+			at := slices.Index(implied, any("task"))
+			must.GreaterEq(t, 0, at)
+			must.Eq(t, any(task.Name), implied[at+1])
 		}
 	}
 }
@@ -459,6 +464,45 @@ func TestVMImageHook_KillCancels(t *testing.T) {
 		must.SliceNotContains(t, types, not)
 	}
 	must.True(t, slices.ContainsFunc(state.Events, func(e *structs.TaskEvent) bool { return e.DisplayMessage == "loaded 20 %" }))
+}
+
+// A driver that does not end its load holds up the kill of the task and the end of the
+// client, and the log says so once.
+func TestVMImageHook_WarnsOfLongEnd(t *testing.T) {
+	ci.Parallel(t)
+	for _, tc := range []struct {
+		name  string
+		kill  time.Duration // after the begin of the load
+		load  time.Duration
+		warns bool
+	}{
+		{"no kill", 3 * time.Hour, 2 * time.Hour, false},
+		{"soon after the kill", time.Hour, time.Hour + 9*time.Second, false},
+		{"long after the kill", time.Hour, 2 * time.Hour, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h, _ := testImageHook(t, imageServer{}, func(context.Context, *drivers.ImageRequest) error {
+					time.Sleep(tc.load)
+					return nil
+				})
+				var log syncBuffer
+				h.logger = hclog.New(&hclog.LoggerOptions{Output: &log, Level: hclog.Warn})
+				ctx, cancel := context.WithTimeout(t.Context(), tc.kill)
+				defer cancel()
+				begin := time.Now()
+				_, err := imagePrestart(ctx, h)
+				must.NoError(t, err)
+				must.Eq(t, tc.load, time.Since(begin))
+				time.Sleep(time.Hour)
+				lines := strings.Count(log.String(), "the driver has not ended the load of the image")
+				must.Eq(t, map[bool]int{true: 1}[tc.warns], lines, must.Sprint(log.String()))
+				if tc.warns {
+					must.StrContains(t, log.String(), ": driver=exec waited=10s")
+				}
+			})
+		})
+	}
 }
 
 // Each start asks for the image. A client that attaches to a VM that runs does not, because
