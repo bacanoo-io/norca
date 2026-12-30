@@ -73,7 +73,8 @@ func checkVMStoreApply(snap *state.StateSnapshot, obj *structs.CustomObject) err
 	}
 	for raw := iter.Next(); raw != nil; raw = iter.Next() {
 		if other := raw.(*structs.CustomObject); other.Name != obj.Name && other.Spec["default"] == true {
-			return structs.NewErrRPCCodedf(http.StatusConflict, "the VMStore %q is the default source already", other.Name)
+			return structs.NewErrRPCCodedf(http.StatusConflict,
+				"the VMStore %q is the default source already: take default = true away from it first, in a change of its own", other.Name)
 		}
 	}
 	return nil

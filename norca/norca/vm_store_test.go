@@ -526,6 +526,20 @@ namespace "*" { object "vm.norca.io/VMStore" { capabilities = ["read", "write"] 
 	_, err = c.kvApply(administrator.SecretID, "more", false, resource("", "public", func(spec map[string]any) { spec["default"] = true }))
 	must.ErrorContains(t, err, `the VMStore "company" is the default source already`)
 	must.Nil(t, stored("public"))
+
+	// A release writes its objects one by one, so another source becomes the
+	// default one in two steps. The error says so.
+	version := func(companyDefault, archiveDefault bool) error {
+		_, err := c.kvApply(administrator.SecretID, "images", false,
+			resource("", "company", func(spec map[string]any) { spec["default"] = companyDefault }),
+			resource("", "archive", func(spec map[string]any) { spec["default"] = archiveDefault }))
+		return err
+	}
+	must.ErrorContains(t, version(false, true), "take default = true away from it first, in a change of its own")
+	must.Eq(t, any(true), stored("company").Spec["default"])
+	must.NoError(t, version(false, false))
+	must.NoError(t, version(false, true))
+	must.Eq(t, any(true), stored("archive").Spec["default"])
 }
 
 // A restore of single objects writes a source with the rights of the one who
