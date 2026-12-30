@@ -349,6 +349,41 @@ func (d *Dir) Open(name string) (*os.File, error) {
 	return d.openNode(name, os.O_RDONLY, isRegular)
 }
 
+// OpenSingle opens the regular file name for reading, as Open does, and refuses a
+// file with a second name (hard link). It is for contents that go to another
+// place: the second name could be that of a file elsewhere, which the task cannot
+// read itself.
+func (d *Dir) OpenSingle(name string) (*os.File, error) {
+	f, err := d.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	if err := d.checkSingleEntry(f, name); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+// checkSingleEntry checks that the open file has the name, and no other one. The
+// count of the names alone does not say this: when the task takes its own name away
+// after the open, one is left, the one elsewhere. So one look at the entry of the
+// directory has to give both, the file and the count.
+func (d *Dir) checkSingleEntry(f *os.File, name string) error {
+	opened, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	named, err := d.Lstat(name)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(opened, named) {
+		return &wrongTypeError{path: d.Path(name), found: "exchanged meanwhile", want: "the same file"}
+	}
+	return isSingleRegular(f, d.Path(name), named)
+}
+
 // ReadFile returns the contents of the regular file name.
 func (d *Dir) ReadFile(name string) ([]byte, error) {
 	f, err := d.Open(name)
