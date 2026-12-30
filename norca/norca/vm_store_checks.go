@@ -136,15 +136,39 @@ func defaultVMStore(snap *state.StateSnapshot, namespace string) (string, *struc
 }
 
 // vmStoreFor returns the spec of a source if the namespace can use it, or
-// nil. A spec that cannot be read does not say whom it allows, so it allows
-// nobody.
+// nil. A spec that cannot be read allows nobody.
+//
+// The rest of the spec is read only for a namespace that is allowed: the time
+// that a thousand images take would tell the others that the source is there.
 func vmStoreFor(obj *structs.CustomObject, namespace string) *structs.VMStoreSpec {
-	if obj == nil {
+	access := &structs.VMStoreSpec{Namespaces: vmStoreNamespaces(obj)}
+	if !access.AllowsNamespace(namespace) || obj == nil {
 		return nil
 	}
 	spec := &structs.VMStoreSpec{}
-	if err := structs.DecodeObjectPart(obj.Spec, spec); err != nil || !spec.AllowsNamespace(namespace) {
+	if err := structs.DecodeObjectPart(obj.Spec, spec); err != nil {
 		return nil
 	}
 	return spec
+}
+
+// vmStoreNamespaces returns the namespaces of a source as VMStoreSpec has
+// them: nil for every namespace. A source that is not there has an empty list,
+// which allows nobody.
+func vmStoreNamespaces(obj *structs.CustomObject) []string {
+	var named any
+	if obj != nil {
+		var limited bool
+		if named, limited = obj.Spec["namespaces"]; !limited {
+			return nil
+		}
+	}
+	values, _ := named.([]any)
+	namespaces := make([]string, 0, len(values))
+	for _, value := range values {
+		if ns, ok := value.(string); ok {
+			namespaces = append(namespaces, ns)
+		}
+	}
+	return namespaces
 }

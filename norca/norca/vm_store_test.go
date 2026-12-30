@@ -18,6 +18,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/backup/s3fake"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/objectschema"
+	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/stream"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/testutil"
@@ -510,6 +511,39 @@ namespace "default" { object "vm.norca.io/VMStore" { capabilities = ["read", "wr
 	must.NoError(t, err)
 	must.Eq(t, "", restore(c, false).Error)
 	must.NotNil(t, c.vmStore("company"))
+}
+
+// How long an answer takes must not tell whether a source is there: for a
+// namespace that is not allowed, the images of the source are not read. The
+// allocations show it without a clock. Not parallel, as AllocsPerRun asks.
+func TestVMStoreImage_SameWorkIfNotAllowed(t *testing.T) {
+	store := state.TestStateStore(t)
+	find := func(name string) float64 {
+		snap, err := store.Snapshot()
+		must.NoError(t, err)
+		return testing.AllocsPerRun(20, func() {
+			if _, _, _, err := vmStoreImage(snap, "other", name); err == nil {
+				t.Error("the namespace can use a source")
+			}
+		})
+	}
+	named, asDefault := find("company/debian-13"), find("debian-13")
+
+	company := vmStoreObject("company", func(spec map[string]any) {
+		spec["namespaces"], spec["default"] = []any{"prod"}, true
+		images := spec["image"].(map[string]any)
+		for i := range 1000 {
+			images[fmt.Sprintf("image-%d", i)] = images["debian-13"]
+		}
+	})
+	company.ID, company.Generation = uuid.Generate(), 1
+	must.NoError(t, store.UpsertObjectKind(structs.MsgTypeTestSetup, 10, vmStoreKinds()[0]))
+	must.NoError(t, store.UpsertCustomObject(structs.MsgTypeTestSetup, 11, company, 0))
+
+	// To read 1000 images takes thousands of them.
+	const few = 100
+	must.InDelta(t, named, find("company/debian-13"), few)
+	must.InDelta(t, asDefault, find("debian-13"), few)
 }
 
 // The image of a name: from the source that the name gives, or from the
