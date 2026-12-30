@@ -5,6 +5,7 @@ package hostnet
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -105,12 +106,28 @@ func TestCards_NoNetwork(t *testing.T) {
 	must.NoError(t, n.records.write(&record{ID: testID, Card: "main", Network: "/nothing/here"}))
 	must.NoError(t, n.records.write(&record{ID: testID, Card: "storage", Network: file}))
 	must.NoError(t, os.WriteFile(n.records.path(testID, "damaged"), []byte("{"), 0o600))
+	// Nobody can say anything about this one, and that hides no other one.
+	must.NoError(t, n.records.write(&record{ID: testID, Card: "not seen", Network: filepath.Join(file, "below")}))
 	cards, err = n.Cards(t.Context())
 	must.NoError(t, err)
 	must.SliceContainsAll(t, []virt.KnownCard{
 		{ID: testID, Name: "main", Network: "/nothing/here"},
 		{ID: testID, Name: "storage", Network: file},
 	}, cards)
+}
+
+// TestResume_GoneOrNotSeen: only what is certain ends a card.
+func TestResume_GoneOrNotSeen(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "network")
+	must.NoError(t, os.WriteFile(file, nil, 0o600))
+	conn := &virt.Connection{Card: virt.Card{MAC: "52:54:00:01:02:03"}, Config: virt.CardConfig{ID: testID, Name: "main",
+		Mode: virt.CardTranslated, Interface: "eth0", Addresses: []netip.Prefix{netip.MustParsePrefix("10.98.0.2/24")}}}
+	for path, gone := range map[string]bool{"/nothing/here": true, file: true, filepath.Join(file, "below"): false} {
+		conn.Config.Network = path
+		err := New(testlog.HCLogger(t), t.TempDir()).Resume(t.Context(), conn)
+		must.ErrorContains(t, err, "failed to open the network")
+		must.Eq(t, gone, errors.Is(err, virt.ErrCardGone), must.Sprint(path))
+	}
 }
 
 func TestCheck_MissingModule(t *testing.T) {

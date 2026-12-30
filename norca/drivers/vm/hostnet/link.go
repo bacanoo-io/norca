@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/bacanoo-io/norca/norca/drivers/vm/virt"
 	"github.com/containernetworking/plugins/pkg/ns"
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
@@ -267,10 +268,10 @@ func isRedirected(h *netlink.Handle, from, to netlink.Link) error {
 			}
 		}
 	}
-	return fmt.Errorf("the frames of %s are not redirected to %s", from.Attrs().Name, to.Attrs().Name)
+	return fmt.Errorf("%w: the frames of %s are not redirected to %s", virt.ErrCardGone, from.Attrs().Name, to.Attrs().Name)
 }
 
-// isThere returns an error if the card is not connected any more. The network of the
+// isThere returns virt.ErrCardGone if the card is not connected any more. The network of the
 // allocation can be a new one with the same path, so the ends of the pair have to know
 // each other. Without the redirects the guest is cut off, although all interfaces are
 // there.
@@ -292,11 +293,16 @@ func (k *card) isThere() error {
 			return err
 		})
 	}
-	if err != nil {
-		return fmt.Errorf("the card is gone: %w", err)
+	switch {
+	case errors.Is(err, virt.ErrCardGone):
+		return err
+	case isNotFound(err):
+		return fmt.Errorf("%w: %w", virt.ErrCardGone, err)
+	case err != nil:
+		return fmt.Errorf("failed to look at the card: %w", err)
 	}
 	if pair.Attrs().ParentIndex != inside.Attrs().Index || inside.Attrs().ParentIndex != pair.Attrs().Index {
-		return fmt.Errorf("the card is gone: %s and %s are not connected to each other", k.pair, guestInterface)
+		return fmt.Errorf("%w: %s and %s are not connected to each other", virt.ErrCardGone, k.pair, guestInterface)
 	}
 	return nil
 }

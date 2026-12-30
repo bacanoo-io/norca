@@ -702,7 +702,7 @@ func TestResume_AnswersAgain(t *testing.T) {
 	reaches(t, h.outside, web, "a sees "+outsideAddr)
 
 	must.NoError(t, n.Disconnect(t.Context(), conn))
-	must.ErrorContains(t, n.Resume(t.Context(), conn), "the card is gone")
+	must.ErrorIs(t, n.Resume(t.Context(), conn), virt.ErrCardGone)
 	must.MapEmpty(t, n.servers)
 }
 
@@ -729,7 +729,7 @@ func TestConnect_NewNetworkWithTheSamePath(t *testing.T) {
 	must.Eq(t, allocSettings, conn.Restore)
 	die(lost)
 	replace(second)
-	must.ErrorContains(t, h.network(t).Resume(t.Context(), conn), "the card is gone")
+	must.ErrorIs(t, h.network(t).Resume(t.Context(), conn), virt.ErrCardGone)
 	must.NoError(t, h.network(t).Disconnect(t.Context(), conn))
 	must.Eq(t, before, h.snapshot(t, second))
 
@@ -892,7 +892,9 @@ func TestResume_NoRedirect(t *testing.T) {
 			}
 			return nil
 		})
-		must.ErrorContains(t, n.Resume(t.Context(), conn), "the frames of "+name+" are not redirected")
+		err := n.Resume(t.Context(), conn)
+		must.ErrorIs(t, err, virt.ErrCardGone)
+		must.ErrorContains(t, err, "the frames of "+name+" are not redirected")
 	}
 }
 
@@ -922,7 +924,9 @@ func TestContract(t *testing.T) {
 			EndNetwork: func(_ testing.TB, network string) { must.NoError(t, os.Remove(network)) },
 			RenewNetwork: func(_ testing.TB, network string) {
 				must.NoError(t, os.Remove(network))
-				must.NoError(t, os.Symlink(pathOf(h.alloc(t)), network))
+				a := h.alloc(t)
+				h.set(t, a, map[string]string{"ipv4/ip_forward": "1", "ipv4/conf/all/send_redirects": "0", "ipv4/conf/all/accept_redirects": "1"})
+				must.NoError(t, os.Symlink(pathOf(a), network))
 			},
 		}
 	})
@@ -943,7 +947,7 @@ func TestResume_NetworkOfAnotherVM(t *testing.T) {
 
 	must.NoError(t, os.Remove(path))
 	must.NoError(t, os.Symlink(pathOf(second), path))
-	must.ErrorContains(t, h.network(t).Resume(t.Context(), conn), "the card is gone")
+	must.ErrorIs(t, h.network(t).Resume(t.Context(), conn), virt.ErrCardGone)
 	reaches(t, h.outside, fmt.Sprintf("%s:%d", hostAddr, second.hostPort), "b sees "+outsideAddr)
 }
 

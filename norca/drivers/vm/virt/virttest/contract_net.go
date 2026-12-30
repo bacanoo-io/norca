@@ -5,6 +5,7 @@ package virttest
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/drivers/vm/virt"
@@ -23,7 +24,7 @@ type NetworkHost struct {
 
 	// EndNetwork takes the network of an allocation away, while the card is still
 	// connected. RenewNetwork does the same, and then makes another one with the
-	// same name.
+	// same name, for which Connect has other things to write down in Restore.
 	EndNetwork   func(t testing.TB, network string)
 	RenewNetwork func(t testing.TB, network string)
 }
@@ -31,114 +32,179 @@ type NetworkHost struct {
 // RunNetworkTests checks what virt.HostNetwork promises, as RunHypervisorTests does
 // it for a hypervisor. newHost is called once for each test.
 func RunNetworkTests(t *testing.T, newHost func(t testing.TB) *NetworkHost) {
-	for name, run := range map[string]func(testing.TB, *NetworkHost){
-		"connect_twice":       testConnectTwice,
-		"cards":               testCards,
-		"cards_of_no_network": testCardsOfNoNetwork,
-		"context_ended":       testNetworkContextEnded,
-	} {
-		t.Run(name, func(t *testing.T) { run(t, newHost(t)) })
+	for _, tc := range networkTests {
+		t.Run(tc.name, func(t *testing.T) { tc.run(t, newHost(t)) })
 	}
+}
+
+type networkTest struct {
+	name string
+	run  func(t testing.TB, h *NetworkHost)
+}
+
+// networkTests take a testing.TB, so that TestWrongNetworks can see them fail.
+var networkTests = []networkTest{
+	{"connect_twice", testConnectTwice},
+	{"cards", testCards},
+	{"cards_of_one_vm", testCardsOfOneVM},
+	{"cards_of_no_network", testCardsOfNoNetwork},
+	{"context_ended", testNetworkContextEnded},
 }
 
 func onlyID(c *virt.CardConfig) *virt.Connection {
 	return &virt.Connection{Config: virt.CardConfig{ID: c.ID}}
 }
 
-// cards returns the cards of these VMs that the host knows.
-func cards(t testing.TB, n virt.HostNetwork, of ...*virt.CardConfig) map[virt.VMID]virt.KnownCard {
+type cardName struct {
+	id   virt.VMID
+	name string
+}
+
+// mustKnow fails if the cards that the host knows of these VMs are not exactly these.
+func mustKnow(t testing.TB, n virt.HostNetwork, vms []*virt.CardConfig, exp ...virt.KnownCard) {
 	t.Helper()
 	all, err := n.Cards(t.Context())
 	must.NoError(t, err)
-	found := map[virt.VMID]virt.KnownCard{}
+	ours, found := map[virt.VMID]bool{}, map[cardName]virt.KnownCard{}
+	for _, c := range vms {
+		ours[c.ID] = true
+	}
 	for _, card := range all {
-		for _, c := range of {
-			if card.ID == c.ID {
-				must.MapNotContainsKey(t, found, card.ID)
-				found[card.ID] = card
-			}
+		if ours[card.ID] {
+			name := cardName{card.ID, card.Name}
+			must.MapNotContainsKey(t, found, name)
+			found[name] = card
 		}
 	}
-	return found
+	want := map[cardName]virt.KnownCard{}
+	for _, card := range exp {
+		want[cardName{card.ID, card.Name}] = card
+	}
+	must.Eq(t, want, found)
 }
 
 func known(c *virt.CardConfig, counts bool) virt.KnownCard {
 	return virt.KnownCard{ID: c.ID, Name: c.Name, Network: c.Network, Counts: counts}
 }
 
+func mustConnect(t testing.TB, n virt.HostNetwork, c *virt.CardConfig) *virt.Connection {
+	t.Helper()
+	conn, err := n.Connect(t.Context(), c)
+	must.NoError(t, err)
+	must.Eq(t, c.Name, conn.Card.Name)
+	if c.Mode == virt.CardTranslated {
+		must.Eq(t, c.MAC, conn.Card.MAC)
+	}
+	return conn
+}
+
 func testConnectTwice(t testing.TB, h *NetworkHost) {
 	c := h.NewConfig(t)
-	first, err := h.Client(t).Connect(t.Context(), c)
-	must.NoError(t, err)
+	first := mustConnect(t, h.Client(t), c)
 	n := h.Client(t)
-	second, err := n.Connect(t.Context(), c)
-	must.NoError(t, err)
+	second := mustConnect(t, n, c)
 	must.Eq(t, first.Card, second.Card)
 	must.Eq(t, first.Restore, second.Restore)
 	must.NoError(t, n.Resume(t.Context(), second))
+	must.NoError(t, h.Client(t).Resume(t.Context(), second))
 
 	for range 2 {
 		must.NoError(t, n.Disconnect(t.Context(), second))
 	}
-	must.Error(t, n.Resume(t.Context(), second))
+	must.ErrorIs(t, n.Resume(t.Context(), second), virt.ErrCardGone)
 }
 
 // testCards: a client that lost all that it knew finds the cards and takes away
 // those of no task.
 func testCards(t testing.TB, h *NetworkHost) {
 	lost, kept := h.NewConfig(t), h.NewConfig(t)
+	vms := []*virt.CardConfig{lost, kept}
 	n := h.Client(t)
-	must.MapEmpty(t, cards(t, n, lost, kept))
+	mustKnow(t, n, vms)
 	for _, c := range []*virt.CardConfig{lost, kept, lost} {
-		_, err := n.Connect(t.Context(), c)
-		must.NoError(t, err)
+		mustConnect(t, n, c)
 	}
 
 	n = h.Client(t)
-	must.Eq(t, map[virt.VMID]virt.KnownCard{lost.ID: known(lost, true), kept.ID: known(kept, true)}, cards(t, n, lost, kept))
+	mustKnow(t, n, vms, known(lost, true), known(kept, true))
 	must.NoError(t, n.Disconnect(t.Context(), onlyID(lost)))
-	must.Eq(t, map[virt.VMID]virt.KnownCard{kept.ID: known(kept, true)}, cards(t, n, lost, kept))
+	mustKnow(t, n, vms, known(kept, true))
 	must.NoError(t, n.Disconnect(t.Context(), onlyID(kept)))
-	must.MapEmpty(t, cards(t, n, lost, kept))
+	mustKnow(t, n, vms)
+}
+
+// testCardsOfOneVM: a VM has two cards, and another VM has one with the same name.
+// Each card is one of its own.
+func testCardsOfOneVM(t testing.TB, h *NetworkHost) {
+	first, second, other := h.NewConfig(t), h.NewConfig(t), h.NewConfig(t)
+	second.ID, second.Name = first.ID, "storage"
+	other.Name = first.Name
+	vms := []*virt.CardConfig{first, other}
+	n := h.Client(t)
+	conns := []*virt.Connection{mustConnect(t, n, first), mustConnect(t, n, second), mustConnect(t, n, other)}
+	devices := map[string]bool{}
+	for _, conn := range conns {
+		devices[conn.Card.Device] = true
+	}
+	must.MapLen(t, 3, devices)
+	mustKnow(t, n, vms, known(first, true), known(second, true), known(other, true))
+	for _, conn := range conns {
+		must.NoError(t, n.Resume(t.Context(), conn))
+	}
+
+	// One card by its name, and then all of the VM.
+	must.NoError(t, n.Disconnect(t.Context(), conns[1]))
+	mustKnow(t, n, vms, known(first, true), known(other, true))
+	must.NoError(t, n.Resume(t.Context(), conns[0]))
+	mustConnect(t, n, second)
+	must.NoError(t, n.Disconnect(t.Context(), onlyID(first)))
+	mustKnow(t, n, vms, known(other, true))
+	must.NoError(t, n.Resume(t.Context(), conns[2]))
+	must.NoError(t, n.Disconnect(t.Context(), conns[2]))
 }
 
 // testCardsOfNoNetwork: what was written down for a network that is gone does not
 // count any more, but the card is still known, because a part of it is at the host.
 func testCardsOfNoNetwork(t testing.TB, h *NetworkHost) {
 	gone, renewed := h.NewConfig(t), h.NewConfig(t)
+	vms := []*virt.CardConfig{gone, renewed}
 	n := h.Client(t)
-	for _, c := range []*virt.CardConfig{gone, renewed} {
-		_, err := n.Connect(t.Context(), c)
-		must.NoError(t, err)
-	}
+	conns := []*virt.Connection{mustConnect(t, n, gone), mustConnect(t, n, renewed)}
 	h.EndNetwork(t, gone.Network)
 	h.RenewNetwork(t, renewed.Network)
 
 	n = h.Client(t)
-	must.Eq(t, map[virt.VMID]virt.KnownCard{gone.ID: known(gone, false), renewed.ID: known(renewed, false)}, cards(t, n, gone, renewed))
-	_, err := n.Connect(t.Context(), renewed)
-	must.NoError(t, err)
+	mustKnow(t, n, vms, known(gone, false), known(renewed, false))
+	for _, conn := range conns {
+		must.ErrorIs(t, n.Resume(t.Context(), conn), virt.ErrCardGone)
+	}
+	again := mustConnect(t, n, renewed)
+	must.NotEq(t, conns[1].Restore, again.Restore)
+	must.NoError(t, n.Resume(t.Context(), again))
 	must.NoError(t, n.Disconnect(t.Context(), onlyID(gone)))
-	must.Eq(t, map[virt.VMID]virt.KnownCard{renewed.ID: known(renewed, true)}, cards(t, n, gone, renewed))
+	mustKnow(t, n, vms, known(renewed, true))
 	must.NoError(t, n.Disconnect(t.Context(), onlyID(renewed)))
 }
 
 func testNetworkContextEnded(t testing.TB, h *NetworkHost) {
 	c := h.NewConfig(t)
 	n := h.Client(t)
-	conn, err := n.Connect(t.Context(), c)
-	must.NoError(t, err)
+	conn := mustConnect(t, n, c)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	_, err = n.Check(ctx)
+	_, err := n.Check(ctx)
 	must.ErrorIs(t, err, context.Canceled)
 	_, err = n.Connect(ctx, c)
 	must.ErrorIs(t, err, context.Canceled)
 	_, err = n.Cards(ctx)
 	must.ErrorIs(t, err, context.Canceled)
-	must.ErrorIs(t, n.Resume(ctx, conn), context.Canceled)
 	must.ErrorIs(t, n.Disconnect(ctx, conn), context.Canceled)
-	must.Eq(t, map[virt.VMID]virt.KnownCard{c.ID: known(c, true)}, cards(t, n, c))
+
+	// Nobody looked, so nobody can say that the card is gone.
+	err = n.Resume(ctx, conn)
+	must.ErrorIs(t, err, context.Canceled)
+	must.False(t, errors.Is(err, virt.ErrCardGone))
+	mustKnow(t, n, []*virt.CardConfig{c}, known(c, true))
 	must.NoError(t, n.Disconnect(t.Context(), conn))
 }

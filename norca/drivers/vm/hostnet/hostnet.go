@@ -28,6 +28,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net"
 	"net/netip"
@@ -156,6 +157,9 @@ func (n *Network) Resume(ctx context.Context, c *virt.Connection) error {
 	config.MAC = card.MAC // the one that the guest has
 	return n.do(ctx, func() error {
 		k, err := n.newCard(&config)
+		if isNoNetwork(err) || isNotFound(err) {
+			return fmt.Errorf("%w: %w", virt.ErrCardGone, err)
+		}
 		if err != nil {
 			return err
 		}
@@ -191,8 +195,8 @@ func (n *Network) Disconnect(ctx context.Context, c *virt.Connection) error {
 	}, nil)
 }
 
-// Cards returns the cards that have a record. One that nobody can read is only named
-// in the log.
+// Cards returns the cards that have a record. A record that nobody can read, or whose
+// network nobody can look at, is only named in the log and does not hide the others.
 func (n *Network) Cards(ctx context.Context) ([]virt.KnownCard, error) {
 	var cards []virt.KnownCard
 	err := n.do(ctx, func() error {
@@ -204,7 +208,8 @@ func (n *Network) Cards(ctx context.Context) ([]virt.KnownCard, error) {
 		for _, rec := range recs {
 			counts, err := n.counts(rec)
 			if err != nil {
-				return fmt.Errorf("failed to look at the network of the VM %s: %w", rec.ID, err)
+				n.log.Warn("cannot look at the network of a card", "vm", rec.ID, "card", rec.Card, "error", err)
+				continue
 			}
 			cards = append(cards, virt.KnownCard{ID: rec.ID, Name: rec.Card, Network: rec.Network, Counts: counts})
 		}
@@ -417,12 +422,18 @@ func (n *Network) putBack(network string, rec *record) error {
 // openNetwork opens the network with this path. It is nil if there is none any more.
 func openNetwork(path string) (ns.NetNS, error) {
 	network, err := ns.GetNS(path)
-	var gone ns.NSPathNotExistErr
-	var other ns.NSPathNotNSErr // the file stays for a moment longer than the network
-	if errors.As(err, &gone) || errors.As(err, &other) {
+	if isNoNetwork(err) {
 		return nil, nil
 	}
 	return network, err
+}
+
+// isNoNetwork says if ns.GetNS found no network with this path, and not only failed to
+// look.
+func isNoNetwork(err error) bool {
+	var gone ns.NSPathNotExistErr
+	var other ns.NSPathNotNSErr // the file stays for a moment longer than the network
+	return errors.As(err, &gone) || errors.As(err, &other) || errors.Is(err, fs.ErrNotExist)
 }
 
 // counts says if the network of a record is still the one in which it was made.

@@ -29,6 +29,7 @@ type Network struct {
 	made  int
 	cards map[cardKey]virt.Connection
 	ended map[cardKey]bool // the network of the card is gone
+	ends  map[string]int   // how often a network with this name went away
 }
 
 type cardKey struct {
@@ -42,6 +43,7 @@ func NewNetwork() *Network {
 		faults: newFaults(reflect.TypeFor[virt.HostNetwork]()),
 		cards:  map[cardKey]virt.Connection{},
 		ended:  map[cardKey]bool{},
+		ends:   map[string]int{},
 	}
 }
 
@@ -65,6 +67,7 @@ func (n *Network) Connections() []virt.Connection {
 func (n *Network) EndNetwork(network string) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	n.ends[network]++
 	for key, c := range n.cards {
 		if c.Config.Network == network {
 			n.ended[key] = true
@@ -104,8 +107,10 @@ func (n *Network) Connect(ctx context.Context, c *virt.CardConfig) (*virt.Connec
 			n.made++
 			conn = virt.Connection{}
 			conn.Card = virt.Card{Name: c.Name, Device: fmt.Sprintf("card%d", n.made), MTU: 1500}
+			network := fmt.Sprintf("%s, %d before it", c.Network, n.ends[c.Network])
+			conn.Restore = map[string]string{"network": network}
 			if c.Mode == virt.CardDirect {
-				conn.Restore = map[string]string{"mac": pluginMAC(c)}
+				conn.Restore["mac"] = pluginMAC(c, network)
 			}
 		}
 		conn.Card.MAC = c.MAC
@@ -119,8 +124,8 @@ func (n *Network) Connect(ctx context.Context, c *virt.CardConfig) (*virt.Connec
 }
 
 // pluginMAC is the MAC that the network of an operator gave to the allocation.
-func pluginMAC(c *virt.CardConfig) string {
-	sum := sha256.Sum256([]byte(string(c.ID) + "/" + c.Name + "/" + c.Network))
+func pluginMAC(c *virt.CardConfig, network string) string {
+	sum := sha256.Sum256([]byte(string(c.ID) + "/" + c.Name + "/" + network))
 	return fmt.Sprintf("0a:%x:%x:%x:%x:%x", sum[0:1], sum[1:2], sum[2:3], sum[3:4], sum[4:5])
 }
 
@@ -128,8 +133,9 @@ func (n *Network) Resume(ctx context.Context, c *virt.Connection) error {
 	return n.do(ctx, "Resume", func() error {
 		n.mu.Lock()
 		defer n.mu.Unlock()
-		if _, ok := n.cards[cardKey{c.Config.ID, c.Config.Name}]; !ok {
-			return fmt.Errorf("the VM %s has no card %s", c.Config.ID, c.Config.Name)
+		key := cardKey{c.Config.ID, c.Config.Name}
+		if _, ok := n.cards[key]; !ok || n.ended[key] {
+			return fmt.Errorf("%w, %s of the VM %s", virt.ErrCardGone, key.name, key.id)
 		}
 		return nil
 	})

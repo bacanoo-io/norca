@@ -5,8 +5,13 @@ package virt
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 )
+
+// ErrCardGone says that a card is not connected any more, or that its network is gone.
+// The guest has no network, and that stays so.
+var ErrCardGone = errors.New("the card is gone")
 
 // HostNetwork connects the cards of VMs to the networks of their allocations.
 // All calls end with their context. What Connect and Resume start for a card,
@@ -35,7 +40,9 @@ type HostNetwork interface {
 	Connect(ctx context.Context, c *CardConfig) (*Connection, error)
 
 	// Resume serves a card again that is still there, after a restart of the
-	// client. It does not disturb a guest that runs.
+	// client. It does not disturb a guest that runs. It returns ErrCardGone only if
+	// it knows that. After any other error the card can still be good, so the caller
+	// tries again.
 	Resume(ctx context.Context, c *Connection) error
 
 	// Disconnect takes away all that Connect made and puts back what it changed.
@@ -47,7 +54,8 @@ type HostNetwork interface {
 	// Cards returns the cards that are written down at this host, in no order. The
 	// client can lose what it knew of its tasks, and nobody would ever call
 	// Disconnect for their cards. So at its start the driver asks for all, and takes
-	// away those that belong to no task.
+	// away those that belong to no task. A card about which the host cannot say
+	// anything now is only named in the log, and the others are returned.
 	Cards(ctx context.Context) ([]KnownCard, error)
 }
 
