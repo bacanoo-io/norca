@@ -272,7 +272,8 @@ func (b *Backup) fullRestorePreview(loaded *backup.Loaded) (*structs.BackupResto
 	}
 	if loaded.Keys == nil {
 		preview.Warnings = append(preview.Warnings,
-			"the backup has no keyring: Variables encrypted with keys missing from the current keyring are unreadable")
+			"the backup has no keyring: Variables encrypted with keys missing from the current keyring are unreadable, "+
+				"and the Consul KV is not restored when a value of it is encrypted with such a key")
 	}
 	preview.Warnings = append(preview.Warnings,
 		"every change since the backup is lost; an automatic backup of the current state is taken first")

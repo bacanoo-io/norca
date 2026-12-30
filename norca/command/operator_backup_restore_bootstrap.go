@@ -435,7 +435,7 @@ func (c *OperatorBackupRestoreBootstrapCommand) Run(args []string) int {
 			c.Ui.Warn(fmt.Sprintf("Root keys not restored on %s: %s", name, e))
 		}
 	} else {
-		c.Ui.Warn("The backup has no keyring: its Variables can't be decrypted")
+		c.Ui.Warn("The backup has no keyring: its Variables and the encrypted values of its Consul KV can't be decrypted")
 	}
 
 	// 2. The Consul KV bucket of the system bus (Norca). It is not in the

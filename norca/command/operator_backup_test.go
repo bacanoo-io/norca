@@ -425,7 +425,7 @@ func TestOperatorBackup_RestoreBootstrapConsulKV(t *testing.T) {
 			must.Zero(t, code, must.Sprint(ui.ErrorWriter.String()))
 			if !tc.keyring {
 				must.StrContains(t, ui.ErrorWriter.String(),
-					"The backup has no keyring: its Variables can't be decrypted")
+					"The backup has no keyring: its Variables and the encrypted values of its Consul KV can't be decrypted")
 				must.StrContains(t, ui.ErrorWriter.String(), "The Consul KV was not restored")
 				return
 			}

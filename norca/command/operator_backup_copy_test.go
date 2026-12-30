@@ -395,7 +395,7 @@ func TestOperatorBackupCopy_NoKeyring(t *testing.T) {
 		must.MapContainsKey(t, objects, "keyring")
 		delete(objects, "keyring")
 	})
-	const warning = "The backup has no keyring: after a restore its Variables can't be decrypted"
+	const warning = "The backup has no keyring: after a restore its Variables and the encrypted values of its Consul KV can't be decrypted"
 
 	args := []string{"-from", fileURLOf(b.dir), "-age-identity", b.identityFile, "-region", "global", "-copy-to"}
 	code, out, errOut := b.run(t, append(args, filepath.Join(t.TempDir(), "copy"))...)
