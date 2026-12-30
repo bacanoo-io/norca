@@ -19,50 +19,92 @@ type Host struct {
 	Hypervisor virt.Hypervisor
 
 	// NewSpec returns a VM that this host can start, with an ID that no other
-	// call returned. Its guest must react to a request to shut down.
-	NewSpec func(t *testing.T) *virt.Spec
+	// call returned. Its guest must react to a request to shut down. The guest of
+	// NewAgentSpec also has a guest agent.
+	NewSpec      func(t testing.TB) *virt.Spec
+	NewAgentSpec func(t testing.TB) *virt.Spec
 
 	// Timeout is how long this host can need for one step, for example until a
 	// guest has booted and shut down. Only a test that fails waits that long.
 	Timeout time.Duration
 
+	// Alive says if the guest of this VM can still write. It must not ask the
+	// hypervisor, because it is there to find out if the hypervisor is right. For
+	// example, it looks for the process of the VM.
+	Alive func(t testing.TB, id virt.VMID) bool
+
 	// Hang makes the hypervisor take calls and not answer them, until release is
 	// called. Lose makes it go away until back is called, while the VMs go on. Both
-	// release and back can be called twice. The tests for this are skipped if the
-	// function is nil.
-	Hang func(t *testing.T) (release func())
-	Lose func(t *testing.T) (back func())
+	// release and back can be called twice.
+	Hang func(t testing.TB) (release func())
+	Lose func(t testing.TB) (back func())
+
+	// Skip has the tests that this host cannot run, each with the reason. A
+	// function that is nil without an entry here is a failure, so that no test is
+	// left out unseen.
+	Skip map[string]string
 }
 
 // RunHypervisorTests checks what the interfaces of virt promise. It uses
-// nothing but the interfaces, so it holds for every hypervisor. newHost is
-// called once for each test.
-func RunHypervisorTests(t *testing.T, newHost func(t *testing.T) *Host) {
-	for _, tc := range []struct {
-		name string
-		run  func(t *testing.T, h *Host)
-	}{
-		{"capabilities", testCapabilities},
-		{"define_start_state", testDefineStartState},
-		{"define_twice_replaces", testDefineTwice},
-		{"start_of_running_is_error", testStartOfRunning},
-		{"shutdown_is_reason_shutdown", testShutdown},
-		{"shutdown_of_stopped_changes_nothing", testShutdownOfStopped},
-		{"poweroff_twice_is_no_error", testPowerOffTwice},
-		{"remove_forgets_the_vm", testRemove},
-		{"remove_of_running_is_error", testRemoveOfRunning},
-		{"state_of_unknown_id", testUnknownID},
-		{"events_after_register", testEvents},
-		{"console_ends_with_the_vm", testConsoleEnds},
-		{"context_ended_before_call", testContextEndedBefore},
-		{"context_ends_call", testContextEndsCall},
-		{"lost_host_is_no_end", testLostHost},
-	} {
-		t.Run(tc.name, func(t *testing.T) { tc.run(t, newHost(t)) })
+// nothing but the interfaces and Host, so it holds for every hypervisor. newHost
+// is called once for each test.
+func RunHypervisorTests(t *testing.T, newHost func(t testing.TB) *Host) {
+	for _, tc := range hypervisorTests {
+		t.Run(tc.name, func(t *testing.T) { runHypervisorTest(t, tc, newHost(t)) })
 	}
 }
 
-func testCapabilities(t *testing.T, h *Host) {
+type hypervisorTest struct {
+	name string
+	run  func(t testing.TB, h *Host)
+}
+
+// hypervisorTests take a testing.TB and not a *testing.T, so that
+// TestWrongHypervisors can see them fail.
+var hypervisorTests = []hypervisorTest{
+	{"capabilities", testCapabilities},
+	{"define_start_state", testDefineStartState},
+	{"define_twice_replaces", testDefineTwice},
+	{"start_of_running_is_error", testStartOfRunning},
+	{"shutdown_is_reason_shutdown", testShutdown},
+	{"shutdown_of_stopped_changes_nothing", testShutdownOfStopped},
+	{"poweroff_twice_is_no_error", testPowerOffTwice},
+	{"remove_forgets_the_vm", testRemove},
+	{"remove_of_running_is_error", testRemoveOfRunning},
+	{"state_of_unknown_id", testUnknownID},
+	{"events_after_register", testEvents},
+	{"usage_of_running", testUsage},
+	{"guest_agent_shuts_down", testGuestAgent},
+	{"console_ends_with_the_vm", testConsoleEnds},
+	{"context_ended_before_call", testContextEndedBefore},
+	{"context_ends_call", testContextEndsCall},
+	{"lost_host_is_no_end", testLostHost},
+}
+
+func runHypervisorTest(t testing.TB, tc hypervisorTest, h *Host) {
+	for name := range h.Skip {
+		if !slices.ContainsFunc(hypervisorTests, func(tc hypervisorTest) bool { return tc.name == name }) {
+			t.Fatalf("Host.Skip names %q, and there is no such test", name)
+		}
+	}
+	if reason, ok := h.Skip[tc.name]; ok {
+		t.Skip("this host cannot run it: " + reason)
+	}
+	need(t, "Hypervisor", h.Hypervisor != nil)
+	need(t, "NewSpec", h.NewSpec != nil)
+	need(t, "Alive", h.Alive != nil)
+	need(t, "Timeout", h.Timeout > 0)
+	tc.run(t, h)
+}
+
+func need(t testing.TB, field string, ok bool) {
+	t.Helper()
+	if !ok {
+		t.Fatalf("Host.%s is not set, and Host.Skip has no reason for it", field)
+	}
+}
+
+func testCapabilities(t testing.TB, h *Host) {
 	must.NotEq(t, "", h.Hypervisor.Name())
 	c, err := h.Hypervisor.Capabilities(h.ctx(t))
 	must.NoError(t, err)
@@ -79,98 +121,86 @@ func testCapabilities(t *testing.T, h *Host) {
 	}
 }
 
-func testDefineStartState(t *testing.T, h *Host) {
+func testDefineStartState(t testing.TB, h *Host) {
 	spec := h.define(t)
-	defined := virt.State{Phase: virt.PhaseDefined}
-	h.mustState(t, spec.ID, defined)
-	must.Eq(t, []virt.Info{{ID: spec.ID, Owner: spec.Owner, State: defined}}, h.list(t, spec.ID))
-
+	h.mustState(t, spec, defined)
 	must.NoError(t, h.Hypervisor.Start(h.ctx(t), spec.ID))
-	running := virt.State{Phase: virt.PhaseRunning}
-	h.mustState(t, spec.ID, running)
-	must.Eq(t, []virt.Info{{ID: spec.ID, Owner: spec.Owner, State: running}}, h.list(t, spec.ID))
+	h.mustState(t, spec, running)
 }
 
-func testDefineTwice(t *testing.T, h *Host) {
+func testDefineTwice(t testing.TB, h *Host) {
 	spec := h.define(t)
 	second := *spec
 	second.Owner.Start += "-second"
 	must.NoError(t, h.Hypervisor.Define(h.ctx(t), &second))
-	defined := virt.State{Phase: virt.PhaseDefined}
-	must.Eq(t, []virt.Info{{ID: spec.ID, Owner: second.Owner, State: defined}}, h.list(t, spec.ID))
+	h.mustState(t, &second, defined)
 
 	// A VM that runs keeps its definition.
 	must.NoError(t, h.Hypervisor.Start(h.ctx(t), spec.ID))
 	must.Error(t, h.Hypervisor.Define(h.ctx(t), spec))
-	running := virt.State{Phase: virt.PhaseRunning}
-	must.Eq(t, []virt.Info{{ID: spec.ID, Owner: second.Owner, State: running}}, h.list(t, spec.ID))
+	h.mustState(t, &second, running)
 
 	// One that ended is as new.
-	must.NoError(t, h.Hypervisor.PowerOff(h.ctx(t), spec.ID))
+	h.powerOff(t, spec)
 	must.NoError(t, h.Hypervisor.Define(h.ctx(t), spec))
-	must.Eq(t, []virt.Info{{ID: spec.ID, Owner: spec.Owner, State: defined}}, h.list(t, spec.ID))
+	h.mustState(t, spec, defined)
 }
 
-func testStartOfRunning(t *testing.T, h *Host) {
+func testStartOfRunning(t testing.TB, h *Host) {
 	spec := h.start(t)
 	must.Error(t, h.Hypervisor.Start(h.ctx(t), spec.ID))
-	h.mustState(t, spec.ID, virt.State{Phase: virt.PhaseRunning})
+	h.mustState(t, spec, running)
 }
 
-func testShutdown(t *testing.T, h *Host) {
+func testShutdown(t testing.TB, h *Host) {
 	spec := h.start(t)
 	h.eventually(t, "the guest shuts down", func() bool {
 		// A guest that still boots does not hear the request.
 		must.NoError(t, h.Hypervisor.Shutdown(h.ctx(t), spec.ID))
-		state, err := h.Hypervisor.State(h.ctx(t), spec.ID)
-		must.NoError(t, err)
-		return state.Phase == virt.PhaseEnded
+		return h.ended(t, spec.ID)
 	})
-	h.mustState(t, spec.ID, virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonShutdown})
+	h.mustState(t, spec, ended(virt.ReasonShutdown))
 }
 
-func testShutdownOfStopped(t *testing.T, h *Host) {
+func testShutdownOfStopped(t testing.TB, h *Host) {
 	spec := h.define(t)
 	must.NoError(t, h.Hypervisor.Shutdown(h.ctx(t), spec.ID))
-	h.mustState(t, spec.ID, virt.State{Phase: virt.PhaseDefined})
+	h.mustState(t, spec, defined)
 
 	must.NoError(t, h.Hypervisor.Start(h.ctx(t), spec.ID))
-	must.NoError(t, h.Hypervisor.PowerOff(h.ctx(t), spec.ID))
+	h.powerOff(t, spec)
 	must.NoError(t, h.Hypervisor.Shutdown(h.ctx(t), spec.ID))
-	h.mustState(t, spec.ID, virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonPowerOff})
+	h.mustState(t, spec, ended(virt.ReasonPowerOff))
 }
 
-func testPowerOffTwice(t *testing.T, h *Host) {
+func testPowerOffTwice(t testing.TB, h *Host) {
 	spec := h.start(t)
-	off := virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonPowerOff}
-	must.NoError(t, h.Hypervisor.PowerOff(h.ctx(t), spec.ID))
-	h.mustState(t, spec.ID, off)
-	must.NoError(t, h.Hypervisor.PowerOff(h.ctx(t), spec.ID))
-	h.mustState(t, spec.ID, off)
+	h.powerOff(t, spec)
+	h.mustState(t, spec, ended(virt.ReasonPowerOff))
+	h.powerOff(t, spec)
+	h.mustState(t, spec, ended(virt.ReasonPowerOff))
 }
 
-func testRemove(t *testing.T, h *Host) {
-	defined, ended := h.define(t), h.start(t)
-	must.NoError(t, h.Hypervisor.PowerOff(h.ctx(t), ended.ID))
-	for _, id := range []virt.VMID{defined.ID, ended.ID} {
-		must.NoError(t, h.Hypervisor.Remove(h.ctx(t), id))
-		_, err := h.Hypervisor.State(h.ctx(t), id)
+func testRemove(t testing.TB, h *Host) {
+	stopped, off := h.define(t), h.start(t)
+	h.powerOff(t, off)
+	for _, spec := range []*virt.Spec{stopped, off} {
+		must.NoError(t, h.Hypervisor.Remove(h.ctx(t), spec.ID))
+		_, err := h.Hypervisor.State(h.ctx(t), spec.ID)
 		must.ErrorIs(t, err, virt.ErrNotFound)
-		must.SliceEmpty(t, h.list(t, id))
+		must.SliceEmpty(t, h.list(t, spec.ID))
 	}
 }
 
-func testRemoveOfRunning(t *testing.T, h *Host) {
+func testRemoveOfRunning(t testing.TB, h *Host) {
 	spec := h.start(t)
 	must.Error(t, h.Hypervisor.Remove(h.ctx(t), spec.ID))
-	h.mustState(t, spec.ID, virt.State{Phase: virt.PhaseRunning})
-	must.Len(t, 1, h.list(t, spec.ID))
+	h.mustState(t, spec, running)
 }
 
-func testUnknownID(t *testing.T, h *Host) {
+func testUnknownID(t testing.TB, h *Host) {
 	id := h.NewSpec(t).ID
 
-	// No answer here can be taken for the end of a VM.
 	state, err := h.Hypervisor.State(h.ctx(t), id)
 	must.ErrorIs(t, err, virt.ErrNotFound)
 	must.Eq(t, virt.State{}, state)
@@ -193,30 +223,67 @@ func testUnknownID(t *testing.T, h *Host) {
 		must.ErrorIs(t, a.ShutdownGuest(h.ctx(t), id), virt.ErrNotFound)
 	}
 	if s, ok := h.Hypervisor.(virt.CPUSetter); ok {
-		must.ErrorIs(t, s.SetCPUs(h.ctx(t), id, virt.CPU{Weight: 1000}), virt.ErrNotFound)
+		must.ErrorIs(t, s.SetCPUs(h.ctx(t), id, h.NewSpec(t).CPU), virt.ErrNotFound)
 	}
 }
 
-func testEvents(t *testing.T, h *Host) {
+func testEvents(t testing.TB, h *Host) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	events, err := h.Hypervisor.Events(ctx)
 	must.NoError(t, err)
 
-	spec := h.start(t)
-	must.NoError(t, h.Hypervisor.PowerOff(h.ctx(t), spec.ID))
-	end := h.nextEnd(t, events, spec.ID)
-	must.Eq(t, virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonPowerOff}, end.State)
-	must.False(t, end.At.IsZero())
+	// Nobody reads for a moment. No event is lost for that.
+	off := h.start(t)
+	h.powerOff(t, off)
+	time.Sleep(h.interval())
+	h.nextEvent(t, events, off.ID, running, nil)
+	h.nextEvent(t, events, off.ID, ended(virt.ReasonPowerOff), nil)
+
+	down := h.start(t)
+	h.nextEvent(t, events, down.ID, running, nil)
+	h.nextEvent(t, events, down.ID, ended(virt.ReasonShutdown), func() {
+		must.NoError(t, h.Hypervisor.Shutdown(h.ctx(t), down.ID))
+	})
 
 	cancel()
 	h.mustClose(t, events)
 }
 
-func testConsoleEnds(t *testing.T, h *Host) {
+func testUsage(t testing.TB, h *Host) {
+	meter, ok := h.Hypervisor.(virt.Meter)
+	if !ok {
+		t.Skip("this hypervisor has no Meter")
+	}
+	spec := h.start(t)
+	h.eventually(t, "the VM uses CPU time and memory", func() bool {
+		usage, err := meter.Usage(h.ctx(t), spec.ID)
+		must.NoError(t, err)
+		return usage.CPUTime > 0 && usage.HostBytes > 0
+	})
+}
+
+func testGuestAgent(t testing.TB, h *Host) {
+	agent, ok := h.Hypervisor.(virt.GuestAgent)
+	if !ok {
+		t.Skip("this hypervisor has no GuestAgent")
+	}
+	need(t, "NewAgentSpec", h.NewAgentSpec != nil)
+	spec := h.defineSpec(t, h.NewAgentSpec(t))
+	must.True(t, spec.GuestAgent)
+	must.NoError(t, h.Hypervisor.Start(h.ctx(t), spec.ID))
+	h.eventually(t, "the guest agent answers", func() bool {
+		return agent.PingGuest(h.ctx(t), spec.ID) == nil
+	})
+	must.NoError(t, agent.ShutdownGuest(h.ctx(t), spec.ID))
+	h.eventually(t, "the guest shuts down", func() bool { return h.ended(t, spec.ID) })
+	h.mustState(t, spec, ended(virt.ReasonShutdown))
+}
+
+func testConsoleEnds(t testing.TB, h *Host) {
 	consoler, ok := h.Hypervisor.(virt.Consoler)
 	if !ok {
-		t.Skip("this hypervisor has no console")
+		t.Skip("this hypervisor has no Consoler")
 	}
 	spec := h.start(t)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -224,9 +291,9 @@ func testConsoleEnds(t *testing.T, h *Host) {
 	must.NoError(t, err)
 	defer console.Close()
 
-	ended := make(chan struct{})
+	closed := make(chan struct{})
 	go func() {
-		defer close(ended)
+		defer close(closed)
 		for buf := make([]byte, 4096); err == nil; {
 			_, err = console.Read(buf)
 		}
@@ -235,20 +302,20 @@ func testConsoleEnds(t *testing.T, h *Host) {
 	// The context was only for the opening.
 	cancel()
 	select {
-	case <-ended:
+	case <-closed:
 		t.Fatalf("the console ended with the context of its opening: %v", err)
 	case <-time.After(h.interval()):
 	}
 
-	must.NoError(t, h.Hypervisor.PowerOff(h.ctx(t), spec.ID))
+	h.powerOff(t, spec)
 	select {
-	case <-ended:
+	case <-closed:
 	case <-time.After(h.Timeout):
 		t.Fatal("the VM ended, and its console is still open")
 	}
 }
 
-func testContextEndedBefore(t *testing.T, h *Host) {
+func testContextEndedBefore(t testing.TB, h *Host) {
 	spec := h.define(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -257,25 +324,30 @@ func testContextEndedBefore(t *testing.T, h *Host) {
 		must.Error(t, h.inTime(t, ctx, c), must.Sprintf("%s did not see that its context has ended", c.name))
 	}
 	// Nothing was done.
-	defined := virt.State{Phase: virt.PhaseDefined}
-	must.Eq(t, []virt.Info{{ID: spec.ID, Owner: spec.Owner, State: defined}}, h.list(t, spec.ID))
+	h.mustState(t, spec, defined)
 }
 
-func testContextEndsCall(t *testing.T, h *Host) {
-	if h.Hang == nil {
-		t.Skip("this host cannot hang")
-	}
-	spec := h.define(t)
+func testContextEndsCall(t testing.TB, h *Host) {
+	need(t, "Hang", h.Hang != nil)
+	stopped, runs := h.define(t), h.start(t)
 	release := h.Hang(t)
-	// Cleanups run in the reverse order: the host answers again before the VM is
+	// Cleanups run in the reverse order: the host answers again before the VMs are
 	// removed.
 	t.Cleanup(release)
 
-	for _, c := range h.calls(t, spec) {
-		ctx, cancel := context.WithTimeout(t.Context(), h.interval())
-		err := h.inTime(t, ctx, c)
-		cancel()
-		must.Error(t, err, must.Sprintf("%s had an answer from a host that does not answer", c.name))
+	for _, spec := range []*virt.Spec{stopped, runs} {
+		for _, c := range h.calls(t, spec) {
+			ctx, cancel := context.WithTimeout(t.Context(), h.interval())
+			err := h.inTime(t, ctx, c)
+			cancel()
+			if err != nil {
+				continue
+			}
+			must.True(t, c.direct, must.Sprintf("%s had an answer from a host that does not answer", c.name))
+			if c.name == "PowerOff" {
+				h.mustBeGone(t, spec.ID)
+			}
+		}
 	}
 
 	release()
@@ -285,11 +357,9 @@ func testContextEndsCall(t *testing.T, h *Host) {
 	})
 }
 
-func testLostHost(t *testing.T, h *Host) {
-	if h.Lose == nil {
-		t.Skip("this host cannot go away")
-	}
-	spec := h.start(t)
+func testLostHost(t testing.TB, h *Host) {
+	need(t, "Lose", h.Lose != nil)
+	stopped, spec, unseen := h.define(t), h.start(t), h.NewSpec(t)
 	events, err := h.Hypervisor.Events(t.Context())
 	must.NoError(t, err)
 
@@ -298,21 +368,36 @@ func testLostHost(t *testing.T, h *Host) {
 
 	// The caller learns that events can be missing.
 	h.mustClose(t, events)
-	// Nothing says that the VM ended, and the list does not leave it out.
-	state, _ := h.Hypervisor.State(h.ctx(t), spec.ID)
+
+	// Nothing says that the VM ended or that it is not there.
+	must.True(t, h.Alive(t, spec.ID))
+	state, err := h.Hypervisor.State(h.ctx(t), spec.ID)
 	must.Eq(t, virt.State{}, state)
+	must.False(t, errors.Is(err, virt.ErrNotFound), must.Sprint("without its host nobody knows that a VM is not there"))
 	if infos, err := h.Hypervisor.List(h.ctx(t)); err == nil {
 		must.SliceContainsFunc(t, infos, spec.ID, func(i virt.Info, id virt.VMID) bool {
 			return i.ID == id && i.State == virt.State{}
-		})
+		}, must.Sprint("the list leaves out what it cannot see"))
+	}
+
+	// Nothing says that it did what it cannot do now. A VM can be turned off past
+	// the host, but only for real.
+	must.Error(t, h.Hypervisor.Define(h.ctx(t), unseen), must.Sprint("Define without a host"))
+	must.Error(t, h.Hypervisor.Start(h.ctx(t), stopped.ID), must.Sprint("Start without a host"))
+	must.Error(t, h.Hypervisor.Remove(h.ctx(t), stopped.ID), must.Sprint("Remove without a host"))
+	exp := virt.PhaseRunning
+	if h.Hypervisor.PowerOff(h.ctx(t), spec.ID) == nil {
+		h.mustBeGone(t, spec.ID)
+		exp = virt.PhaseEnded
 	}
 
 	back()
 	h.eventually(t, "the VM is seen again", func() bool {
 		state, err := h.Hypervisor.State(h.ctx(t), spec.ID)
-		return err == nil && state.Phase == virt.PhaseRunning
+		return err == nil && state.Phase == exp
 	})
 	must.Len(t, 1, h.list(t, spec.ID))
+	h.mustState(t, stopped, defined)
 	_, err = h.Hypervisor.Events(t.Context())
 	must.NoError(t, err)
 }
@@ -321,33 +406,35 @@ func testLostHost(t *testing.T, h *Host) {
 type call struct {
 	name string
 	do   func(ctx context.Context) error
+	// direct says that an implementation can do it without its daemon, for example
+	// through a socket of the VM.
+	direct bool
 }
 
 // calls returns each method that takes a context, for the VM of spec.
-func (h *Host) calls(t *testing.T, spec *virt.Spec) []call {
+func (h *Host) calls(t testing.TB, spec *virt.Spec) []call {
 	other := *spec
 	other.Owner.Start += "-other"
 	v, id := h.Hypervisor, spec.ID
 
 	calls := []call{
-		{"Capabilities", func(ctx context.Context) error { _, err := v.Capabilities(ctx); return err }},
-		{"Define", func(ctx context.Context) error { return v.Define(ctx, &other) }},
-		{"Start", func(ctx context.Context) error { return v.Start(ctx, id) }},
-		{"Shutdown", func(ctx context.Context) error { return v.Shutdown(ctx, id) }},
-		{"PowerOff", func(ctx context.Context) error { return v.PowerOff(ctx, id) }},
-		{"Remove", func(ctx context.Context) error { return v.Remove(ctx, id) }},
-		{"List", func(ctx context.Context) error { _, err := v.List(ctx); return err }},
-		{"State", func(ctx context.Context) error {
+		{name: "Capabilities", do: func(ctx context.Context) error { _, err := v.Capabilities(ctx); return err }},
+		{name: "Define", do: func(ctx context.Context) error { return v.Define(ctx, &other) }},
+		{name: "Start", do: func(ctx context.Context) error { return v.Start(ctx, id) }},
+		{name: "Shutdown", do: func(ctx context.Context) error { return v.Shutdown(ctx, id) }},
+		{name: "Remove", do: func(ctx context.Context) error { return v.Remove(ctx, id) }},
+		{name: "List", do: func(ctx context.Context) error { _, err := v.List(ctx); return err }},
+		{name: "State", do: func(ctx context.Context) error {
 			state, err := v.State(ctx, id)
 			if state != (virt.State{}) {
-				t.Errorf("State knows nothing and says %s", state.Phase)
+				t.Errorf("State cannot know anything and says %s", state.Phase)
 			}
 			if err == nil {
 				err = errors.New("unknown")
 			}
 			return err
 		}},
-		{"Events", func(ctx context.Context) error {
+		{name: "Events", do: func(ctx context.Context) error {
 			events, err := v.Events(ctx)
 			if err != nil {
 				return err
@@ -358,25 +445,31 @@ func (h *Host) calls(t *testing.T, spec *virt.Spec) []call {
 		}},
 	}
 	if m, ok := v.(virt.Meter); ok {
-		calls = append(calls, call{"Usage", func(ctx context.Context) error { _, err := m.Usage(ctx, id); return err }})
+		calls = append(calls, call{"Usage", func(ctx context.Context) error { _, err := m.Usage(ctx, id); return err }, true})
 	}
 	if c, ok := v.(virt.Consoler); ok {
-		calls = append(calls, call{"OpenConsole", func(ctx context.Context) error { _, err := c.OpenConsole(ctx, id); return err }})
+		calls = append(calls, call{"OpenConsole", func(ctx context.Context) error {
+			console, err := c.OpenConsole(ctx, id)
+			if err == nil {
+				console.Close()
+			}
+			return err
+		}, true})
+	}
+	if s, ok := v.(virt.CPUSetter); ok {
+		calls = append(calls, call{"SetCPUs", func(ctx context.Context) error { return s.SetCPUs(ctx, id, spec.CPU) }, true})
 	}
 	if a, ok := v.(virt.GuestAgent); ok {
 		calls = append(calls,
-			call{"PingGuest", func(ctx context.Context) error { return a.PingGuest(ctx, id) }},
-			call{"ShutdownGuest", func(ctx context.Context) error { return a.ShutdownGuest(ctx, id) }})
+			call{"PingGuest", func(ctx context.Context) error { return a.PingGuest(ctx, id) }, true},
+			call{"ShutdownGuest", func(ctx context.Context) error { return a.ShutdownGuest(ctx, id) }, true})
 	}
-	if s, ok := v.(virt.CPUSetter); ok {
-		calls = append(calls, call{"SetCPUs", func(ctx context.Context) error { return s.SetCPUs(ctx, id, spec.CPU) }})
-	}
-	return calls
+	return append(calls, call{"PowerOff", func(ctx context.Context) error { return v.PowerOff(ctx, id) }, true})
 }
 
 // inTime makes a call and fails the test if it goes on for longer than Timeout
 // after its context ended.
-func (h *Host) inTime(t *testing.T, ctx context.Context, c call) error {
+func (h *Host) inTime(t testing.TB, ctx context.Context, c call) error {
 	t.Helper()
 	done := make(chan error, 1)
 	go func() { done <- c.do(ctx) }()
@@ -394,16 +487,20 @@ func (h *Host) inTime(t *testing.T, ctx context.Context, c call) error {
 	}
 }
 
-func (h *Host) ctx(t *testing.T) context.Context {
+func (h *Host) ctx(t testing.TB) context.Context {
 	ctx, cancel := context.WithTimeout(t.Context(), h.Timeout)
 	t.Cleanup(cancel)
 	return ctx
 }
 
 // define makes a VM that is gone at the end of the test.
-func (h *Host) define(t *testing.T) *virt.Spec {
+func (h *Host) define(t testing.TB) *virt.Spec {
 	t.Helper()
-	spec := h.NewSpec(t)
+	return h.defineSpec(t, h.NewSpec(t))
+}
+
+func (h *Host) defineSpec(t testing.TB, spec *virt.Spec) *virt.Spec {
+	t.Helper()
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), h.Timeout)
 		defer cancel()
@@ -425,22 +522,58 @@ func (h *Host) define(t *testing.T) *virt.Spec {
 	return spec
 }
 
-func (h *Host) start(t *testing.T) *virt.Spec {
+func (h *Host) start(t testing.TB) *virt.Spec {
 	t.Helper()
 	spec := h.define(t)
 	must.NoError(t, h.Hypervisor.Start(h.ctx(t), spec.ID))
 	return spec
 }
 
-func (h *Host) mustState(t *testing.T, id virt.VMID, exp virt.State) {
+// powerOff turns a VM off and looks if that is true.
+func (h *Host) powerOff(t testing.TB, spec *virt.Spec) {
 	t.Helper()
-	got, err := h.Hypervisor.State(h.ctx(t), id)
+	must.NoError(t, h.Hypervisor.PowerOff(h.ctx(t), spec.ID))
+	h.mustBeGone(t, spec.ID)
+}
+
+func (h *Host) mustBeGone(t testing.TB, id virt.VMID) {
+	t.Helper()
+	must.False(t, h.Alive(t, id), must.Sprintf("the VM %s is said to have ended, and its guest can still write", id))
+}
+
+var (
+	defined = virt.State{Phase: virt.PhaseDefined}
+	running = virt.State{Phase: virt.PhaseRunning}
+)
+
+func ended(reason virt.Reason) virt.State {
+	return virt.State{Phase: virt.PhaseEnded, Reason: reason}
+}
+
+// mustState compares State, List and what the host really does.
+func (h *Host) mustState(t testing.TB, spec *virt.Spec, exp virt.State) {
+	t.Helper()
+	got, err := h.Hypervisor.State(h.ctx(t), spec.ID)
 	must.NoError(t, err)
 	must.Eq(t, exp, got)
+	must.Eq(t, []virt.Info{{ID: spec.ID, Owner: spec.Owner, State: exp}}, h.list(t, spec.ID),
+		must.Sprint("the list says something else than State"))
+	if exp == running {
+		must.True(t, h.Alive(t, spec.ID))
+	} else {
+		h.mustBeGone(t, spec.ID)
+	}
+}
+
+func (h *Host) ended(t testing.TB, id virt.VMID) bool {
+	t.Helper()
+	state, err := h.Hypervisor.State(h.ctx(t), id)
+	must.NoError(t, err)
+	return state.Phase == virt.PhaseEnded
 }
 
 // list returns what the host lists for this ID.
-func (h *Host) list(t *testing.T, id virt.VMID) []virt.Info {
+func (h *Host) list(t testing.TB, id virt.VMID) []virt.Info {
 	t.Helper()
 	infos, err := h.Hypervisor.List(h.ctx(t))
 	must.NoError(t, err)
@@ -451,7 +584,7 @@ func (h *Host) list(t *testing.T, id virt.VMID) []virt.Info {
 // call that gets no answer.
 func (h *Host) interval() time.Duration { return h.Timeout / 100 }
 
-func (h *Host) eventually(t *testing.T, what string, ok func() bool) {
+func (h *Host) eventually(t testing.TB, what string, ok func() bool) {
 	t.Helper()
 	for deadline := time.Now().Add(h.Timeout); !ok(); time.Sleep(h.interval()) {
 		if time.Now().After(deadline) {
@@ -460,25 +593,37 @@ func (h *Host) eventually(t *testing.T, what string, ok func() bool) {
 	}
 }
 
-// nextEnd waits for the event that says that this VM ended.
-func (h *Host) nextEnd(t *testing.T, events <-chan virt.Event, id virt.VMID) virt.Event {
+// nextEvent waits for the event with this state of this VM. An end with another
+// reason is a failure, and other events are passed over. It calls ask, if there
+// is one, again and again.
+func (h *Host) nextEvent(t testing.TB, events <-chan virt.Event, id virt.VMID, exp virt.State, ask func()) {
 	t.Helper()
 	timeout := time.After(h.Timeout)
 	for {
+		if ask != nil {
+			ask()
+		}
 		select {
 		case event, open := <-events:
 			must.True(t, open, must.Sprint("the events ended before that of the VM"))
-			if event.ID == id && event.State.Phase == virt.PhaseEnded {
-				return event
+			if event.ID != id || event.State != exp && event.State.Phase != virt.PhaseEnded {
+				continue
 			}
+			must.Eq(t, exp, event.State)
+			must.False(t, event.At.IsZero())
+			if exp.Phase == virt.PhaseEnded {
+				h.mustBeGone(t, id)
+			}
+			return
+		case <-time.After(h.interval()):
 		case <-timeout:
-			t.Fatalf("no event says that %s ended", id)
+			t.Fatalf("no event says that %s is %s (%s)", id, exp.Phase, exp.Reason)
 		}
 	}
 }
 
 // mustClose waits until the channel of the events is closed.
-func (h *Host) mustClose(t *testing.T, events <-chan virt.Event) {
+func (h *Host) mustClose(t testing.TB, events <-chan virt.Event) {
 	t.Helper()
 	timeout := time.After(h.Timeout)
 	for {

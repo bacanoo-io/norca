@@ -144,6 +144,15 @@ func (f *Fake) Spec(id virt.VMID) *virt.Spec {
 	return nil
 }
 
+// Alive says if the guest runs, whatever the daemon says. A guest that stands
+// still is alive.
+func (f *Fake) Alive(id virt.VMID) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	vm := f.vms[id]
+	return vm != nil && vm.runs()
+}
+
 // Console returns the side of the guest of the console that is open now. It is
 // nil if none is open. Writing waits until the other side reads.
 func (f *Fake) Console(id virt.VMID) io.ReadWriter {

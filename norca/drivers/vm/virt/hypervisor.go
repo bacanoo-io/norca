@@ -191,7 +191,8 @@ type Event struct {
 	At    time.Time
 }
 
-// Info is a VM in the list of a host.
+// Info is a VM in the list of a host. What Hypervisor.State promises holds for
+// its State too.
 type Info struct {
 	ID    VMID
 	Owner Owner
