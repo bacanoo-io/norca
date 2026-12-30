@@ -1652,9 +1652,19 @@ func (tr *TaskRunner) updateStateImpl(state string) error {
 // Events are persisted locally and sent to the server, but errors are simply
 // logged. Use AppendEvent to simply add a new event.
 func (tr *TaskRunner) EmitEvent(event *structs.TaskEvent) {
+	tr.replaceEvent(nil, event)
+}
+
+// replaceEvent is EmitEvent for the progress of one long step (Norca). The event takes the
+// place of old, unless another one came after old. The task keeps its last events only, and
+// the progress would push out why the task started again.
+func (tr *TaskRunner) replaceEvent(old, event *structs.TaskEvent) {
 	tr.stateLock.Lock()
 	defer tr.stateLock.Unlock()
 
+	if n := len(tr.state.Events); old != nil && n > 0 && tr.state.Events[n-1] == old {
+		tr.state.Events = tr.state.Events[:n-1]
+	}
 	tr.appendEvent(event)
 
 	if err := tr.stateDB.PutTaskState(tr.allocID, tr.taskName, tr.state); err != nil {

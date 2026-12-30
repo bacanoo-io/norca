@@ -23,11 +23,18 @@ type networkPolicyHook struct {
 func (*networkPolicyHook) Name() string { return "network_policy" }
 
 // Prestart is never done: the next start asks again.
-func (h *networkPolicyHook) Prestart(context.Context, *interfaces.TaskPrestartRequest, *interfaces.TaskPrestartResponse) error {
+//
+// After the end of ctx it returns nil without rules. That lets no task run without them: ctx
+// ends only with a kill or a shutdown, and the task runner looks for both between the hooks
+// and the start. An error would count as a failed start.
+func (h *networkPolicyHook) Prestart(ctx context.Context, _ *interfaces.TaskPrestartRequest, _ *interfaces.TaskPrestartResponse) error {
 	if h.running() {
 		return nil // the client attaches to the task, which is no start
 	}
-	if err := h.enforced(); err != nil {
+	if ctx.Err() != nil {
+		return nil
+	}
+	if err := h.enforced(); err != nil && ctx.Err() == nil {
 		return structs.NewRecoverableError(err, true) // the restart policy tries again
 	}
 	return nil
