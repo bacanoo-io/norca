@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/drivers/vm/virt"
 	"github.com/bacanoo-io/norca/norca/norca/state"
@@ -38,6 +39,10 @@ func (jobVMHook) Name() string { return "vm" }
 
 // leastVMMemoryMB is the least memory that a job can reserve for a VM.
 const leastVMMemoryMB = 256
+
+// shortVMKillTimeout is the kill_timeout from which on there is no warning. Many
+// guests need more than the 5 seconds that a task has by default.
+const shortVMKillTimeout = time.Minute
 
 // jobHasVM reports whether a task of the job is a VM. All other jobs leave the
 // hook here.
@@ -200,6 +205,11 @@ func (h jobVMHook) Validate(job *structs.Job) ([]error, error) {
 					fail(task.Name, err)
 				}
 				warn(task.Name, warning)
+			}
+			if task.KillTimeout < shortVMKillTimeout {
+				warn(task.Name, errors.New("kill_timeout is under a minute: then the VM is turned off, also if the shutdown of the guest "+
+					`is not over. Set for example kill_timeout = "2m". A client allows at most its max_kill_timeout, which is 30s `+
+					"if its config does not say it"))
 			}
 			if job.Type == structs.JobTypeService && !config.Agent && !groupHasCheck(tg) {
 				warn(task.Name, errors.New("nothing says if the guest works, so an update goes on as soon as the VM runs: "+

@@ -78,6 +78,8 @@ func vmJob(change func(tg *structs.TaskGroup, task *structs.Task)) *structs.Job 
 		Config:    map[string]any{"image": "debian-13", "root_size": "20GiB", "vcpus": 2, "agent": true},
 		Resources: &structs.Resources{CPU: 1000, MemoryMB: 4096},
 		LogConfig: structs.DefaultLogConfig(),
+
+		KillTimeout: time.Minute,
 	}
 	tg.Tasks = []*structs.Task{task}
 	if change != nil {
@@ -641,6 +643,7 @@ func TestJobVM_Warns(t *testing.T) {
 	defer cleanup()
 
 	const noSign, noPort = "nothing says if the guest works", "all ports of the group go to the VM"
+	const shortKill = `kill_timeout is under a minute: then the VM is turned off, also if the shutdown of the guest is not over`
 	noAgent := func(_ *structs.TaskGroup, task *structs.Task) { delete(task.Config, "agent") }
 	tests := []struct {
 		name   string
@@ -654,6 +657,9 @@ func TestJobVM_Warns(t *testing.T) {
 			noAgent(tg, task)
 			tg.Services[0].Checks = nil
 		}, noSign},
+		{"kill_timeout under a minute", func(_ *structs.TaskGroup, task *structs.Task) { task.KillTimeout = time.Minute - 1 }, shortKill},
+		{"no kill_timeout", func(_ *structs.TaskGroup, task *structs.Task) { task.KillTimeout = 0 }, shortKill},
+		{"kill_timeout of the client", func(_ *structs.TaskGroup, task *structs.Task) { task.KillTimeout = 0 }, "max_kill_timeout"},
 		{"another task", func(tg *structs.TaskGroup, _ *structs.Task) { tg.Tasks = append(tg.Tasks, otherTask("logs")) }, ""},
 		{"another task with a service", func(tg *structs.TaskGroup, _ *structs.Task) {
 			other := otherTask("logs")
