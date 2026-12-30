@@ -24,8 +24,14 @@ import (
 )
 
 const (
-	// poolSize is how many calls run at the same time.
+	// poolSize is how many calls run at the same time. Only some of them may be
+	// slow: at most maxSlow are starts and calls for guests, and at most maxGuest
+	// are calls for guests. Many guests can be silent at once, for example if their
+	// storage stands still. So there is always a place for the state of a guest or
+	// for a power off.
 	poolSize = 4
+	maxSlow  = 3
+	maxGuest = 2
 
 	// The limits of one call, after it got a connection.
 	limitCall     = 10 * time.Second
@@ -66,8 +72,13 @@ type pool struct {
 	log   hclog.Logger
 	dial  func(ctx context.Context) (net.Conn, error)
 	limit time.Duration // of a usual call, of the opening, and of each wait
-	slots chan struct{} // one for each call that has a connection or opens one
 	done  chan struct{} // closed by close
+
+	// The places of the calls. Who needs several takes them in this order, so
+	// that nobody holds one that the other waits for.
+	guestPlaces chan struct{}
+	slowPlaces  chan struct{}
+	places      chan struct{} // of all calls
 
 	mu     sync.Mutex
 	closed bool
@@ -92,8 +103,12 @@ func newPool(socket string, size int, log hclog.Logger) *pool {
 			return d.DialContext(ctx, "unix", socket)
 		},
 		limit:  limitCall,
-		slots:  make(chan struct{}, size),
 		done:   make(chan struct{}),
+		places: make(chan struct{}, size),
+
+		guestPlaces: make(chan struct{}, maxGuest),
+		slowPlaces:  make(chan struct{}, maxSlow),
+
 		conns:  map[*conn]struct{}{},
 		guests: map[virt.VMID]*guest{},
 	}
@@ -155,26 +170,35 @@ func (c *conn) alive() bool {
 // An answer of the daemon, also a golibvirt.Error, is returned as it is. All
 // other errors are errNotAsked or errMaybeDone.
 func (p *pool) call(ctx context.Context, f func(*golibvirt.Libvirt) error) error {
-	return p.callFor(ctx, p.limit, f)
+	return p.do(ctx, p.limit, false, f, p.places)
 }
 
-// callFor is call with another limit: limitStart or limitPowerOff.
-func (p *pool) callFor(ctx context.Context, limit time.Duration, f func(*golibvirt.Libvirt) error) error {
-	return p.do(ctx, limit, false, f)
+// start is call for the start of a VM.
+func (p *pool) start(ctx context.Context, f func(*golibvirt.Libvirt) error) error {
+	return p.do(ctx, limitStart, false, f, p.slowPlaces, p.places)
 }
 
-// do is callFor. With outlive the end of ctx does not end f once it runs.
-func (p *pool) do(ctx context.Context, limit time.Duration, outlive bool, f func(*golibvirt.Libvirt) error) error {
-	select {
-	case p.slots <- struct{}{}:
-	case <-ctx.Done():
-		return notAsked(ctx.Err())
-	case <-p.done:
-		return notAsked(errClosed)
-	case <-time.After(p.limit):
-		return notAsked(errors.New("all connections are busy"))
+// powerOff is call for turning a VM off.
+func (p *pool) powerOff(ctx context.Context, f func(*golibvirt.Libvirt) error) error {
+	return p.do(ctx, limitPowerOff, false, f, p.places)
+}
+
+// do is call with another limit, and with the places that the call needs. With
+// outlive the end of ctx does not end f once it runs.
+func (p *pool) do(ctx context.Context, limit time.Duration, outlive bool, f func(*golibvirt.Libvirt) error, places ...chan struct{}) error {
+	timeout := time.After(p.limit)
+	for _, place := range places {
+		select {
+		case place <- struct{}{}:
+			defer func() { <-place }()
+		case <-ctx.Done():
+			return notAsked(ctx.Err())
+		case <-p.done:
+			return notAsked(errClosed)
+		case <-timeout:
+			return notAsked(errors.New("all connections are busy"))
+		}
 	}
-	defer func() { <-p.slots }()
 
 	c, err := p.take(ctx)
 	if err != nil {

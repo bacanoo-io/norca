@@ -142,11 +142,11 @@ func TestPool_LongerLimit(t *testing.T) {
 	bubble(t, func(t *testing.T, p *pool, d *daemon) {
 		release := d.hang(stateOf("starts"))
 		time.AfterFunc(limitStart-time.Second, release)
-		must.NoError(t, p.callFor(t.Context(), limitStart, state("starts")))
+		must.NoError(t, p.start(t.Context(), state("starts")))
 
 		defer d.hang(stateOf("starts"))()
 		start := time.Now()
-		must.ErrorIs(t, p.callFor(t.Context(), limitPowerOff, state("starts")), errMaybeDone)
+		must.ErrorIs(t, p.powerOff(t.Context(), state("starts")), errMaybeDone)
 		must.Eq(t, limitPowerOff, time.Since(start))
 	})
 }
@@ -281,12 +281,102 @@ func TestPool_WaitingForAConnectionHasALimit(t *testing.T) {
 		release := d.hang(proc(callState))
 		var wg sync.WaitGroup
 		for range poolSize {
-			wg.Go(func() { must.NoError(t, p.callFor(t.Context(), limitStart, state("starts"))) })
+			wg.Go(func() { must.NoError(t, p.powerOff(t.Context(), state("a"))) })
 		}
 		synctest.Wait()
 		start := time.Now()
 		must.ErrorIs(t, p.call(t.Context(), state("a")), errNotAsked)
 		must.Eq(t, limitCall, time.Since(start))
+		release()
+		wg.Wait()
+	})
+}
+
+// A storage that stands still makes all guests on it silent at once.
+func TestPool_SilentGuestsLeaveAPlace(t *testing.T) {
+	for _, silent := range []int{3, 20, 40} {
+		t.Run(fmt.Sprint(silent), func(t *testing.T) {
+			bubble(t, func(t *testing.T, p *pool, d *daemon) {
+				defer d.hang(func(r request) bool { return r.guest != "well" && r.proc == callState })()
+				begin := time.Now()
+				var wg sync.WaitGroup
+				for i := range silent {
+					name := fmt.Sprintf("silent%d", i)
+					wg.Go(func() {
+						for time.Since(begin) < 10*time.Minute {
+							must.Error(t, p.guest(t.Context(), virt.VMID(name), state(name)))
+							time.Sleep(time.Second)
+						}
+					})
+				}
+				for time.Since(begin) < 10*time.Minute {
+					start := time.Now()
+					must.NoError(t, p.powerOff(t.Context(), state("well")))
+					must.NoError(t, p.call(t.Context(), state("well")))
+					must.Eq(t, 0, time.Since(start))
+					time.Sleep(7 * time.Second)
+				}
+				wg.Wait()
+			})
+		})
+	}
+}
+
+func TestPool_StartsLeaveAPlace(t *testing.T) {
+	bubble(t, func(t *testing.T, p *pool, d *daemon) {
+		release := d.hang(func(r request) bool { return r.guest == "starts" || r.guest == "silent" })
+		var wg sync.WaitGroup
+		for range poolSize {
+			wg.Go(func() { p.start(t.Context(), state("starts")) })
+		}
+		for i := range 3 {
+			wg.Go(func() { p.guest(t.Context(), virt.VMID(fmt.Sprint(i)), state("silent")) })
+		}
+		synctest.Wait()
+		must.Eq(t, 3, d.connected())
+		must.Between(t, 1, len(d.got(stateOf("starts"))), 3)
+		must.LessEq(t, 2, len(d.got(stateOf("silent"))))
+		start := time.Now()
+		must.NoError(t, p.powerOff(t.Context(), state("well")))
+		must.NoError(t, p.call(t.Context(), state("well")))
+		must.Eq(t, 0, time.Since(start))
+		release()
+		wg.Wait()
+
+		// The places are free again.
+		for range 2 * poolSize {
+			must.NoError(t, p.start(t.Context(), state("a")))
+			must.NoError(t, p.guest(t.Context(), "a", state("a")))
+		}
+	})
+}
+
+// Guests alone may hold two places. One that leaves before it has all that it
+// needs gives back what it has.
+func TestPool_PlacesComeBack(t *testing.T) {
+	bubble(t, func(t *testing.T, p *pool, d *daemon) {
+		release := d.hang(stateOf("starts"))
+		var wg sync.WaitGroup
+		for range poolSize - 1 {
+			wg.Go(func() { must.NoError(t, p.start(t.Context(), state("starts"))) })
+		}
+		synctest.Wait()
+		for range poolSize {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			must.Error(t, p.guest(ctx, "a", state("a")))
+			cancel()
+			synctest.Wait()
+		}
+		must.Len(t, 0, d.got(stateOf("a")))
+		release()
+		wg.Wait()
+
+		release = d.hang(stateOf("a"))
+		for i := range poolSize {
+			wg.Go(func() { must.NoError(t, p.guest(t.Context(), virt.VMID(fmt.Sprint(i)), state("a"))) })
+		}
+		synctest.Wait()
+		must.Len(t, 2, d.got(stateOf("a")))
 		release()
 		wg.Wait()
 	})
@@ -730,7 +820,7 @@ func TestPool_NoGoroutineLeft(t *testing.T) {
 
 		release := d.hang(func(r request) bool { return r.guest == "hangs" })
 		for range 5 {
-			must.ErrorIs(t, p.callFor(t.Context(), 50*time.Millisecond, state("hangs")), errMaybeDone)
+			must.ErrorIs(t, p.do(t.Context(), 50*time.Millisecond, false, state("hangs"), p.places), errMaybeDone)
 		}
 		left, leave := context.WithCancel(t.Context())
 		must.ErrorIs(t, p.guest(left, "hangs", func(l *golibvirt.Libvirt) error {

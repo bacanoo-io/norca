@@ -78,7 +78,7 @@ func (p *pool) guest(ctx context.Context, id virt.VMID, f func(*golibvirt.Libvir
 	}
 	result := make(chan error, 1)
 	go func() {
-		err := p.do(ctx, p.limit, true, f)
+		err := p.do(ctx, p.limit, true, f, p.guestPlaces, p.slowPlaces, p.places)
 		p.leave(id, g, trying, err)
 		<-g.turn
 		result <- err
