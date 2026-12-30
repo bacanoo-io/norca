@@ -86,7 +86,7 @@ func (r records) write(rec *record) error {
 // read returns the record of a card, nil if there is none.
 func (r records) read(id virt.VMID, card string) (*record, error) {
 	path := r.path(id, card)
-	rec, err := readRecord(path)
+	rec, err := r.readFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -99,7 +99,9 @@ func (r records) read(id virt.VMID, card string) (*record, error) {
 	return rec, nil
 }
 
-func readRecord(path string) (*record, error) {
+// readFile reads one record. Its file has to be the one of its card. Else it says nothing
+// about the interfaces that have the name of the file.
+func (r records) readFile(path string) (*record, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -107,6 +109,9 @@ func readRecord(path string) (*record, error) {
 	var rec record
 	if err := json.Unmarshal(data, &rec); err != nil {
 		return nil, fmt.Errorf("%s is damaged: %w", path, err)
+	}
+	if rec.ID == "" || rec.Card == "" || r.path(rec.ID, rec.Card) != path {
+		return nil, fmt.Errorf("%s is damaged: it does not have the ID and the name of its card", path)
 	}
 	return &rec, nil
 }
@@ -133,7 +138,7 @@ func (r records) list() (recs []*record, damaged []error, err error) {
 		if !strings.HasSuffix(e.Name(), recordEnd) {
 			continue
 		}
-		rec, err := readRecord(filepath.Join(r.dir, e.Name()))
+		rec, err := r.readFile(filepath.Join(r.dir, e.Name()))
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 		case err != nil:

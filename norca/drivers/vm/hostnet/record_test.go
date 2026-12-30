@@ -4,6 +4,8 @@
 package hostnet
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -104,11 +106,51 @@ func TestRecords_Damaged(t *testing.T) {
 	must.Len(t, 1, damaged)
 	must.Eq(t, []*record{other}, all)
 
-	// The names of the devices are cut, so two cards can have the same ones.
-	stranger := &record{ID: testID + "3", Card: "main"}
-	must.NoError(t, r.write(stranger))
-	must.NoError(t, os.Rename(r.path(stranger.ID, stranger.Card), r.path(testID, "main")))
-	_, err = r.read(testID, "main")
+	// Files that are whole and say nothing, or something about a card with another file.
+	for _, text := range []string{`null`, `{}`, `{"ID":"` + string(testID) + `"}`, `{"Card":"main"}`, `{"ID":"` + string(testID) + `3","Card":"main"}`} {
+		must.NoError(t, os.WriteFile(r.path(testID, "main"), []byte(text), 0o600))
+		_, err := r.read(testID, "main")
+		must.ErrorContains(t, err, r.path(testID, "main")+" is damaged", must.Sprint(text))
+		must.False(t, errors.Is(err, errForeign), must.Sprint(text))
+		all, damaged, err := r.list()
+		must.NoError(t, err)
+		must.Len(t, 1, damaged, must.Sprint(text))
+		must.Eq(t, []*record{other}, all, must.Sprint(text))
+	}
+	must.NoError(t, r.remove(testID, "main"))
+
+	// Also not if the file has the name that fits.
+	for _, rec := range []*record{{}, {ID: testID}, {Card: "main"}} {
+		must.NoError(t, r.write(rec))
+		all, damaged, err := r.list()
+		must.NoError(t, err)
+		must.Len(t, 1, damaged)
+		must.Eq(t, []*record{other}, all)
+		must.NoError(t, r.remove(rec.ID, rec.Card))
+	}
+}
+
+// TestRecords_Foreign: the names of the devices are cut, so two cards can have the same
+// ones, and so the same file.
+func TestRecords_Foreign(t *testing.T) {
+	first, second := func() (first, second virt.VMID) {
+		seen := map[string]virt.VMID{}
+		for i := 0; ; i++ {
+			id := virt.VMID(fmt.Sprintf("norca-%d-vm", i))
+			tap, _ := deviceNames(id, "main")
+			if other, ok := seen[tap]; ok {
+				return other, id
+			}
+			seen[tap] = id
+		}
+	}()
+	r := records{t.TempDir()}
+	must.NoError(t, r.write(&record{ID: first, Card: "main"}))
+	_, err := r.read(second, "main")
 	must.ErrorIs(t, err, errForeign)
-	must.ErrorContains(t, err, string(stranger.ID))
+	must.ErrorContains(t, err, string(first))
+	all, damaged, err := r.list()
+	must.NoError(t, err)
+	must.SliceEmpty(t, damaged)
+	must.Len(t, 1, all)
 }
