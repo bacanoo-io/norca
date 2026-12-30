@@ -53,6 +53,7 @@ func TestVMStoreSpec_Validate(t *testing.T) {
 		{name: "image name with a space", change: func(s *VMStoreSpec) { s.Image["Debian 13"] = s.Image["debian-13"] }, errs: []string{`image "Debian 13"`}},
 		{name: "image name with a slash", change: func(s *VMStoreSpec) { s.Image["a/b"] = s.Image["debian-13"] }, errs: []string{`image "a/b"`}},
 		{name: "image without a name", change: func(s *VMStoreSpec) { s.Image[""] = s.Image["debian-13"] }, errs: []string{`image ""`}},
+		{name: "empty list of namespaces", change: func(s *VMStoreSpec) { s.Namespaces = []string{} }, errs: []string{"namespaces is empty", "leave it out"}},
 		{name: "namespace with a glob", change: func(s *VMStoreSpec) { s.Namespaces = []string{"prod", "*"} }, errs: []string{`namespace "*"`}},
 		{name: "empty namespace", change: func(s *VMStoreSpec) { s.Namespaces = []string{""} }, errs: []string{`namespace ""`}},
 
@@ -103,6 +104,25 @@ func TestVMStoreSpec_AllowsNamespace(t *testing.T) {
 	}
 	spec.Namespaces = nil
 	must.True(t, spec.AllowsNamespace("default"))
+	spec.Namespaces = []string{}
+	must.False(t, spec.AllowsNamespace("default"))
+}
+
+// An empty list of namespaces must not get lost on the way into an object: a
+// source without the key is open for all.
+func TestVMStoreSpec_EncodeKeepsTheEmptyList(t *testing.T) {
+	ci.Parallel(t)
+
+	spec := testVMStoreSpec()
+	spec.Namespaces = []string{}
+	encoded, err := EncodeObjectPart(spec)
+	must.NoError(t, err)
+	must.Eq(t, any([]any{}), encoded["namespaces"])
+
+	spec.Namespaces = nil
+	encoded, err = EncodeObjectPart(spec)
+	must.NoError(t, err)
+	must.MapNotContainsKey(t, encoded, "namespaces")
 }
 
 func TestParseVMImageName(t *testing.T) {

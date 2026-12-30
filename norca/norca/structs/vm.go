@@ -52,9 +52,11 @@ type VMStoreSpec struct {
 	Use  string `json:"use"`
 	Type string `json:"type"`
 
-	// Namespaces are the namespaces that can use the source. Without one,
-	// every namespace can.
-	Namespaces []string `json:"namespaces,omitempty"`
+	// Namespaces are the namespaces that can use the source. Every namespace
+	// can if it is nil. An empty list is not the same, and Validate refuses
+	// it: who takes the last namespace away does not mean to open the source
+	// to all. So it must not get lost when the spec is encoded (omitzero).
+	Namespaces []string `json:"namespaces,omitzero"`
 
 	// Default marks the source of the images that are named without one.
 	// At most one source is the default.
@@ -83,6 +85,9 @@ func (s *VMStoreSpec) Validate() error {
 	}
 	if s.Type != VMStoreTypeHTTPS {
 		return fmt.Errorf("type %q is not supported, it must be %q", s.Type, VMStoreTypeHTTPS)
+	}
+	if s.Namespaces != nil && len(s.Namespaces) == 0 {
+		return errors.New("namespaces is empty: name a namespace, or leave it out to open the source to every namespace")
 	}
 	for _, ns := range s.Namespaces {
 		// A pattern would look like a rule and allow nothing.
@@ -135,7 +140,7 @@ func (i *VMStoreImage) validate() error {
 
 // AllowsNamespace reports whether jobs of the namespace can use the source.
 func (s *VMStoreSpec) AllowsNamespace(ns string) bool {
-	return len(s.Namespaces) == 0 || slices.Contains(s.Namespaces, ns)
+	return s.Namespaces == nil || slices.Contains(s.Namespaces, ns)
 }
 
 // ParseVMImageName splits the name of an image in a job, "<source>/<image>"

@@ -28,7 +28,7 @@ const vmStoreKindSchema = `{
       "properties": {
         "use": {"type": "string", "enum": ["images"]},
         "type": {"type": "string", "enum": ["https"]},
-        "namespaces": {"type": "array", "maxItems": 1000, "items": {"type": "string", "minLength": 1, "maxLength": 128}},
+        "namespaces": {"type": "array", "minItems": 1, "maxItems": 1000, "items": {"type": "string", "minLength": 1, "maxLength": 128}},
         "default": {"type": "boolean", "default": false},
         "image": {
           "type": "object",

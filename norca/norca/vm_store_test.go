@@ -17,6 +17,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/backup/s3fake"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/objectschema"
 	"github.com/bacanoo-io/norca/norca/norca/stream"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/testutil"
@@ -209,6 +210,8 @@ func TestVMStore_OnlyWhatPhaseOneHas(t *testing.T) {
 		{"default is a text", func(s map[string]any) { s["default"] = "true" }, "default"},
 		{"no image", func(s map[string]any) { delete(s, "image") }, "image"},
 		{"image is null", func(s map[string]any) { s["image"] = map[string]any{"debian-13": nil} }, "debian-13"},
+		{"empty list of namespaces", func(s map[string]any) { s["namespaces"] = []any{} }, "leave it out to open the source to every namespace"},
+		{"namespaces is null", func(s map[string]any) { s["namespaces"] = nil }, "namespaces"},
 		{"namespace with a glob", func(s map[string]any) { s["namespaces"] = []any{"*"} }, "namespace"},
 		{"key of an image", image(func(i map[string]any) { i["insecure"] = true }), "insecure"},
 		{"http", image(func(i map[string]any) { i["url"] = "http://images.example.com/d" }), `image "debian-13"`},
@@ -289,6 +292,14 @@ func TestVMStore_KindIsBuiltIn(t *testing.T) {
 	kind, err := c.s.State().ObjectKindByName(nil, structs.VMGroup, structs.VMStoreKind)
 	must.NoError(t, err)
 	must.False(t, kind.Namespaced)
+
+	// Whoever checks a file with the schema alone sees the empty list too.
+	schema, err := objectschema.Compile(kind.Group, kind.Kind, kind.Schema)
+	must.NoError(t, err)
+	must.NoError(t, schema.Validate(map[string]any{"spec": vmStoreSpec(nil)}))
+	must.ErrorContains(t, schema.Validate(map[string]any{
+		"spec": vmStoreSpec(func(spec map[string]any) { spec["namespaces"] = []any{} }),
+	}), "namespaces")
 
 	changed := kind.Copy()
 	changed.Schema = `{"type": "object"}`
