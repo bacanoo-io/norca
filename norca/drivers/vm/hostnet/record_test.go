@@ -1,0 +1,106 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package hostnet
+
+import (
+	"os"
+	"path/filepath"
+	"regexp"
+	"testing"
+
+	"github.com/bacanoo-io/norca/norca/drivers/vm/virt"
+	"github.com/shoenig/test/must"
+)
+
+const testID = virt.VMID("norca-8f2c1a9e-5b7d-4c3e-9a10-6d4e2b8f7c55-vm")
+
+func TestDeviceNames(t *testing.T) {
+	tap, pair := deviceNames(testID, "main")
+	must.RegexMatch(t, regexp.MustCompile(`^nt[0-9a-f]{8}$`), tap)
+	must.Eq(t, "nv"+tap[2:], pair)
+	again, _ := deviceNames(testID, "main")
+	must.Eq(t, tap, again)
+
+	// Two VMs of one allocation, and two cards of one VM.
+	seen := map[string]bool{tap: true}
+	for _, other := range [][2]string{{string(testID) + "2", "main"}, {string(testID), "storage"}, {string(testID) + "m", "ain"}} {
+		tap, _ := deviceNames(virt.VMID(other[0]), other[1])
+		must.False(t, seen[tap])
+		seen[tap] = true
+	}
+}
+
+func TestRecords(t *testing.T) {
+	r := records{filepath.Join(t.TempDir(), "not", "there")}
+	none, err := r.read(testID, "main")
+	must.NoError(t, err)
+	must.Nil(t, none)
+	all, damaged, err := r.all(testID)
+	must.NoError(t, err)
+	must.SliceEmpty(t, all)
+	must.NoError(t, r.remove(testID, "main"))
+
+	first := &record{ID: testID, Card: "main", Network: "/run/netns/a", Where: place{Boot: "b", Cookie: 1<<64 - 1},
+		Before: map[string]string{"ipv4/ip_forward": "0"}}
+	must.NoError(t, r.write(first))
+	second := &record{ID: testID, Card: "storage", Network: "/run/netns/a", Before: map[string]string{}}
+	must.NoError(t, r.write(second))
+	other := &record{ID: testID + "2", Card: "main", Before: map[string]string{}}
+	must.NoError(t, r.write(other))
+
+	// Another agent finds them.
+	r = records{r.dir}
+	got, err := r.read(testID, "main")
+	must.NoError(t, err)
+	must.Eq(t, first, got)
+	all, damaged, err = r.all(testID)
+	must.NoError(t, err)
+	must.SliceEmpty(t, damaged)
+	must.SliceContainsAll(t, []*record{first, second}, all)
+
+	first.Network = "/run/netns/b"
+	must.NoError(t, r.write(first))
+	got, err = r.read(testID, "main")
+	must.NoError(t, err)
+	must.Eq(t, "/run/netns/b", got.Network)
+
+	must.NoError(t, r.remove(testID, "main"))
+	must.NoError(t, r.remove(testID, "main"))
+	got, err = r.read(testID, "main")
+	must.NoError(t, err)
+	must.Nil(t, got)
+	all, damaged, err = r.all(testID)
+	must.NoError(t, err)
+	must.SliceEmpty(t, damaged)
+	must.Eq(t, []*record{second}, all)
+	entries, err := os.ReadDir(r.dir)
+	must.NoError(t, err)
+	must.Len(t, 2, entries)
+}
+
+// TestRecords_Damaged: an agent that ended while it wrote leaves no half record, and
+// a file that nobody can read is no reason to keep the cards of all other VMs.
+func TestRecords_Damaged(t *testing.T) {
+	r := records{t.TempDir()}
+	must.NoError(t, r.write(&record{ID: testID, Card: "main", Network: "a", Before: map[string]string{}}))
+	other := &record{ID: testID + "2", Card: "main", Before: map[string]string{}}
+	must.NoError(t, r.write(other))
+	must.NoError(t, os.WriteFile(r.path(testID, "main"), []byte(`{"ID":`), 0o600))
+	must.NoError(t, os.WriteFile(filepath.Join(r.dir, "something else"), nil, 0o600))
+
+	_, err := r.read(testID, "main")
+	must.ErrorContains(t, err, r.path(testID, "main"))
+	all, damaged, err := r.all(other.ID)
+	must.NoError(t, err)
+	must.Len(t, 1, damaged)
+	must.Eq(t, []*record{other}, all)
+
+	// The names of the devices are cut, so two cards can have the same ones.
+	stranger := &record{ID: testID + "3", Card: "main"}
+	must.NoError(t, r.write(stranger))
+	must.NoError(t, os.Rename(r.path(stranger.ID, stranger.Card), r.path(testID, "main")))
+	_, err = r.read(testID, "main")
+	must.ErrorIs(t, err, errForeign)
+	must.ErrorContains(t, err, string(stranger.ID))
+}
