@@ -25,8 +25,9 @@ type DiskFormat interface {
 	// Convert writes the content of src into a new disk of this format. A small
 	// image can become a very large disk, whatever its own size is. So maxBytes is
 	// the most that the new file may take, and an image that needs more is an error.
-	// The caller gives what it can spare. There is no value for "no limit": 0 or less
-	// is an error too.
+	// The caller gives what it can spare. Calls at the same time do not know of each
+	// other, so while one runs, its maxBytes is not there for the next one. There is no
+	// value for "no limit": 0 or less is an error too.
 	Convert(ctx context.Context, src, srcFormat, dst string, maxBytes int64) error
 
 	// Clone makes the disk dst with this size from base, a disk of this format. A
