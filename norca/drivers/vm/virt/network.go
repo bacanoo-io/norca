@@ -9,14 +9,22 @@ import (
 )
 
 // HostNetwork connects the cards of VMs to the networks of their allocations.
-// All calls end with their context.
+// All calls end with their context. What Connect and Resume start for a card,
+// for example the answer to DHCP, is no part of the call and goes on until
+// Disconnect.
+//
+// The agent can end before the driver stored what Connect returned. So Connect
+// writes down at the host what it is going to change, before it changes it, and
+// the next agent finds it by the ID of the VM. It can be lost only together with
+// the changes, as with a restart of the host.
 type HostNetwork interface {
 	// Check says what the network of this host can do. An error means that no VM
 	// can have a network here.
 	Check(ctx context.Context) (features map[string]bool, err error)
 
 	// Connect makes all that a card needs, before the VM starts. It also works
-	// over what an earlier try left behind.
+	// over what an earlier try left behind, and takes from what that one wrote
+	// down how the network was before.
 	Connect(ctx context.Context, c *CardConfig) (*Connection, error)
 
 	// Resume serves a card again that is still there, after a restart of the
@@ -24,6 +32,8 @@ type HostNetwork interface {
 	Resume(ctx context.Context, c *Connection) error
 
 	// Disconnect takes away all that Connect made and puts back what it changed.
+	// It needs only the ID and the name of the card in Config, so it also works
+	// after the connection was lost. Without a name it is for all cards of the VM.
 	// It is no error if nothing is there any more.
 	Disconnect(ctx context.Context, c *Connection) error
 }
@@ -53,10 +63,12 @@ type CardConfig struct {
 	Interface string
 
 	// Addresses and Gateway are those of the allocation. Gateway is the zero Addr
-	// if the network has none.
+	// if the caller does not know it. It can be read from Interface then.
 	Addresses []netip.Prefix
 	Gateway   netip.Addr
 
+	// MAC is the wanted one. The guest gets the one in Connection.Card. With
+	// CardDirect this can be another one, which the network of the operator knows.
 	MAC      string
 	DNS      []netip.Addr
 	Search   []string
@@ -69,7 +81,7 @@ type CardConfig struct {
 type Connection struct {
 	Card   Card
 	Config CardConfig
-	// Restore is what Connect changed and Disconnect puts back. Only the
-	// implementation reads it.
+	// Restore is a copy of what Connect wrote down about the network before its
+	// changes. Only the implementation reads it.
 	Restore map[string]string
 }

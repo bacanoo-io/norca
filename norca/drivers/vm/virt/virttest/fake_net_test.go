@@ -48,6 +48,51 @@ func TestNetwork(t *testing.T) {
 	must.ErrorContains(t, n.Resume(t.Context(), first), "no card")
 }
 
+// TestNetwork_LostHandle: the agent ended before it stored the connection. The
+// next one has only the ID and connects again, or cleans up.
+func TestNetwork_LostHandle(t *testing.T) {
+	n := NewNetwork()
+	config := &virt.CardConfig{ID: "norca-a-vm", Name: "main", Mode: virt.CardDirect, MAC: "02:00:00:00:00:02"}
+	lost, err := n.Connect(t.Context(), config)
+	must.NoError(t, err)
+	must.MapNotEmpty(t, lost.Restore)
+	// The guest has the MAC that the network expects, and not the wanted one.
+	must.NotEq(t, config.MAC, lost.Card.MAC)
+
+	config.MAC = "02:00:00:00:00:03" // each start has its own
+	again, err := n.Connect(t.Context(), config)
+	must.NoError(t, err)
+	must.Eq(t, lost.Restore, again.Restore)
+	must.Eq(t, lost.Card, again.Card)
+
+	_, err = n.Connect(t.Context(), &virt.CardConfig{ID: config.ID, Name: "storage"})
+	must.NoError(t, err)
+	other, err := n.Connect(t.Context(), &virt.CardConfig{ID: "norca-b-vm", Name: "main"})
+	must.NoError(t, err)
+
+	// A card that nobody could find again is refused.
+	_, err = n.Connect(t.Context(), &virt.CardConfig{ID: config.ID})
+	must.Error(t, err)
+	_, err = n.Connect(t.Context(), &virt.CardConfig{Name: "main"})
+	must.Error(t, err)
+
+	// One card by its name, and then all of the VM. A connection for no VM is a
+	// mistake of the caller.
+	must.Error(t, n.Disconnect(t.Context(), &virt.Connection{}))
+	must.Len(t, 3, n.Connections())
+	must.NoError(t, n.Disconnect(t.Context(), &virt.Connection{Config: virt.CardConfig{ID: config.ID, Name: "storage"}}))
+	must.Eq(t, []virt.Connection{*again, *other}, n.Connections())
+	_, err = n.Connect(t.Context(), &virt.CardConfig{ID: config.ID, Name: "storage"})
+	must.NoError(t, err)
+	must.NoError(t, n.Disconnect(t.Context(), &virt.Connection{Config: virt.CardConfig{ID: config.ID}}))
+	must.Eq(t, []virt.Connection{*other}, n.Connections())
+
+	// The next start finds the network as it was at the first one.
+	first, err := n.Connect(t.Context(), config)
+	must.NoError(t, err)
+	must.Eq(t, lost.Restore, first.Restore)
+}
+
 func TestNetwork_Fail(t *testing.T) {
 	n := NewNetwork()
 	broken := errors.New("broken")

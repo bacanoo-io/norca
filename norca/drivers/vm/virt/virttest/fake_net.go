@@ -6,7 +6,10 @@ package virttest
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"sync"
@@ -16,7 +19,8 @@ import (
 
 var _ virt.HostNetwork = (*Network)(nil)
 
-// Network is a host network in memory.
+// Network is a host network in memory. It keeps its cards by the ID of the VM
+// and the name of the card, so it can be asked again without the connection.
 type Network struct {
 	*faults
 
@@ -63,17 +67,32 @@ func (n *Network) Connect(ctx context.Context, c *virt.CardConfig) (*virt.Connec
 	return answer(ctx, n.faults, "Connect", func() (*virt.Connection, error) {
 		n.mu.Lock()
 		defer n.mu.Unlock()
+		if c.ID == "" || c.Name == "" {
+			return nil, errors.New("a card needs the ID of its VM and a name")
+		}
 		key := cardKey{c.ID, c.Name}
 		conn, ok := n.cards[key]
 		if !ok {
 			n.made++
 			conn.Card = virt.Card{Name: c.Name, Device: fmt.Sprintf("card%d", n.made), MTU: 1500}
+			if c.Mode == virt.CardDirect {
+				conn.Restore = map[string]string{"mac": pluginMAC(key)}
+			}
 		}
 		conn.Card.MAC = c.MAC
+		if mac, ok := conn.Restore["mac"]; ok {
+			conn.Card.MAC = mac
+		}
 		conn.Config = *c
 		n.cards[key] = conn
 		return &conn, nil
 	})
+}
+
+// pluginMAC is the MAC that the network of an operator gave to the allocation.
+func pluginMAC(key cardKey) string {
+	sum := sha256.Sum256([]byte(string(key.id) + "/" + key.name))
+	return fmt.Sprintf("0a:%x:%x:%x:%x:%x", sum[0:1], sum[1:2], sum[2:3], sum[3:4], sum[4:5])
 }
 
 func (n *Network) Resume(ctx context.Context, c *virt.Connection) error {
@@ -91,7 +110,12 @@ func (n *Network) Disconnect(ctx context.Context, c *virt.Connection) error {
 	return n.do(ctx, "Disconnect", func() error {
 		n.mu.Lock()
 		defer n.mu.Unlock()
-		delete(n.cards, cardKey{c.Config.ID, c.Config.Name})
+		if c.Config.ID == "" {
+			return errors.New("a connection needs the ID of its VM")
+		}
+		maps.DeleteFunc(n.cards, func(key cardKey, _ virt.Connection) bool {
+			return key.id == c.Config.ID && (key.name == c.Config.Name || c.Config.Name == "")
+		})
 		return nil
 	})
 }

@@ -77,9 +77,13 @@ const (
 
 // Disk is a file or device of the host that the guest sees as a disk.
 type Disk struct {
-	Name     string // the serial in the guest, at most 20 characters
-	Path     string
-	Format   string // of the content, for example "qcow2"
+	Name   string // the serial in the guest, at most 20 characters
+	Path   string
+	Format string // of the content, for example "qcow2"
+
+	// ReadOnly is for a disk that the guest cannot write. Its file can lie in the
+	// memory of the host, as the seed disk does, so it is read through the cache of
+	// the host. All other disks go past this cache.
 	ReadOnly bool
 }
 
