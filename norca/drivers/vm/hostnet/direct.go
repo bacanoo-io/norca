@@ -168,7 +168,7 @@ func (k *card) readInterface(h *netlink.Handle) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	now, err := secondsSinceStart()
+	now, err := k.now()
 	if err != nil {
 		return err
 	}
@@ -577,7 +577,7 @@ func (n *Network) restoreAddresses(_ *netlink.Handle, link netlink.Link, s *link
 	if err != nil {
 		return err
 	}
-	now, err := secondsSinceStart()
+	now, err := n.now()
 	if err != nil {
 		return err
 	}
@@ -660,7 +660,7 @@ func (n *Network) restoreRoutes(_ *netlink.Handle, link netlink.Link, s *linkSta
 	if err != nil {
 		return err
 	}
-	now, err := secondsSinceStart()
+	now, err := n.now()
 	if err != nil {
 		return err
 	}

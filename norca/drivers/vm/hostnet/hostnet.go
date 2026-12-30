@@ -70,6 +70,8 @@ type Network struct {
 	proc string   // where /proc is
 	sys  string   // and /sys
 	lib  string   // and /lib/modules
+
+	now func() (uint32, error) // in seconds since the start of the host
 }
 
 // New returns the network of this host. dir is a directory for what Connect writes
@@ -84,6 +86,7 @@ func New(log hclog.Logger, dir string) *Network {
 		proc:    "/proc",
 		sys:     "/sys",
 		lib:     "/lib/modules",
+		now:     secondsSinceStart,
 	}
 }
 

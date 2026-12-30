@@ -94,11 +94,80 @@ func addAddr(l *netlink.Handle, name, cidr string, valid, preferred int) error {
 	return l.AddrAdd(link, addr)
 }
 
+// waitForIPv6 waits until eth0 has its own address of the link, and all addresses are
+// good. The kernel does that in the background.
+func (h *testHost) waitForIPv6(t *testing.T, n ns.NetNS) {
+	t.Helper()
+	eventually(t, "the addresses of IPv6", func() error {
+		return inNetwork(n, func(l *netlink.Handle) error {
+			if off, err := os.ReadFile(filepath.Join(h.proc, "sys/net", disableIPv6("eth0"))); err != nil || strings.TrimSpace(string(off)) != "0" {
+				return nil
+			}
+			link, err := l.LinkByName("eth0")
+			if err != nil {
+				return err
+			}
+			k := &Network{proc: h.proc} // without it there is no IPv6
+			addresses, err := k.addressesOf(link.Attrs().Index)
+			if err != nil {
+				return err
+			}
+			own := false
+			for _, a := range addresses {
+				own = own || a.prefix.Addr().Is6() && a.prefix.Addr().IsLinkLocalUnicast()
+				if a.flags&flagTentative != 0 {
+					return fmt.Errorf("the kernel still asks if %s is free", a.prefix)
+				}
+			}
+			if !own {
+				return errors.New("eth0 has no address of the link")
+			}
+			return hasRoutesOfAddresses(k, link)
+		})
+	})
+}
+
+// hasRoutesOfAddresses returns an error while the kernel has not made the route to each
+// address of IPv6 that an interface has. It needs a moment, also for one that is good at
+// once.
+func hasRoutesOfAddresses(k *Network, link netlink.Link) error {
+	index := link.Attrs().Index
+	if link.Attrs().Flags&net.FlagUp == 0 {
+		return nil // there are none
+	}
+	addresses, err := k.addressesOf(index)
+	if err != nil {
+		return err
+	}
+	routes, err := k.routesOf(index)
+	if err != nil {
+		return err
+	}
+	for _, a := range addresses {
+		own := a.prefix.Addr()
+		if own.Is6() && a.flags&flagTentative == 0 && !slices.ContainsFunc(routes, func(r *route) bool {
+			return r.table == tableLocal && r.dest == netip.PrefixFrom(own, 128)
+		}) {
+			return fmt.Errorf("no route to the own address %s", own)
+		}
+	}
+	return nil
+}
+
 // exact is all of an interface and its network that a card changes, in the order of the
 // kernel and with all that the kernel says about it.
 func (h *testHost) exact(t *testing.T, n ns.NetNS) []string {
 	t.Helper()
 	k := &Network{proc: h.proc}
+	eventually(t, "the routes of the addresses", func() error {
+		return inNetwork(n, func(l *netlink.Handle) error {
+			link, err := l.LinkByName("eth0")
+			if err != nil {
+				return err
+			}
+			return hasRoutesOfAddresses(k, link)
+		})
+	})
 	var out []string
 	in(t, n, func(l *netlink.Handle) error {
 		link, err := l.LinkByName("eth0")
@@ -106,7 +175,15 @@ func (h *testHost) exact(t *testing.T, n ns.NetNS) []string {
 			return err
 		}
 		a := link.Attrs()
-		out = append(out, fmt.Sprintf("%s %d %s mtu %d master %d up %t", a.Name, a.Index, a.HardwareAddr, a.MTU, a.MasterIndex, a.Flags&net.FlagUp != 0))
+		master := "" // by its name, because a new bridge has another index
+		if a.MasterIndex != 0 {
+			bridge, err := l.LinkByIndex(a.MasterIndex)
+			if err != nil {
+				return err
+			}
+			master = bridge.Attrs().Name
+		}
+		out = append(out, fmt.Sprintf("%s %d %s mtu %d master %q up %t", a.Name, a.Index, a.HardwareAddr, a.MTU, master, a.Flags&net.FlagUp != 0))
 		addresses, err := k.addressesOf(a.Index)
 		if err != nil {
 			return err
@@ -193,8 +270,9 @@ func (h *testHost) furnish(t *testing.T, a *testAlloc) {
 				return fmt.Errorf("%s: %w", r, err)
 			}
 		}
-		// The plugin does not want this one of the kernel.
-		if err := l.RouteDel(&netlink.Route{Dst: cidr("10.77.0.0/16"), LinkIndex: index}); err != nil {
+		// The plugin does not want this one of the kernel. NOWHERE is any scope, and without
+		// it the kernel finds only a route with a gateway.
+		if err := l.RouteDel(&netlink.Route{Dst: cidr("10.77.0.0/16"), LinkIndex: index, Scope: netlink.SCOPE_NOWHERE}); err != nil {
 			return err
 		}
 		for _, n := range []*netlink.Neigh{
@@ -228,6 +306,7 @@ func (h *testHost) furnish(t *testing.T, a *testAlloc) {
 		return l.NeighSet(&netlink.Neigh{LinkIndex: index, State: unix.NUD_PERMANENT, IP: net.ParseIP("fd00:98::7"),
 			HardwareAddr: net.HardwareAddr{2, 1, 1, 1, 1, 7}})
 	})
+	h.waitForIPv6(t, a)
 	// From now on the kernel asks for each new address, as it does for the plugins.
 	h.setIfThere(t, a, "ipv6/conf/eth0/accept_dad", "1")
 }
@@ -787,7 +866,7 @@ func (h *testHost) pointToPoint(t *testing.T) *testAlloc {
 		}
 		index, own := link.Attrs().Index, net.ParseIP(a.addr)
 		subnet := &net.IPNet{IP: net.ParseIP("10.66.0.0").To4(), Mask: net.CIDRMask(24, 32)}
-		if err := l.RouteDel(&netlink.Route{LinkIndex: index, Dst: subnet}); err != nil {
+		if err := l.RouteDel(&netlink.Route{LinkIndex: index, Dst: subnet, Scope: netlink.SCOPE_NOWHERE}); err != nil {
 			return err
 		}
 		for _, r := range []*netlink.Route{
@@ -801,6 +880,7 @@ func (h *testHost) pointToPoint(t *testing.T) *testAlloc {
 		}
 		return nil
 	})
+	h.waitForIPv6(t, a)
 	return a
 }
 
@@ -1149,17 +1229,10 @@ func TestDirect_AddressWithAnEnd(t *testing.T) {
 	for _, passed := range []uint32{30, 90} {
 		n := h.network(t)
 		mustConnect(t, n, config)
-		// As if it was that long ago.
-		rec, err := n.records.read(config.ID, config.Name)
-		must.NoError(t, err)
-		must.Positive(t, rec.Interface.At)
-		now, err := secondsSinceStart()
-		must.NoError(t, err)
-		if now <= passed {
-			t.Skip("the machine has not been running for long enough")
+		n.now = func() (uint32, error) {
+			now, err := secondsSinceStart()
+			return now + passed, err
 		}
-		rec.Interface.At -= passed
-		must.NoError(t, n.records.write(rec))
 		must.NoError(t, n.Disconnect(t.Context(), onlyID(config)))
 		after := left()
 		if passed == 90 {

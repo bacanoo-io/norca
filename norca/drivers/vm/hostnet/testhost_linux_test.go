@@ -236,7 +236,7 @@ func (h *testHost) allocAt(t *testing.T, addr string) *testAlloc {
 	a := &testAlloc{NetNS: newNetNS(t), addr: addr, hostPort: hostPort + h.allocs, link: fmt.Sprintf("alloc%d", h.allocs+1)}
 	h.allocs++
 	h.set(t, a, allocSettings)
-	// An address of IPv6 is there at once. The kernel would ask for a second if it is free.
+	// An address of IPv6 is good soon. The kernel would ask for a second if it is free.
 	h.setIfThere(t, a, "ipv6/conf/default/accept_dad", "0")
 	in(t, h.node, func(l *netlink.Handle) error {
 		if err := connectTo(l, a.link, "eth0", a, testMTU); err != nil {
@@ -264,6 +264,7 @@ func (h *testHost) allocAt(t *testing.T, addr string) *testAlloc {
 		}
 		return addRoute(l, "", bridgeAddr)
 	})
+	h.waitForIPv6(t, a)
 	h.publish(t, a)
 	return a
 }
