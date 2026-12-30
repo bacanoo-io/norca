@@ -60,9 +60,10 @@ func TestCollect_ExchangedMeanwhile(t *testing.T) {
 	must.NoError(t, os.Mkdir(hostDir, 0o700))
 	must.NoError(t, os.WriteFile(filepath.Join(hostDir, "file"), []byte(hostSecret), 0o600))
 	stop, stopped := make(chan struct{}), make(chan struct{})
+	defer func() { close(stop); <-stopped }()
 	go func() {
 		defer close(stopped)
-		for {
+		for round := 0; ; round++ {
 			select {
 			case <-stop:
 				return
@@ -80,6 +81,9 @@ func TestCollect_ExchangedMeanwhile(t *testing.T) {
 			_ = os.Link(host, file)
 			_ = os.Remove(file)
 			_ = os.WriteFile(file, []byte("task"), 0o600)
+			if round%8 == 0 {
+				time.Sleep(30 * time.Millisecond) // so that some rounds find a file that stays
+			}
 		}
 	}()
 	read := 0
@@ -94,8 +98,6 @@ func TestCollect_ExchangedMeanwhile(t *testing.T) {
 			must.False(t, strings.Contains(string(f.Data), hostSecret))
 		}
 	}
-	close(stop)
-	<-stopped
 	t.Logf("%d files read", read)
 	must.Eq(t, []string{"file"}, dirNames(t, hostDir))
 }

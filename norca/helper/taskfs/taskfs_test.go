@@ -194,46 +194,38 @@ func TestReadFile_Links(t *testing.T) {
 	must.ErrorIs(t, err, ErrWrongType)
 }
 
-// OpenSingle is for a file whose contents go elsewhere: a hard link could bring
-// one of the host here.
-func TestDir_OpenSingle(t *testing.T) {
+// ReadSingle is for a file whose contents go elsewhere: a hard link could bring one of
+// the host here.
+func TestDir_ReadSingle(t *testing.T) {
 	ci.Parallel(t)
 	l := newAllocLayout(t)
 	d, err := OpenDir(l.base, l.secrets)
 	must.NoError(t, err)
 	defer d.Close()
+	var got []byte
+	read := func(f *os.File) (err error) {
+		got, err = io.ReadAll(f)
+		return err
+	}
+	untouched := func(*os.File) error { t.Error("read"); return nil }
 
 	must.NoError(t, os.WriteFile(filepath.Join(l.secrets, "own"), []byte("own"), 0o600))
-	f, err := d.OpenSingle("own")
-	must.NoError(t, err)
-	b, err := io.ReadAll(f)
-	must.NoError(t, err)
-	must.NoError(t, f.Close())
-	must.Eq(t, "own", string(b))
+	must.NoError(t, d.ReadSingle("own", read))
+	must.Eq(t, "own", string(got))
+	must.ErrorIs(t, d.ReadSingle("own", func(*os.File) error { return io.ErrUnexpectedEOF }), io.ErrUnexpectedEOF)
 
 	must.NoError(t, os.Link(l.hostFile, filepath.Join(l.secrets, "hard")))
-	_, err = d.OpenSingle("hard")
+	err = d.ReadSingle("hard", untouched)
 	must.ErrorIs(t, err, ErrWrongType)
 	must.StrContains(t, err.Error(), "hard link")
 
-	// The task takes the hard link away after the open, so the file has one name
-	// again: that of the host.
-	host, err := os.Open(l.hostFile)
-	must.NoError(t, err)
-	defer host.Close()
-	must.NoError(t, os.Remove(filepath.Join(l.secrets, "hard")))
-	must.ErrorIs(t, d.checkSingleEntry(host, "hard"), os.ErrNotExist)
-	must.NoError(t, os.WriteFile(filepath.Join(l.secrets, "hard"), nil, 0o600))
-	must.ErrorIs(t, d.checkSingleEntry(host, "hard"), ErrWrongType)
-
-	_, err = d.OpenSingle("missing")
-	must.ErrorIs(t, err, os.ErrNotExist)
-	_, err = d.OpenSingle("../secrets/own")
-	must.Error(t, err)
+	must.ErrorIs(t, d.ReadSingle("missing", untouched), os.ErrNotExist)
+	must.Error(t, d.ReadSingle("../secrets/own", untouched))
+	must.NoError(t, os.Mkdir(filepath.Join(l.secrets, "dir"), 0o700))
+	must.ErrorIs(t, d.ReadSingle("dir", untouched), ErrWrongType)
 
 	symlink(t, l.hostFile, filepath.Join(l.secrets, "link"))
-	_, err = d.OpenSingle("link")
-	must.ErrorIs(t, err, ErrWrongType)
+	must.ErrorIs(t, d.ReadSingle("link", untouched), ErrWrongType)
 }
 
 func TestOpenAppend(t *testing.T) {

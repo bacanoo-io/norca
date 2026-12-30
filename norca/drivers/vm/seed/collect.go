@@ -174,21 +174,21 @@ func (c *collector) entry(dir *taskfs.Dir, name, rel string) error {
 }
 
 func (c *collector) file(dir *taskfs.Dir, name, rel string) error {
-	f, err := dir.OpenSingle(name)
+	var file File
+	err := dir.ReadSingle(name, func(f *os.File) error {
+		fi, err := f.Stat()
+		if err != nil {
+			return err
+		}
+		data, err := readUpTo(f, fi.Size(), MaxFiles-c.bytes)
+		file = File{Path: rel, Mode: fi.Mode().Perm(), Data: data}
+		return err
+	})
 	if err != nil {
 		return withoutHostPath(rel, err)
 	}
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return withoutHostPath(rel, err)
-	}
-	data, err := readUpTo(f, fi.Size(), MaxFiles-c.bytes)
-	if err != nil {
-		return withoutHostPath(rel, err)
-	}
-	c.bytes += int64(len(data))
-	c.files = append(c.files, File{Path: rel, Mode: fi.Mode().Perm(), Data: data})
+	c.bytes += int64(len(file.Data))
+	c.files = append(c.files, file)
 	return nil
 }
 

@@ -41,6 +41,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 )
 
 // ErrWrongType is the error for a name that is not what it must be: a
@@ -349,40 +350,34 @@ func (d *Dir) Open(name string) (*os.File, error) {
 	return d.openNode(name, os.O_RDONLY, isRegular)
 }
 
-// OpenSingle opens the regular file name for reading, as Open does, and refuses a
-// file with a second name (hard link). It is for contents that go to another
-// place: the second name could be that of a file elsewhere, which the task cannot
-// read itself.
-func (d *Dir) OpenSingle(name string) (*os.File, error) {
-	f, err := d.Open(name)
-	if err != nil {
-		return nil, err
+// ReadSingle opens the regular file name and calls read with it. The file must have
+// no second name (hard link) while this lasts: it is for contents that go to another
+// place, and the second name could be that of a file elsewhere, which the task cannot
+// read itself. What read got counts only when ReadSingle returns nil. A file that
+// changes is read again for a while, so read can be called more than once, each time
+// with a new open file.
+//
+// On Linux this holds against a task that makes and removes links all the time; see
+// readSingle there for what it needs. It cannot find a file of the host whose own name
+// is gone, for example because a new version took its place, and that has only the name
+// here now. Who may make such a link is a matter of fs.protected_hardlinks.
+func (d *Dir) ReadSingle(name string, read func(f *os.File) error) error {
+	for end := time.Now().Add(changesWait); ; time.Sleep(changesPause) {
+		err := d.readSingle(name, read)
+		if !errors.Is(err, errChanging) || time.Now().After(end) {
+			return err
+		}
 	}
-	if err := d.checkSingleEntry(f, name); err != nil {
-		_ = f.Close()
-		return nil, err
-	}
-	return f, nil
 }
 
-// checkSingleEntry checks that the open file has the name, and no other one. The
-// count of the names alone does not say this: when the task takes its own name away
-// after the open, one is left, the one elsewhere. So one look at the entry of the
-// directory has to give both, the file and the count.
-func (d *Dir) checkSingleEntry(f *os.File, name string) error {
-	opened, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	named, err := d.Lstat(name)
-	if err != nil {
-		return err
-	}
-	if !os.SameFile(opened, named) {
-		return &wrongTypeError{path: d.Path(name), found: "exchanged meanwhile", want: "the same file"}
-	}
-	return isSingleRegular(f, d.Path(name), named)
-}
+// A file that was written just now has to wait for the next step of the clock of its
+// file system, which is at most a second.
+const (
+	changesWait  = 2 * time.Second
+	changesPause = 5 * time.Millisecond
+)
+
+var errChanging = errors.New("the file changes all the time, or it has a time in the future")
 
 // ReadFile returns the contents of the regular file name.
 func (d *Dir) ReadFile(name string) ([]byte, error) {
