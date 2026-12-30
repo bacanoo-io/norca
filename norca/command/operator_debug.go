@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -59,9 +60,13 @@ type OperatorDebugCommand struct {
 	index              uint64
 	consul             *external
 	vault              *external
+	manifestLock       sync.Mutex
 	manifest           []string
-	ctx                context.Context
+	captures           sync.WaitGroup  // what runs beside the foreground of the capture
+	ctx                context.Context // ends with the capture, and with an interrupt
 	cancel             context.CancelFunc
+	interrupted        context.Context
+	interrupt          context.CancelFunc
 	opts               *api.QueryOptions
 	verbose            bool
 	members            *api.ServerMembers
@@ -75,6 +80,10 @@ const (
 	serverDir                     = "server"
 	intervalDir                   = "interval"
 	minimumVersionPprofConstraint = ">= 0.11.0, <= 0.11.2"
+
+	// lateAnswer is how long after the end of the capture, and the time that a profile takes, the
+	// answer to a request can come: a server that hangs must not hold the command.
+	lateAnswer = 10 * time.Second
 )
 
 func (c *OperatorDebugCommand) Help() string {
@@ -473,9 +482,8 @@ func (c *OperatorDebugCommand) Run(args []string) int {
 
 	// Initialize capture variables and structs
 	c.manifest = make([]string, 0)
-	ctx, cancel := context.WithCancel(context.Background())
-	c.ctx = ctx
-	c.cancel = cancel
+	c.interrupted, c.interrupt = context.WithCancel(context.Background())
+	c.ctx, c.cancel = context.WithCancel(c.interrupted)
 	c.trap()
 
 	// Generate timestamped file name
@@ -737,6 +745,9 @@ func (c *OperatorDebugCommand) collect(client *api.Client) error {
 
 	c.collectPeriodic(client)
 
+	// They write files, and nothing may do so any more when the manifest and the archive are made.
+	c.captures.Wait()
+
 	return nil
 }
 
@@ -763,11 +774,11 @@ func (c *OperatorDebugCommand) mkdir(paths ...string) error {
 // startMonitors starts go routines for each node and client
 func (c *OperatorDebugCommand) startMonitors(client *api.Client) {
 	for _, id := range c.nodeIDs {
-		go c.startMonitor(clientDir, "node_id", id, client)
+		c.captures.Go(func() { c.startMonitor(clientDir, "node_id", id, client) })
 	}
 
 	for _, id := range c.serverIDs {
-		go c.startMonitor(serverDir, "server_id", id, client)
+		c.captures.Go(func() { c.startMonitor(serverDir, "server_id", id, client) })
 	}
 }
 
@@ -816,7 +827,7 @@ func (c *OperatorDebugCommand) startMonitor(path, idKey, nodeID string, client *
 func (c *OperatorDebugCommand) startEventStream(client *api.Client) {
 	c.verboseOut("Launching eventstream goroutine...")
 
-	go func() {
+	c.captures.Go(func() {
 		if err := c.captureEventStream(client); err != nil {
 			var es string
 			if mErr, ok := err.(*multierror.Error); ok {
@@ -827,7 +838,7 @@ func (c *OperatorDebugCommand) startEventStream(client *api.Client) {
 
 			c.Ui.Error(fmt.Sprintf("Error capturing event stream: %s", es))
 		}
-	}()
+	})
 }
 
 func (c *OperatorDebugCommand) captureEventStream(client *api.Client) error {
@@ -983,13 +994,13 @@ func (c *OperatorDebugCommand) collectPeriodicPprofs(client *api.Client) {
 
 	// Take the first set of pprofs synchronously...
 	c.Ui.Output("    Capture pprofInterval 0000")
-	c.collectPprofs(client, pprofServerIDs, pprofNodeIDs, 0)
+	c.collectPprofs(c.ctx, client, pprofServerIDs, pprofNodeIDs, 0)
 	if c.pprofInterval == c.pprofDuration {
 		return
 	}
 
 	// ... and then move the rest off into a goroutine
-	go func() {
+	c.captures.Go(func() {
 		ctx, cancel := context.WithTimeout(c.ctx, c.duration)
 		defer cancel()
 		timer, stop := helper.NewSafeTimer(c.pprofInterval)
@@ -1002,27 +1013,31 @@ func (c *OperatorDebugCommand) collectPeriodicPprofs(client *api.Client) {
 				return
 			case <-timer.C:
 				c.Ui.Output(fmt.Sprintf("    Capture pprofInterval %04d", pprofIntervalCount))
-				c.collectPprofs(client, pprofServerIDs, pprofNodeIDs, pprofIntervalCount)
+				c.collectPprofs(ctx, client, pprofServerIDs, pprofNodeIDs, pprofIntervalCount)
 				timer.Reset(c.pprofInterval)
 				pprofIntervalCount++
 			}
 		}
-	}()
+	})
 }
 
-// collectPprofs captures the /agent/pprof for each listed node
-func (c *OperatorDebugCommand) collectPprofs(client *api.Client, serverIDs, nodeIDs []string, interval int) {
+// collectPprofs captures the /agent/pprof for each listed node. When ctx has ended, it asks for no
+// further profile.
+func (c *OperatorDebugCommand) collectPprofs(ctx context.Context, client *api.Client, serverIDs, nodeIDs []string, interval int) {
 	for _, n := range nodeIDs {
-		c.collectPprof(clientDir, n, client, interval)
+		c.collectPprof(ctx, clientDir, n, client, interval)
 	}
 
 	for _, n := range serverIDs {
-		c.collectPprof(serverDir, n, client, interval)
+		c.collectPprof(ctx, serverDir, n, client, interval)
 	}
 }
 
 // collectPprof captures pprof data for the node
-func (c *OperatorDebugCommand) collectPprof(path, id string, client *api.Client, interval int) {
+func (c *OperatorDebugCommand) collectPprof(ctx context.Context, path, id string, client *api.Client, interval int) {
+	if ctx.Err() != nil {
+		return
+	}
 	pprofDurationSeconds := int(c.pprofDuration.Seconds())
 	opts := api.PprofOptions{Seconds: pprofDurationSeconds}
 	if path == serverDir {
@@ -1034,7 +1049,7 @@ func (c *OperatorDebugCommand) collectPprof(path, id string, client *api.Client,
 	path = filepath.Join(path, id)
 	filename := fmt.Sprintf("profile_%04d.prof", interval)
 
-	bs, err := client.Agent().CPUProfile(opts, c.queryOpts())
+	bs, err := c.retrievePprofProfile(ctx, "cpuprofile", opts, client)
 	if err != nil {
 		c.Ui.Error(fmt.Sprintf("%s: Failed to retrieve pprof %s, err: %v", filename, path, err))
 		if strings.Contains(err.Error(), api.PermissionDeniedErrorContent) {
@@ -1054,32 +1069,38 @@ func (c *OperatorDebugCommand) collectPprof(path, id string, client *api.Client,
 
 	// goroutine debug type 1 = legacy text format for human readable output
 	opts.Debug = 1
-	c.savePprofProfile(path, "goroutine", opts, client)
+	c.savePprofProfile(ctx, path, "goroutine", opts, client)
 
 	// goroutine debug type 2 = goroutine stacks in panic format
 	opts.Debug = 2
-	c.savePprofProfile(path, "goroutine", opts, client)
+	c.savePprofProfile(ctx, path, "goroutine", opts, client)
 
 	// Reset to pprof binary format
 	opts.Debug = 0
 
-	c.savePprofProfile(path, "goroutine", opts, client)    // Stack traces of all current goroutines
-	c.savePprofProfile(path, "trace", opts, client)        // A trace of execution of the current program
-	c.savePprofProfile(path, "heap", opts, client)         // A sampling of memory allocations of live objects. You can specify the gc GET parameter to run GC before taking the heap sample.
-	c.savePprofProfile(path, "allocs", opts, client)       // A sampling of all past memory allocations
-	c.savePprofProfile(path, "threadcreate", opts, client) // Stack traces that led to the creation of new OS threads
+	c.savePprofProfile(ctx, path, "goroutine", opts, client)    // Stack traces of all current goroutines
+	c.savePprofProfile(ctx, path, "trace", opts, client)        // A trace of execution of the current program
+	c.savePprofProfile(ctx, path, "heap", opts, client)         // A sampling of memory allocations of live objects. You can specify the gc GET parameter to run GC before taking the heap sample.
+	c.savePprofProfile(ctx, path, "allocs", opts, client)       // A sampling of all past memory allocations
+	c.savePprofProfile(ctx, path, "threadcreate", opts, client) // Stack traces that led to the creation of new OS threads
 }
 
 // savePprofProfile retrieves a pprof profile and writes to disk
-func (c *OperatorDebugCommand) savePprofProfile(path string, profile string, opts api.PprofOptions, client *api.Client) {
+func (c *OperatorDebugCommand) savePprofProfile(ctx context.Context, path string, profile string, opts api.PprofOptions, client *api.Client) {
+	if ctx.Err() != nil {
+		return
+	}
 	fileName := fmt.Sprintf("%s.prof", profile)
 	if opts.Debug > 0 {
 		fileName = fmt.Sprintf("%s-debug%d.txt", profile, opts.Debug)
 	}
 
-	bs, err := retrievePprofProfile(profile, opts, client, c.queryOpts())
+	bs, err := c.retrievePprofProfile(ctx, profile, opts, client)
 	if err != nil {
 		c.Ui.Error(fmt.Sprintf("%s: Failed to retrieve pprof %s, err: %s", path, fileName, err.Error()))
+		if errors.Is(err, context.Canceled) {
+			return // the file can have the profile of an earlier round
+		}
 	}
 
 	err = c.writeBytes(path, fileName, bs)
@@ -1089,8 +1110,21 @@ func (c *OperatorDebugCommand) savePprofProfile(path string, profile string, opt
 }
 
 // retrievePprofProfile gets a pprof profile from the node specified
-// in opts using the API client
-func retrievePprofProfile(profile string, opts api.PprofOptions, client *api.Client, qopts *api.QueryOptions) (bs []byte, err error) {
+// in opts using the API client. The end of ctx does not cut off a profile that is on its way, but an
+// interrupt does, and so does a server that takes much longer than the profile.
+func (c *OperatorDebugCommand) retrievePprofProfile(ctx context.Context, profile string, opts api.PprofOptions, client *api.Client) (bs []byte, err error) {
+	request, cancel := context.WithCancel(c.interrupted)
+	defer cancel()
+	stop := context.AfterFunc(ctx, func() {
+		select {
+		case <-time.After(c.pprofDuration + lateAnswer):
+			cancel()
+		case <-request.Done():
+		}
+	})
+	defer stop()
+	qopts := c.queryOpts().WithContext(request)
+
 	switch profile {
 	case "cpuprofile":
 		bs, err = client.Agent().CPUProfile(opts, qopts)
@@ -1289,13 +1323,20 @@ func (c *OperatorDebugCommand) collectVault(dir, vault string) error {
 	return nil
 }
 
+// addToManifest records a file of the archive. The captures do this at the same time.
+func (c *OperatorDebugCommand) addToManifest(file string) {
+	c.manifestLock.Lock()
+	defer c.manifestLock.Unlock()
+	c.manifest = append(c.manifest, file)
+}
+
 // writeBytes writes a file to the archive, recording it in the manifest
 func (c *OperatorDebugCommand) writeBytes(dir, file string, data []byte) error {
 	// Replace invalid characters in filename
 	filename := helper.CleanFilename(file, "_")
 
 	relativePath := filepath.Join(dir, filename)
-	c.manifest = append(c.manifest, relativePath)
+	c.addToManifest(relativePath)
 	dirPath := filepath.Join(c.collectDir, dir)
 	filePath := filepath.Join(dirPath, filename)
 
@@ -1334,7 +1375,7 @@ func (c *OperatorDebugCommand) newFilePath(dir, file string) (string, error) {
 	filename := helper.CleanFilename(file, "_")
 
 	relativePath := filepath.Join(dir, filename)
-	c.manifest = append(c.manifest, relativePath)
+	c.addToManifest(relativePath)
 	dirPath := filepath.Join(c.collectDir, dir)
 	filePath := filepath.Join(dirPath, filename)
 
@@ -1604,7 +1645,7 @@ func (c *OperatorDebugCommand) trap() {
 
 	go func() {
 		<-sigCh
-		c.cancel()
+		c.interrupt()
 	}()
 }
 

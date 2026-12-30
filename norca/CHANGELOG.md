@@ -892,6 +892,8 @@ BUG FIXES:
 
 * cli: `operator debug` no longer ends with a panic when the event stream ends before the capture does.
 
+* cli: `norca operator debug` waits for the profiles, the logs and the events that it still captures before it writes the list of the files and the archive. Before, the last profiles could be missing there. A server that does not answer to a request for a profile holds the command for some seconds after the capture at most, and an interrupt ends such a request.
+
 * cli: `norca operator debug` captures the event stream also on Windows. It made the directory for it at a wrong path, which Windows refused. On Linux the capture got empty directories that did not belong there.
 
 * jobs: A new version of a job that is registered without its source has none. Before, a job that a client had read, changed and registered again got the source of the version it had read, so the UI and `/v1/job/:id/submission` showed a source that was not the one of the job. A revert, by hand or by a failed deployment, and a stop keep the source of their version.
