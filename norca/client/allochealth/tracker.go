@@ -89,11 +89,14 @@ type Tracker struct {
 	// used to interpolate runtime variables used in service definitions.
 	taskEnvs map[string]*taskenv.TaskEnv
 
+	// readiness is what SetReadiness got
+	readiness map[string]func() (bool, error)
+
 	// consulServices are the interpolated Consul services of the group
 	consulServices []*structs.Service
 
 	// started has the start time of each task since tasksSince. Only run uses
-	// it, and the fields below.
+	// it, and the fields below, up to lock.
 	started map[string]time.Time
 
 	// nextLook is when the checks are looked up again
@@ -106,6 +109,11 @@ type Tracker struct {
 	consulAnswers chan consulAnswer
 	asked         bool
 
+	// nextAsk is when the tasks that are not ready are asked again, and
+	// readyAnswers gets what they say (Norca)
+	nextAsk      time.Time
+	readyAnswers chan readyAnswer
+
 	// lock is used to lock shared fields listed below
 	lock sync.Mutex
 
@@ -115,6 +123,9 @@ type Tracker struct {
 	// need not wait for the other, and nothing is armed again while it does.
 	tasksSince  time.Time
 	checksSince time.Time
+
+	// processes are those of the tasks in readiness that run now (Norca)
+	processes map[string]*process
 
 	// allocFailed marks whether the allocation failed
 	allocFailed bool
@@ -137,12 +148,28 @@ type expectedCheck struct {
 	tasks []string
 }
 
+// process is one run of a task that says when it is ready. A new start of the task has a new
+// one, so an answer that comes late says nothing about it (Norca).
+type process struct {
+	startedAt  time.Time
+	asked      bool      // the answer is still to come
+	readySince time.Time // zero until the first yes
+	why        string    // it is not ready, empty if nobody said it
+}
+
+type readyAnswer struct {
+	of    *process
+	ready bool
+	err   error
+}
+
 // NewTracker returns a health tracker for the given allocation.
 //
 // Depending on job configuration, an allocation's health takes into consideration
 // - An alloc listener
 // - Consul checks (via consul API)
 // - Nomad checks (via client state)
+// - Tasks that say when they are ready (SetReadiness)
 func NewTracker(
 	parentCtx context.Context,
 	logger hclog.Logger,
@@ -170,6 +197,8 @@ func NewTracker(
 		lifecycleTasks:      map[string]string{},
 		nomadChecks:         map[structs.CheckID]expectedCheck{},
 		consulAnswers:       make(chan consulAnswer, 1),
+		readyAnswers:        make(chan readyAnswer),
+		processes:           map[string]*process{},
 	}
 
 	// Build the map of TaskEnv for each task. Create the group-level TaskEnv
@@ -256,6 +285,14 @@ func countHealthChecks(checks []*structs.ServiceCheck) int {
 	return n
 }
 
+// SetReadiness sets the tasks that are not healthy only because they run, with the call that
+// says if the present process of one is ready (Norca). An error says why it is not. The call
+// is made on a goroutine of its own and can take its time. After the first yes a process
+// counts as ready until it ends. It has to be called before Start.
+func (t *Tracker) SetReadiness(readiness map[string]func() (bool, error)) {
+	t.readiness = readiness
+}
+
 // Start starts the watcher.
 func (t *Tracker) Start() {
 	go t.run()
@@ -295,6 +332,9 @@ func (t *Tracker) TaskEvents(deadline time.Time) map[string]*structs.TaskEvent {
 	events := make(map[string]*structs.TaskEvent, len(t.tg.Tasks))
 	for _, task := range t.tg.Tasks {
 		message, ok := taskEvent(task, t.taskStates[task.Name], deadline, t.tg.Update.HealthyDeadline, t.tg.Update.MinHealthyTime)
+		if p := t.processes[task.Name]; !ok && p != nil {
+			message, ok = p.event(deadline, t.tg.Update.HealthyDeadline, t.tg.Update.MinHealthyTime)
+		}
 		if texts := failing[task.Name]; !ok && len(texts) > 0 {
 			message, ok = fmt.Sprintf("Checks not passing by healthy_deadline of %v: %s", t.tg.Update.HealthyDeadline, strings.Join(texts, "; ")), true
 		}
@@ -362,6 +402,9 @@ func (t *Tracker) run() {
 				t.setChecks(t.nomadChecksPass(), now)
 			}
 		}
+		if !now.Before(t.nextAsk) && t.askReady() {
+			t.nextAsk = now.Add(t.checkLookupInterval)
+		}
 		healthy, wait := t.look(now)
 		if healthy {
 			t.decide(true)
@@ -379,6 +422,8 @@ func (t *Tracker) run() {
 			alloc = newAlloc
 		case answer := <-t.consulAnswers:
 			t.takeAnswer(answer, time.Now())
+		case answer := <-t.readyAnswers:
+			t.takeReady(answer, time.Now())
 		case <-timer.C:
 		}
 	}
@@ -402,8 +447,17 @@ func (t *Tracker) look(now time.Time) (healthy bool, wait time.Duration) {
 
 	wait = longWait
 	since := t.tasksSince
+	for _, p := range t.processes {
+		if p.readySince.IsZero() {
+			since, wait = time.Time{}, t.nextAsk.Sub(now)
+			break
+		}
+		if !since.IsZero() && p.readySince.After(since) {
+			since = p.readySince
+		}
+	}
 	if t.usesChecks() {
-		wait = t.nextLook.Sub(now)
+		wait = min(wait, t.nextLook.Sub(now))
 		if since.IsZero() || t.checksSince.IsZero() || t.lookupErrors > 0 {
 			return false, wait
 		}
@@ -430,6 +484,7 @@ func (t *Tracker) lookAtTasks(alloc *structs.Allocation, now time.Time) (failed 
 	started := make(map[string]time.Time, len(t.tg.Tasks))
 	for _, task := range t.tg.Tasks {
 		state, hook := alloc.TaskStates[task.Name], t.lifecycleTasks[task.Name]
+		t.lookAtProcess(task.Name, state)
 
 		// If the task is a poststop task we do not want to evaluate it
 		// since it will remain pending until the main task has finished
@@ -480,6 +535,75 @@ func (t *Tracker) lookAtTasks(alloc *structs.Allocation, now time.Time) (failed 
 		t.started = started
 	}
 	return false
+}
+
+// lookAtProcess notes that a task that says when it is ready runs, starts again
+// or does not run. The lock is held.
+func (t *Tracker) lookAtProcess(task string, state *structs.TaskState) {
+	switch {
+	case t.readiness[task] == nil:
+	case state == nil || state.State != structs.TaskStateRunning:
+		delete(t.processes, task)
+	case t.processes[task] == nil || !t.processes[task].startedAt.Equal(state.StartedAt):
+		t.processes[task] = &process{startedAt: state.StartedAt}
+	}
+}
+
+// askReady asks each task that is not ready yet, unless its last answer is still
+// to come. The driver may take its time, or hang: then the task is not ready, and
+// the tracker goes on. It returns false if all are ready.
+func (t *Tracker) askReady() bool {
+	t.lock.Lock()
+	defer t.lock.Unlock()
+	waiting := false
+	for task, p := range t.processes {
+		if !p.readySince.IsZero() {
+			continue
+		}
+		waiting = true
+		if p.asked {
+			p.why = "its driver does not answer"
+			continue
+		}
+		p.asked = true
+		ask := t.readiness[task]
+		go func() {
+			answer := readyAnswer{of: p}
+			answer.ready, answer.err = ask()
+			select {
+			case t.readyAnswers <- answer:
+			case <-t.ctx.Done():
+			}
+		}()
+	}
+	return waiting
+}
+
+func (t *Tracker) takeReady(answer readyAnswer, now time.Time) {
+	t.lock.Lock()
+	defer t.lock.Unlock()
+	p := answer.of
+	p.asked, p.why = false, ""
+	switch {
+	case answer.err != nil:
+		p.why = structs.TruncateCheckOutput(answer.err.Error())
+	case answer.ready:
+		p.readySince = now
+	}
+}
+
+// event returns whether the process has kept the allocation from getting healthy
+// by the deadline, and an event description of why.
+func (p *process) event(deadline time.Time, healthyDeadline, minHealthyTime time.Duration) (string, bool) {
+	switch {
+	case !p.readySince.IsZero():
+		return fmt.Sprintf("Task not ready for min_healthy_time of %v by healthy_deadline of %v", minHealthyTime, healthyDeadline),
+			p.readySince.Add(minHealthyTime).After(deadline)
+	case p.why != "":
+		return fmt.Sprintf("Task runs, but was not ready by healthy_deadline of %v: %s", healthyDeadline, p.why), true
+	default:
+		return fmt.Sprintf("Task runs, but was not ready by healthy_deadline of %v", healthyDeadline), true
+	}
 }
 
 // restarted returns whether a task has another start time than before. The

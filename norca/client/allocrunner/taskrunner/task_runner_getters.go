@@ -7,6 +7,7 @@ package taskrunner
 import (
 	"github.com/bacanoo-io/norca/norca/client/allocrunner/taskrunner/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/norca/plugins/drivers"
 )
 
 func (tr *TaskRunner) Alloc() *structs.Allocation {
@@ -105,6 +106,23 @@ func (tr *TaskRunner) getDriverHandle() *DriverHandle {
 	tr.handleLock.Lock()
 	defer tr.handleLock.Unlock()
 	return tr.handle
+}
+
+// Readiness returns the call that says if the process of the task that runs now is ready, or
+// nil if the driver has no such thing (Norca). A task without a process is not ready. No lock
+// is held while the driver is asked.
+func (tr *TaskRunner) Readiness() func() (bool, error) {
+	reporter, ok := tr.driver.(drivers.ReadinessReporter)
+	if !ok {
+		return nil
+	}
+	return func() (bool, error) {
+		handle := tr.getDriverHandle()
+		if handle == nil {
+			return false, nil
+		}
+		return reporter.TaskReady(handle.ID())
+	}
 }
 
 // setDriverHandle sets the driver handle and updates the driver network in the

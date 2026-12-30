@@ -34,6 +34,10 @@ type healthSetter interface {
 
 	// TaskStates returns the present states of the tasks (Norca).
 	TaskStates() map[string]*structs.TaskState
+
+	// Readiness returns for allochealth.Tracker the tasks that say when they are
+	// ready (Norca).
+	Readiness() map[string]func() (bool, error)
 }
 
 // allocHealthWatcherHook is responsible for watching an allocation's task
@@ -173,6 +177,7 @@ func (h *allocHealthWatcherHook) init() error {
 	tracker := allochealth.NewTracker(
 		ctx, h.logger, alloc, h.listener, h.taskEnvBuilder, h.consul, h.checkStore, minHealthyTime, useChecks,
 	)
+	tracker.SetReadiness(h.healthSetter.Readiness())
 	tracker.Start()
 
 	// Create a new done chan and start watching for health updates
