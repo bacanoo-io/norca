@@ -129,3 +129,19 @@ func (c *cpusetManagerV2) lostLimits() []string {
 	slices.Sort(lost)
 	return lost
 }
+
+// MemoryLimitGone reports whether the cgroup of a task that was started with a memory limit
+// has none any more. It is false when there is no such cgroup, and with cgroups v1.
+func MemoryLimitGone(path string) bool {
+	if !UseV2 || path == "" {
+		return false
+	}
+	if _, err := os.Stat(filepath.Join(path, "cgroup.procs")); err != nil {
+		return false
+	}
+	limit, err := os.ReadFile(filepath.Join(path, "memory.max"))
+	if err != nil {
+		return errors.Is(err, os.ErrNotExist) // the memory controller is off
+	}
+	return strings.TrimSpace(string(limit)) == "max"
+}

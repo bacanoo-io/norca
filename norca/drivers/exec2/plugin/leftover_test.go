@@ -6,6 +6,7 @@
 package plugin
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -91,8 +92,16 @@ func TestPlugin_RecoverTask(t *testing.T) {
 			return nil
 		}
 	}
-	running := New(hclog.NewNullLogger()).(*Plugin)
+	var log bytes.Buffer
+	logger := hclog.New(&hclog.LoggerOptions{Output: &log, Level: hclog.Warn})
+	running := New(logger).(*Plugin)
 	must.NoError(t, running.RecoverTask(handle))
+	must.Eq(t, "", log.String())
+
+	limit := filepath.Join(config.Resources.LinuxResources.CpusetCgroupPath, "memory.max")
+	must.NoError(t, os.WriteFile(limit, []byte("max"), 0o644))
+	must.NoError(t, New(logger).(*Plugin).RecoverTask(handle))
+	must.StrContains(t, log.String(), "lost its memory limit")
 	status, err := running.InspectTask(config.ID)
 	must.NoError(t, err)
 	must.Eq(t, drivers.TaskStateRunning, status.State)

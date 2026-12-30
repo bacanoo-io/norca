@@ -262,3 +262,27 @@ func TestCpusetManager_V2_HoldFails(t *testing.T) {
 	must.Eq(t, 1, strings.Count(log, "lost their limits"))
 	must.StrContains(t, log, running.ID)
 }
+
+func TestMemoryLimitGone(t *testing.T) {
+	testutil.CgroupsCompatibleV2(t)
+
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		exp   bool
+	}{
+		{name: "limit", files: map[string]string{"cgroup.procs": "", "memory.max": "67108864\n"}},
+		{name: "no limit", files: map[string]string{"cgroup.procs": "", "memory.max": "max\n"}, exp: true},
+		{name: "no memory controller", files: map[string]string{"cgroup.procs": ""}, exp: true},
+		{name: "no cgroup"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, content := range tc.files {
+				must.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644))
+			}
+			must.Eq(t, tc.exp, MemoryLimitGone(dir))
+		})
+	}
+	must.False(t, MemoryLimitGone(""))
+}

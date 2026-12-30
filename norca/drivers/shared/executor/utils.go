@@ -162,6 +162,23 @@ func CgroupResources(cfg *drivers.TaskConfig) *drivers.Resources {
 	return &drivers.Resources{LinuxResources: &drivers.LinuxResources{CpusetCgroupPath: path}}
 }
 
+// WarnLostLimits logs when a running task that was started with a memory limit has none any more.
+// The driver calls it for a task that it takes over: something can have turned the cgroup
+// controllers off while the agent was not there, or in the time of an older one. The limit is
+// not set again here, as the task may use more by now, and the kernel would end it at once.
+func WarnLostLimits(logger hclog.Logger, cfg *drivers.TaskConfig) {
+	if cfg == nil || cfg.Resources == nil || cfg.Resources.LinuxResources == nil {
+		return
+	}
+	if res := cfg.Resources.NomadResources; res == nil || max(res.Memory.MemoryMB, res.Memory.MemoryMaxMB) <= 0 {
+		return // it never had one
+	}
+	if path := cfg.Resources.LinuxResources.CpusetCgroupPath; cgutil.MemoryLimitGone(path) {
+		logger.Warn("a running task has lost its memory limit, restart it to set its limits again",
+			"alloc_id", cfg.AllocID, "task", cfg.Name, "path", path)
+	}
+}
+
 // missingNodeCaps returns the capabilities with which root in a task reaches more of the node than
 // the task shows it, and that are not in caps: root has them only when a job names them. With the
 // one to trace a task reaches what other processes see, so it counts where the task has no PID

@@ -451,6 +451,7 @@ func (d *Driver) RecoverTask(handle *drivers.TaskHandle) error {
 	}
 
 	d.tasks.Set(taskState.TaskConfig.ID, h)
+	executor.WarnLostLimits(d.logger, taskState.TaskConfig)
 
 	go h.run()
 	return nil

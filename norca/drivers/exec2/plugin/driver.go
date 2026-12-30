@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/client/allocdir"
+	"github.com/bacanoo-io/norca/norca/client/lib/cgutil"
 	"github.com/bacanoo-io/norca/norca/client/lib/cpustats"
 	cstructs "github.com/bacanoo-io/norca/norca/client/structs"
 	"github.com/bacanoo-io/norca/norca/drivers/exec2/pkg/resources"
@@ -336,6 +337,10 @@ func (p *Plugin) RecoverTask(handle *drivers.TaskHandle) error {
 		return fmt.Errorf("failed to recover task: %w", err)
 	}
 	p.tasks.Set(taskState.TaskConfig.ID, task.NewHandle(runner, taskState.TaskConfig, taskState.StartedAt))
+	if cgutil.MemoryLimitGone(cgroup) {
+		p.logger.Warn("a running task has lost its memory limit, restart it to set its limits again",
+			"alloc_id", handle.Config.AllocID, "task", handle.Config.Name, "path", cgroup)
+	}
 	return nil
 }
 
