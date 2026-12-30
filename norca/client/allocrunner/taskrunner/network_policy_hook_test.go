@@ -130,6 +130,9 @@ func TestNetworkPolicyHook_EndedTaskNeverStarts(t *testing.T) {
 					tr, err = NewTaskRunner(conf)
 					must.NoError(t, err)
 					tr.Run()
+					if end == "shutdown" {
+						defer func() { must.NoError(t, tr.stop()) }() // logmon goes on for the next client
+					}
 
 					must.Zero(t, starts.Load())
 					must.Eq(t, during == "rules", written.Load() == 1)
