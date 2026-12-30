@@ -335,9 +335,9 @@ func quiet(p *pool) (n int) {
 	return n
 }
 
-// A healthy guest can be shut down while many others are silent. As long as
-// nobody knows yet that they are, their first calls hold both places for guests,
-// and a shutdown can be refused. After that it never is.
+// A healthy guest can be shut down while many others are silent, also from the
+// first second on, when nobody knows yet that they are. Its own statistics are
+// asked too.
 func TestShutdown_BesideSilentGuests(t *testing.T) {
 	for _, silent := range []int{20, 40} {
 		t.Run(fmt.Sprint(silent), func(t *testing.T) {
@@ -348,8 +348,7 @@ func TestShutdown_BesideSilentGuests(t *testing.T) {
 				defer wg.Wait()
 				defer cancel()
 				begin := time.Now()
-				for i := range silent {
-					name := fmt.Sprintf("silent%d", i)
+				poll := func(name string) {
 					wg.Go(func() {
 						for ctx.Err() == nil {
 							p.guest(ctx, virt.VMID(name), state(name))
@@ -357,32 +356,158 @@ func TestShutdown_BesideSilentGuests(t *testing.T) {
 						}
 					})
 				}
+				for i := range silent {
+					poll(fmt.Sprintf("silent%d", i))
+				}
+				poll("well")
 				synctest.Wait()
 
-				asked, refused, first := 0, 0, time.Duration(0)
+				// stop asks again until it gets through.
+				stop := func() (took time.Duration, refused int) {
+					start := time.Now()
+					for p.shutdown(t.Context(), "well", state("well")) != nil {
+						refused++
+						must.Less(t, 10*time.Minute, time.Since(start))
+						time.Sleep(time.Second)
+					}
+					return time.Since(start), refused
+				}
+				stops, longest, refusals := 0, time.Duration(0), 0
 				for quiet(p) < silent {
 					must.Less(t, 30*time.Minute, time.Since(begin))
-					asked++
-					err := p.shutdown(t.Context(), "well", state("well"))
-					switch {
-					case err != nil:
-						must.ErrorIs(t, err, errNotAsked)
-						refused++
-					case first == 0:
-						first = time.Since(begin)
-					}
+					took, refused := stop()
+					stops++
+					longest, refusals = max(longest, took), refusals+refused
 					time.Sleep(time.Second)
 				}
-				t.Logf("all are known after %v; until then %d of %d shutdowns were refused, the first one got through after %v",
-					time.Since(begin), refused, asked, first)
+				t.Logf("all are known after %v; until then %d shutdowns, %d refused, the longest took %v",
+					time.Since(begin), stops, refusals, longest)
+				must.LessEq(t, 30*time.Second, longest)
 
 				for known := time.Now(); time.Since(known) < 10*time.Minute; time.Sleep(time.Second) {
-					start := time.Now()
-					must.NoError(t, p.shutdown(t.Context(), "well", state("well")))
-					must.Eq(t, 0, time.Since(start))
+					took, refused := stop()
+					must.Eq(t, 0, took)
+					must.Eq(t, 0, refused)
 				}
 			})
 		})
+	}
+}
+
+// The one try for a silent guest goes before the calls to agents.
+func TestShutdown_SilentGuestBesideAgents(t *testing.T) {
+	bubble(t, func(t *testing.T, p *pool, d *daemon) {
+		release := d.hang(func(r request) bool { return r.guest == "a" })
+		must.ErrorIs(t, p.guest(t.Context(), "a", state("a")), errLimit)
+		release()
+
+		var wg sync.WaitGroup
+		defer wg.Wait()
+		for i := range 5 {
+			wg.Go(func() {
+				p.agent(t.Context(), virt.VMID(fmt.Sprint(i)), func(*golibvirt.Libvirt) error {
+					time.Sleep(3 * time.Second)
+					return nil
+				})
+			})
+		}
+		synctest.Wait()
+		start := time.Now()
+		must.NoError(t, p.shutdown(t.Context(), "a", state("a")))
+		must.Eq(t, 3*time.Second, time.Since(start))
+	})
+}
+
+// Many VMs are stopped at once, and each request takes a while. The statistics of
+// another one get through too.
+func TestShutdown_StatisticsDoNotStarve(t *testing.T) {
+	bubble(t, func(t *testing.T, p *pool, d *daemon) {
+		defer time.Sleep(time.Minute) // the last requests end
+		ctx, cancel := context.WithCancel(t.Context())
+		var wg sync.WaitGroup
+		defer wg.Wait()
+		defer cancel()
+		for i := range 30 {
+			wg.Go(func() {
+				for ctx.Err() == nil {
+					p.shutdown(ctx, virt.VMID(fmt.Sprint(i)), func(*golibvirt.Libvirt) error {
+						time.Sleep(time.Second)
+						return nil
+					})
+				}
+			})
+		}
+		synctest.Wait()
+		for range 20 {
+			start := time.Now()
+			must.NoError(t, p.guest(t.Context(), "a", state("a")))
+			must.LessEq(t, (maxInRow+1)*time.Second, time.Since(start))
+		}
+	})
+}
+
+func has(place chan struct{}) bool {
+	select {
+	case <-place:
+		return true
+	default:
+		return false
+	}
+}
+
+func TestLine(t *testing.T) {
+	l := newLine(1)
+	holder := l.join()
+	must.True(t, has(holder))
+	rest1, rest2 := l.join(), l.join()
+	first1, left, first2 := front{l}.join(), front{l}.join(), front{l}.join()
+	l.leave(left)
+	for _, want := range []chan struct{}{first1, first2, rest1, rest2} {
+		for _, other := range []chan struct{}{rest1, rest2, first1, first2} {
+			must.False(t, has(other), must.Sprint("two have one place"))
+		}
+		l.leave(holder)
+		must.True(t, has(want))
+		holder = want
+	}
+	// One that had left before it saw its place hands it on.
+	unseen, next := l.join(), l.join()
+	l.leave(holder)
+	l.leave(unseen)
+	must.True(t, has(next))
+	l.leave(next)
+	must.True(t, has(l.join()))
+	must.False(t, has(l.join()))
+}
+
+// While nobody else waits, the first ones get every place.
+func TestLine_OnlyFirst(t *testing.T) {
+	l := newLine(1)
+	holder := l.join()
+	for range 3 * maxInRow {
+		next := front{l}.join()
+		l.leave(holder)
+		must.True(t, has(next))
+		holder = next
+	}
+}
+
+// If the first ones do not end, one of the others gets its turn now and then.
+func TestLine_InRow(t *testing.T) {
+	l := newLine(1)
+	holder := l.join()
+	rest := l.join()
+	for n := 1; ; n++ {
+		first := front{l}.join()
+		l.leave(holder)
+		if has(rest) {
+			must.Eq(t, maxInRow+1, n)
+			l.leave(rest)
+			must.True(t, has(first))
+			return
+		}
+		must.True(t, has(first))
+		holder = first
 	}
 }
 

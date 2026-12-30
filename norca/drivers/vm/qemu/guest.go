@@ -72,9 +72,9 @@ func (p *pool) agent(ctx context.Context, id virt.VMID, f func(*golibvirt.Libvir
 }
 
 // shutdown is guest for the request to shut down by ACPI. Without it the VM is
-// turned off hard, so it may try once in each silence of the guest without the
-// pause. It returns errGuestSilent if it did that before, or if another call
-// tries just now.
+// turned off hard, so it goes before the other calls that wait for a place, and
+// it may try once in each silence of the guest without the pause. It returns
+// errGuestSilent if it did that before, or if another call tries just now.
 func (p *pool) shutdown(ctx context.Context, id virt.VMID, f func(*golibvirt.Libvirt) error) error {
 	err := p.ask(ctx, respondent{id: id}, true, f)
 	if errors.Is(err, errGuestSilent) {
@@ -117,9 +117,13 @@ func (p *pool) ask(ctx context.Context, id respondent, urgent bool, f func(*goli
 		p.leave(id, g, trying, errNotAsked)
 		return err
 	}
-	places := []chan struct{}{p.guestPlaces, p.slowPlaces, p.places}
+	var doubtful, guests place = p.doubtfulPlaces, p.guestPlaces
+	if urgent {
+		doubtful, guests = front{p.doubtfulPlaces}, front{p.guestPlaces}
+	}
+	places := []place{guests, p.slowPlaces, p.places}
 	if trying || id.agent {
-		places = append([]chan struct{}{p.doubtfulPlaces}, places...)
+		places = append([]place{doubtful}, places...)
 	}
 	result := make(chan error, 1)
 	go func() {

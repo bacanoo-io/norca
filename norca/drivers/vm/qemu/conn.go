@@ -83,11 +83,12 @@ type pool struct {
 	done  chan struct{} // closed by close
 
 	// The places of the calls. Who needs several takes them in this order, so
-	// that nobody holds one that the other waits for.
-	doubtfulPlaces chan struct{}
-	guestPlaces    chan struct{}
-	slowPlaces     chan struct{}
-	places         chan struct{} // of all calls
+	// that nobody holds one that the other waits for. A shutdown is at the front
+	// of the first two.
+	doubtfulPlaces *line
+	guestPlaces    *line
+	slowPlaces     *line
+	places         *line // of all calls
 
 	mu     sync.Mutex
 	closed bool
@@ -113,13 +114,13 @@ func newPool(socket string, size int, log hclog.Logger) *pool {
 			var d net.Dialer
 			return d.DialContext(ctx, "unix", socket)
 		},
-		limit:  limitCall,
-		done:   make(chan struct{}),
-		places: make(chan struct{}, size),
+		limit: limitCall,
+		done:  make(chan struct{}),
 
-		doubtfulPlaces: make(chan struct{}, maxDoubtful),
-		guestPlaces:    make(chan struct{}, maxGuest),
-		slowPlaces:     make(chan struct{}, maxSlow),
+		doubtfulPlaces: newLine(maxDoubtful),
+		guestPlaces:    newLine(maxGuest),
+		slowPlaces:     newLine(maxSlow),
+		places:         newLine(size),
 
 		conns:  map[*conn]struct{}{},
 		guests: map[respondent]*guest{},
@@ -197,12 +198,17 @@ func (p *pool) powerOff(ctx context.Context, f func(*golibvirt.Libvirt) error) e
 
 // do is call with another limit, and with the places that the call needs. With
 // outlive the end of ctx does not end f once it runs.
-func (p *pool) do(ctx context.Context, limit time.Duration, outlive bool, f func(*golibvirt.Libvirt) error, places ...chan struct{}) error {
-	timeout := time.After(p.limit)
+func (p *pool) do(ctx context.Context, limit time.Duration, outlive bool, f func(*golibvirt.Libvirt) error, places ...place) error {
+	wait := p.limit
+	if _, first := places[0].(front); first {
+		wait *= 2 // the calls before it can take the whole limit, and it is the next one
+	}
+	timeout := time.After(wait)
 	for _, place := range places {
+		mine := place.join()
+		defer place.leave(mine)
 		select {
-		case place <- struct{}{}:
-			defer func() { <-place }()
+		case <-mine:
 		case <-ctx.Done():
 			return notAsked(ctx.Err())
 		case <-p.done:
