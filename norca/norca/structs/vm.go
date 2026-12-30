@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/dustin/go-humanize"
 	"github.com/hashicorp/go-multierror"
@@ -390,9 +391,12 @@ func (r *vmConfigReader) unknownKeys(known []string) {
 	}
 }
 
-// vmDiskSize reads the size of a disk. A number without a unit means bytes,
+// vmDiskSize reads the size of a disk. A number without a unit would mean bytes,
 // which nobody wants for a disk.
 func vmDiskSize(text string) (int64, bool) {
+	if !strings.ContainsFunc(text, unicode.IsLetter) {
+		return 0, false
+	}
 	size, err := humanize.ParseBytes(text)
 	if err != nil || size < humanize.MiByte || size > 1<<62 {
 		return 0, false

@@ -254,6 +254,8 @@ func TestParseVMTaskConfig_Refuses(t *testing.T) {
 		{"no root_size", "root_size", nil, []string{"config.root_size is required", `"20GiB"`}},
 		{"root_size", "root_size", secret, []string{"config.root_size must be a size", `"20GiB"`}},
 		{"root_size without a unit", "root_size", "20", []string{"config.root_size must be a size"}},
+		{"root_size in bytes", "root_size", "21474836480", []string{"config.root_size must be a size with its unit", `"20GiB"`}},
+		{"root_size in bytes with commas", "root_size", "21,474,836,480 ", []string{"config.root_size must be a size with its unit"}},
 		{"root_size is a number", "root_size", 20, []string{"config.root_size must be a string"}},
 		{"root_size too large", "root_size", "8000PiB", []string{"config.root_size must be a size"}},
 		{"vcpus is a text", "vcpus", "${meta.s3cret}", []string{"config.vcpus must be a whole number"}},
