@@ -50,3 +50,8 @@ func GetCPUsFromCgroup(string) ([]uint16, error) {
 func CgroupScope(allocID, task string) string {
 	return ""
 }
+
+// MemoryLimitGone is always false for non-Linux operating systems.
+func MemoryLimitGone(string) bool {
+	return false
+}
