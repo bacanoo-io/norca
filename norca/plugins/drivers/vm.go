@@ -46,6 +46,26 @@ type ImageRequest struct {
 	Progress func(text string)
 }
 
+// ReadinessReporter is a driver whose tasks can run long before they are of use, such as a
+// VM that boots. The allocation gets healthy only when each of them is ready. A driver that is
+// none has tasks that are ready when they run. It is no part of the protocol of external
+// driver plugins.
+type ReadinessReporter interface {
+	// TaskReady returns if the task is ready. The client asks every half second until the
+	// first yes, and for an allocation that runs already also after an update of its job or
+	// a restart of the client. So a task that was ready once stays so, also after RecoverTask
+	// and when nothing in it answers any more.
+	//
+	// It returns what the driver knows and does not wait for the guest. While it does, the
+	// task is not ready, and after an update of the job the client can ask again before the
+	// first call has returned.
+	//
+	// The error is why the task is not ready or why the driver does not know. It is no end of
+	// the task. If the time for a deployment runs out, the user reads it in an event, so it is
+	// short and holds nothing secret.
+	TaskReady(taskID string) (bool, error)
+}
+
 // NetworkStatus is the network of an allocation as a driver finds it in the namespace of
 // NetworkIsolationSpec.
 type NetworkStatus struct {

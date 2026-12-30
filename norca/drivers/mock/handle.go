@@ -26,11 +26,11 @@ type taskHandle struct {
 	command     Command
 	execCommand *Command
 
-	// stateLock guards the procState field
-	stateLock sync.RWMutex
-	procState drivers.TaskState
+	startedAt time.Time
 
-	startedAt   time.Time
+	// stateLock guards the fields below. exitResult can be read without it after waitCh is closed.
+	stateLock   sync.RWMutex
+	procState   drivers.TaskState
 	completedAt time.Time
 	exitResult  *drivers.ExitResult
 
@@ -64,12 +64,14 @@ func (h *taskHandle) IsRunning() bool {
 }
 
 func (h *taskHandle) run() {
+	var result *drivers.ExitResult
 	defer func() {
 		h.stateLock.Lock()
 		h.procState = drivers.TaskStateExited
+		h.completedAt = time.Now()
+		h.exitResult = result
 		h.stateLock.Unlock()
 
-		h.completedAt = time.Now()
 		close(h.waitCh)
 	}()
 
@@ -87,15 +89,15 @@ func (h *taskHandle) run() {
 	stdout, err := fifo.OpenWriter(h.taskConfig.StdoutPath)
 	if err != nil {
 		h.logger.Error("failed to write to stdout", "error", err)
-		h.exitResult = &drivers.ExitResult{Err: err}
+		result = &drivers.ExitResult{Err: err}
 		return
 	}
 	stderr, err := fifo.OpenWriter(h.taskConfig.StderrPath)
 	if err != nil {
 		h.logger.Error("failed to write to stderr", "error", err)
-		h.exitResult = &drivers.ExitResult{Err: err}
+		result = &drivers.ExitResult{Err: err}
 		return
 	}
 
-	h.exitResult = runCommand(h.command, stdout, stderr, h.killCh, pluginExitTimer, h.logger)
+	result = runCommand(h.command, stdout, stderr, h.killCh, pluginExitTimer, h.logger)
 }
