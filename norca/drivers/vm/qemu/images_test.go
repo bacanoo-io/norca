@@ -282,6 +282,48 @@ func TestConvert_MaxBytes(t *testing.T) {
 	})
 }
 
+// Convert and Clone return only when the content is on the disk, but a caller
+// that leaves does not wait for that: nothing can stop the kernel in it.
+func TestImages_Sync(t *testing.T) {
+	for name, call := range map[string]func(f *fakeTool, ctx context.Context, image, dst string) error{
+		"Convert": func(f *fakeTool, ctx context.Context, image, dst string) error {
+			return f.Convert(ctx, image, "qcow2", dst, 1<<30)
+		},
+		"Clone": func(f *fakeTool, ctx context.Context, image, dst string) error {
+			_, err := f.Clone(ctx, image, dst, 20<<30)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeTool(t, fakeWork)
+			image, dst := f.file(t, "image", qcow2Head(3, nil)), filepath.Join(f.dir, "dst")
+
+			synced := ""
+			f.sync = func(file *os.File) error { synced = file.Name(); return nil }
+			must.NoError(t, call(f, t.Context(), image, dst))
+			must.Eq(t, dst, synced)
+			must.NoError(t, os.Remove(dst))
+
+			f.sync = func(*os.File) error { return unix.EIO }
+			must.ErrorIs(t, call(f, t.Context(), image, dst), unix.EIO)
+			must.FileNotExists(t, dst)
+
+			ctx, cancel := context.WithCancel(t.Context())
+			release, ended := make(chan struct{}), make(chan struct{})
+			f.sync = func(*os.File) error {
+				defer close(ended)
+				cancel()
+				<-release
+				return nil
+			}
+			must.ErrorIs(t, call(f, ctx, image, dst), context.Canceled)
+			must.FileNotExists(t, dst)
+			close(release)
+			<-ended
+		})
+	}
+}
+
 func TestClone_ReflinkOrLayer(t *testing.T) {
 	const (
 		least = 117440512 // the size in goodInfo

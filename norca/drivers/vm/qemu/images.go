@@ -33,11 +33,12 @@ type Images struct {
 	program string
 	limits  toolLimits
 	reflink func(dst, src *os.File) error
+	sync    func(*os.File) error
 }
 
 // NewImages uses this qemu-img, a path or a name to look for in PATH.
 func NewImages(qemuImg string) *Images {
-	return &Images{program: qemuImg, limits: defaultToolLimits, reflink: reflinkFile}
+	return &Images{program: qemuImg, limits: defaultToolLimits, reflink: reflinkFile, sync: (*os.File).Sync}
 }
 
 func (m *Images) Name() string { return formatQcow2 }
@@ -110,7 +111,7 @@ func (m *Images) Convert(ctx context.Context, src, srcFormat, dst string, maxByt
 	// The size that a guest sees is the choice of the image, so it cannot be the
 	// only limit. It is no reason to refuse either: most images are mostly empty.
 	limit := min(diskFileLimit(size), uint64(maxBytes))
-	return m.newDisk(dst, func(file *os.File) error {
+	return m.newDisk(ctx, dst, func(*os.File) error {
 		_, err := m.run(ctx, toolCall{
 			dir:  filepath.Dir(dst),
 			args: []string{"convert", "-q", "-f", srcFormat, "-O", formatQcow2, src, dst},
@@ -121,12 +122,7 @@ func (m *Images) Convert(ctx context.Context, src, srcFormat, dst string, maxByt
 			return fmt.Errorf("the image %s needs more than the pool can give: a guest sees %s, and the file of the disk may have %s",
 				src, humanize.IBytes(uint64(size)), humanize.IBytes(limit))
 		}
-		if err != nil {
-			return err
-		}
-		// qemu-img leaves the content in the memory of the host. The caller gives the
-		// file its name next, and after a loss of power a half file would have it.
-		return file.Sync()
+		return err
 	})
 }
 
@@ -149,7 +145,7 @@ func (m *Images) Clone(ctx context.Context, base, dst string, size int64) (share
 	if err != nil {
 		return false, err
 	}
-	err = m.newDisk(dst, func(file *os.File) error {
+	err = m.newDisk(ctx, dst, func(file *os.File) error {
 		shared, err = m.clone(ctx, base, dst, file, size, least)
 		return err
 	})
@@ -211,16 +207,39 @@ func absolute(a, b string) (string, string, error) {
 // The file is there before qemu-img writes into it. So nothing is written over,
 // and at no time can another user open it: qemu-img itself would make a file that
 // everybody can read.
-func (m *Images) newDisk(path string, write func(file *os.File) error) error {
+func (m *Images) newDisk(ctx context.Context, path string, write func(file *os.File) error) error {
 	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
-	defer file.Close()
-	if err := write(file); err != nil {
+	if err = write(file); err == nil {
+		err = m.syncAndClose(ctx, file)
+	} else {
+		_ = file.Close()
+	}
+	if err != nil {
 		return fmt.Errorf("making the disk %s: %w", path, errors.Join(err, os.Remove(path)))
 	}
 	return nil
+}
+
+// syncAndClose returns when the content of a file is on the disk: qemu-img leaves
+// it in the memory of the host. The caller gives the file its name next, and
+// after a loss of power a half file would have it.
+//
+// Nothing can stop a sync. If ctx ends, it goes on alone and the caller does not
+// wait. The file has no name any more then, and its space is free after the sync.
+func (m *Images) syncAndClose(ctx context.Context, file *os.File) error {
+	done := make(chan error, 1)
+	go func(sync func(*os.File) error) {
+		done <- errors.Join(sync(file), file.Close())
+	}(m.sync)
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // reflinkFile makes dst share all blocks with src.

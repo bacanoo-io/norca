@@ -9,8 +9,10 @@ import "context"
 // end with their context.
 //
 // Convert and Clone make a new file at dst, and never write over one that is
-// there. After an error the new file is gone again. If the agent ends in a call, a
-// part of the file can stay.
+// there. After an error the new file is gone again. After a call without an error
+// its whole content is on the disk of the host, also if the host loses its power
+// then. That is not so for its name: who renames the file syncs the directory. If
+// the agent ends in a call, a part of the file can stay.
 type DiskFormat interface {
 	// Name is the format of the disks that Convert and Clone make, for example
 	// "qcow2".
