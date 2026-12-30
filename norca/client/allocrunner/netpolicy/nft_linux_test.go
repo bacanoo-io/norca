@@ -160,7 +160,7 @@ func TestNft_EgressRules(t *testing.T) {
 		}},
 	}})
 	must.NoError(t, err)
-	must.NoError(t, applyNetNS(a.path, rs))
+	must.NoError(t, applyNetNS(Alloc{NSPath: a.path}, rs))
 
 	// The allowed destination works, the other one is dropped and counted.
 	must.True(t, dial(t, a, "10.99.0.2:8001"))
@@ -170,10 +170,10 @@ func TestNft_EgressRules(t *testing.T) {
 	must.Positive(t, counts["egress_default"])
 
 	// Applying again replaces the rules atomically.
-	must.NoError(t, applyNetNS(a.path, rs))
+	must.NoError(t, applyNetNS(Alloc{NSPath: a.path}, rs))
 
 	// Removing the rule set restores the unrestricted behavior.
-	must.NoError(t, applyNetNS(a.path, nil))
+	must.NoError(t, applyNetNS(Alloc{NSPath: a.path}, nil))
 	must.True(t, dial(t, a, "10.99.0.2:8002"))
 	counts, err = readCounters(a.path, TableName, "")
 	must.NoError(t, err)
@@ -207,7 +207,7 @@ func TestNft_IngressAdminDeny(t *testing.T) {
 		},
 	})
 	must.NoError(t, err)
-	must.NoError(t, applyNetNS(b.path, rs))
+	must.NoError(t, applyNetNS(Alloc{NSPath: b.path}, rs))
 
 	must.True(t, dial(t, a, "10.99.0.2:9001"))
 	must.False(t, dial(t, a, "10.99.0.2:9002"))
@@ -324,7 +324,7 @@ func TestNft_ManyPrefixesAndPorts(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rs, err := Compile(&Input{Namespace: "default", Rules: tc.rules})
 			must.NoError(t, err)
-			must.NoError(t, applyNetNS(a.path, rs))
+			must.NoError(t, applyNetNS(Alloc{NSPath: a.path}, rs))
 			for i := 2; i <= 7; i++ {
 				must.Eq(t, slices.Contains(tc.open, i), dial(t, a, fmt.Sprintf("10.99.0.%d:8001", i)), must.Sprint(i))
 			}

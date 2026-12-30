@@ -51,6 +51,9 @@ const (
 	// networkPolicyCounterInterval is the interval of the drop counter
 	// metrics.
 	networkPolicyCounterInterval = 10 * time.Second
+
+	// vmDriver is the driver of the tasks that are virtual machines.
+	vmDriver = "vm"
 )
 
 // networkGetter returns the network of the allocation once the network hook
@@ -80,6 +83,7 @@ type networkPolicyBackend interface {
 	Remove(alloc netpolicy.Alloc) error
 	ReadCounters(alloc netpolicy.Alloc) (map[string]uint64, error)
 	NodeAddrs(alloc netpolicy.Alloc) ([]netip.Addr, error)
+	Gateways(alloc netpolicy.Alloc) ([]netip.Addr, error)
 }
 
 // networkSpec returns the network isolation spec created by the network
@@ -116,7 +120,9 @@ func (a allocTaskEvents) EmitTaskEvents(event *structs.TaskEvent) {
 // (Kubernetes features spec, item 7, levels A and B). It writes the compiled
 // rule set into the network namespace of the allocation with nftables, the
 // ingress rules also into the one of the node (netpolicy.Firewall), and keeps
-// it up to date with a blocking query of the effective rules. It does
+// it up to date with a blocking query of the effective rules. If a task of the
+// group is a VM, the rules hold for the traffic that the namespace forwards for it
+// too, and the VM does not start without them. The hook does
 // nothing for allocations without a network namespace (host mode) and
 // writes no rules when no policy selects the allocation.
 type networkPolicyHook struct {
@@ -134,6 +140,10 @@ type networkPolicyHook struct {
 	running  func() bool
 
 	store networkPolicyStore
+
+	// gateways are those that the network namespace of an allocation with a VM
+	// had before the VM started. Prerun sets them.
+	gateways []netip.Addr
 
 	publishMetrics bool
 
@@ -218,6 +228,23 @@ func (h *networkPolicyHook) enforceable() bool {
 	return structs.NetworkPolicyModeEnforceable(mode) && structs.NetworkPolicyModeNeedsNftables(mode)
 }
 
+// forward returns how the network namespace of the allocation forwards the traffic
+// of its VM, if it has one.
+func (h *networkPolicyHook) forward() netpolicy.Forward {
+	alloc := h.allocation()
+	if alloc.Job == nil {
+		return netpolicy.ForwardNone
+	}
+	tg := alloc.Job.LookupTaskGroup(alloc.TaskGroup)
+	if tg == nil || !slices.ContainsFunc(tg.Tasks, func(t *structs.Task) bool { return t.Driver == vmDriver }) {
+		return netpolicy.ForwardNone
+	}
+	if structs.NetworkPolicyGroupMode(tg) == "bridge" {
+		return netpolicy.ForwardRouted
+	}
+	return netpolicy.ForwardBridged
+}
+
 // target returns where the rules of the allocation go. It has no namespace if
 // the allocation has none or its network mode cannot enforce rules.
 func (h *networkPolicyHook) target() netpolicy.Alloc {
@@ -229,6 +256,7 @@ func (h *networkPolicyHook) target() netpolicy.Alloc {
 		target.NSPath = spec.Path
 	}
 	if status := h.network.networkStatus(); status != nil {
+		target.AllocInterface = status.InterfaceName
 		for _, s := range []string{status.Address, status.AddressIPv4, status.AddressIPv6} {
 			if addr, err := netip.ParseAddr(s); err == nil && !slices.Contains(target.Addrs, addr.Unmap()) {
 				target.Addrs = append(target.Addrs, addr.Unmap())
@@ -244,11 +272,17 @@ func (h *networkPolicyHook) Prerun() error {
 		return nil
 	}
 
+	// ranOn is set if the tasks ran while the client was away.
+	ranOn := h.restored() && h.running() && !h.network.networkCreated()
+	// A VM without its rules is outside of every policy, so also those that are
+	// best effort stop its start.
+	startsVM := h.forward() != netpolicy.ForwardNone && !ranOn
+
 	failed := false
 	apply := func(rules *structs.NetworkPolicyAllocRules, index uint64) error {
 		err := h.sync(target, rules, index)
 		failed = err != nil
-		if err != nil && requiresEnforcement(rules) {
+		if err != nil && (requiresEnforcement(rules) || startsVM && !rules.Empty()) {
 			return fmt.Errorf("failed to enforce network policies: %w", err)
 		}
 		if err != nil {
@@ -261,7 +295,10 @@ func (h *networkPolicyHook) Prerun() error {
 	// network namespace, which stay until the servers answer. In all other
 	// cases the kept ones hold until then.
 	kept := h.keptRules()
-	known := h.restored() && h.running() && !h.network.networkCreated()
+	if h.forward() != netpolicy.ForwardNone {
+		h.findGateways(target, kept)
+	}
+	known := ranOn
 	var keptIndex uint64
 	if kept != nil && !known {
 		if err := apply(kept.Rules, kept.Index); err != nil {
@@ -334,6 +371,36 @@ func (h *networkPolicyHook) keptRules() *arstate.NetworkPolicyRules {
 	return kept
 }
 
+// findGateways sets the gateways of the network namespace of a VM. The runtime can
+// take the routes away when it connects the card of the VM, so those that were
+// found before count as long as the network is the same.
+func (h *networkPolicyHook) findGateways(target netpolicy.Alloc, kept *arstate.NetworkPolicyRules) {
+	found, err := h.backend.Gateways(target)
+	if err != nil {
+		h.logger.Warn("failed to look up the gateways of the allocation network", "error", err)
+	}
+	if kept != nil && !h.network.networkCreated() {
+		found = mergeAddrs(kept.NodeAddrs, found)
+	}
+	h.gateways = found
+	if kept != nil && !slices.Equal(kept.NodeAddrs, found) {
+		h.keepLock.Lock()
+		h.isKept = false // the same rules are stored again, with these
+		h.keepLock.Unlock()
+	}
+}
+
+// mergeAddrs returns the addresses of a, and those of b that are not in a.
+func mergeAddrs(a, b []netip.Addr) []netip.Addr {
+	out := slices.Clone(a)
+	for _, addr := range b {
+		if !slices.Contains(out, addr) {
+			out = append(out, addr)
+		}
+	}
+	return out
+}
+
 // keep stores the rules in the client state if they changed: those of changed
 // policies at once, a change of the peers alone after networkPolicyKeepWait at
 // most.
@@ -350,7 +417,7 @@ func (h *networkPolicyHook) keep(rules *structs.NetworkPolicyAllocRules, index u
 	if samePolicies && peers == h.keptPeers {
 		return
 	}
-	h.unkept = &arstate.NetworkPolicyRules{Rules: rules, Index: index}
+	h.unkept = &arstate.NetworkPolicyRules{Rules: rules, Index: index, NodeAddrs: h.gateways}
 	if wait := networkPolicyKeepWait - time.Since(h.keptAt); samePolicies && wait > 0 {
 		if h.keepTimer == nil {
 			h.keepTimer = time.AfterFunc(wait, func() {
@@ -576,12 +643,14 @@ func (h *networkPolicyHook) trySync(target netpolicy.Alloc, rules *structs.Netwo
 			// Without them the checks of the client would be refused.
 			return fmt.Errorf("failed to look up the node addresses of the allocation network: %w", err)
 		}
+		nodeAddrs = mergeAddrs(nodeAddrs, h.gateways)
 	}
 	rs, err := netpolicy.Compile(&netpolicy.Input{
 		Namespace: alloc.Namespace,
 		Rules:     rules,
 		Ports:     ports,
 		NodeAddrs: nodeAddrs,
+		Forward:   h.forward(),
 	})
 	if err != nil {
 		return err
@@ -591,7 +660,7 @@ func (h *networkPolicyHook) trySync(target netpolicy.Alloc, rules *structs.Netwo
 		h.logger.Warn("the addresses of the allocation are not known, its ingress rules do not hold for connections that the node forwards")
 	}
 
-	rendered := rs.String() + rs.NodeString(target)
+	rendered := rs.String() + rs.ForwardString(target) + rs.NodeString(target)
 	var hash [sha256.Size]byte
 	if rendered != "" {
 		hash = sha256.Sum256([]byte(rendered))
@@ -603,7 +672,7 @@ func (h *networkPolicyHook) trySync(target netpolicy.Alloc, rules *structs.Netwo
 		if applied, err := h.backend.Applied(target, rs); err != nil || applied {
 			return err
 		}
-		h.logger.Warn("the network policy rules are gone from the network namespace of the node, writing them again")
+		h.logger.Warn("the network policy rules are gone from the network namespace of the node or of the VM, writing them again")
 	}
 
 	// Count the drops of the rules about to be replaced.

@@ -50,6 +50,9 @@ const (
 	testPort     = 8080
 )
 
+// testHostPorts are the ports of the node that web publishes.
+var testHostPorts = []struct{ host, to uint16 }{{testHostPort, testPort}, {20022, testVMPort}}
+
 var (
 	webAddr4 = netip.MustParseAddr("10.98.0.2")
 	webAddr6 = netip.MustParseAddr("fd98::2")
@@ -170,19 +173,21 @@ func (n *testNode) translate(t *testing.T) {
 			chain := conn.AddChain(&nftables.Chain{Name: name, Table: nat, Type: nftables.ChainTypeNAT,
 				Hooknum: hook, Priority: nftables.ChainPriorityNATDest})
 			for _, addr := range node {
-				exprs := append(addrExprs(structs.NetworkPolicyDirectionEgress, netip.MustParsePrefix(addr)),
-					portExprs(PortRange{Proto: ProtoTCP, From: testHostPort, To: testHostPort})...)
-				conn.AddRule(&nftables.Rule{Table: nat, Chain: chain, Exprs: append(exprs,
-					&expr.Immediate{Register: 1, Data: web.AsSlice()},
-					&expr.Immediate{Register: 2, Data: binaryutil.BigEndian.PutUint16(testPort)},
-					&expr.NAT{Type: expr.NATTypeDestNAT, Family: uint32(family), RegAddrMin: 1, RegProtoMin: 2})})
+				for _, port := range testHostPorts {
+					exprs := append(addrExprs(nftables.TableFamilyINet, structs.NetworkPolicyDirectionEgress, netip.MustParsePrefix(addr)),
+						portExprs(PortRange{Proto: ProtoTCP, From: port.host, To: port.host})...)
+					conn.AddRule(&nftables.Rule{Table: nat, Chain: chain, Exprs: append(exprs,
+						&expr.Immediate{Register: 1, Data: web.AsSlice()},
+						&expr.Immediate{Register: 2, Data: binaryutil.BigEndian.PutUint16(port.to)},
+						&expr.NAT{Type: expr.NATTypeDestNAT, Family: uint32(family), RegAddrMin: 1, RegProtoMin: 2})})
+				}
 			}
 		}
 		post := conn.AddChain(&nftables.Chain{Name: "postrouting", Table: nat, Type: nftables.ChainTypeNAT,
 			Hooknum: nftables.ChainHookPostrouting, Priority: nftables.ChainPriorityNATSource})
 		// From the bridge of web to its host port.
 		conn.AddRule(&nftables.Rule{Table: nat, Chain: post, Exprs: append(
-			addrExprs(structs.NetworkPolicyDirectionIngress, netip.MustParsePrefix(subnet)),
+			addrExprs(nftables.TableFamilyINet, structs.NetworkPolicyDirectionIngress, netip.MustParsePrefix(subnet)),
 			&expr.Ct{Register: 1, Key: expr.CtKeySTATUS},
 			&expr.Bitwise{SourceRegister: 1, DestRegister: 1, Len: 4,
 				Mask: binaryutil.NativeEndian.PutUint32(1 << 5), // IPS_DST_NAT
@@ -442,7 +447,7 @@ func TestNode_TableOfTheHost(t *testing.T) {
 		forward := conn.AddChain(&nftables.Chain{Name: "forward", Table: host, Type: nftables.ChainTypeFilter,
 			Hooknum: nftables.ChainHookForward, Priority: nftables.ChainPriorityFilter, Policy: &policy})
 		conn.AddRule(&nftables.Rule{Table: host, Chain: forward, Exprs: append(
-			addrExprs(structs.NetworkPolicyDirectionIngress, netip.MustParsePrefix("10.200.0.0/16")),
+			addrExprs(nftables.TableFamilyINet, structs.NetworkPolicyDirectionIngress, netip.MustParsePrefix("10.200.0.0/16")),
 			&expr.Verdict{Kind: expr.VerdictDrop})})
 		must.NoError(t, conn.Flush())
 	}

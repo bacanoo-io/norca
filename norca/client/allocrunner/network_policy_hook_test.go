@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -32,6 +33,7 @@ type fakeNetSpec struct {
 	path    string
 	created bool
 	addr    string // instead of the IPv4 address
+	iface   string
 }
 
 func (f fakeNetSpec) networkCreated() bool { return f.created }
@@ -42,7 +44,7 @@ func (f fakeNetSpec) networkSpec() *drivers.NetworkIsolationSpec {
 
 func (f fakeNetSpec) networkStatus() *structs.AllocNetworkStatus {
 	addr := cmp.Or(f.addr, "172.26.64.2")
-	return &structs.AllocNetworkStatus{Address: addr, AddressIPv4: addr, AddressIPv6: "fd00::2"}
+	return &structs.AllocNetworkStatus{InterfaceName: f.iface, Address: addr, AddressIPv4: addr, AddressIPv6: "fd00::2"}
 }
 
 // fakeNetPolicyRPC answers GetAllocRules from a queue; when the queue is
@@ -142,6 +144,7 @@ type fakeNetPolicyBackend struct {
 	removed []string        // IDs of allocations
 
 	nodeAddrsErr error
+	gateways     []netip.Addr // of the network namespace of the allocation, now
 }
 
 func (b *fakeNetPolicyBackend) Apply(target netpolicy.Alloc, rs *netpolicy.Ruleset) error {
@@ -180,7 +183,22 @@ func (b *fakeNetPolicyBackend) NodeAddrs(netpolicy.Alloc) ([]netip.Addr, error) 
 	if b.nodeAddrsErr != nil {
 		return nil, b.nodeAddrsErr
 	}
-	return []netip.Addr{netip.MustParseAddr("172.26.64.1")}, nil
+	return append(slices.Clone(b.gateways), netip.MustParseAddr("172.26.64.1")), nil
+}
+
+func (b *fakeNetPolicyBackend) Gateways(netpolicy.Alloc) ([]netip.Addr, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.gateways, b.nodeAddrsErr
+}
+
+func (b *fakeNetPolicyBackend) setGateways(addrs ...string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.gateways = nil
+	for _, addr := range addrs {
+		b.gateways = append(b.gateways, netip.MustParseAddr(addr))
+	}
 }
 
 func (b *fakeNetPolicyBackend) appliedRulesets() []*netpolicy.Ruleset {
@@ -756,6 +774,191 @@ func TestNetworkPolicyHook_ApplyFailure(t *testing.T) {
 	must.NoError(t, h.Prerun())
 	must.Len(t, 1, events.events)
 	must.NoError(t, h.Postrun())
+}
+
+// testNetPolicyVMAlloc returns an allocation with a VM beside another task.
+func testNetPolicyVMAlloc(mode string) *structs.Allocation {
+	alloc := testNetPolicyAlloc(mode)
+	tg := alloc.Job.TaskGroups[0]
+	vm := tg.Tasks[0].Copy()
+	vm.Name, vm.Driver = "vm", "vm"
+	tg.Tasks = append(tg.Tasks, vm)
+	return alloc
+}
+
+// The rules hold for the traffic of a VM, which the network namespace forwards in
+// the way of its network mode.
+func TestNetworkPolicyHook_ForwardOfVM(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tc := range []struct {
+		name  string
+		alloc *structs.Allocation
+		want  netpolicy.Forward
+	}{
+		{"VM, bridge", testNetPolicyVMAlloc("bridge"), netpolicy.ForwardRouted},
+		{"VM, network of the operator", testNetPolicyVMAlloc("cni/vlan20"), netpolicy.ForwardBridged},
+		{"no VM, bridge", testNetPolicyAlloc("bridge"), netpolicy.ForwardNone},
+		{"no VM, network of the operator", testNetPolicyAlloc("cni/vlan20"), netpolicy.ForwardNone},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rpc := newFakeNetPolicyRPC()
+			rpc.push(10, testNetPolicyRules(structs.NetworkPolicyEnforcementRequired))
+			h, backend, _ := newTestNetPolicyHook(t, tc.alloc, rpc)
+			h.network = fakeNetSpec{path: "/var/run/netns/test", created: true, iface: "eth0"}
+			must.NoError(t, h.Prerun())
+			must.Eq(t, tc.want, backend.appliedRulesets()[0].Forward)
+			must.Eq(t, "eth0", backend.target.AllocInterface)
+		})
+	}
+}
+
+// A VM does not start if the policies that select it cannot be enforced, also if
+// they are best effort: its traffic would pass all of them. For the other drivers
+// see TestNetworkPolicyHook_ApplyFailure.
+func TestNetworkPolicyHook_VMNeverWithoutRules(t *testing.T) {
+	const bestEffort = structs.NetworkPolicyEnforcementBestEffort
+	noNftables := errors.New("no nftables")
+	run := func(name string, alloc *structs.Allocation, rules *structs.NetworkPolicyAllocRules, f func(*testing.T, *networkPolicyHook, *fakeNetPolicyBackend)) {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				t.Cleanup(func() { time.Sleep(time.Hour) }) // the last query ends
+				rpc := newFakeNetPolicyRPC()
+				rpc.inFull = true
+				rpc.push(10, rules)
+				h, backend, _ := newTestNetPolicyHook(t, alloc, rpc)
+				f(t, h, backend)
+			})
+		})
+	}
+
+	run("VM", testNetPolicyVMAlloc("bridge"), testNetPolicyRules(bestEffort), func(t *testing.T, h *networkPolicyHook, b *fakeNetPolicyBackend) {
+		b.applyErr = noNftables
+		must.ErrorContains(t, h.Prerun(), "no nftables")
+		must.Len(t, 1, h.events.(*fakeTaskEvents).events)
+	})
+	run("VM, addresses of the node not known", testNetPolicyVMAlloc("cni/vlan20"), testNetPolicyRules(bestEffort), func(t *testing.T, h *networkPolicyHook, b *fakeNetPolicyBackend) {
+		b.nodeAddrsErr = errors.New("interrupted")
+		must.ErrorContains(t, h.Prerun(), "interrupted")
+	})
+	run("VM, last known rules after a restart of the node", testNetPolicyVMAlloc("bridge"), testNetPolicyRules(bestEffort), func(t *testing.T, h *networkPolicyHook, b *fakeNetPolicyBackend) {
+		must.NoError(t, h.store.PutNetworkPolicyRules(h.alloc.ID, &arstate.NetworkPolicyRules{Rules: testNetPolicyRules(bestEffort), Index: 5}))
+		nodeRebooted(h)
+		b.applyErr = noNftables
+		must.ErrorContains(t, h.Prerun(), "no nftables")
+	})
+	run("another driver", testNetPolicyAlloc("bridge"), testNetPolicyRules(bestEffort), func(t *testing.T, h *networkPolicyHook, b *fakeNetPolicyBackend) {
+		b.applyErr = noNftables
+		must.NoError(t, h.Prerun())
+	})
+	run("VM without a policy", testNetPolicyVMAlloc("bridge"), &structs.NetworkPolicyAllocRules{}, func(t *testing.T, h *networkPolicyHook, b *fakeNetPolicyBackend) {
+		b.applyErr = noNftables
+		must.NoError(t, h.Prerun())
+	})
+	// It has the rules from before, and is no reason to end the VM. They are tried
+	// again.
+	run("VM that ran on while the client was away", testNetPolicyVMAlloc("bridge"), testNetPolicyRules(bestEffort), func(t *testing.T, h *networkPolicyHook, b *fakeNetPolicyBackend) {
+		clientRestarted(h)
+		b.applyErr = noNftables
+		must.NoError(t, h.Prerun())
+		b.mu.Lock()
+		b.applyErr = nil
+		b.mu.Unlock()
+		time.Sleep(time.Minute)
+		must.Len(t, 1, b.appliedRulesets())
+	})
+}
+
+// With a card in a network of the operator the runtime takes the default route off
+// the interface of the allocation, so later nobody can read there where the health
+// checks of the node come from. What was found before the first start is used.
+func TestNetworkPolicyHook_KeepsNodeAddrsOfVM(t *testing.T) {
+	rules := func(port string) *structs.NetworkPolicyAllocRules {
+		return &structs.NetworkPolicyAllocRules{Policies: []*structs.NetworkPolicy{{
+			Name: "ingress", Namespace: structs.DefaultNamespace,
+			Ingress: []*structs.NetworkPolicyRule{{Ports: []string{port}}},
+		}}}
+	}
+	none := &structs.NetworkPolicyAllocRules{}
+	addrs := func(s ...string) []netip.Addr {
+		var out []netip.Addr
+		for _, a := range s {
+			out = append(out, netip.MustParseAddr(a))
+		}
+		return out
+	}
+
+	// client is a client with an allocation, on a node whose state is in store.
+	type client struct {
+		*networkPolicyHook
+		rpc     *fakeNetPolicyRPC
+		backend *fakeNetPolicyBackend
+	}
+	start := func(t *testing.T, alloc *structs.Allocation, store networkPolicyStore, first *structs.NetworkPolicyAllocRules, gateway string, change func(*networkPolicyHook)) *client {
+		rpc := newFakeNetPolicyRPC()
+		rpc.inFull = true
+		rpc.push(10, first)
+		h, backend, _ := newTestNetPolicyHook(t, alloc, rpc)
+		if store != nil {
+			h.store = store
+		}
+		if gateway != "" {
+			backend.setGateways(gateway)
+		}
+		if change != nil {
+			change(h)
+		}
+		must.NoError(t, h.Prerun())
+		return &client{h, rpc, backend}
+	}
+	allowed := func(t *testing.T, c *client) []netip.Addr {
+		applied := c.backend.appliedRulesets()
+		must.SliceNotEmpty(t, applied)
+		must.NotNil(t, applied[len(applied)-1])
+		return applied[len(applied)-1].Ingress.NodeAddrs
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		t.Cleanup(func() { time.Sleep(time.Hour) }) // the last queries end
+		alloc := testNetPolicyVMAlloc("cni/vlan20")
+
+		// No policy selects the VM when it starts.
+		c := start(t, alloc, nil, none, "10.20.0.1", nil)
+		store := c.store
+		c.backend.setGateways() // the VM has its card
+		c.rpc.push(11, rules("443"))
+		synctest.Wait()
+		must.Eq(t, addrs("172.26.64.1", "10.20.0.1"), allowed(t, c))
+		c.Shutdown()
+
+		// The client starts again, and the VM ran on.
+		c = start(t, alloc, store, rules("80"), "", clientRestarted)
+		must.Eq(t, addrs("172.26.64.1", "10.20.0.1"), allowed(t, c))
+		c.Shutdown()
+
+		// The node starts again: the network is another one. The rules are the same,
+		// and the new address is stored all the same.
+		c = start(t, alloc, store, rules("80"), "10.21.0.1", nodeRebooted)
+		must.Eq(t, addrs("10.21.0.1", "172.26.64.1"), allowed(t, c))
+		c.Shutdown()
+		c = start(t, alloc, store, rules("80"), "", clientRestarted)
+		must.Eq(t, addrs("172.26.64.1", "10.21.0.1"), allowed(t, c))
+		c.Shutdown()
+	})
+	// The rules of the other drivers follow the namespace, as they always did.
+	synctest.Test(t, func(t *testing.T) {
+		t.Cleanup(func() { time.Sleep(time.Hour) })
+		c := start(t, testNetPolicyAlloc("cni/vlan20"), nil, rules("443"), "10.20.0.1", nil)
+		must.Eq(t, addrs("10.20.0.1", "172.26.64.1"), allowed(t, c))
+		c.backend.setGateways()
+		c.rpc.push(11, rules("80"))
+		synctest.Wait()
+		must.Eq(t, addrs("172.26.64.1"), allowed(t, c))
+		kept, err := c.store.GetNetworkPolicyRules(c.alloc.ID)
+		must.NoError(t, err)
+		must.SliceEmpty(t, kept.NodeAddrs)
+		c.Shutdown()
+	})
 }
 
 func TestNetworkPolicyHook_Counters(t *testing.T) {

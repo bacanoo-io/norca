@@ -33,5 +33,8 @@ func (f *Firewall) Remove(Alloc) error { return nil }
 // ReadCounters returns no counters.
 func (f *Firewall) ReadCounters(Alloc) (map[string]uint64, error) { return map[string]uint64{}, nil }
 
+// Gateways returns no addresses.
+func (f *Firewall) Gateways(Alloc) ([]netip.Addr, error) { return nil, nil }
+
 // NodeAddrs returns no addresses.
 func (f *Firewall) NodeAddrs(Alloc) ([]netip.Addr, error) { return nil, nil }

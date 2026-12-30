@@ -49,6 +49,25 @@
 //	  jump alloc_<id>_ingress_admin            # as above
 //	  jump alloc_<id>_ingress_ns
 //	}
+//
+// The namespace of a VM only forwards the traffic of the guest, between the card
+// of the VM (VMInterface) and that of the allocation (Alloc.AllocInterface). It
+// passes neither the hook input nor the hook output there, so the rule set of a VM
+// has the same layers in the hook forward too (Forward). Where the namespace
+// routes:
+//
+//	chain vm_forward {
+//	  type filter hook forward priority filter; policy drop;
+//	  iifname "vm0" oifname "vm0" accept       # the VM at the address of its allocation
+//	  iifname "vm0" oifname "eth0" goto vm_egress
+//	  iifname "eth0" oifname "vm0" goto vm_ingress
+//	}
+//
+// vm_egress and vm_ingress are the base chains from above as chains without a
+// hook: what has a hook cannot be the target of a jump. A direction without
+// restrictions has "accept" in place of the goto. Where a bridge joins the two
+// cards, the frames pass below the family inet. Then this is in the table
+// "bridge norca", with a second copy of the layers, their sets and counters.
 package netpolicy
 
 import (
@@ -75,6 +94,28 @@ const (
 	ProtoUDP    uint8 = 17
 	ProtoSCTP   uint8 = 132
 	ProtoICMPv6 uint8 = 58
+
+	// VMInterface is the card of a VM in the network namespace of its
+	// allocation.
+	VMInterface = "vm0"
+)
+
+// Forward says how the traffic of a VM passes the network namespace of its
+// allocation.
+type Forward int
+
+const (
+	// ForwardNone is an allocation without a VM: all of its traffic begins or
+	// ends in the namespace.
+	ForwardNone Forward = iota
+
+	// ForwardRouted is a VM with a private address, which the namespace
+	// translates.
+	ForwardRouted
+
+	// ForwardBridged is a VM whose card a bridge in the namespace joins with the
+	// one of the allocation.
+	ForwardBridged
 )
 
 // Verdict is the verdict of a rule.
@@ -114,6 +155,9 @@ type Input struct {
 	// allocation (e.g. the bridge gateway). Ingress from them is always
 	// allowed so the client can run health checks.
 	NodeAddrs []netip.Addr
+
+	// Forward says how the namespace forwards the traffic of a VM.
+	Forward Forward
 }
 
 // Ruleset is the compiled rule set of an allocation. A nil Ruleset means no
@@ -125,6 +169,9 @@ type Ruleset struct {
 
 	// Counters are the drop counters of the rule set.
 	Counters []*Counter
+
+	// Forward is that of the input.
+	Forward Forward
 }
 
 // Chain is the compiled rules of a direction.
@@ -187,7 +234,7 @@ func Compile(in *Input) (*Ruleset, error) {
 	if in == nil || in.Rules.Empty() {
 		return nil, nil
 	}
-	rs := &Ruleset{}
+	rs := &Ruleset{Forward: in.Forward}
 	var err error
 	if rs.Ingress, err = compileDirection(in, rs, structs.NetworkPolicyDirectionIngress); err != nil {
 		return nil, err
