@@ -266,6 +266,9 @@ var (
 // Any value can have a password in it, such as an address that was written as
 // the image, or the user data itself instead of its file. So an error names the
 // key and never repeats the value.
+//
+// No text can have a variable: the client replaces them later, and the driver
+// would get something else than what was checked here.
 func ParseVMTaskConfig(config map[string]any) (*VMTaskConfig, error) {
 	r := &vmConfigReader{config: config, prefix: "config"}
 	c := &VMTaskConfig{Firmware: VMFirmwareUEFI, Hypervisor: VMHypervisorQEMU}
@@ -300,10 +303,12 @@ func ParseVMTaskConfig(config map[string]any) (*VMTaskConfig, error) {
 			r.fail("config.hypervisor must be %q: there is no other one yet", VMHypervisorQEMU)
 		}
 	}
-	r.text("pool")
+	if pool, ok := r.text("pool"); ok && !validCustomObjectName.MatchString(pool) {
+		r.fail("config.pool must be the name of a pool in the config of the clients, and not a path or a variable")
+	}
 	if file, ok := r.text("user_data"); ok && !isTaskFile(file) {
-		r.fail(`config.user_data must be the path of a file of the task below "local/" or "secrets/", for example ` +
-			`"local/user-data" as the destination of a template, and not the data itself`)
+		r.fail(`config.user_data must be the path of a file of the task below "local/" or "secrets/", without a variable, ` +
+			`for example "local/user-data" as the destination of a template, and not the data itself`)
 	}
 	r.flag("console_log")
 	r.unknownKeys(vmTaskKeys)
@@ -416,10 +421,13 @@ func positiveInt(value any) (int, bool) {
 }
 
 // isTaskFile reports whether the path is one of a file of the task that comes
-// into the guest.
+// into the guest. The client replaces variables and directives in a config
+// before the driver gets it, and what they stand for can lead out of the
+// directory of the task. Somebody who may only dispatch a job can choose it.
 func isTaskFile(file string) bool {
 	return (strings.HasPrefix(file, "local/") || strings.HasPrefix(file, "secrets/")) &&
-		path.Clean(file) == file && !strings.ContainsAny(file, "\r\n")
+		path.Clean(file) == file && !strings.ContainsAny(file, "\r\n") &&
+		!strings.Contains(file, "${") && !strings.Contains(file, "%{")
 }
 
 // singleBlock returns the block of a config that can be there once: a list with

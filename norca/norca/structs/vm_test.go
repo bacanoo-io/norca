@@ -266,6 +266,12 @@ func TestParseVMTaskConfig_Refuses(t *testing.T) {
 		{"console_log", "console_log", secret, []string{"config.console_log must be true or false"}},
 		{"hypervisor", "hypervisor", "s3cret", []string{`config.hypervisor must be "qemu"`}},
 		{"pool", "pool", 5, []string{"config.pool must be a string"}},
+		{"pool is a path", "pool", "../s3cret", []string{"config.pool must be the name of a pool"}},
+		{"pool is a path of the host", "pool", "/s3cret", []string{"config.pool must be the name of a pool"}},
+		{"pool is a variable", "pool", "${meta.s3cret}", []string{"config.pool must be the name of a pool"}},
+		{"pool is empty", "pool", "", []string{"config.pool must be the name of a pool"}},
+		{"user_data has a variable", "user_data", "local/${NORCA_META_s3cret}", []string{"config.user_data must be the path", "without a variable"}},
+		{"user_data has a directive", "user_data", "secrets/%{ if true }s3cret%{ endif }", []string{"config.user_data must be the path", "without a variable"}},
 		{"user_data is the data itself", "user_data", "#cloud-config\npassword: s3cret", []string{"config.user_data must be the path", `"local/user-data"`}},
 		{"user_data of the host", "user_data", "/etc/s3cret", []string{"config.user_data must be the path"}},
 		{"user_data out of the task", "user_data", "local/../../s3cret", []string{"config.user_data must be the path"}},
@@ -294,6 +300,31 @@ func TestParseVMTaskConfig_Refuses(t *testing.T) {
 			}
 			must.StrNotContains(t, err.Error(), "s3cret")
 		})
+	}
+
+	// The client replaces variables in each text of the config before the driver
+	// gets it. So none can have one, or what was checked here is not what the
+	// driver reads.
+	for _, variable := range []string{"${meta.x}", "%{ if true }x%{ endif }"} {
+		for key, form := range map[string]func(string) any{
+			"image":        func(s string) any { return "company/" + s },
+			"image_digest": func(s string) any { return "sha256:" + s },
+			"root_size":    func(s string) any { return s + "GiB" },
+			"vcpus":        func(s string) any { return s },
+			"firmware":     func(s string) any { return s },
+			"agent":        func(s string) any { return s },
+			"hypervisor":   func(s string) any { return s },
+			"pool":         func(s string) any { return "fast" + s },
+			"user_data":    func(s string) any { return "local/" + s },
+			"console_log":  func(s string) any { return s },
+			"qemu":         func(s string) any { return block("pc-q35-7.2" + s) },
+		} {
+			must.SliceContains(t, vmTaskKeys, key)
+			raw := map[string]any{"image": "debian-13", "root_size": "20GiB", "vcpus": 2}
+			raw[key] = form(variable)
+			_, err := ParseVMTaskConfig(raw)
+			must.ErrorContains(t, err, "config."+key, must.Sprint(variable))
+		}
 	}
 
 	// All faults at once, always in the same order, with what could be read.
