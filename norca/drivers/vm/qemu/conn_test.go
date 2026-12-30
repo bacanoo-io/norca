@@ -4,6 +4,7 @@
 package qemu
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -481,6 +482,75 @@ func TestPool_CallThatNeverEnds(t *testing.T) {
 	})
 }
 
+// logged counts the lines of the log.
+type logged struct {
+	mu    sync.Mutex
+	lines int
+}
+
+func (l *logged) Write(b []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.lines += bytes.Count(b, []byte("\n"))
+	return len(b), nil
+}
+
+func TestPool_StuckCallsAreCounted(t *testing.T) {
+	bubble(t, func(t *testing.T, p *pool, d *daemon) {
+		log := &logged{}
+		p.log = hclog.New(&hclog.LoggerOptions{Output: log, Level: hclog.Warn})
+		stick := func(n int) (release func()) {
+			t.Helper()
+			gate := make(chan struct{})
+			for range n {
+				must.ErrorIs(t, p.call(t.Context(), func(*golibvirt.Libvirt) error { <-gate; return nil }), errMaybeDone)
+			}
+			return func() { close(gate); synctest.Wait() }
+		}
+		releaseFew := stick(maxStuck)
+		must.Eq(t, maxStuck, p.stuck)
+		must.Eq(t, 0, log.lines)
+		// Calls that ended after all do not count.
+		releaseFew()
+		must.Eq(t, 0, p.stuck)
+		release := stick(maxStuck)
+		must.Eq(t, 0, log.lines)
+		releaseMore := stick(3)
+		must.Eq(t, maxStuck+3, p.stuck)
+		must.Eq(t, 1, log.lines, must.Sprint("the log is flooded, or nobody is told"))
+		release()
+		releaseMore()
+		must.NoError(t, p.call(t.Context(), state("a")))
+	})
+}
+
+// The daemon answers the opening with the number of another question. Then the
+// library waits for ever for its answer, and must not be stuck after the end.
+func TestPool_WrongNumberWhileOpening(t *testing.T) {
+	bubble(t, func(t *testing.T, p *pool, d *daemon) {
+		p.dial = func(context.Context) (net.Conn, error) {
+			client, server := net.Pipe()
+			go func() {
+				defer server.Close()
+				var in [256]byte
+				server.Read(in[:])
+				server.Write(packet(36, callAuth, typeReply, statusOK, 0, 0, 0, 1, 0, 0, 0, 0))
+				server.Read(in[:])
+				reply := packet(28, callOpen, typeReply, statusOK)
+				reply[23] = 9
+				server.Write(reply)
+				io.Copy(io.Discard, server)
+			}()
+			return client, nil
+		}
+		start := time.Now()
+		must.ErrorIs(t, p.call(t.Context(), state("a")), errNotAsked)
+		must.Less(t, limitCall+stuckAfter, time.Since(start))
+		synctest.Wait()
+		must.Eq(t, 0, p.stuck)
+	})
+}
+
 func TestPool_Close(t *testing.T) {
 	bubble(t, func(t *testing.T, p *pool, d *daemon) {
 		must.NoError(t, p.call(t.Context(), func(l *golibvirt.Libvirt) error {
@@ -842,7 +912,7 @@ func packet(size, proc, kind, status uint32, payload ...byte) []byte {
 func TestWire_RefusesBadLengths(t *testing.T) {
 	for _, size := range []uint32{0, 4, 27, maxPacket + 1, 1<<32 - 1} {
 		client, server := net.Pipe()
-		w := &wire{Conn: client, ready: make(chan struct{})}
+		w := newWire(client)
 		good := packet(32, callState, typeReply, statusOK, 1, 2, 3, 4)
 		go server.Write(append(good, packet(size, callState, typeReply, statusOK)...))
 		got, err := io.ReadAll(w)
@@ -855,7 +925,7 @@ func TestWire_RefusesBadLengths(t *testing.T) {
 
 func TestWire_HandsOnWhatCame(t *testing.T) {
 	client, server := net.Pipe()
-	w := &wire{Conn: client, ready: make(chan struct{})}
+	w := newWire(client)
 	sent := append(packet(32, callState, typeReply, statusOK, 1, 2, 3, 4), packet(28, callOpen, typeReply, statusError)...)
 	sent = append(sent, packet(29, callState, typeReply, statusOK, 5)...)
 	go func() {
@@ -873,27 +943,36 @@ func TestWire_HandsOnWhatCame(t *testing.T) {
 // of the opening. If the connection ends before that, it never says that it is
 // disconnected. So the end is not shown to it before the opening is done.
 func TestWire_EndWaitsForTheOpening(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		client, server := net.Pipe()
-		w := &wire{Conn: client, ready: make(chan struct{})}
-		go func() {
-			server.Write(packet(28, callOpen, typeReply, statusOK))
-			server.Close()
-		}()
-		ended := make(chan struct{})
-		go func() {
-			io.Copy(io.Discard, w)
-			close(ended)
-		}()
-		synctest.Wait()
-		select {
-		case <-ended:
-			t.Fatal("the end was shown during the opening")
-		default:
-		}
-		close(w.ready)
-		<-ended
-	})
+	for _, who := range []string{"the daemon", "a limit"} {
+		t.Run(who, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				client, server := net.Pipe()
+				defer server.Close()
+				w := newWire(client)
+				ended := make(chan struct{})
+				go func() {
+					io.Copy(io.Discard, w)
+					close(ended)
+				}()
+				server.Write(packet(28, callOpen, typeReply, statusOK))
+				if who == "a limit" {
+					w.Close()
+				} else {
+					server.Close()
+				}
+				synctest.Wait()
+				select {
+				case <-ended:
+					t.Fatal("the end was shown during the opening")
+				default:
+				}
+				start := time.Now()
+				close(w.ready)
+				<-ended
+				must.Eq(t, 0, time.Since(start))
+			})
+		})
+	}
 }
 
 func TestPool_ConnectionEndsRightAfterOpening(t *testing.T) {

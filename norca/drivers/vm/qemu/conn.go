@@ -42,6 +42,11 @@ const (
 
 	// awayPause is the time between two tries to reach a daemon that is away.
 	awayPause = time.Second
+
+	// maxStuck is how many calls may be left behind before the log says it. Each
+	// one holds three goroutines and their buffers for ever. Only a daemon that
+	// sends answers that nobody asked for causes it, so there is no limit.
+	maxStuck = 10
 )
 
 var (
@@ -80,6 +85,8 @@ type pool struct {
 
 	mu     sync.Mutex
 	closed bool
+	stuck  int // calls that were left behind and still run
+	warned bool
 	conns  map[*conn]struct{} // all that are open
 	idle   []*conn            // the one that was used last is the last one
 
@@ -250,10 +257,20 @@ func isAnswer(err error) bool {
 //
 // The library can lock itself up, so that a call does not even end with its
 // socket: when it still hands over an answer that nobody takes any more. Such a
-// call is left behind.
+// call is left behind, with the two goroutines of its connection.
 func (p *pool) within(ctx context.Context, c *conn, work func() error) error {
 	result := make(chan error, 1)
-	go func() { result <- work() }()
+	var ended, left bool // guarded by the pool
+	go func() {
+		err := work()
+		p.mu.Lock()
+		ended = true
+		if left {
+			p.stuck--
+		}
+		p.mu.Unlock()
+		result <- err
+	}()
 
 	var why error
 	select {
@@ -274,7 +291,17 @@ func (p *pool) within(ctx context.Context, c *conn, work func() error) error {
 			return err
 		}
 	case <-stuck.C:
-		p.log.Warn("a call to libvirt did not end with its connection and is left behind")
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if ended {
+			break
+		}
+		left = true
+		p.stuck++
+		if p.stuck > maxStuck && !p.warned {
+			p.warned = true
+			p.log.Warn("calls to libvirt do not end although their connections are closed, restart the agent if the number grows", "calls", p.stuck)
+		}
 	}
 	return why
 }
@@ -373,7 +400,7 @@ func (p *pool) connect(ctx context.Context) (*conn, error) {
 		}
 		return nil, err
 	}
-	w := &wire{Conn: socket, ready: make(chan struct{})}
+	w := newWire(socket)
 	c := &conn{
 		wire:  w,
 		l:     golibvirt.NewWithDialer(dialers.NewAlreadyConnected(w)),

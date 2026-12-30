@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sync"
+	"time"
 )
 
 const (
@@ -34,13 +36,23 @@ const (
 //     is not shown to the library before Connect has returned.
 type wire struct {
 	net.Conn
-	// ready is closed when Connect has returned.
-	ready chan struct{}
+	ready  chan struct{} // closed when Connect has returned
+	closed chan struct{} // closed when the socket was closed on this side
+	once   sync.Once
 
 	// Only the one goroutine of the library that reads uses these.
 	head   []byte // of the present packet, not handed on yet
 	left   int    // of its content, not read yet
 	opened bool   // the last answer of the opening was handed on
+}
+
+func newWire(c net.Conn) *wire {
+	return &wire{Conn: c, ready: make(chan struct{}), closed: make(chan struct{})}
+}
+
+func (w *wire) Close() error {
+	w.once.Do(func() { close(w.closed) })
+	return w.Conn.Close()
 }
 
 func (w *wire) Read(b []byte) (int, error) {
@@ -56,7 +68,7 @@ func (w *wire) read(b []byte) (int, error) {
 	if len(w.head) == 0 && w.left == 0 {
 		// The library asks for a packet when it is done with the one before.
 		if w.opened {
-			<-w.ready
+			w.awaitConnect()
 		}
 		if err := w.next(); err != nil {
 			return 0, err
@@ -70,6 +82,21 @@ func (w *wire) read(b []byte) (int, error) {
 	n, err := w.Conn.Read(b[:min(len(b), w.left)])
 	w.left -= n
 	return n, err
+}
+
+// awaitConnect waits until Connect has returned. Usually this takes no time. But
+// if the answer to the opening had a wrong number, Connect waits for another one
+// until the library reads the end of the socket, so this may not wait for ever.
+func (w *wire) awaitConnect() {
+	select {
+	case <-w.ready:
+		return
+	case <-w.closed:
+	}
+	select {
+	case <-w.ready:
+	case <-time.After(stuckAfter / 2):
+	}
 }
 
 // next reads the header of a packet.
