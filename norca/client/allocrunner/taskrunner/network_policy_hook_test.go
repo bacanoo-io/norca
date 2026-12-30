@@ -44,17 +44,20 @@ func TestNetworkPolicyHook_Prestart(t *testing.T) {
 func TestNetworkPolicyHook_IsLast(t *testing.T) {
 	ci.Parallel(t)
 
-	alloc := mock.Alloc()
-	task := alloc.Job.TaskGroups[0].Tasks[0]
-	task.Driver = "mock_driver"
-	conf, cleanup := testTaskRunnerConfig(t, alloc, task.Name)
-	defer cleanup()
-	last := func() string {
-		tr, err := NewTaskRunner(conf)
-		must.NoError(t, err)
-		return tr.runnerHooks[len(tr.runnerHooks)-1].Name()
+	for _, driver := range []string{"mock_driver", "vm"} {
+		alloc := mock.Alloc()
+		task := alloc.Job.TaskGroups[0].Tasks[0]
+		task.Driver = driver
+		conf, cleanup := testTaskRunnerConfig(t, alloc, task.Name)
+		defer cleanup()
+		conf.DriverManager = imageDriverManager{Manager: conf.DriverManager}
+		last := func() string {
+			tr, err := NewTaskRunner(conf)
+			must.NoError(t, err)
+			return tr.runnerHooks[len(tr.runnerHooks)-1].Name()
+		}
+		must.NotEq(t, "network_policy", last()) // a task without the hook
+		conf.NetworkPolicies = func() error { return nil }
+		must.Eq(t, "network_policy", last(), must.Sprint(driver))
 	}
-	must.NotEq(t, "network_policy", last()) // not a VM
-	conf.NetworkPolicies = func() error { return nil }
-	must.Eq(t, "network_policy", last())
 }

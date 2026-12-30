@@ -7,6 +7,8 @@ package allocrunner
 import (
 	"context"
 	"fmt"
+	"net/netip"
+	"slices"
 
 	"github.com/bacanoo-io/norca/norca/client/taskenv"
 	"github.com/bacanoo-io/norca/norca/drivers/shared/hostnames"
@@ -238,6 +240,7 @@ func (h *networkHook) Prerun() error {
 		}
 
 		h.setHostsConfig(spec, status)
+		spec.NetworkStatus = driverNetworkStatus(status)
 		if earlier != nil {
 			// the drivers write the hosts file only once
 			if err := hostnames.UpdateEtcHosts(h.allocDir, earlier.Address, spec.HostsConfig); err != nil {
@@ -255,6 +258,7 @@ func (h *networkHook) Prerun() error {
 	if spec != nil && isConfigurable {
 		if status := h.networkStatusSetter.NetworkStatus(); status != nil && status.Address != "" {
 			h.setHostsConfig(spec, status)
+			spec.NetworkStatus = driverNetworkStatus(status)
 			h.networkStatusSetter.SetNetworkStatus(status)
 		}
 	}
@@ -287,6 +291,26 @@ func (h *networkHook) setHostsConfig(spec *drivers.NetworkIsolationSpec, status 
 			Hostname: hostname,
 		}
 	}
+}
+
+// driverNetworkStatus returns the status of the network as the drivers of the tasks get it,
+// nil if it has no address. Address is always the first one: an earlier client stored no
+// other.
+func driverNetworkStatus(status *structs.AllocNetworkStatus) *drivers.NetworkStatus {
+	out := &drivers.NetworkStatus{Interface: status.InterfaceName}
+	for _, s := range []string{status.Address, status.AddressIPv4, status.AddressIPv6} {
+		addr, err := netip.ParseAddr(s)
+		if err != nil {
+			continue
+		}
+		if text := addr.Unmap().String(); !slices.Contains(out.Addresses, text) {
+			out.Addresses = append(out.Addresses, text)
+		}
+	}
+	if len(out.Addresses) == 0 {
+		return nil
+	}
+	return out
 }
 
 func (h *networkHook) Postrun() error {
