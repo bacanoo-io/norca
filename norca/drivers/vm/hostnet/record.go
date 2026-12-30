@@ -51,6 +51,26 @@ func deviceNames(id virt.VMID, card string) (tap, pair string) {
 	return "nt" + part, "nv" + part
 }
 
+// restoreKey is the name of the record in Connection.Restore.
+const restoreKey = "record"
+
+func (r *record) restore() (map[string]string, error) {
+	data, err := json.Marshal(r)
+	return map[string]string{restoreKey: string(data)}, err
+}
+
+// copyOf returns the record that Connect returned with a connection.
+func copyOf(c *virt.Connection) (*record, error) {
+	var rec record
+	if err := json.Unmarshal([]byte(c.Restore[restoreKey]), &rec); err != nil {
+		return nil, fmt.Errorf("the connection does not say how the network of the allocation was: %w", err)
+	}
+	if rec.ID != c.Config.ID || rec.Card != c.Config.Name || rec.Network != c.Config.Network {
+		return nil, errors.New("the connection has the record of another card")
+	}
+	return &rec, nil
+}
+
 // records are the records of this host, a file for each card.
 type records struct{ dir string }
 

@@ -41,6 +41,13 @@ func onlyID(c *virt.CardConfig) *virt.Connection {
 	return &virt.Connection{Config: virt.CardConfig{ID: c.ID}}
 }
 
+func settingsBefore(t *testing.T, conn *virt.Connection) map[string]string {
+	t.Helper()
+	rec, err := copyOf(conn)
+	must.NoError(t, err)
+	return rec.Before
+}
+
 // A guest can be reached and reaches others as a container does.
 func TestConnect_ReachAndReturn(t *testing.T) {
 	h := newTestHost(t)
@@ -51,7 +58,7 @@ func TestConnect_ReachAndReturn(t *testing.T) {
 
 	conn := mustConnect(t, h.network(t), a.config("a", macA))
 	must.Eq(t, virt.Card{Name: "main", Device: conn.Card.Device, MAC: "52:54:00:01:02:03", MTU: testMTU}, conn.Card)
-	must.Eq(t, allocSettings, conn.Restore)
+	must.Eq(t, allocSettings, settingsBefore(t, conn))
 	in(t, a, func(*netlink.Handle) error {
 		for _, s := range slices.Concat(guestSettings, translatedSettings) {
 			got, err := os.ReadFile(filepath.Join(h.proc, "sys/net", s.name))
@@ -729,7 +736,7 @@ func TestConnect_NewNetworkWithTheSamePath(t *testing.T) {
 	replace(first)
 	lost := h.network(t)
 	conn := mustConnect(t, lost, config)
-	must.Eq(t, allocSettings, conn.Restore)
+	must.Eq(t, allocSettings, settingsBefore(t, conn))
 	die(lost)
 	replace(second)
 	must.ErrorIs(t, h.network(t).Resume(t.Context(), conn), virt.ErrCardGone)
@@ -744,7 +751,7 @@ func TestConnect_NewNetworkWithTheSamePath(t *testing.T) {
 	config.Addresses = second.config("a", macA).Addresses
 	n := h.network(t)
 	conn = mustConnect(t, n, config)
-	must.Eq(t, other, conn.Restore)
+	must.Eq(t, other, settingsBefore(t, conn))
 	h.guest(t, conn)
 	reaches(t, h.outside, fmt.Sprintf("%s:%d", hostAddr, second.hostPort), "a sees "+outsideAddr)
 	must.NoError(t, n.Disconnect(t.Context(), conn))

@@ -1172,10 +1172,11 @@ func TestDirect_ConnectAfterRestart(t *testing.T) {
 		conn := mustConnect(t, h.network(t), config)
 		must.Eq(t, first.Card, conn.Card, must.Sprintf("after %d steps", steps))
 		must.Eq(t, connected, h.exact(t, a), must.Sprintf("after %d steps", steps))
-		s, err := readState(conn.Restore[restoreKey])
+		got, err := copyOf(conn)
 		must.NoError(t, err)
-		wanted, err := readState(first.Restore[restoreKey])
+		want, err := copyOf(first)
 		must.NoError(t, err)
+		s, wanted := got.Interface, want.Interface
 		// What ends has a little less time each time.
 		must.Eq(t, len(wanted.Addresses), len(s.Addresses))
 		must.Eq(t, len(wanted.Routes), len(s.Routes))
@@ -1472,21 +1473,51 @@ func TestDirect_Resume(t *testing.T) {
 	must.ErrorIs(t, n.Resume(t.Context(), conn), virt.ErrCardGone)
 }
 
-// Nobody can read the record any more. The bridge and the rules go, but the address is
-// lost.
+// Nobody can read the record any more. Its copy in the connection says how it was.
 func TestDirect_DamagedRecord(t *testing.T) {
 	h := newTestHost(t)
 	a := h.alloc(t)
+	h.furnish(t, a)
 	n := h.network(t)
-	conn := mustConnect(t, n, a.direct("a"))
-	must.NoError(t, os.WriteFile(n.records.path(conn.Config.ID, conn.Config.Name), []byte("{"), 0o600))
+	config := a.direct("a")
+	damage := func() {
+		must.NoError(t, os.WriteFile(n.records.path(config.ID, config.Name), []byte("{"), 0o600))
+	}
+	before := h.exact(t, a)
+	conn := mustConnect(t, n, config)
+	damage()
 	must.NoError(t, n.Disconnect(t.Context(), conn))
-	for _, line := range h.snapshot(t, a) {
+	must.Eq(t, before, h.exact(t, a))
+	must.SliceEmpty(t, h.files(t))
+
+	// The copy is not that of this network, and says nothing about it.
+	other := h.allocAt(t, a.addr)
+	path := filepath.Join(t.TempDir(), "network")
+	must.NoError(t, os.Symlink(pathOf(a), path))
+	moved := *config
+	moved.Network = path
+	conn = mustConnect(t, n, &moved)
+	damage()
+	must.NoError(t, os.Remove(path))
+	must.NoError(t, os.Symlink(pathOf(other), path))
+	before = h.exact(t, other)
+	must.NoError(t, n.Disconnect(t.Context(), conn))
+	must.Eq(t, before, h.exact(t, other))
+	must.SliceEmpty(t, h.files(t))
+
+	// Without the copy, the bridge and the rules go, but the address is lost. No later
+	// Connect takes that for the network of the plugin.
+	config = other.direct("a")
+	conn = mustConnect(t, n, config)
+	damage()
+	conn.Restore = nil
+	must.NoError(t, n.Disconnect(t.Context(), conn))
+	for _, line := range h.snapshot(t, other) {
 		must.StrNotContains(t, line, tableName)
 		must.StrNotContains(t, line, guestInterface)
 	}
 	must.SliceEmpty(t, h.files(t))
-	_, err := n.Connect(t.Context(), a.direct("a"))
+	_, err := n.Connect(t.Context(), config)
 	must.ErrorContains(t, err, "does not have the address")
 }
 

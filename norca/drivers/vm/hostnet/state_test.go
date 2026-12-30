@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bacanoo-io/norca/norca/drivers/vm/virt"
 	"github.com/shoenig/test/must"
 )
 
@@ -134,13 +135,19 @@ func addressName(a *address) string { return a.prefix.String() }
 
 // TestState_Keep: what belongs to the interface, also after the way into a file.
 func TestState_Keep(t *testing.T) {
-	text, err := testState(t).text()
+	conn := &virt.Connection{Config: virt.CardConfig{ID: testID, Name: "main", Network: "/run/netns/a"}}
+	var err error
+	conn.Restore, err = (&record{ID: testID, Card: "main", Network: "/run/netns/a", Interface: testState(t)}).restore()
 	must.NoError(t, err)
-	s, err := readState(text)
+	rec, err := copyOf(conn)
 	must.NoError(t, err)
+	s := rec.Interface
 	must.Eq(t, testState(t), s)
-	_, err = readState("")
-	must.Error(t, err)
+	conn.Config.Name = "other"
+	_, err = copyOf(conn)
+	must.ErrorContains(t, err, "another card")
+	_, err = copyOf(&virt.Connection{})
+	must.ErrorContains(t, err, "does not say")
 
 	must.EqOp(t, 1000, s.At)
 	must.Eq(t, []string{"10.98.0.2/24", "10.98.0.3/24", "fd00::2/64", "fe80::9/64"}, names(t, s.Addresses, readAddress, addressName))

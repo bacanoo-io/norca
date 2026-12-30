@@ -9,7 +9,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -200,19 +199,6 @@ func (k *card) takeOver(s *linkState) error {
 	}
 	k.state, k.guest, k.lan = s, mac(hw), g
 	return nil
-}
-
-// restore returns what the record says, for the caller of Connect.
-func (k *card) restore() (map[string]string, error) {
-	out := maps.Clone(k.before)
-	if k.state != nil {
-		text, err := k.state.text()
-		if err != nil {
-			return nil, err
-		}
-		out[restoreKey] = text
-	}
-	return out, nil
 }
 
 // freeInterface takes the addresses, the routes and the MAC off the interface of the

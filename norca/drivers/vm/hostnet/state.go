@@ -5,7 +5,6 @@ package hostnet
 
 import (
 	"cmp"
-	"encoding/json"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -119,23 +118,6 @@ func inOrder(routes []*route) []*route {
 	out := slices.Clone(routes)
 	slices.SortStableFunc(out, func(a, b *route) int { return cmp.Compare(rank(a), rank(b)) })
 	return out
-}
-
-// restoreKey is the name of a state among the settings that Connect returns. No
-// setting has it.
-const restoreKey = "interface"
-
-func (s *linkState) text() (string, error) {
-	data, err := json.Marshal(s)
-	return string(data), err
-}
-
-func readState(text string) (*linkState, error) {
-	var s linkState
-	if err := json.Unmarshal([]byte(text), &s); err != nil {
-		return nil, fmt.Errorf("the connection does not say how the interface of the allocation was: %w", err)
-	}
-	return &s, nil
 }
 
 // guestNetwork is what a guest has to know of its network, and what it can be there.
