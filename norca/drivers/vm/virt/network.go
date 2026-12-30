@@ -5,8 +5,13 @@ package virt
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 )
+
+// ErrCardGone says that a card is not connected any more, or that its network is gone.
+// The guest has no network, and that stays so.
+var ErrCardGone = errors.New("the card is gone")
 
 // HostNetwork connects the cards of VMs to the networks of their allocations.
 // All calls end with their context. What Connect and Resume start for a card,
@@ -19,6 +24,11 @@ import (
 // the changes, as with a restart of the host. And it counts only for the network
 // in which it was made: a new network for the same allocation, also one with the
 // same name, never gets the address or MAC of the old one.
+//
+// After each error of Connect the driver calls Disconnect, with a context of its own:
+// the work of a call that was given up can go on after the call.
+//
+// virttest.RunNetworkTests is the contract as tests.
 type HostNetwork interface {
 	// Check says what the network of this host can do. An error means that no VM
 	// can have a network here.
@@ -30,7 +40,9 @@ type HostNetwork interface {
 	Connect(ctx context.Context, c *CardConfig) (*Connection, error)
 
 	// Resume serves a card again that is still there, after a restart of the
-	// client. It does not disturb a guest that runs.
+	// client. It does not disturb a guest that runs. It returns ErrCardGone only if
+	// it knows that. After any other error the card can still be good, so the caller
+	// tries again.
 	Resume(ctx context.Context, c *Connection) error
 
 	// Disconnect takes away all that Connect made and puts back what it changed.
@@ -38,6 +50,23 @@ type HostNetwork interface {
 	// after the connection was lost. Without a name it is for all cards of the VM.
 	// It is no error if nothing is there any more.
 	Disconnect(ctx context.Context, c *Connection) error
+
+	// Cards returns the cards that are written down at this host, in no order. The
+	// client can lose what it knew of its tasks, and nobody would ever call
+	// Disconnect for their cards. So at its start the driver asks for all, and takes
+	// away those that belong to no task. A card about which the host cannot say
+	// anything now is only named in the log, and the others are returned.
+	Cards(ctx context.Context) ([]KnownCard, error)
+}
+
+// KnownCard is a card that Connect wrote down.
+type KnownCard struct {
+	ID      VMID
+	Name    string
+	Network string
+	// Counts is false if the network is gone, or if it is a new one with the same
+	// name. The guest is cut off then. Disconnect takes away what is left.
+	Counts bool
 }
 
 // CardMode is the way of a card into the network of its allocation.
