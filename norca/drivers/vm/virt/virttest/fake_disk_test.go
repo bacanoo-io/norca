@@ -24,7 +24,7 @@ func TestDisks(t *testing.T) {
 	must.NoError(t, err)
 	must.Eq(t, 7, size)
 
-	must.NoError(t, d.Convert(t.Context(), image, "raw", base))
+	must.NoError(t, d.Convert(t.Context(), image, "raw", base, virt.GiB))
 	size, err = d.Inspect(t.Context(), base, d.Name())
 	must.NoError(t, err)
 	must.Eq(t, 7, size)
@@ -50,7 +50,7 @@ func TestDisks_Refuse(t *testing.T) {
 	dir := t.TempDir()
 	image, base, dst := filepath.Join(dir, "image"), filepath.Join(dir, "base"), filepath.Join(dir, "dst")
 	must.NoError(t, os.WriteFile(image, []byte("content"), 0o600))
-	must.NoError(t, d.Convert(t.Context(), image, "raw", base))
+	must.NoError(t, d.Convert(t.Context(), image, "raw", base, virt.GiB))
 
 	_, err := d.Clone(t.Context(), image, dst, 100)
 	must.ErrorContains(t, err, "was not converted")
@@ -58,9 +58,20 @@ func TestDisks_Refuse(t *testing.T) {
 	must.ErrorContains(t, err, "smaller")
 	_, err = d.Clone(t.Context(), base, image, 100)
 	must.ErrorIs(t, err, os.ErrExist)
-	must.ErrorIs(t, d.Convert(t.Context(), image, "raw", base), os.ErrExist)
+	must.ErrorIs(t, d.Convert(t.Context(), image, "raw", base, virt.GiB), os.ErrExist)
 	_, err = d.Inspect(t.Context(), dst, "raw")
 	must.ErrorIs(t, err, os.ErrNotExist)
+
+	// The disk may take exactly this much, and nothing stays of one that needs more.
+	content, err := os.ReadFile(base)
+	must.NoError(t, err)
+	for _, most := range []int64{int64(len(content)) - 1, 0, -1} {
+		must.Error(t, d.Convert(t.Context(), image, "raw", dst, most))
+		_, err = os.Stat(dst)
+		must.ErrorIs(t, err, os.ErrNotExist)
+	}
+	must.NoError(t, d.Convert(t.Context(), image, "raw", dst, int64(len(content))))
+	must.NoError(t, os.Remove(dst))
 
 	broken := errors.New("broken")
 	d.Fail("Clone", broken)

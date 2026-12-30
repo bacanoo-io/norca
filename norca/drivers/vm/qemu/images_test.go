@@ -177,7 +177,7 @@ func TestInspect_RefusesOtherFiles(t *testing.T) {
 			must.Len(t, tc.calls, f.said(t))
 
 			// Convert does not trust its caller to have asked before.
-			must.ErrorContains(t, f.Convert(t.Context(), image, tc.format, dst), tc.err)
+			must.ErrorContains(t, f.Convert(t.Context(), image, tc.format, dst, 1<<30), tc.err)
 			calls := f.said(t)
 			must.Len(t, tc.calls, calls)
 			must.StrNotContains(t, strings.Join(calls, ""), "<convert>")
@@ -207,7 +207,7 @@ func TestConvert(t *testing.T) {
 	f := newFakeTool(t, fakeWork)
 	image, dst := f.file(t, "image", qcow2Head(3, nil)), filepath.Join(f.dir, "dst")
 
-	must.NoError(t, f.Convert(t.Context(), image, "qcow2", dst))
+	must.NoError(t, f.Convert(t.Context(), image, "qcow2", dst, 1<<30))
 	must.Eq(t, []string{
 		"<info> <--output=json> <-f> <qcow2> <" + image + "> ",
 		"<convert> <-q> <-f> <qcow2> <-O> <qcow2> <" + image + "> <" + dst + "> ",
@@ -223,8 +223,8 @@ func TestConvert(t *testing.T) {
 
 	// A file that is there already is never written over.
 	before := f.file(t, "before", []byte("precious"))
-	must.ErrorIs(t, f.Convert(t.Context(), image, "qcow2", before), fs.ErrExist)
-	must.ErrorIs(t, f.Convert(t.Context(), image, "qcow2", image), fs.ErrExist)
+	must.ErrorIs(t, f.Convert(t.Context(), image, "qcow2", before, 1<<30), fs.ErrExist)
+	must.ErrorIs(t, f.Convert(t.Context(), image, "qcow2", image, 1<<30), fs.ErrExist)
 	content, err = os.ReadFile(before)
 	must.NoError(t, err)
 	must.Eq(t, "precious", string(content))
@@ -236,10 +236,50 @@ func TestConvert_Fails(t *testing.T) {
 	No space left on device" >&2; exit 1`)
 	image, dst := f.file(t, "image", qcow2Head(3, nil)), filepath.Join(f.dir, "dst")
 
-	err := f.Convert(t.Context(), image, "qcow2", dst)
+	err := f.Convert(t.Context(), image, "qcow2", dst, 1<<30)
 	must.ErrorContains(t, err, "qemu-img convert")
 	must.ErrorContains(t, err, "error while writing: No space left on device")
 	must.ErrorContains(t, err, "exit status 1")
+	must.FileNotExists(t, dst)
+}
+
+// A small image can become a very large disk, so the caller says how much there
+// is for it. The image in this test claims 112 MiB.
+func TestConvert_MaxBytes(t *testing.T) {
+	const fits = 1 << 20 // the limit is a whole number of sectors
+	for name, writes := range map[string]string{
+		"up to the limit": `exec head -c 1048576 /dev/zero > "$last"`,
+		// The kernel ends the program with a signal ...
+		"signal": `exec head -c 1048577 /dev/zero > "$last"`,
+		// ... or refuses the write, if a thread writes that takes no signals. This is
+		// what the real qemu-img says then.
+		"text": `echo part > "$last"; echo "qemu-img: error while writing at byte 1048576: File too large" >&2; exit 1`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeTool(t, `[ "$1" = info ] && info && exit; `+writes)
+			image, dst := f.file(t, "image", qcow2Head(3, nil)), filepath.Join(f.dir, "dst")
+
+			err := f.Convert(t.Context(), image, "qcow2", dst, fits)
+			if name == "up to the limit" {
+				must.NoError(t, err)
+				return
+			}
+			must.ErrorContains(t, err, "needs more than the pool can give")
+			must.ErrorContains(t, err, "112 MiB")
+			must.ErrorContains(t, err, "1.0 MiB")
+			must.FileNotExists(t, dst)
+		})
+	}
+
+	t.Run("no limit", func(t *testing.T) {
+		f := newFakeTool(t, fakeWork)
+		image, dst := f.file(t, "image", qcow2Head(3, nil)), filepath.Join(f.dir, "dst")
+		for _, none := range []int64{0, -1} {
+			must.ErrorContains(t, f.Convert(t.Context(), image, "qcow2", dst, none), "has to be above 0")
+		}
+		must.SliceEmpty(t, f.said(t))
+		must.FileNotExists(t, dst)
+	})
 }
 
 func TestClone_ReflinkOrLayer(t *testing.T) {
@@ -290,6 +330,7 @@ func TestClone_ReflinkOrLayer(t *testing.T) {
 			must.Eq(t, call, strings.Join(calls[1:], "\n"))
 			if tc.err != "" {
 				must.ErrorContains(t, err, tc.err)
+				must.FileNotExists(t, dst)
 				return
 			}
 			must.NoError(t, err)
@@ -325,8 +366,10 @@ func TestClone_ToolFails(t *testing.T) {
 				}
 				return nil
 			}
-			_, err := f.Clone(t.Context(), f.file(t, "base", qcow2Head(3, nil)), filepath.Join(f.dir, "dst"), 20<<30)
+			dst := filepath.Join(f.dir, "dst")
+			_, err := f.Clone(t.Context(), f.file(t, "base", qcow2Head(3, nil)), dst, 20<<30)
 			must.ErrorContains(t, err, name+" is broken")
+			must.FileNotExists(t, dst)
 		})
 	}
 }
@@ -365,7 +408,7 @@ case "$1" in info) info ;; esac`)
 
 			_, err := f.Inspect(t.Context(), name, "qcow2")
 			must.NoError(t, err)
-			must.NoError(t, f.Convert(t.Context(), name, "qcow2", name+".base"))
+			must.NoError(t, f.Convert(t.Context(), name, "qcow2", name+".base", 1<<30))
 			must.NoError(t, os.WriteFile(name+".base", qcow2Head(3, nil), 0o600))
 			f.reflink = func(*os.File, *os.File) error { return nil }
 			_, err = f.Clone(t.Context(), name+".base", name+".clone", 20<<30)
@@ -433,11 +476,18 @@ func TestRun_Limits(t *testing.T) {
 			must.Eq(t, want, limitsOf(f.said(t)))
 		}
 
-		must.NoError(t, f.Convert(t.Context(), image, "qcow2", filepath.Join(f.dir, "dst")))
-		lines := f.said(t)
-		limit := strconv.FormatUint(diskFileLimit(117440512), 10)
-		want["Max file size"] = [2]string{limit, limit}
-		must.Eq(t, want, limitsOf(lines[len(lines)/2:]))
+		// The file of a conversion: what the caller can spare, but never more than a
+		// disk of this size needs. Half a sector less is a sector less.
+		most := int64(diskFileLimit(117440512))
+		for i, tc := range []struct{ maxBytes, limit int64 }{
+			{1 << 20, 1 << 20}, {1<<20 + 511, 1 << 20}, {most, most}, {1 << 60, most},
+		} {
+			must.NoError(t, f.Convert(t.Context(), image, "qcow2", filepath.Join(f.dir, strconv.Itoa(i)), tc.maxBytes))
+			lines := f.said(t)
+			limit := strconv.FormatInt(tc.limit, 10)
+			want["Max file size"] = [2]string{limit, limit}
+			must.Eq(t, want, limitsOf(lines[len(lines)/2:]))
+		}
 	})
 
 	t.Run("environment", func(t *testing.T) {
@@ -471,15 +521,14 @@ func TestRun_Limits(t *testing.T) {
 	})
 
 	t.Run("file", func(t *testing.T) {
-		// 1 MiB more than a disk of 1 MiB can need.
+		// 1 MiB more than a disk of 1 MiB can need. There is space enough, so it is
+		// not the pool that is named.
 		f := newFakeTool(t, `[ "$1" = info ] && info && exit; exec head -c 18875392 /dev/zero > "$last"`)
 		f.says(t, strings.Replace(goodInfo, "117440512", "1048576", 1))
 		dst := filepath.Join(f.dir, "dst")
-		err := f.Convert(t.Context(), f.file(t, "image", qcow2Head(3, nil)), "qcow2", dst)
+		err := f.Convert(t.Context(), f.file(t, "image", qcow2Head(3, nil)), "qcow2", dst, 1<<40)
 		must.ErrorContains(t, err, "wrote a file of more than 17 MiB")
-		info, err := os.Stat(dst)
-		must.NoError(t, err)
-		must.LessEq(t, int64(diskFileLimit(1<<20)), info.Size())
+		must.FileNotExists(t, dst)
 	})
 
 	t.Run("CPU time", func(t *testing.T) {
@@ -499,7 +548,7 @@ func TestRun_Limits(t *testing.T) {
 	t.Run("time of a conversion", func(t *testing.T) {
 		f := newFakeTool(t, `args "$@"; [ "$1" = info ] && info && exit; exec sleep 1000`)
 		f.limits.long = 100 * time.Millisecond
-		err := f.Convert(t.Context(), f.file(t, "image", qcow2Head(3, nil)), "qcow2", filepath.Join(f.dir, "dst"))
+		err := f.Convert(t.Context(), f.file(t, "image", qcow2Head(3, nil)), "qcow2", filepath.Join(f.dir, "dst"), 1<<30)
 		must.ErrorContains(t, err, "qemu-img convert took longer than 100ms")
 	})
 

@@ -6,6 +6,8 @@
 package qemu
 
 import (
+	"bytes"
+	"compress/flate"
 	"encoding/binary"
 	"fmt"
 	"math/rand/v2"
@@ -114,7 +116,7 @@ func TestHostImages_FromImageToDisk(t *testing.T) {
 			var err error
 			step("Inspect", func() { size, err = disks.Inspect(ctx, image.path, image.format) })
 			must.NoError(t, err)
-			step("Convert", func() { err = disks.Convert(ctx, image.path, image.format, base) })
+			step("Convert", func() { err = disks.Convert(ctx, image.path, image.format, base, 8<<30) })
 			must.NoError(t, err)
 			good(base)
 			// Once with the image itself, and not each time: that reads and unpacks the
@@ -207,7 +209,7 @@ func TestHostImages_RefusesOtherFiles(t *testing.T) {
 
 			_, err := disks.Inspect(t.Context(), path, "qcow2")
 			must.ErrorContains(t, err, tc.text)
-			must.ErrorContains(t, disks.Convert(t.Context(), path, "qcow2", dst), tc.text)
+			must.ErrorContains(t, disks.Convert(t.Context(), path, "qcow2", dst, 1<<30), tc.text)
 			must.FileNotExists(t, dst)
 
 			answer := tool(t, "qemu-img", "info", "--output=json", "-f", tc.format, path)
@@ -215,6 +217,72 @@ func TestHostImages_RefusesOtherFiles(t *testing.T) {
 			must.ErrorContains(t, err, tc.text)
 		})
 	}
+}
+
+// smallLargeImage makes an image of 320 KiB that is full of data up to size: all
+// entries of its tables lead to the same compressed cluster.
+func smallLargeImage(t *testing.T, path string, size int64) {
+	t.Helper()
+	const cluster = 64 << 10
+	var data bytes.Buffer
+	// No reference to earlier data, because qcow2 allows only short ones.
+	w, err := flate.NewWriter(&data, flate.HuffmanOnly)
+	must.NoError(t, err)
+	_, err = w.Write(bytes.Repeat([]byte{0xab}, cluster))
+	must.NoError(t, err)
+	must.NoError(t, w.Close())
+
+	const (
+		counters = 1 * cluster
+		first    = 2 * cluster // the table of tables, 512 MiB for each entry
+		second   = 3 * cluster
+		content  = 4 * cluster
+	)
+	be := binary.BigEndian
+	entries := (size + 512<<20 - 1) / (512 << 20)
+	image := make([]byte, 5*cluster)
+	copy(image, qcow2Head(2, func(h []byte) {
+		be.PutUint64(h[24:], uint64(size))
+		be.PutUint32(h[36:], uint32(entries))
+		be.PutUint64(h[40:], first)
+		be.PutUint64(h[48:], counters)
+		be.PutUint32(h[56:], 1)
+	}))
+	for i := range entries {
+		be.PutUint64(image[first+i*8:], second|1<<63)
+	}
+	sectors := uint64(data.Len()-1) / 512 // more than the first one
+	for i := range cluster / 8 {
+		be.PutUint64(image[second+i*8:], 1<<62|sectors<<54|content)
+	}
+	must.LessEq(t, cluster, copy(image[content:], data.Bytes()))
+	must.NoError(t, os.WriteFile(path, image, 0o600))
+}
+
+// How large an image becomes is not seen from the size of its file.
+func TestHostImages_SmallFileLargeDisk(t *testing.T) {
+	const size = 100 << 20
+	disks := NewImages("qemu-img")
+	dir := t.TempDir()
+	image, dst := filepath.Join(dir, "image"), filepath.Join(dir, "dst")
+	smallLargeImage(t, image, size)
+	claimed, err := disks.Inspect(t.Context(), image, "qcow2")
+	must.NoError(t, err)
+	must.Eq(t, size, claimed)
+
+	err = disks.Convert(t.Context(), image, "qcow2", dst, 20<<20)
+	must.ErrorContains(t, err, "needs more than the pool can give")
+	must.ErrorContains(t, err, "100 MiB")
+	must.ErrorContains(t, err, "20 MiB")
+	must.FileNotExists(t, dst)
+	t.Log(err)
+
+	// With enough space it is an image like others.
+	must.NoError(t, disks.Convert(t.Context(), image, "qcow2", dst, 200<<20))
+	tool(t, "qemu-img", "compare", "-f", "qcow2", "-F", "qcow2", image, dst)
+	info, err := os.Stat(dst)
+	must.NoError(t, err)
+	must.GreaterEq(t, size, info.Size())
 }
 
 // A file that lies about itself is an error of qemu-img, and it ends in time.
@@ -248,7 +316,7 @@ func TestHostImages_Names(t *testing.T) {
 			data := []byte(strings.Repeat("content", 1000))
 			must.NoError(t, os.WriteFile(name, data, 0o600))
 
-			must.NoError(t, disks.Convert(t.Context(), name, "raw", name+".base"))
+			must.NoError(t, disks.Convert(t.Context(), name, "raw", name+".base", 1<<30))
 			shared, err := disks.Clone(t.Context(), name+".base", name+".disk", 1<<30)
 			must.NoError(t, err)
 			dir, err := os.Getwd()

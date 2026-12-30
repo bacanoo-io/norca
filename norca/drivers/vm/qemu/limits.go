@@ -38,6 +38,9 @@ var defaultToolLimits = toolLimits{
 	long:   time.Hour,
 }
 
+// errToolFile says that a program wanted to write a larger file than it may.
+var errToolFile = errors.New("wrote a file of more than")
+
 // toolCall is one run of a program.
 type toolCall struct {
 	dir  string // where it runs
@@ -78,7 +81,7 @@ func (l *toolLimits) run(ctx context.Context, program string, c toolCall) ([]byt
 		"-c", limitScript, "sh",
 		strconv.FormatUint(l.memory/1024, 10),
 		strconv.FormatInt(int64(l.cpu/time.Second), 10),
-		strconv.FormatUint((c.file+511)/512, 10),
+		strconv.FormatUint(c.file/512, 10),
 		program,
 	}
 	cmd := exec.Command("/bin/sh", append(args, c.args...)...)
@@ -112,8 +115,10 @@ func (l *toolLimits) run(ctx context.Context, program string, c toolCall) ([]byt
 		return nil, fmt.Errorf("qemu-img %s %w", c.args[0], context.Cause(limited))
 	case status.Signal() == unix.SIGXCPU:
 		return nil, fmt.Errorf("qemu-img %s took more than %s of CPU time", c.args[0], l.cpu)
-	case status.Signal() == unix.SIGXFSZ:
-		return nil, fmt.Errorf("qemu-img %s wrote a file of more than %s", c.args[0], humanize.IBytes(c.file))
+	case status.Signal() == unix.SIGXFSZ, bytes.Contains(stderr.buf.Bytes(), []byte("File too large")):
+		// The threads of qemu-img that write take no signals. They get an error from
+		// the kernel instead, and qemu-img ends with its text.
+		return nil, fmt.Errorf("qemu-img %s %w %s", c.args[0], errToolFile, humanize.IBytes(c.file))
 	case status.Signaled():
 		// The usual end of a program that gets no memory.
 		err = fmt.Errorf("%w (it may use %s of memory)", err, humanize.IBytes(l.memory))

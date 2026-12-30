@@ -94,7 +94,10 @@ func imageHead(path string) ([]byte, error) {
 
 // Convert looks at src itself before it reads it, so a caller that did not ask
 // Inspect gets no worse disk.
-func (m *Images) Convert(ctx context.Context, src, srcFormat, dst string) error {
+func (m *Images) Convert(ctx context.Context, src, srcFormat, dst string, maxBytes int64) error {
+	if maxBytes <= 0 {
+		return fmt.Errorf("the space for a disk has to be above 0, not %d bytes", maxBytes)
+	}
 	size, err := m.Inspect(ctx, src, srcFormat)
 	if err != nil {
 		return err
@@ -103,27 +106,28 @@ func (m *Images) Convert(ctx context.Context, src, srcFormat, dst string) error 
 	if err != nil {
 		return err
 	}
-	file, err := newDiskFile(dst)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
 
-	_, err = m.run(ctx, toolCall{
-		dir:  filepath.Dir(dst),
-		args: []string{"convert", "-q", "-f", srcFormat, "-O", formatQcow2, src, dst},
-		time: m.limits.long,
-		file: diskFileLimit(size),
+	// The size that a guest sees is the choice of the image, so it cannot be the
+	// only limit. It is no reason to refuse either: most images are mostly empty.
+	limit := min(diskFileLimit(size), uint64(maxBytes))
+	return m.newDisk(dst, func(file *os.File) error {
+		_, err := m.run(ctx, toolCall{
+			dir:  filepath.Dir(dst),
+			args: []string{"convert", "-q", "-f", srcFormat, "-O", formatQcow2, src, dst},
+			time: m.limits.long,
+			file: limit,
+		})
+		if errors.Is(err, errToolFile) && limit == uint64(maxBytes) {
+			return fmt.Errorf("the image %s needs more than the pool can give: a guest sees %s, and the file of the disk may have %s",
+				src, humanize.IBytes(uint64(size)), humanize.IBytes(limit))
+		}
+		if err != nil {
+			return err
+		}
+		// qemu-img leaves the content in the memory of the host. The caller gives the
+		// file its name next, and after a loss of power a half file would have it.
+		return file.Sync()
 	})
-	if err != nil {
-		return fmt.Errorf("making the disk %s: %w", dst, err)
-	}
-	// qemu-img leaves the content in the memory of the host. The caller gives the
-	// file its name next, and after a loss of power a half file would have it.
-	if err := file.Sync(); err != nil {
-		return fmt.Errorf("making the disk %s: %w", dst, err)
-	}
-	return nil
 }
 
 // Clone copies base with a reflink. The copy shares its blocks with base only
@@ -145,24 +149,19 @@ func (m *Images) Clone(ctx context.Context, base, dst string, size int64) (share
 	if err != nil {
 		return false, err
 	}
-	shared, err = m.clone(ctx, base, dst, size, least)
-	if err != nil {
-		return false, fmt.Errorf("making the disk %s: %w", dst, err)
-	}
-	return shared, nil
+	err = m.newDisk(dst, func(file *os.File) error {
+		shared, err = m.clone(ctx, base, dst, file, size, least)
+		return err
+	})
+	return shared && err == nil, err
 }
 
-func (m *Images) clone(ctx context.Context, base, dst string, size, least int64) (shared bool, err error) {
+func (m *Images) clone(ctx context.Context, base, dst string, file *os.File, size, least int64) (shared bool, err error) {
 	src, err := os.Open(base)
 	if err != nil {
 		return false, err
 	}
 	defer src.Close()
-	file, err := newDiskFile(dst)
-	if err != nil {
-		return false, err
-	}
-	defer file.Close()
 
 	call := toolCall{dir: filepath.Dir(dst), time: m.limits.short, file: diskFileLimit(size)}
 	bytes := strconv.FormatInt(size, 10)
@@ -206,11 +205,22 @@ func absolute(a, b string) (string, string, error) {
 	return a, b, errors.Join(errA, errB)
 }
 
-// newDiskFile makes the file of a new disk before qemu-img writes into it. So
-// nothing is written over, and at no time can another user open it: qemu-img
-// itself would make a file that everybody can read.
-func newDiskFile(path string) (*os.File, error) {
-	return os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+// newDisk makes the file of a new disk and lets write fill it. After an error the
+// file is gone again.
+//
+// The file is there before qemu-img writes into it. So nothing is written over,
+// and at no time can another user open it: qemu-img itself would make a file that
+// everybody can read.
+func (m *Images) newDisk(path string, write func(file *os.File) error) error {
+	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	if err := write(file); err != nil {
+		return fmt.Errorf("making the disk %s: %w", path, errors.Join(err, os.Remove(path)))
+	}
+	return nil
 }
 
 // reflinkFile makes dst share all blocks with src.
