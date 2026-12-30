@@ -28,6 +28,7 @@ import (
 	"github.com/containernetworking/plugins/pkg/ns"
 	"github.com/google/nftables"
 	"github.com/google/nftables/expr"
+	"github.com/hashicorp/go-hclog"
 	"github.com/shoenig/test/must"
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
@@ -1143,8 +1144,12 @@ func TestDirect_RestoredAfterAnyStep(t *testing.T) {
 			must.NoError(t, s.do(), must.Sprint(s.name))
 		}
 		die(ended)
-		must.NoError(t, h.network(t).Disconnect(t.Context(), onlyID(config)))
+		n := h.network(t)
+		var said bytes.Buffer
+		n.log = hclog.New(&hclog.LoggerOptions{Output: &said, Level: hclog.Warn})
+		must.NoError(t, n.Disconnect(t.Context(), onlyID(config)))
 		must.Eq(t, before, [][]string{h.exact(t, a), h.snapshot(t, h.node), h.files(t)}, must.Sprintf("after %d steps", steps))
+		must.EqOp(t, "", said.String(), must.Sprintf("after %d steps, and nothing is missing", steps))
 	}
 }
 

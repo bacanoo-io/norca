@@ -660,13 +660,29 @@ func (n *Network) restoreRoutes(_ *netlink.Handle, link netlink.Link, s *linkSta
 	if err != nil {
 		return err
 	}
+	addresses, err := readAll(s.Addresses, readAddress)
+	if err != nil {
+		return err
+	}
 	now, err := n.now()
+	if err != nil {
+		return err
+	}
+	over := map[netip.Addr]bool{} // the time of these addresses, and so that of their routes
+	for _, a := range addresses {
+		if _, ok := a.message(s.passed(now), 0); !ok {
+			over[a.prefix.Addr()] = true
+		}
+	}
+	there, err := n.routesOf(s.Index)
 	if err != nil {
 		return err
 	}
 	for _, r := range inOrder(routes) {
 		m, ok := r.message(s.passed(now))
-		if !ok {
+		// For a route that is there the kernel can still say that it cannot be: its
+		// gateway was known only by a route that the plugin took away then.
+		if !ok || over[r.source] || slices.ContainsFunc(there, r.same) {
 			continue
 		}
 		// Of two with the same target the first one counts. So one that somebody added
