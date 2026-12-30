@@ -167,6 +167,7 @@ func (r *Ruleset) NodeString(alloc Alloc) string {
 		fmt.Fprintf(&b, "\t\t%s accept\n", addrMatchText(direction, netip.PrefixFrom(addr, addr.BitLen()), false))
 	}
 	r.Ingress.renderJumps(&b, prefix)
+	b.WriteString("\t}\n")
 	r.Ingress.renderLayers(&b, prefix, false)
 	b.WriteString("}\n")
 	return b.String()
@@ -203,6 +204,7 @@ func (r *Ruleset) ForwardString(alloc Alloc) string {
 		}
 		chain.renderNodeAddrs(&b)
 		chain.renderJumps(&b, "")
+		b.WriteString("\t\taccept\n\t}\n")
 		if bridged {
 			chain.renderLayers(&b, "", true)
 		}
@@ -279,6 +281,7 @@ func (c *Chain) render(b *strings.Builder) {
 	renderNeighborDiscovery(b)
 	c.renderNodeAddrs(b)
 	c.renderJumps(b, "")
+	b.WriteString("\t}\n")
 	c.renderLayers(b, "", false)
 }
 
@@ -298,8 +301,7 @@ func (c *Chain) renderNodeAddrs(b *strings.Builder) {
 	}
 }
 
-// renderJumps renders the end of a chain that jumps to the layers of the
-// direction.
+// renderJumps renders the jumps to the layers of the direction.
 func (c *Chain) renderJumps(b *strings.Builder, prefix string) {
 	if len(c.Admin) > 0 {
 		fmt.Fprintf(b, "\t\tjump %s\n", prefix+adminChainName(c.Direction))
@@ -307,7 +309,6 @@ func (c *Chain) renderJumps(b *strings.Builder, prefix string) {
 	if c.Isolated {
 		fmt.Fprintf(b, "\t\tjump %s\n", prefix+nsChainName(c.Direction))
 	}
-	b.WriteString("\t}\n")
 }
 
 // renderLayers renders the chains of the layers of the direction, in a table of

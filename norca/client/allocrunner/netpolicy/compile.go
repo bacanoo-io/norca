@@ -64,7 +64,9 @@
 //	}
 //
 // vm_egress and vm_ingress are the base chains from above as chains without a
-// hook: what has a hook cannot be the target of a jump. A direction without
+// hook: what has a hook cannot be the target of a jump. They end with "accept",
+// the policy of the base chains: the admin layer alone does not decide all the
+// traffic, and the policy of vm_forward would drop the rest. A direction without
 // restrictions has "accept" in place of the goto. Where a bridge joins the two
 // cards, the frames pass below the family inet. Then this is in the table
 // "bridge norca", with a second copy of the layers, their sets and counters.

@@ -383,6 +383,85 @@ func (vm *testVM) forgetNeighbors(t *testing.T) {
 	}
 }
 
+// Ports that the rules of adminPolicy name, and one that they do not.
+const (
+	adminAllows    = 9101
+	adminDenies    = 9102
+	adminPasses    = 9103
+	adminPassesToo = 9104
+	adminNamesNot  = 9105
+)
+
+func portRule(action string, port int) *structs.NetworkPolicyRule {
+	return &structs.NetworkPolicyRule{Action: action, Ports: []string{fmt.Sprintf("%d/tcp", port)}}
+}
+
+func adminPolicy() []*structs.AdminNetworkPolicy {
+	rules := []*structs.NetworkPolicyRule{
+		portRule(structs.NetworkPolicyActionAllow, adminAllows),
+		portRule(structs.NetworkPolicyActionDeny, adminDenies),
+		portRule(structs.NetworkPolicyActionPass, adminPasses),
+		portRule(structs.NetworkPolicyActionPass, adminPassesToo),
+	}
+	return []*structs.AdminNetworkPolicy{{Name: "ops", Ingress: rules, Egress: rules}}
+}
+
+// adminRows are the ways to the ports, of which the policies block some: out of the
+// guest, to it, and out of a task beside it, which is a container.
+func (vm *testVM) adminRows(ports []int, blocked ...int) []row {
+	var rows []row
+	for _, p := range ports {
+		allowed, out := !slices.Contains(blocked, p), fmt.Sprintf("10.96.0.2:%d", p)
+		rows = append(rows,
+			row{fmt.Sprintf("out, port %d", p), vm.guest, "tcp", out, allowed},
+			row{fmt.Sprintf("in, port %d", p), vm.outside, "tcp", fmt.Sprintf("10.98.0.2:%d", p), allowed})
+		if vm.forward == ForwardRouted {
+			rows = append(rows, row{fmt.Sprintf("a task of the allocation, port %d", p), vm.web, "tcp", out, allowed})
+		}
+	}
+	return rows
+}
+
+// Traffic that the rules of the administrator do not decide passes if no policy of
+// the namespace isolates the VM, as for a container.
+func TestForward_AdminLayerAlone(t *testing.T) {
+	eachForward(t, func(t *testing.T, vm *testVM) {
+		ports := []int{adminAllows, adminDenies, adminPasses, adminNamesNot}
+		echo(t, vm.guest, "tcp", ports...)
+		echo(t, vm.outside, "tcp", ports...)
+		for _, r := range vm.adminRows(ports) {
+			r.waitFor(t, "without a policy")
+		}
+		must.NoError(t, applyNetNS(vm.alloc(), vm.compile(t, &structs.NetworkPolicyAllocRules{AdminPolicies: adminPolicy()})))
+		check(t, "with the policy", vm.adminRows(ports, adminDenies))
+		counts, err := readCounters(vm.web.path, TableName, "")
+		must.NoError(t, err)
+		must.MapLen(t, 2, counts)
+		for name, n := range counts {
+			must.Positive(t, n, must.Sprint(name))
+		}
+	})
+}
+
+// What the administrator passes on is for the policy of the namespace, which allows
+// one of the ports here, and also the one that the administrator denies.
+func TestForward_AdminLayerFirst(t *testing.T) {
+	eachForward(t, func(t *testing.T, vm *testVM) {
+		ports := []int{adminAllows, adminDenies, adminPasses, adminPassesToo}
+		echo(t, vm.guest, "tcp", ports...)
+		echo(t, vm.outside, "tcp", ports...)
+		for _, r := range vm.adminRows(ports) {
+			r.waitFor(t, "without a policy")
+		}
+		allow := []*structs.NetworkPolicyRule{portRule("", adminDenies), portRule("", adminPasses)}
+		must.NoError(t, applyNetNS(vm.alloc(), vm.compile(t, &structs.NetworkPolicyAllocRules{
+			AdminPolicies: adminPolicy(),
+			Policies:      []*structs.NetworkPolicy{{Name: "app", Namespace: "default", Ingress: allow, Egress: allow}},
+		})))
+		check(t, "with the policies", vm.adminRows(ports, adminDenies, adminPassesToo))
+	})
+}
+
 // A rule for all addresses of a family matches that family, also in a table of
 // the family bridge, where "meta nfproto" is another value.
 func TestForward_WholeFamily(t *testing.T) {

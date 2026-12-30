@@ -52,14 +52,16 @@ func addForward(conn *nftables.Conn, allocInterface string, rs *Ruleset) error {
 			if err := addLayers(conn, chain, "", c); err != nil {
 				return err
 			}
-			continue
+		} else {
+			if len(c.Admin) > 0 {
+				addExprs(conn, chain, &expr.Verdict{Kind: expr.VerdictJump, Chain: adminChainName(c.Direction)})
+			}
+			if c.Isolated {
+				addExprs(conn, chain, &expr.Verdict{Kind: expr.VerdictJump, Chain: nsChainName(c.Direction)})
+			}
 		}
-		if len(c.Admin) > 0 {
-			addExprs(conn, chain, &expr.Verdict{Kind: expr.VerdictJump, Chain: adminChainName(c.Direction)})
-		}
-		if c.Isolated {
-			addExprs(conn, chain, &expr.Verdict{Kind: expr.VerdictJump, Chain: nsChainName(c.Direction)})
-		}
+		// What no layer decides passes. The policy of the forward chain would drop it.
+		addExprs(conn, chain, &expr.Verdict{Kind: expr.VerdictAccept})
 	}
 
 	priority, policy := nftables.ChainPriorityFilter, nftables.ChainPolicyDrop

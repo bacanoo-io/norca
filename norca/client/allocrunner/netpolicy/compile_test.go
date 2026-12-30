@@ -690,12 +690,14 @@ func TestCompile_ForwardRouted(t *testing.T) {
 		ct state invalid drop
 		ip saddr 172.26.64.1 accept
 		jump ingress_ns
+		accept
 	}
 	chain vm_egress {
 		ct state established,related accept
 		ct state invalid drop
 		jump egress_admin
 		jump egress_ns
+		accept
 	}
 	chain vm_forward {
 		type filter hook forward priority filter; policy drop;
@@ -733,6 +735,7 @@ func TestCompile_ForwardBridged(t *testing.T) {
 		meta l4proto ipv6-icmp icmpv6 type { nd-router-solicit, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept
 		ip saddr 172.26.64.1 accept
 		jump ingress_ns
+		accept
 	}
 	chain ingress_ns {
 		ip saddr 10.0.0.0/8 tcp dport @ingress_ns_0_tcp accept comment "prod/app/ingress/0"
@@ -744,6 +747,7 @@ func TestCompile_ForwardBridged(t *testing.T) {
 		meta l4proto ipv6-icmp icmpv6 type { nd-router-solicit, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept
 		jump egress_admin
 		jump egress_ns
+		accept
 	}
 	chain egress_admin {
 		ip daddr 169.254.169.254 counter name "egress_admin_1" drop comment "admin/ops/egress/metadata"
