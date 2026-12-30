@@ -6,6 +6,7 @@
 package netpolicy
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"net"
@@ -462,6 +463,33 @@ func TestForward_AdminLayerFirst(t *testing.T) {
 	})
 }
 
+// A datagram in fragments, of which only the first one has the ports, passes or
+// not as a whole.
+func TestForward_Fragments(t *testing.T) {
+	eachForward(t, func(t *testing.T, vm *testVM) {
+		passes := func(addr string) bool {
+			c := connect(t, vm.guest, "udp", addr)
+			must.NotNil(t, c)
+			defer c.Close()
+			_ = c.SetDeadline(time.Now().Add(500 * time.Millisecond))
+			_, err := c.Write(make([]byte, 4000))
+			must.NoError(t, err)
+			_, err = c.Read(make([]byte, 16)) // echo sends the first bytes back
+			return err == nil
+		}
+		waitFor := func(addr, when string) {
+			must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool { return passes(addr) }),
+				wait.Timeout(10*time.Second), wait.Gap(50*time.Millisecond)), must.Sprint(when))
+		}
+		const allowed, other = "10.96.0.2:53", "10.96.0.2:5353"
+		waitFor(allowed, "without a policy")
+		waitFor(other, "without a policy")
+		must.NoError(t, applyNetNS(vm.alloc(), vm.compile(t, vmPolicy())))
+		waitFor(allowed, "with the policy")
+		must.False(t, passes(other))
+	})
+}
+
 // A rule for all addresses of a family matches that family, also in a table of
 // the family bridge, where "meta nfproto" is another value.
 func TestForward_WholeFamily(t *testing.T) {
@@ -604,26 +632,39 @@ func TestForward_Removed(t *testing.T) {
 	})
 }
 
-// The announcement of a MAC (RARP) passes the rules of a bridge, and other frames
-// that are not IP do not.
+// The announcement of a MAC (RARP) passes the rules of a bridge. Other frames that
+// are not IP do not, and none with the tag of a VLAN.
 func TestForward_AnnouncementOfAMAC(t *testing.T) {
 	requireRootNftTests(t)
 	vm := newTestVM(t, ForwardBridged)
 	requireBridgeConntrack(t, vm.guest)
-	const experimental = 0x88b5
+
+	// The last byte of the sender says which frame it is: a receiver does not see
+	// the tag.
+	sender := []byte{0x52, 0x54, 0, 0, 0}
+	const announcement = 3
+	vlan := []uint16{unix.ETH_P_8021Q, 5}
+	frames := [][]uint16{
+		{0x88b5}, // for experiments
+		append(vlan[:2:2], unix.ETH_P_RARP),
+		append(vlan[:2:2], unix.ETH_P_IP),
+		announcement: {unix.ETH_P_RARP},
+	}
 
 	send := packetSocket(t, vm.guest, "eth0")
 	receive := packetSocket(t, vm.other, "otherp")
-	// received sends a frame of another type and then an announcement until one
-	// arrives, and returns the types that arrived. They keep their order.
-	received := func() []uint16 {
-		var types []uint16
+	// received sends all frames until an announcement arrives, the last of them,
+	// and returns those that arrived. They keep their order.
+	received := func() []byte {
+		var out []byte
 		buf := make([]byte, 2048)
 		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
-			for _, typ := range []uint16{experimental, unix.ETH_P_RARP} {
-				frame := slices.Concat([]byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x52, 0x54, 0, 0, 0, 1},
-					binaryutil.BigEndian.PutUint16(typ), make([]byte, 46))
-				_, err := unix.Write(send, frame)
+			for i, types := range frames {
+				frame := slices.Concat([]byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff}, sender, []byte{byte(i)})
+				for _, typ := range types {
+					frame = append(frame, binaryutil.BigEndian.PutUint16(typ)...)
+				}
+				_, err := unix.Write(send, append(frame, make([]byte, 46)...))
 				must.NoError(t, err)
 			}
 			for {
@@ -631,22 +672,19 @@ func TestForward_AnnouncementOfAMAC(t *testing.T) {
 				if err != nil {
 					break // nothing more for now
 				}
-				typ := uint16(0)
-				if n >= 14 {
-					typ = binaryutil.BigEndian.Uint16(buf[12:14])
+				if n < 14 || !bytes.Equal(buf[6:11], sender) {
+					continue
 				}
-				if typ == experimental || typ == unix.ETH_P_RARP {
-					types = append(types, typ)
-				}
-				if typ == unix.ETH_P_RARP {
-					return types
+				out = append(out, buf[11])
+				if buf[11] == announcement {
+					return out
 				}
 			}
 		}
 		t.Fatal("no announcement arrived")
 		return nil
 	}
-	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool { return slices.Contains(received(), experimental) }),
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool { return bytes.Equal([]byte{0, 1, 2, announcement}, received()) }),
 		wait.Timeout(10*time.Second), wait.Gap(50*time.Millisecond)), must.Sprint("without a policy"))
 	must.NoError(t, applyNetNS(vm.alloc(), vm.compile(t, denyAll())))
 	for { // what was under way
@@ -654,7 +692,7 @@ func TestForward_AnnouncementOfAMAC(t *testing.T) {
 			break
 		}
 	}
-	must.Eq(t, []uint16{unix.ETH_P_RARP}, received())
+	must.Eq(t, []byte{announcement}, received())
 }
 
 // packetSocket returns a socket for the frames of an interface. A read ends after
