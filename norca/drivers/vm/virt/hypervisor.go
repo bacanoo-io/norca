@@ -41,7 +41,9 @@ type Hypervisor interface {
 	// that does not run, and refuses it if that one runs.
 	Define(ctx context.Context, vm *Spec) error
 
-	// Start starts a VM that was defined. A VM that runs already is an error.
+	// Start starts a VM that was defined, or one that ended. A VM that runs
+	// already is an error. If the host cannot start it, it is ended with
+	// ReasonFailed.
 	Start(ctx context.Context, id VMID) error
 
 	// Shutdown asks the guest to shut down and does not wait for it. A guest can
@@ -64,7 +66,12 @@ type Hypervisor interface {
 
 	// State says PhaseEnded only when the guest cannot write any more, and
 	// PhaseUnknown when in doubt. With an error the phase is always PhaseUnknown.
-	// The error is ErrNotFound if there is no such VM, which is not an end.
+	// The error is ErrNotFound if the host answers and has no such VM, neither a
+	// definition nor a guest.
+	//
+	// A caller that started a VM and then finds it with PhaseDefined, or not at
+	// all, knows that it ended and that nobody saw why. Somebody defined it again
+	// or removed it past the caller.
 	State(ctx context.Context, id VMID) (State, error)
 
 	// Events sends each change of the state of a VM from now on, until ctx ends.
@@ -112,7 +119,8 @@ type Phase int
 const (
 	// PhaseUnknown: nobody can say it now. It is never an end.
 	PhaseUnknown Phase = iota
-	// PhaseDefined: it was not started since it was defined.
+	// PhaseDefined: it does not run and was not started since it was defined. If
+	// the hypervisor cannot tell this from an end, it says PhaseEnded.
 	PhaseDefined
 	// PhaseRunning: the VM runs. The guest can still be booting.
 	PhaseRunning
@@ -159,6 +167,10 @@ const (
 	ReasonOutOfMemory
 	// ReasonFailed: the hypervisor could not start the VM or go on with it.
 	ReasonFailed
+	// ReasonHostRestart: the host started again and the VM did not. A VM that ran
+	// at that time always has this reason. One that had ended before can have it
+	// too, if its own reason was lost.
+	ReasonHostRestart
 )
 
 func (r Reason) String() string {
@@ -173,6 +185,8 @@ func (r Reason) String() string {
 		return "out of memory"
 	case ReasonFailed:
 		return "failed"
+	case ReasonHostRestart:
+		return "host restart"
 	default:
 		return "unknown"
 	}

@@ -46,7 +46,8 @@ func TestReason_String(t *testing.T) {
 	must.Eq(t, ReasonUnknown, zero)
 	must.Eq(t, "unknown", zero.String())
 	must.Eq(t, "unknown", Reason(99).String())
-	mustHaveOwnNames(t, ReasonUnknown, ReasonShutdown, ReasonPowerOff, ReasonCrashed, ReasonOutOfMemory, ReasonFailed)
+	mustHaveOwnNames(t, ReasonUnknown, ReasonShutdown, ReasonPowerOff, ReasonCrashed, ReasonOutOfMemory, ReasonFailed,
+		ReasonHostRestart)
 }
 
 func mustHaveOwnNames[S interface{ String() string }](t *testing.T, values ...S) {

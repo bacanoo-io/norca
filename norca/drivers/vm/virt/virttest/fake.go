@@ -36,7 +36,8 @@ var errAway = errors.New("the daemon is away")
 const eventBuffer = 64
 
 // Fake is a hypervisor in memory. Its guests answer at once, and they end only
-// when a call or the test says so.
+// when a call or the test says so. A VM with a disk that has no path can be
+// defined, but its start fails.
 type Fake struct {
 	*faults
 
@@ -98,6 +99,21 @@ func (f *Fake) Return() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.away = false
+}
+
+// Reboot starts the host again. The definitions stay, no guest runs, and nobody
+// knows any more why a VM had ended before.
+func (f *Fake) Reboot() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for r := range f.readers {
+		f.cut(r)
+	}
+	for _, vm := range f.vms {
+		if vm.state.Phase != virt.PhaseDefined {
+			f.set(vm, virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonHostRestart})
+		}
+	}
 }
 
 // End lets the guest end by itself. While the daemon is away nobody sees why, so
@@ -193,6 +209,10 @@ func (f *Fake) Start(ctx context.Context, id virt.VMID) error {
 		}
 		if vm.runs() {
 			return fmt.Errorf("the VM %s runs already", id)
+		}
+		if slices.ContainsFunc(vm.spec.Disks, func(d virt.Disk) bool { return d.Path == "" }) {
+			f.set(vm, virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonFailed})
+			return fmt.Errorf("the VM %s has a disk without a path", id)
 		}
 		f.set(vm, virt.State{Phase: virt.PhaseRunning})
 		return nil

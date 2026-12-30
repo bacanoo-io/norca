@@ -36,8 +36,13 @@ func newHost(f *Fake, h virt.Hypervisor) *Host {
 		Hypervisor:   h,
 		NewSpec:      next,
 		NewAgentSpec: next,
-		Timeout:      2 * time.Second,
-		Alive:        func(_ testing.TB, id virt.VMID) bool { return f.Alive(id) },
+		NewBrokenSpec: func(t testing.TB) *virt.Spec {
+			spec := next(t)
+			spec.Disks[0].Path = ""
+			return spec
+		},
+		Timeout: 2 * time.Second,
+		Alive:   func(_ testing.TB, id virt.VMID) bool { return f.Alive(id) },
 		Hang: func(testing.TB) func() {
 			var releases []func()
 			for call := range f.known {
@@ -53,6 +58,7 @@ func newHost(f *Fake, h virt.Hypervisor) *Host {
 			f.Lose()
 			return f.Return
 		},
+		Reboot: func(testing.TB) { f.Reboot() },
 	}
 }
 
@@ -109,6 +115,13 @@ var wrongHypervisors = []struct {
 	}},
 	{"start_of_running_is_quiet", "start_of_running_is_error", func(f *Fake, _ <-chan struct{}) virt.Hypervisor {
 		return quietStart{f}
+	}},
+	{"ended_cannot_start", "start_after_end", func(f *Fake, _ <-chan struct{}) virt.Hypervisor {
+		return onlyFirstStart{f}
+	}},
+	{"start_that_failed_is_as_defined", "start_that_fails_is_an_end", changeState(ended(virt.ReasonFailed), defined)},
+	{"start_that_failed_is_quiet", "start_that_fails_is_an_end", func(f *Fake, _ <-chan struct{}) virt.Hypervisor {
+		return wrongStart{f, func(context.Context, virt.VMID, error) error { return nil }}
 	}},
 	{"ended_when_shutdown_was_asked", "shutdown_is_reason_shutdown", func(f *Fake, _ <-chan struct{}) virt.Hypervisor {
 		return &endsEarly{Fake: f, shutdown: true, said: map[virt.VMID]virt.State{}}
@@ -213,6 +226,16 @@ var wrongHypervisors = []struct {
 		return wrongState{f, func(s virt.State, err error) (virt.State, error) {
 			if errors.Is(err, errAway) {
 				err = virt.ErrNotFound
+			}
+			return s, err
+		}}
+	}},
+	{"defined_after_a_reboot", "host_restart_is_an_end", changeState(ended(virt.ReasonHostRestart), defined)},
+	{"no_reason_after_a_reboot", "host_restart_is_an_end", changeState(ended(virt.ReasonHostRestart), ended(virt.ReasonUnknown))},
+	{"not_found_after_a_reboot", "host_restart_is_an_end", func(f *Fake, _ <-chan struct{}) virt.Hypervisor {
+		return wrongState{f, func(s virt.State, err error) (virt.State, error) {
+			if s.Reason == virt.ReasonHostRestart {
+				return virt.State{}, virt.ErrNotFound
 			}
 			return s, err
 		}}
@@ -347,6 +370,38 @@ type wrongState struct {
 
 func (h wrongState) State(ctx context.Context, id virt.VMID) (virt.State, error) {
 	return h.change(h.Fake.State(ctx, id))
+}
+
+// changeState says to instead of from, in State and in List.
+func changeState(from, to virt.State) func(*Fake, <-chan struct{}) virt.Hypervisor {
+	change := func(s virt.State) virt.State {
+		if s == from {
+			return to
+		}
+		return s
+	}
+	return func(f *Fake, _ <-chan struct{}) virt.Hypervisor {
+		return struct {
+			wrongState
+			lister
+		}{
+			wrongState{f, func(s virt.State, err error) (virt.State, error) { return change(s), err }},
+			wrongList{f, func(i virt.Info) (virt.Info, bool) { i.State = change(i.State); return i, true }},
+		}
+	}
+}
+
+type lister interface {
+	List(ctx context.Context) ([]virt.Info, error)
+}
+
+type onlyFirstStart struct{ *Fake }
+
+func (h onlyFirstStart) Start(ctx context.Context, id virt.VMID) error {
+	if state, err := h.Fake.State(ctx, id); err == nil && state.Phase == virt.PhaseEnded {
+		return errors.New("the VM was started before")
+	}
+	return h.Fake.Start(ctx, id)
 }
 
 type wrongStart struct {

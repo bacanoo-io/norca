@@ -142,6 +142,22 @@ func TestFake_LoseAndReturn(t *testing.T) {
 	must.Eq(t, virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonCrashed}, event.State)
 }
 
+func TestFake_Reboot(t *testing.T) {
+	f := New()
+	ran, off, waits := startVM(t, f, "ran"), startVM(t, f, "off"), newSpec("waits")
+	must.NoError(t, f.PowerOff(t.Context(), off.ID))
+	must.NoError(t, f.Define(t.Context(), waits))
+	console, err := f.OpenConsole(t.Context(), ran.ID)
+	must.NoError(t, err)
+
+	f.Reboot()
+	mustState(t, f, ran.ID, virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonHostRestart})
+	mustState(t, f, off.ID, virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonHostRestart})
+	mustState(t, f, waits.ID, virt.State{Phase: virt.PhaseDefined})
+	_, err = console.Read(make([]byte, 1))
+	must.ErrorIs(t, err, io.EOF)
+}
+
 func TestFake_SetState(t *testing.T) {
 	f := New()
 	spec := startVM(t, f, "vm")

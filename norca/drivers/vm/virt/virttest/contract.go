@@ -24,6 +24,10 @@ type Host struct {
 	NewSpec      func(t testing.TB) *virt.Spec
 	NewAgentSpec func(t testing.TB) *virt.Spec
 
+	// NewBrokenSpec returns a VM that can be defined and not started, for example
+	// because the file of its disk is missing.
+	NewBrokenSpec func(t testing.TB) *virt.Spec
+
 	// Timeout is how long this host can need for one step, for example until a
 	// guest has booted and shut down. Only a test that fails waits that long.
 	Timeout time.Duration
@@ -38,6 +42,11 @@ type Host struct {
 	// release and back can be called twice.
 	Hang func(t testing.TB) (release func())
 	Lose func(t testing.TB) (back func())
+
+	// Reboot does to the VMs and the hypervisor what a restart of the host does,
+	// and returns when the hypervisor can be asked again. What does not outlive a
+	// restart, for example a file in memory, is gone then.
+	Reboot func(t testing.TB)
 
 	// Skip has the tests that this host cannot run, each with the reason. A
 	// function that is nil without an entry here is a failure, so that no test is
@@ -67,6 +76,8 @@ var hypervisorTests = []hypervisorTest{
 	{"define_twice_replaces", testDefineTwice},
 	{"wrong_cpu_weight_is_error", testCPUWeight},
 	{"start_of_running_is_error", testStartOfRunning},
+	{"start_after_end", testStartAfterEnd},
+	{"start_that_fails_is_an_end", testStartFails},
 	{"shutdown_is_reason_shutdown", testShutdown},
 	{"shutdown_of_stopped_changes_nothing", testShutdownOfStopped},
 	{"poweroff_twice_is_no_error", testPowerOffTwice},
@@ -80,6 +91,7 @@ var hypervisorTests = []hypervisorTest{
 	{"context_ended_before_call", testContextEndedBefore},
 	{"context_ends_call", testContextEndsCall},
 	{"lost_host_is_no_end", testLostHost},
+	{"host_restart_is_an_end", testReboot},
 }
 
 func runHypervisorTest(t testing.TB, tc hypervisorTest, h *Host) {
@@ -179,6 +191,21 @@ func testStartOfRunning(t testing.TB, h *Host) {
 	spec := h.start(t)
 	must.Error(t, h.Hypervisor.Start(h.ctx(t), spec.ID))
 	h.mustState(t, spec, running)
+}
+
+func testStartAfterEnd(t testing.TB, h *Host) {
+	spec := h.start(t)
+	h.powerOff(t, spec)
+	must.NoError(t, h.Hypervisor.Start(h.ctx(t), spec.ID))
+	h.mustState(t, spec, running)
+}
+
+func testStartFails(t testing.TB, h *Host) {
+	need(t, "NewBrokenSpec", h.NewBrokenSpec != nil)
+	spec := h.defineSpec(t, h.NewBrokenSpec(t))
+	h.mustState(t, spec, defined)
+	must.Error(t, h.Hypervisor.Start(h.ctx(t), spec.ID))
+	h.mustState(t, spec, ended(virt.ReasonFailed))
 }
 
 func testShutdown(t testing.TB, h *Host) {
@@ -430,6 +457,26 @@ func testLostHost(t testing.TB, h *Host) {
 	h.mustState(t, stopped, defined)
 	_, err = h.Hypervisor.Events(t.Context())
 	must.NoError(t, err)
+}
+
+func testReboot(t testing.TB, h *Host) {
+	need(t, "Reboot", h.Reboot != nil)
+	ran, off := h.start(t), h.start(t)
+	h.powerOff(t, off)
+	events, err := h.Hypervisor.Events(t.Context())
+	must.NoError(t, err)
+
+	h.Reboot(t)
+	h.mustClose(t, events)
+
+	// The definition is still there. It must not look like a VM that waits for its
+	// first start, or its caller waits for ever.
+	h.mustState(t, ran, ended(virt.ReasonHostRestart))
+	must.True(t, h.ended(t, off.ID))
+	h.mustBeGone(t, off.ID)
+
+	must.NoError(t, h.Hypervisor.Start(h.ctx(t), ran.ID))
+	h.mustState(t, ran, running)
 }
 
 // call is one method, with an error also for an answer that says nothing.
