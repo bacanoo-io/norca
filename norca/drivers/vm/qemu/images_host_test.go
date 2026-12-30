@@ -183,7 +183,17 @@ func TestHostImages_RefusesOtherFiles(t *testing.T) {
 		}},
 		{"encryption", "qcow2", "encrypted", func(t *testing.T, _, path string) {
 			tool(t, "qemu-img", "create", "-q", "-f", "qcow2", "--object", "secret,id=s,data=password",
-				"-o", "encrypt.format=luks,encrypt.key-secret=s,encrypt.iter-time=10", path, "1M")
+				"-o", "encrypt.format=aes,encrypt.key-secret=s", path, "1M")
+		}},
+		{"encryption with LUKS", "qcow2", "encrypted", func(t *testing.T, _, path string) {
+			out, err := exec.Command("qemu-img", "create", "-q", "-f", "qcow2", "--object", "secret,id=s,data=password",
+				"-o", "encrypt.format=luks,encrypt.key-secret=s,encrypt.iter-time=10", path, "1M").CombinedOutput()
+			// qemu-img measures how fast the processor makes a key, and that does not
+			// work on every host.
+			if strings.Contains(string(out), "accurate CPU usage") {
+				t.Skipf("qemu-img cannot make an image with LUKS here: %s", out)
+			}
+			must.NoError(t, err, must.Sprint(string(out)))
 		}},
 		{"other format", "vmdk", "", func(t *testing.T, _, path string) {
 			tool(t, "qemu-img", "create", "-q", "-f", "vmdk", path, "1M")
