@@ -229,12 +229,14 @@ new="$dir.new"
 disk=$(mktemp -d '` + run + `/norca-seed.XXXXXX')
 trap 'umount "$disk" 2>/dev/null || :; rmdir "$disk"' EXIT
 mount -t iso9660 -o ro,nodev,nosuid,noexec LABEL=` + volumeLabel + ` "$disk"
-# The old directory goes when the new one is whole.
+# The new directory takes the place of the old one when it is whole.
 rm -rf "$new"
 mkdir "$new"
 tar -C "$new" -xpf - < "$disk/` + tarName + `"
 chmod 0755 "$new"
-rm -rf "$dir"
+rm -rf "$dir.old"
+if [ -e "$dir" ] || [ -L "$dir" ]; then mv "$dir" "$dir.old"; fi
 mv "$new" "$dir"
+rm -rf "$dir.old"
 `)
 }

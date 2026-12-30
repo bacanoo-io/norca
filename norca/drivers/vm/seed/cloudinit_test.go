@@ -289,6 +289,33 @@ func TestBootScript(t *testing.T) {
 	must.FileNotExists(t, filepath.Join(g.dir, "etc", "norca", "local", "app", "run.sh"))
 }
 
+// A guest can lose its power in the middle of the script, before or after the old
+// directory goes away. The next start finds the rest of it.
+func TestBootScript_AfterAStop(t *testing.T) {
+	ci.Parallel(t)
+	for name, there := range map[string][]string{
+		"before the change": {"norca", "norca.new"},
+		"in the change":     {"norca.new", "norca.old"},
+		"after the change":  {"norca", "norca.old"},
+		"something else":    {"norca", "norca.old/norca"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newGuest(t)
+			must.NoError(t, os.RemoveAll(filepath.Join(g.dir, "etc", "norca")))
+			for _, d := range there {
+				must.NoError(t, os.MkdirAll(filepath.Join(g.dir, "etc", d, "local"), 0o755))
+				must.NoError(t, os.WriteFile(filepath.Join(g.dir, "etc", d, "local", "old"), nil, 0o600))
+			}
+			must.NoError(t, os.WriteFile(filepath.Join(g.disk, "norca.tar"), readISO(t, write(t, content())).data(t, "norca.tar"), 0o600))
+			out, err := g.boot(t)
+			must.NoError(t, err, must.Sprint(string(out)))
+			must.Eq(t, "a = 1\n", g.read(t, "local/app.conf"))
+			must.FileNotExists(t, filepath.Join(g.dir, "etc", "norca", "local", "old"))
+			g.clean(t)
+		})
+	}
+}
+
 // clean checks that nothing is left beside the directory.
 func (g *guest) clean(t *testing.T) {
 	t.Helper()
