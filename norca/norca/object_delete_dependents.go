@@ -31,7 +31,9 @@ import (
 // group, which its operator (outside this tree) then acts on as the deletion
 // policy of the group says, and with an issuer gone the servers issue and
 // renew nothing for the certificates that name it (certificateOperator
-// refusal, IssuerNotFound). The collector also stops the jobs that depend on
+// refusal, IssuerNotFound). And for a source of VM images: only somebody with
+// the right on the whole cluster writes one, and without it no VM of any
+// namespace gets its images. The collector also stops the jobs that depend on
 // a deleted object, which needs the right to stop a job in the same way.
 //
 // For every guarded kind the deleter of an owner needs "write" on the kind
@@ -129,6 +131,14 @@ var (
 		takes:   "the issuing of the certificates that name it (nothing is issued or renewed for them any more; what they have stays until it expires)",
 		missing: missingObjectDeletion,
 	}
+	// Only somebody with the right on the whole cluster writes a source of
+	// images. The deletion of an owner in a namespace must not be a way
+	// around that.
+	vmStoreDeletionGuard = &deletionGuard{
+		unnamed: "a source of VM images that depends on it",
+		takes:   "the images of the source (no VM that names one of them starts on a node that does not have it)",
+		missing: missingObjectDeletion,
+	}
 )
 
 // objectDeletionGuard returns what the deletion of the object takes with it
@@ -154,6 +164,8 @@ func objectDeletionGuard(obj *structs.CustomObject) *deletionGuard {
 		return certificateIssuerDeletionGuard
 	case obj.Group == structs.NodeScalingGroup && obj.Kind == structs.NodeGroupKind:
 		return nodeGroupDeletionGuard
+	case isVMStoreKind(obj.Group, obj.Kind):
+		return vmStoreDeletionGuard
 	}
 	return nil
 }
@@ -161,7 +173,7 @@ func objectDeletionGuard(obj *structs.CustomObject) *deletionGuard {
 // objectDeletionDestroys reports whether the deletion of the object makes the
 // servers delete, or let go of, something beyond the object: data in the
 // storage, the resources of a tenant, a certificate, the certificates of an
-// issuer, the nodes of a node group.
+// issuer, the nodes of a node group, the images of a source.
 func objectDeletionDestroys(obj *structs.CustomObject) bool {
 	return objectDeletionGuard(obj) != nil
 }
@@ -249,8 +261,8 @@ func dependentJobs(snap *state.StateSnapshot, owner *structs.CustomObject, deps 
 //   - for every dependent object whose deletion takes more than the object
 //     with it (objectDeletionGuard: data in the storage, the resources of a
 //     tenant, a certificate, the certificates of an issuer, the nodes of a
-//     node group), the rights of its guard: "write" on its kind, and the
-//     rights of the volume API where storage goes;
+//     node group, the images of a source), the rights of its guard: "write"
+//     on its kind, and the rights of the volume API where storage goes;
 //   - for every dependent object that is managed (managed_by), guarded or
 //     not, to be its manager (checkObjectManagedBy; review findings JOG-25
 //     and JOG-27): otherwise an owner would be the way around the

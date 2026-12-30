@@ -1155,8 +1155,21 @@ func (c *CustomObject) Apply(args *structs.CustomObjectApplyRequest, reply *stru
 			if isRiggerOperationKind(kind.Group, kind.Kind) {
 				return nil, "", checkRiggerOperationWrite()
 			}
+			// A source of VM images: its spec, and one default source.
+			if isVMStoreKind(kind.Group, kind.Kind) {
+				if err := checkVMStoreApply(snap, obj); err != nil {
+					return nil, "", err
+				}
+			}
 			return obj, operation, nil
 		},
+	}
+	if makesDefaultVMStore(args, spec) {
+		unlock, err := c.lockDefaultVMStore(args)
+		if err != nil {
+			return err
+		}
+		defer unlock()
 	}
 	return c.writeObject(w, reply)
 }
@@ -1217,6 +1230,9 @@ func (c *CustomObject) UpdateStatus(args *structs.CustomObjectStatusRequest, rep
 			}
 			if isRiggerOperationKind(kind.Group, kind.Kind) {
 				return nil, "", checkRiggerOperationWrite()
+			}
+			if isVMStoreKind(kind.Group, kind.Kind) {
+				return nil, "", checkVMStoreStatusWrite()
 			}
 			obj := existing.Copy()
 			obj.ModifyTime = time.Now().UnixNano()
