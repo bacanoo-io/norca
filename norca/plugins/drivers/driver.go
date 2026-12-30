@@ -233,6 +233,10 @@ type NetworkIsolationSpec struct {
 	Path        string
 	Labels      map[string]string
 	HostsConfig *HostsConfig
+
+	// NetworkStatus is nil if nothing gave the network an address. Only internal
+	// drivers get it; it is not part of the plugin protocol.
+	NetworkStatus *NetworkStatus
 }
 
 type HostsConfig struct {

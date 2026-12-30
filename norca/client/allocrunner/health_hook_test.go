@@ -45,6 +45,7 @@ type mockHealthSetter struct {
 	isDeploy   *bool
 	taskEvents map[string]*structs.TaskEvent
 	taskStates map[string]*structs.TaskState // those of the runner, nil for those of the alloc
+	readiness  map[string]func() (bool, error)
 	mu         sync.Mutex
 
 	healthCh chan allocHealth
@@ -74,6 +75,8 @@ func (m *mockHealthSetter) SetHealth(healthy bool, deploymentID string, taskEven
 }
 
 func (m *mockHealthSetter) TaskStates() map[string]*structs.TaskState { return m.taskStates }
+
+func (m *mockHealthSetter) Readiness() map[string]func() (bool, error) { return m.readiness }
 
 func (m *mockHealthSetter) ClearHealth() {
 	m.mu.Lock()

@@ -222,3 +222,18 @@ func TestTaskStats_NotMeasured(t *testing.T) {
 		}
 	}
 }
+
+// The address of the allocation is only for internal drivers: an external one gets the
+// same bytes as without it.
+func TestNetworkStatus_NotInTheProtocol(t *testing.T) {
+	ci.Parallel(t)
+	config := func(status *NetworkStatus) *TaskConfig {
+		return &TaskConfig{ID: "id", NetworkIsolation: &NetworkIsolationSpec{
+			Mode: NetIsolationModeGroup, Path: "/ns", NetworkStatus: status,
+		}}
+	}
+	with := config(&NetworkStatus{Interface: "eth0", Addresses: []string{"172.26.64.9", "fd00::9"}})
+	without := config(nil)
+	must.Eq(t, taskConfigToProto(without).String(), taskConfigToProto(with).String())
+	must.Eq(t, without.NetworkIsolation, taskConfigFromProto(taskConfigToProto(with)).NetworkIsolation)
+}

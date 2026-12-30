@@ -92,6 +92,17 @@ func (a *allocHealthSetter) TaskStates() map[string]*structs.TaskState {
 	return states
 }
 
+// Readiness returns the tasks whose driver says when they are ready.
+func (a *allocHealthSetter) Readiness() map[string]func() (bool, error) {
+	readiness := make(map[string]func() (bool, error))
+	for name, tr := range a.ar.tasks {
+		if ready := tr.Readiness(); ready != nil {
+			readiness[name] = ready
+		}
+	}
+	return readiness
+}
+
 // initRunnerHooks initializes the runners hooks.
 func (ar *allocRunner) initRunnerHooks(config *clientconfig.Config) error {
 	hookLogger := ar.logger.Named("runner_hook")

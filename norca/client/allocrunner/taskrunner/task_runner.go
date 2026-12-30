@@ -172,6 +172,11 @@ type TaskRunner struct {
 	// driver is the driver for the task.
 	driver drivers.DriverPlugin
 
+	// readinessReporter is the driver, if it is one (Norca). It is set once, so an
+	// update of the job can read it while the task runner sets driver anew. That
+	// is only for an external plugin that died, and such a plugin is no reporter.
+	readinessReporter drivers.ReadinessReporter
+
 	// driverCapabilities is the set capabilities the driver supports
 	driverCapabilities *drivers.Capabilities
 
@@ -549,6 +554,7 @@ func NewTaskRunner(config *Config) (*TaskRunner, error) {
 		tr.logger.Error("failed to create driver", "error", err)
 		return nil, err
 	}
+	tr.readinessReporter, _ = tr.driver.(drivers.ReadinessReporter)
 
 	// Use the client secret only as the initial value; the identity hook will
 	// update this with a workload identity if one is available
@@ -1652,9 +1658,19 @@ func (tr *TaskRunner) updateStateImpl(state string) error {
 // Events are persisted locally and sent to the server, but errors are simply
 // logged. Use AppendEvent to simply add a new event.
 func (tr *TaskRunner) EmitEvent(event *structs.TaskEvent) {
+	tr.replaceEvent(nil, event)
+}
+
+// replaceEvent is EmitEvent for the progress of one long step (Norca). The event takes the
+// place of old, unless another one came after old. The task keeps its last events only, and
+// the progress would push out why the task started again.
+func (tr *TaskRunner) replaceEvent(old, event *structs.TaskEvent) {
 	tr.stateLock.Lock()
 	defer tr.stateLock.Unlock()
 
+	if n := len(tr.state.Events); old != nil && n > 0 && tr.state.Events[n-1] == old {
+		tr.state.Events = tr.state.Events[:n-1]
+	}
 	tr.appendEvent(event)
 
 	if err := tr.stateDB.PutTaskState(tr.allocID, tr.taskName, tr.state); err != nil {
