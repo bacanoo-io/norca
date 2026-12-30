@@ -25,6 +25,32 @@ func TestContract(t *testing.T) {
 	})
 }
 
+// TestContract_LateWork: the same with a daemon that does, when it answers
+// again, what its callers gave up.
+func TestContract_LateWork(t *testing.T) {
+	RunHypervisorTests(t, func(testing.TB) *Host {
+		f := New()
+		h := newHost(f, f)
+		h.Hang = hangAll(f, f.HangThenDo)
+		return h
+	})
+}
+
+// hangAll holds up all calls of the fake.
+func hangAll(f *Fake, hang func(call string) (release func())) func(testing.TB) func() {
+	return func(testing.TB) func() {
+		var releases []func()
+		for call := range f.known {
+			releases = append(releases, hang(call))
+		}
+		return func() {
+			for _, release := range releases {
+				release()
+			}
+		}
+	}
+}
+
 // newHost is a host with the fake, seen through h.
 func newHost(f *Fake, h virt.Hypervisor) *Host {
 	n := 0
@@ -43,17 +69,7 @@ func newHost(f *Fake, h virt.Hypervisor) *Host {
 		},
 		Timeout: 2 * time.Second,
 		Alive:   func(_ testing.TB, id virt.VMID) bool { return f.Alive(id) },
-		Hang: func(testing.TB) func() {
-			var releases []func()
-			for call := range f.known {
-				releases = append(releases, f.Hang(call))
-			}
-			return func() {
-				for _, release := range releases {
-					release()
-				}
-			}
-		},
+		Hang:    hangAll(f, f.Hang),
 		Lose: func(testing.TB) func() {
 			f.Lose()
 			return f.Return

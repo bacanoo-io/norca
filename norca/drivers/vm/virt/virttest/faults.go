@@ -22,7 +22,15 @@ type faults struct {
 	history []string
 	errs    map[string]error
 	late    map[string]time.Duration
-	hangs   map[string][]chan struct{}
+	hangs   map[string][]*hang
+}
+
+// hang holds up calls until open is closed.
+type hang struct {
+	open     chan struct{}
+	thenDo   bool     // work that was given up is done at the release
+	released bool     // needs faults.mu, as givenUp
+	givenUp  []func() // in the order in which the callers gave up
 }
 
 // newFaults takes the interfaces that the fake implements. Their methods with a
@@ -40,7 +48,7 @@ func newFaults(interfaces ...reflect.Type) *faults {
 		known: known,
 		errs:  map[string]error{},
 		late:  map[string]time.Duration{},
-		hangs: map[string][]chan struct{}{},
+		hangs: map[string][]*hang{},
 	}
 }
 
@@ -59,19 +67,47 @@ func (f *faults) Fail(call string, err error) {
 }
 
 // Hang holds up each new call with this name until release. The calls that
-// still wait then go on. A call whose context ended before is never done.
-func (f *faults) Hang(call string) (release func()) {
+// still wait then go on. A call that was given up, because its context ended, is
+// never done.
+func (f *faults) Hang(call string) (release func()) { return f.hang(call, false) }
+
+// HangThenDo is Hang with a daemon that has the call already: release also does
+// the calls that were given up, and nobody gets their answer. When release
+// returns, they are done.
+func (f *faults) HangThenDo(call string) (release func()) { return f.hang(call, true) }
+
+func (f *faults) hang(call string, thenDo bool) (release func()) {
 	f.mustKnow(call)
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	gate := make(chan struct{})
-	f.hangs[call] = append(f.hangs[call], gate)
+	h := &hang{open: make(chan struct{}), thenDo: thenDo}
+	f.hangs[call] = append(f.hangs[call], h)
 	return sync.OnceFunc(func() {
 		f.mu.Lock()
-		defer f.mu.Unlock()
-		f.hangs[call] = slices.DeleteFunc(f.hangs[call], func(g chan struct{}) bool { return g == gate })
-		close(gate)
+		f.hangs[call] = slices.DeleteFunc(f.hangs[call], func(other *hang) bool { return other == h })
+		h.released = true
+		givenUp := h.givenUp
+		f.mu.Unlock()
+		for _, work := range givenUp {
+			work()
+		}
+		close(h.open)
 	})
+}
+
+// wait returns false if the caller gave up. work is what is left to do then.
+func (f *faults) wait(ctx context.Context, h *hang, work func()) bool {
+	select {
+	case <-h.open:
+		return true
+	case <-ctx.Done():
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if h.thenDo && !h.released {
+		h.givenUp = append(h.givenUp, work)
+	}
+	return false
 }
 
 // Late lets the answer of each call with this name come after d. The work is
@@ -110,27 +146,34 @@ func answer[T any](ctx context.Context, f *faults, call string, work func() (T, 
 
 	f.mu.Lock()
 	f.history = append(f.history, call)
-	gates := slices.Clone(f.hangs[call])
+	hangs := slices.Clone(f.hangs[call])
 	f.mu.Unlock()
 
-	for _, gate := range gates {
-		select {
-		case <-gate:
-		case <-ctx.Done():
+	// tryWork does nothing if the call is to fail.
+	tryWork := func() (T, error) {
+		f.mu.Lock()
+		err := f.errs[call]
+		f.mu.Unlock()
+		if err != nil {
+			return none, err
 		}
+		return work()
 	}
+
+	// A call whose context has ended before never comes to the daemon.
 	if ctx.Err() != nil {
 		return none, ctx.Err()
 	}
-
-	f.mu.Lock()
-	err, late := f.errs[call], f.late[call]
-	f.mu.Unlock()
-
-	result := none
-	if err == nil {
-		result, err = work()
+	for _, h := range hangs {
+		if !f.wait(ctx, h, func() { _, _ = tryWork() }) {
+			return none, ctx.Err()
+		}
 	}
+
+	result, err := tryWork()
+	f.mu.Lock()
+	late := f.late[call]
+	f.mu.Unlock()
 	if late > 0 {
 		select {
 		case <-time.After(late):

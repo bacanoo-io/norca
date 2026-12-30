@@ -84,6 +84,64 @@ func TestFake_Hang(t *testing.T) {
 	})
 }
 
+// TestFake_HangThenDo: the caller gives up, looks and cleans up, and then the
+// daemon does what it was asked.
+func TestFake_HangThenDo(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := New()
+		spec, waiting := newSpec("vm"), newSpec("waiting")
+		must.NoError(t, f.Define(t.Context(), spec))
+		must.NoError(t, f.Define(t.Context(), waiting))
+		release := f.HangThenDo("Start")
+
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		must.ErrorIs(t, f.Start(ctx, spec.ID), context.DeadlineExceeded)
+		mustState(t, f, spec.ID, virt.State{Phase: virt.PhaseDefined})
+		must.NoError(t, f.PowerOff(t.Context(), spec.ID))
+
+		// A call whose context has ended before never comes to the daemon.
+		must.ErrorIs(t, f.Start(ctx, waiting.ID), context.DeadlineExceeded)
+
+		release()
+		mustState(t, f, spec.ID, virt.State{Phase: virt.PhaseRunning})
+		mustState(t, f, waiting.ID, virt.State{Phase: virt.PhaseDefined})
+
+		// It is done once, and new calls do not hang any more.
+		must.NoError(t, f.PowerOff(t.Context(), spec.ID))
+		release()
+		must.False(t, f.Alive(spec.ID))
+		must.NoError(t, f.Start(t.Context(), waiting.ID))
+	})
+}
+
+// TestFake_HangThenDo_Order: what was given up is done in the order of the calls,
+// and a call that still waits goes on.
+func TestFake_HangThenDo_Order(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := New()
+		spec := newSpec("vm")
+		release := f.HangThenDo("Define")
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		must.Error(t, f.Define(ctx, spec))
+		ctx, cancel = context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		second := *spec
+		second.VCPUs = 7
+		must.Error(t, f.Define(ctx, &second))
+		must.Nil(t, f.Spec(spec.ID))
+
+		done := make(chan error, 1)
+		go func() { done <- f.Define(t.Context(), newSpec("waiting")) }()
+		synctest.Wait()
+		release()
+		must.NoError(t, <-done)
+		must.Eq(t, 7, f.Spec(spec.ID).VCPUs)
+		must.NotNil(t, f.Spec(newSpec("waiting").ID))
+	})
+}
+
 func TestFake_Late(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := New()
