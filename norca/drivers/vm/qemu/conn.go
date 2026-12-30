@@ -27,9 +27,14 @@ const (
 	// are calls for guests. Many guests can be silent at once, for example if their
 	// storage stands still. So there is always a place for the state of a guest or
 	// for a power off.
-	poolSize = 4
-	maxSlow  = 3
-	maxGuest = 2
+	//
+	// Of the calls for guests, at most maxDoubtful are those that probably get no
+	// answer: tries for a guest that is silent already, and all calls to agents. So
+	// they leave a place for the shutdown of a guest that is well.
+	poolSize    = 4
+	maxSlow     = 3
+	maxGuest    = 2
+	maxDoubtful = 1
 
 	// The limits of one call, after it got a connection.
 	limitCall     = 10 * time.Second
@@ -79,9 +84,10 @@ type pool struct {
 
 	// The places of the calls. Who needs several takes them in this order, so
 	// that nobody holds one that the other waits for.
-	guestPlaces chan struct{}
-	slowPlaces  chan struct{}
-	places      chan struct{} // of all calls
+	doubtfulPlaces chan struct{}
+	guestPlaces    chan struct{}
+	slowPlaces     chan struct{}
+	places         chan struct{} // of all calls
 
 	mu     sync.Mutex
 	closed bool
@@ -111,8 +117,9 @@ func newPool(socket string, size int, log hclog.Logger) *pool {
 		done:   make(chan struct{}),
 		places: make(chan struct{}, size),
 
-		guestPlaces: make(chan struct{}, maxGuest),
-		slowPlaces:  make(chan struct{}, maxSlow),
+		doubtfulPlaces: make(chan struct{}, maxDoubtful),
+		guestPlaces:    make(chan struct{}, maxGuest),
+		slowPlaces:     make(chan struct{}, maxSlow),
 
 		conns:  map[*conn]struct{}{},
 		guests: map[respondent]*guest{},

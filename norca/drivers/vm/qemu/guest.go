@@ -43,6 +43,7 @@ type guest struct {
 	silent  chan struct{} // closed while the guest is silent
 	quiet   bool          // the same as a value
 	retryAt time.Time
+	askedAt time.Time // the last time somebody wanted to ask
 	trying  bool
 	urged   bool // a shutdown was tried in this silence
 	urging  bool // the call that tries now is this shutdown
@@ -93,6 +94,7 @@ func (p *pool) ask(ctx context.Context, id respondent, urgent bool, f func(*goli
 		g = &guest{turn: make(chan struct{}, 1), silent: make(chan struct{})}
 		p.guests[id] = g
 	}
+	g.askedAt = time.Now()
 	trying := g.quiet
 	if trying {
 		early := time.Now().Before(g.retryAt)
@@ -115,9 +117,13 @@ func (p *pool) ask(ctx context.Context, id respondent, urgent bool, f func(*goli
 		p.leave(id, g, trying, errNotAsked)
 		return err
 	}
+	places := []chan struct{}{p.guestPlaces, p.slowPlaces, p.places}
+	if trying || id.agent {
+		places = append([]chan struct{}{p.doubtfulPlaces}, places...)
+	}
 	result := make(chan error, 1)
 	go func() {
-		err := p.do(ctx, p.limit, true, f, p.guestPlaces, p.slowPlaces, p.places)
+		err := p.do(ctx, p.limit, true, f, places...)
 		p.leave(id, g, trying, err)
 		<-g.turn
 		result <- err
@@ -182,7 +188,7 @@ func (p *pool) leave(id respondent, g *guest, trying bool, err error) {
 
 	now := time.Now()
 	maps.DeleteFunc(p.guests, func(_ respondent, g *guest) bool {
-		return g.users == 0 && (!g.quiet || now.After(g.retryAt.Add(forgetAfter)))
+		return g.users == 0 && (!g.quiet || now.After(g.askedAt.Add(forgetAfter)))
 	})
 }
 

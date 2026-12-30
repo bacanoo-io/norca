@@ -323,6 +323,89 @@ func TestPool_SilentGuestsLeaveAPlace(t *testing.T) {
 	}
 }
 
+// quiet counts the guests that are known as silent.
+func quiet(p *pool) (n int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, g := range p.guests {
+		if g.quiet {
+			n++
+		}
+	}
+	return n
+}
+
+// A healthy guest can be shut down while many others are silent. As long as
+// nobody knows yet that they are, their first calls hold both places for guests,
+// and a shutdown can be refused. After that it never is.
+func TestShutdown_BesideSilentGuests(t *testing.T) {
+	for _, silent := range []int{20, 40} {
+		t.Run(fmt.Sprint(silent), func(t *testing.T) {
+			bubble(t, func(t *testing.T, p *pool, d *daemon) {
+				defer d.hang(func(r request) bool { return r.guest != "well" && r.proc == callState })()
+				ctx, cancel := context.WithCancel(t.Context())
+				var wg sync.WaitGroup
+				defer wg.Wait()
+				defer cancel()
+				begin := time.Now()
+				for i := range silent {
+					name := fmt.Sprintf("silent%d", i)
+					wg.Go(func() {
+						for ctx.Err() == nil {
+							p.guest(ctx, virt.VMID(name), state(name))
+							time.Sleep(time.Second)
+						}
+					})
+				}
+				synctest.Wait()
+
+				asked, refused, first := 0, 0, time.Duration(0)
+				for quiet(p) < silent {
+					must.Less(t, 30*time.Minute, time.Since(begin))
+					asked++
+					err := p.shutdown(t.Context(), "well", state("well"))
+					switch {
+					case err != nil:
+						must.ErrorIs(t, err, errNotAsked)
+						refused++
+					case first == 0:
+						first = time.Since(begin)
+					}
+					time.Sleep(time.Second)
+				}
+				t.Logf("all are known after %v; until then %d of %d shutdowns were refused, the first one got through after %v",
+					time.Since(begin), refused, asked, first)
+
+				for known := time.Now(); time.Since(known) < 10*time.Minute; time.Sleep(time.Second) {
+					start := time.Now()
+					must.NoError(t, p.shutdown(t.Context(), "well", state("well")))
+					must.Eq(t, 0, time.Since(start))
+				}
+			})
+		})
+	}
+}
+
+// Agents that do not answer never hold up a shutdown, also not at first.
+func TestShutdown_BesideDeadAgents(t *testing.T) {
+	bubble(t, func(t *testing.T, p *pool, d *daemon) {
+		release := d.hang(stateOf("agent"))
+		var wg sync.WaitGroup
+		for i := range 20 {
+			wg.Go(func() { must.Error(t, p.agent(t.Context(), virt.VMID(fmt.Sprint(i)), state("agent"))) })
+		}
+		synctest.Wait()
+		must.Len(t, 1, d.got(stateOf("agent")))
+		start := time.Now()
+		for i := range 20 {
+			must.NoError(t, p.shutdown(t.Context(), virt.VMID(fmt.Sprint(i)), state("acpi")))
+		}
+		must.Eq(t, 0, time.Since(start))
+		wg.Wait()
+		release()
+	})
+}
+
 func TestPool_StartsLeaveAPlace(t *testing.T) {
 	bubble(t, func(t *testing.T, p *pool, d *daemon) {
 		release := d.hang(func(r request) bool { return r.guest == "starts" || r.guest == "silent" })
