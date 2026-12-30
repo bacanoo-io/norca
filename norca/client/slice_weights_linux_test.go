@@ -13,12 +13,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/client/allocrunner/interfaces"
+	arstate "github.com/bacanoo-io/norca/norca/client/allocrunner/state"
 	"github.com/bacanoo-io/norca/norca/client/config"
 	"github.com/bacanoo-io/norca/norca/client/lib/cgutil"
+	"github.com/bacanoo-io/norca/norca/client/state"
 	ctestutil "github.com/bacanoo-io/norca/norca/client/testutil"
+	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/hashicorp/go-hclog"
 	"github.com/shoenig/test/must"
 	"github.com/shoenig/test/wait"
 )
@@ -103,4 +108,36 @@ func TestClient_SliceWeights(t *testing.T) {
 	client.cpusetManager.RemoveAlloc(vm.ID)
 	tree.become("300", "100")
 	client.cpusetManager.RemoveAlloc(task.ID)
+}
+
+// TestClient_SliceWeights_Restored: a new client counts the restored allocations before it looks
+// at the weights, and not only when their runners say so. The runners of this test never do.
+func TestClient_SliceWeights_Restored(t *testing.T) {
+	tree := newWeightTree(t)
+	tree.set("40", "160")
+
+	ended := weightAlloc("vm", 9000)
+	db := state.NewMemDB(testlog.HCLogger(t))
+	for _, alloc := range []*structs.Allocation{weightAlloc("exec", 1000), weightAlloc("vm", 4000), ended} {
+		must.NoError(t, db.PutAllocation(alloc))
+		must.NoError(t, db.PutTaskState(alloc.ID, "web", &structs.TaskState{State: structs.TaskStateRunning}))
+	}
+	client, cleanup := TestClient(t, func(c *config.Config) {
+		c.CgroupParent = tree.parent
+		c.DevMode = false
+		c.StateDBFactory = func(hclog.Logger, string) (state.StateDB, error) { return db, nil }
+		c.AllocRunnerFactory = func(conf *config.AllocRunnerConfig) (interfaces.AllocRunner, error) {
+			runner := &emptyAllocRunner{c: conf.StateUpdater, alloc: conf.Alloc, allocState: &arstate.State{}}
+			if conf.Alloc.ID == ended.ID {
+				runner.allocState.ClientStatus = structs.AllocClientStatusComplete
+			}
+			return runner, nil
+		}
+	})
+	defer func() { must.NoError(t, cleanup()) }()
+	must.Eq(t, 3, client.NumAllocs())
+
+	// 2000 MHz of tasks and 4000 of VMs: the restored ones count, but not the one that has ended.
+	client.cpusetManager.AddAlloc(weightAlloc("exec", 1000))
+	tree.become("67", "133")
 }

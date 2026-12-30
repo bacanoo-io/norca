@@ -728,8 +728,8 @@ func NewClient(cfg *config.Config, consulCatalog consul.CatalogAPI, consulProxie
 		return nil, fmt.Errorf("failed to restore state")
 	}
 
-	// Weigh the tasks and the VMs against each other, from here on with the
-	// restored allocations (Norca).
+	// Weigh the tasks and the VMs against each other (Norca). The restored
+	// allocations are counted by now.
 	c.shutdownGroup.Go(c.weighSlices)
 
 	// Serve the data of the restored allocations to their replacements in
@@ -1534,6 +1534,7 @@ func (c *Client) restoreState() error {
 	// All allocs restored successfully, run them! The runners of a resumed
 	// resync run too: their destroy waits for Run.
 	c.allocLock.Lock()
+	c.weighRestored()
 	for _, ar := range c.allocs {
 		go ar.Run()
 	}
