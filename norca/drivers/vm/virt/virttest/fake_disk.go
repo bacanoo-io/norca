@@ -54,7 +54,7 @@ func (d *Disks) Convert(ctx context.Context, src, _, dst string, maxBytes int64)
 		}
 		data := diskData(size, content)
 		if need := int64(len(data)); need > maxBytes {
-			return fmt.Errorf("the disk of %s needs %d bytes, and it may take %d", src, need, maxBytes)
+			return fmt.Errorf("%w: the disk of %s needs %d bytes, and it may take %d", virt.ErrNeedsMore, src, need, maxBytes)
 		}
 		return writeDisk(dst, data)
 	})

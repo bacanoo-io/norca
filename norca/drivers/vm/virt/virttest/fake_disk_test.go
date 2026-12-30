@@ -66,7 +66,7 @@ func TestDisks_Refuse(t *testing.T) {
 	content, err := os.ReadFile(base)
 	must.NoError(t, err)
 	for _, most := range []int64{int64(len(content)) - 1, 0, -1} {
-		must.Error(t, d.Convert(t.Context(), image, "raw", dst, most))
+		must.ErrorIs(t, d.Convert(t.Context(), image, "raw", dst, most), virt.ErrNeedsMore)
 		_, err = os.Stat(dst)
 		must.ErrorIs(t, err, os.ErrNotExist)
 	}

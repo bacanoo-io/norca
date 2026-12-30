@@ -61,7 +61,7 @@ func (m *Images) inspect(ctx context.Context, path, format string) (int64, error
 		return 0, err
 	}
 	if err := checkHeader(head, format); err != nil {
-		return 0, err
+		return 0, fmt.Errorf("%w: %w", virt.ErrBadImage, err)
 	}
 	answer, err := m.run(ctx, toolCall{
 		dir:  filepath.Dir(path),
@@ -72,7 +72,11 @@ func (m *Images) inspect(ctx context.Context, path, format string) (int64, error
 	if err != nil {
 		return 0, err
 	}
-	return checkInfo(answer, format)
+	size, err := checkInfo(answer, format)
+	if err != nil {
+		return 0, fmt.Errorf("%w: %w", virt.ErrBadImage, err)
+	}
+	return size, nil
 }
 
 // imageHead returns the start of an image. It opens neither a link nor
@@ -119,8 +123,8 @@ func (m *Images) Convert(ctx context.Context, src, srcFormat, dst string, maxByt
 			file: limit,
 		})
 		if errors.Is(err, errToolFile) && limit == uint64(maxBytes) {
-			return fmt.Errorf("the image %s needs more than the pool can give: a guest sees %s, and the file of the disk may have %s",
-				src, humanize.IBytes(uint64(size)), humanize.IBytes(limit))
+			return fmt.Errorf("the image %s needs more than the pool can give (%w): a guest sees %s, and the file of the disk may have %s",
+				src, virt.ErrNeedsMore, humanize.IBytes(uint64(size)), humanize.IBytes(limit))
 		}
 		return err
 	})

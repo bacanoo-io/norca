@@ -3,7 +3,19 @@
 
 package virt
 
-import "context"
+import (
+	"context"
+	"errors"
+)
+
+var (
+	// ErrNeedsMore says that the file of a disk needs more than maxBytes.
+	ErrNeedsMore = errors.New("the disk needs more space than it may take")
+
+	// ErrBadImage says that a file is no image of its format, or one that is not
+	// supported. That does not change, whoever looks at it again.
+	ErrBadImage = errors.New("the image cannot be used")
+)
 
 // DiskFormat makes the disks of VMs in the format of one hypervisor. All calls
 // end with their context.
@@ -24,7 +36,8 @@ type DiskFormat interface {
 
 	// Convert writes the content of src into a new disk of this format. A small
 	// image can become a very large disk, whatever its own size is. So maxBytes is
-	// the most that the new file may take, and an image that needs more is an error.
+	// the most that the new file may take, and an image that needs more gets
+	// ErrNeedsMore.
 	// The caller gives what it can spare. Calls at the same time do not know of each
 	// other, so while one runs, its maxBytes is not there for the next one. There is no
 	// value for "no limit": 0 or less is an error too.
