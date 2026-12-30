@@ -64,6 +64,7 @@ func (h jobVMHook) Mutate(job *structs.Job) (*structs.Job, []error, error) {
 	if err != nil {
 		return nil, nil, asServerError(err)
 	}
+	var warnings []error
 	for _, tg := range job.TaskGroups {
 		for _, task := range tg.Tasks {
 			if !isVMTask(task) {
@@ -80,28 +81,35 @@ func (h jobVMHook) Mutate(job *structs.Job) (*structs.Job, []error, error) {
 				}
 			}
 			constraints := vmConstraints(tg, config)
-			if err := removeOldVMConstraints(snap, job, tg, constraints); err != nil {
+			removed, err := removeOldVMConstraints(snap, job, tg, constraints)
+			if err != nil {
 				return nil, nil, asServerError(err)
+			}
+			for _, constraint := range removed {
+				warnings = append(warnings, vmError(tg.Name, task.Name, fmt.Errorf(
+					"the constraint on %s is removed, because an earlier version of this VM needed it", constraint.LTarget)))
 			}
 			for _, constraint := range constraints {
 				mutateConstraint(constraintMatcherFull, tg, constraint)
 			}
 		}
 	}
-	return job, nil, nil
+	return job, warnings, nil
 }
 
-// removeOldVMConstraints removes the constraints that Mutate added for an earlier
+// removeOldVMConstraints removes and returns the constraints that Mutate added for an earlier
 // config of the VM, such as another machine type. They are in a job that somebody
 // reads from the servers, changes and submits.
 //
 // Its author can write the same constraint, and nothing in the job tells the two
 // apart. So one is only removed if a stored version of the job has a VM in this
 // group that needed it. All others stay.
-func removeOldVMConstraints(snap *state.StateSnapshot, job *structs.Job, tg *structs.TaskGroup, wanted []*structs.Constraint) error {
+func removeOldVMConstraints(snap *state.StateSnapshot, job *structs.Job, tg *structs.TaskGroup,
+	wanted []*structs.Constraint) (removed []*structs.Constraint, err error) {
+
 	versions, err := snap.JobVersionsByID(nil, job.Namespace, job.ID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var old []*structs.Constraint
 	for _, version := range versions {
@@ -117,9 +125,13 @@ func removeOldVMConstraints(snap *state.StateSnapshot, job *structs.Job, tg *str
 		}
 	}
 	tg.Constraints = slices.DeleteFunc(tg.Constraints, func(c *structs.Constraint) bool {
-		return slices.ContainsFunc(old, c.Equal) && !slices.ContainsFunc(wanted, c.Equal)
+		if !slices.ContainsFunc(old, c.Equal) || slices.ContainsFunc(wanted, c.Equal) {
+			return false
+		}
+		removed = append(removed, c)
+		return true
 	})
-	return nil
+	return removed, nil
 }
 
 // vmConstraints returns the constraints on the nodes that can run the VM.
@@ -207,9 +219,9 @@ func (h jobVMHook) Validate(job *structs.Job) ([]error, error) {
 				warn(task.Name, warning)
 			}
 			if task.KillTimeout < shortVMKillTimeout {
-				warn(task.Name, errors.New("kill_timeout is under a minute: then the VM is turned off, also if the shutdown of the guest "+
-					`is not over. Set for example kill_timeout = "2m". A client allows at most its max_kill_timeout, which is 30s `+
-					"if its config does not say it"))
+				warn(task.Name, errors.New("kill_timeout is under a minute. When it is over, the VM is turned off, also if the guest is still "+
+					`shutting down. Set for example kill_timeout = "2m", and max_kill_timeout in the config of the clients to at least `+
+					"the same: its default is 30s, and a longer kill_timeout is cut to it"))
 			}
 			if job.Type == structs.JobTypeService && !config.Agent && !groupHasCheck(tg) {
 				warn(task.Name, errors.New("nothing says if the guest works, so an update goes on as soon as the VM runs: "+

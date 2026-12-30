@@ -643,7 +643,9 @@ func TestJobVM_Warns(t *testing.T) {
 	defer cleanup()
 
 	const noSign, noPort = "nothing says if the guest works", "all ports of the group go to the VM"
-	const shortKill = `kill_timeout is under a minute: then the VM is turned off, also if the shutdown of the guest is not over`
+	const shortKill = `kill_timeout is under a minute. When it is over, the VM is turned off, also if the guest is still shutting down. ` +
+		`Set for example kill_timeout = "2m", and max_kill_timeout in the config of the clients to at least the same: ` +
+		`its default is 30s, and a longer kill_timeout is cut to it`
 	noAgent := func(_ *structs.TaskGroup, task *structs.Task) { delete(task.Config, "agent") }
 	tests := []struct {
 		name   string
@@ -659,7 +661,6 @@ func TestJobVM_Warns(t *testing.T) {
 		}, noSign},
 		{"kill_timeout under a minute", func(_ *structs.TaskGroup, task *structs.Task) { task.KillTimeout = time.Minute - 1 }, shortKill},
 		{"no kill_timeout", func(_ *structs.TaskGroup, task *structs.Task) { task.KillTimeout = 0 }, shortKill},
-		{"kill_timeout of the client", func(_ *structs.TaskGroup, task *structs.Task) { task.KillTimeout = 0 }, "max_kill_timeout"},
 		{"another task", func(tg *structs.TaskGroup, _ *structs.Task) { tg.Tasks = append(tg.Tasks, otherTask("logs")) }, ""},
 		{"another task with a service", func(tg *structs.TaskGroup, _ *structs.Task) {
 			other := otherTask("logs")
@@ -822,9 +823,15 @@ func TestJobVM_ConstraintsFollowTheConfig(t *testing.T) {
 	must.Eq(t, append(slices.Clone(ownNames), qemu, uefi, old, cni, now), constraintsOfVM(c.storedJob(copied).TaskGroups[0]))
 
 	changed := change(c.storedJob(job))
-	for range 2 {
-		_, err = c.registerVMJob(changed)
+	for i := range 2 {
+		resp, err := c.registerVMJob(changed)
 		must.NoError(t, err)
+		// Each one that goes is said once.
+		for _, attribute := range []string{"firmware.uefi", "qemu.machine.pc-q35-7.2", "network.cni"} {
+			must.Eq(t, 1-i, strings.Count(resp.Warnings, `group "vm", task "vm": the constraint on ${attr.driver.vm.`+attribute+
+				`} is removed, because an earlier version of this VM needed it`), must.Sprint(resp.Warnings))
+		}
+		must.Eq(t, 3*(1-i), strings.Count(resp.Warnings, "is removed"))
 		stored := c.storedJob(job)
 		must.Eq(t, 1, stored.Version)
 		must.Eq(t, append(slices.Clone(ownNames), qemu, now), constraintsOfVM(stored.TaskGroups[0]))
