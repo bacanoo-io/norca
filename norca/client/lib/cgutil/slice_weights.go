@@ -4,6 +4,7 @@
 package cgutil
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -37,9 +38,10 @@ const (
 var vmGroups = []string{"norcavm.slice", "norcavm.partition"}
 
 // SplitWeights returns the weights of the group of the tasks and of the group of the VMs, from the
-// CPU that is reserved in each. Both together are always 200, twice the default, so their share
-// against the rest of the host stays as it is without a VM. With nothing reserved in one of them
-// there is nothing to compare, and both have the default.
+// CPU that is reserved in each. Both together are always 200, twice the default. So while both are
+// busy, their share against the rest of the host is that of two groups with the default. When the
+// VMs are idle, the tasks have less of the host than without VMs. With nothing reserved in one of
+// them there is nothing to compare, and both have the default.
 func SplitWeights(tasksMHz, vmsMHz int64) (tasks, vms uint64) {
 	const sum = 2 * defaultSliceWeight
 	if tasksMHz <= 0 || vmsMHz <= 0 {
@@ -55,8 +57,12 @@ func SplitWeights(tasksMHz, vmsMHz int64) (tasks, vms uint64) {
 // group: without this, all VMs together would get as much CPU as all tasks together, whatever they
 // reserved.
 //
-// On a node that has no VM it does not touch the groups. It writes nothing but these two weights,
-// and only in Run: an allocation never waits for it, and never fails because of it.
+// On a node that has no VM it does not touch the groups. After the last VM the tasks have the
+// weight again that they had before the first one. It writes nothing but these two weights, and
+// only in Run: an allocation never waits for it, and never fails because of it.
+//
+// What counts is what the allocations have reserved: a VM that has ended counts while another task
+// of its group runs.
 type SliceWeigher struct {
 	logger   hclog.Logger
 	root     string // of the tree
@@ -70,7 +76,8 @@ type SliceWeigher struct {
 	reserved map[string]reservedMHz
 
 	// only Run uses these
-	ours    bool   // the weights are to be looked at: there is a VM, or they are not as without one
+	shared  bool   // the weights are those for tasks and VMs, and are to be put back after the last VM
+	before  uint64 // the weight of the tasks before that, 0 if an earlier agent wrote the weights
 	lastErr string // what is in the log already
 }
 
@@ -128,12 +135,13 @@ func (w *SliceWeigher) wake() {
 }
 
 // Run writes the weights until the context ends: after each change of the allocations, and every
-// few seconds while the node has a VM. The weights stay when it ends, as the tasks and VMs do.
+// few seconds while the node has a VM. The weights stay when it ends, as the tasks and VMs do. The
+// restored allocations are to be added before, or the VMs that run would look like ended ones.
 func (w *SliceWeigher) Run(ctx context.Context) {
 	if w.off {
 		return
 	}
-	w.ours = w.leftFromBefore()
+	w.shared = w.leftFromBefore()
 	for {
 		var next <-chan time.Time
 		if w.look() {
@@ -141,6 +149,7 @@ func (w *SliceWeigher) Run(ctx context.Context) {
 		}
 		select {
 		case <-ctx.Done():
+			w.look() // the last VM may have ended just now
 			return
 		case <-w.changed:
 		case <-next:
@@ -152,30 +161,69 @@ func (w *SliceWeigher) Run(ctx context.Context) {
 // without a change of the allocations.
 func (w *SliceWeigher) look() bool {
 	all := w.sum()
-	if !all.hasVM && !w.ours {
+	if !all.hasVM && !w.shared {
 		return false
 	}
 	if w.nested {
-		if all.hasVM {
-			w.report(fmt.Errorf("the cgroup parent of the client is not directly below %s", w.root))
-		}
+		w.report(fmt.Errorf("the cgroup parent of the client is not directly below %s", w.root))
 		return false
 	}
 
 	// The group of the VMs comes with the first VM. Until then the tasks compete with none.
 	groups := w.vmDirs()
-	tasks, vms := uint64(defaultSliceWeight), uint64(defaultSliceWeight)
-	if len(groups) > 0 {
-		tasks, vms = SplitWeights(all.tasks, all.vms)
+	if all.hasVM && len(groups) > 0 {
+		w.report(w.share(all, groups))
+	} else if w.shared {
+		w.report(w.putBack(groups))
 	}
+	return all.hasVM || w.shared
+}
+
+// share gives the tasks and the VMs their weights. It keeps the one that the tasks have before.
+func (w *SliceWeigher) share(all reservedMHz, groups []string) error {
+	if !w.shared {
+		before, err := readWeight(w.tasksDir)
+		if err != nil {
+			if isDir(w.tasksDir) {
+				return err // what is not known cannot be put back
+			}
+			before = defaultSliceWeight
+		}
+		w.shared, w.before = true, before
+		if before != defaultSliceWeight {
+			w.logger.Info("the CPU weight of the cgroup of the tasks does not count while the node has a VM",
+				"path", w.tasksDir, "weight", before)
+		}
+	}
+	tasks, vms := SplitWeights(all.tasks, all.vms)
+	return w.setWeights(tasks, groups, vms)
+}
+
+// putBack gives the tasks the weight that they had before the VMs.
+func (w *SliceWeigher) putBack(groups []string) error {
+	weight := cmp.Or(w.before, defaultSliceWeight)
+	if err := w.setWeights(weight, groups, defaultSliceWeight); err != nil {
+		return err
+	}
+	if w.before == 0 {
+		w.logger.Info("the cgroup of the tasks has the default CPU weight now, this agent does not know the one from before the VMs",
+			"path", w.tasksDir, "weight", weight)
+	} else if weight != defaultSliceWeight {
+		w.logger.Info("the cgroup of the tasks has its own CPU weight again, no VM runs any more",
+			"path", w.tasksDir, "weight", weight)
+	}
+	w.shared = false
+	return nil
+}
+
+// setWeights writes the weights of the tasks and of the groups for VMs. One that fails does not
+// keep the others from theirs.
+func (w *SliceWeigher) setWeights(tasks uint64, groups []string, vms uint64) error {
 	errs := []error{w.setWeight(w.tasksDir, tasks)}
 	for _, dir := range groups {
 		errs = append(errs, w.setWeight(dir, vms))
 	}
-	err := errors.Join(errs...)
-	w.report(err)
-	w.ours = all.hasVM || err != nil
-	return w.ours
+	return errors.Join(errs...)
 }
 
 func (w *SliceWeigher) sum() reservedMHz {
@@ -204,20 +252,25 @@ func (w *SliceWeigher) report(err error) {
 		"error", err)
 }
 
-// leftFromBefore returns whether the weights are those that an agent wrote while the node had a
-// VM. It ended before it could set them back, and the VM may not come again.
+// leftFromBefore returns whether the weights are those that an earlier agent wrote for tasks and
+// VMs: both add up as they do then, or the tasks have exactly the weight that belongs to the
+// restored allocations. The group of the VMs can be gone or have another weight by now.
 func (w *SliceWeigher) leftFromBefore() bool {
 	if w.nested {
 		return false
 	}
+	tasks, err := readWeight(w.tasksDir)
+	if err != nil || tasks == defaultSliceWeight {
+		return false
+	}
 	for _, dir := range w.vmDirs() {
-		tasks, err1 := readWeight(w.tasksDir)
-		vms, err2 := readWeight(dir)
-		if err1 == nil && err2 == nil && tasks != defaultSliceWeight && tasks+vms == 2*defaultSliceWeight {
+		if vms, err := readWeight(dir); err == nil && tasks+vms == 2*defaultSliceWeight {
 			return true
 		}
 	}
-	return false
+	all := w.sum()
+	split, _ := SplitWeights(all.tasks, all.vms)
+	return all.hasVM && tasks == split
 }
 
 // vmDirs returns the groups for VMs that are there.

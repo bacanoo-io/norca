@@ -64,14 +64,14 @@ type weighTest struct {
 }
 
 // weigh runs f in a bubble of synctest, where the time between two looks costs nothing.
-func weigh(t *testing.T, f func(h *weighTest)) {
+func weigh(t *testing.T, f func(t *testing.T, h *weighTest)) {
 	ci.Parallel(t)
 	root := t.TempDir()
 	synctest.Test(t, func(t *testing.T) {
 		h := &weighTest{t: t, root: root, log: new(bytes.Buffer)}
 		h.set(testTasksGroup, "100")
 		h.newWeigher(testTasksGroup)
-		f(h)
+		f(t, h)
 	})
 }
 
@@ -112,6 +112,14 @@ func (h *weighTest) add(allocs ...*structs.Allocation) {
 func (h *weighTest) remove(alloc *structs.Allocation) {
 	h.w.RemoveAlloc(alloc.ID)
 	synctest.Wait()
+}
+
+// infos returns how many lines the log has, all of them at the level info.
+func (h *weighTest) infos() int {
+	h.t.Helper()
+	lines := strings.Count(h.log.String(), "\n")
+	must.Eq(h.t, lines, strings.Count(h.log.String(), "[INFO]"), must.Sprint(h.log))
+	return lines
 }
 
 func (h *weighTest) file(group string) string { return filepath.Join(h.root, group, "cpu.weight") }
@@ -190,7 +198,7 @@ func TestSliceWeigher_NoVMChangesNothing(t *testing.T) {
 		{name: "empty group for VMs, defaults", tasks: "100", vms: "100"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			weigh(t, func(h *weighTest) {
+			weigh(t, func(t *testing.T, h *weighTest) {
 				h.set(testTasksGroup, tc.tasks)
 				if tc.vms != "" {
 					h.set(testVMGroup, tc.vms)
@@ -215,7 +223,7 @@ func TestSliceWeigher_NoVMChangesNothing(t *testing.T) {
 }
 
 func TestSliceWeigher_StartAndEnd(t *testing.T) {
-	weigh(t, func(h *weighTest) {
+	weigh(t, func(t *testing.T, h *weighTest) {
 		h.set(testVMGroup, "100")
 		defer h.run()()
 
@@ -245,8 +253,127 @@ func TestSliceWeigher_StartAndEnd(t *testing.T) {
 	})
 }
 
+// The weight that the administrator gave the tasks does not count while the node has a VM, and
+// comes back after the last one. The log says both.
+func TestSliceWeigher_OwnWeight(t *testing.T) {
+	weigh(t, func(t *testing.T, h *weighTest) {
+		h.set(testTasksGroup, "500")
+		h.set(testVMGroup, "100")
+		defer h.run()()
+		h.add(driverAlloc("exec", 1000))
+		must.Eq(t, 0, h.infos())
+
+		first, second := driverAlloc("vm", 4000), driverAlloc("vm", 5000)
+		h.add(first)
+		h.weightsAre("40", "160")
+		must.Eq(t, 1, h.infos())
+		must.StrContains(t, h.log.String(), "weight=500")
+		must.StrContains(t, h.log.String(), testTasksGroup)
+
+		h.add(second)
+		h.look()
+		h.remove(first)
+		h.look()
+		h.weightsAre("33", "167")
+		must.Eq(t, 1, h.infos())
+
+		h.remove(second)
+		h.weightsAre("500", "100")
+		must.Eq(t, 2, h.infos())
+		must.Eq(t, 2, strings.Count(h.log.String(), "weight=500"))
+
+		// The next VM finds another one.
+		h.set(testTasksGroup, "50")
+		third := driverAlloc("vm", 4000)
+		h.add(third)
+		h.weightsAre("40", "160")
+		h.remove(third)
+		h.weightsAre("50", "100")
+	})
+}
+
+// The own weight counts as long as no VM runs: while the image is loaded, and when the group of
+// the VMs is gone.
+func TestSliceWeigher_OwnWeightUntilTheSlice(t *testing.T) {
+	weigh(t, func(t *testing.T, h *weighTest) {
+		h.set(testTasksGroup, "500")
+		h.makeOld()
+		before := h.snapshot()
+		defer h.run()()
+		h.add(driverAlloc("exec", 1000), driverAlloc("vm", 4000))
+		h.look()
+		must.Eq(t, before, h.snapshot())
+		must.Eq(t, "", h.log.String())
+
+		for range 2 {
+			h.set(testVMGroup, "100")
+			h.look()
+			h.weightsAre("40", "160")
+			must.NoError(t, os.RemoveAll(filepath.Join(h.root, testVMGroup)))
+			h.look()
+			content, err := os.ReadFile(h.file(testTasksGroup))
+			must.NoError(t, err)
+			must.Eq(t, "500", string(content))
+		}
+	})
+}
+
+// What cannot be read cannot be put back later, so nothing is written over it.
+func TestSliceWeigher_OwnWeightNotReadable(t *testing.T) {
+	weigh(t, func(t *testing.T, h *weighTest) {
+		must.NoError(t, os.Remove(h.file(testTasksGroup)))
+		must.NoError(t, os.Mkdir(h.file(testTasksGroup), 0o755))
+		h.set(testVMGroup, "100")
+		defer h.run()()
+		vm := driverAlloc("vm", 4000)
+		h.add(driverAlloc("exec", 1000), vm)
+		h.look()
+		must.Eq(t, 1, strings.Count(h.log.String(), "[WARN]"))
+
+		must.NoError(t, os.Remove(h.file(testTasksGroup)))
+		h.set(testTasksGroup, "500")
+		h.look()
+		h.weightsAre("40", "160")
+		h.remove(vm)
+		h.weightsAre("500", "100")
+	})
+}
+
+// atFirstLine calls do when the first line is written.
+type atFirstLine struct{ do func() }
+
+func (a *atFirstLine) Write(line []byte) (int, error) {
+	if do := a.do; do != nil {
+		a.do = nil
+		do()
+	}
+	return len(line), nil
+}
+
+// A dev agent ends its VMs and then itself. Here both happen while the weigher is at work, so it
+// finds the change and its end at the same time.
+func TestSliceWeigher_LastVMEndsWithTheAgent(t *testing.T) {
+	weigh(t, func(t *testing.T, h *weighTest) {
+		for range 20 { // it can take either of the two first
+			h.set(testTasksGroup, "500")
+			h.set(testVMGroup, "100")
+			vm := driverAlloc("vm", 4000)
+			ctx, cancel := context.WithCancel(t.Context())
+			log := &atFirstLine{do: func() {
+				h.w.RemoveAlloc(vm.ID)
+				cancel()
+			}}
+			h.w = newSliceWeigher(h.root, testTasksGroup, hclog.New(&hclog.LoggerOptions{Output: log, Level: hclog.Info}))
+			h.add(driverAlloc("exec", 1000), vm)
+			h.w.Run(ctx)
+			must.Nil(t, log.do)
+			h.weightsAre("500", "100")
+		}
+	})
+}
+
 func TestSliceWeigher_WritesAgain(t *testing.T) {
-	weigh(t, func(h *weighTest) {
+	weigh(t, func(t *testing.T, h *weighTest) {
 		h.set(testVMGroup, "100")
 		defer h.run()()
 		h.add(driverAlloc("exec", 1000), driverAlloc("vm", 4000))
@@ -271,7 +398,7 @@ func TestSliceWeigher_WritesAgain(t *testing.T) {
 // libvirt makes the group with the first VM, long after its allocation started: the image is
 // loaded before. Until then the tasks keep their share against the rest of the host.
 func TestSliceWeigher_SliceComesLater(t *testing.T) {
-	weigh(t, func(h *weighTest) {
+	weigh(t, func(t *testing.T, h *weighTest) {
 		defer h.run()()
 		h.add(driverAlloc("exec", 1000), driverAlloc("vm", 4000))
 		h.look()
@@ -288,7 +415,7 @@ func TestSliceWeigher_SliceComesLater(t *testing.T) {
 
 // systemd can remove the group with the last VM in it.
 func TestSliceWeigher_SliceGoes(t *testing.T) {
-	weigh(t, func(h *weighTest) {
+	weigh(t, func(t *testing.T, h *weighTest) {
 		h.set(testVMGroup, "100")
 		defer h.run()()
 		vm := driverAlloc("vm", 4000)
@@ -306,7 +433,7 @@ func TestSliceWeigher_SliceGoes(t *testing.T) {
 }
 
 func TestSliceWeigher_WithoutSystemd(t *testing.T) {
-	weigh(t, func(h *weighTest) {
+	weigh(t, func(t *testing.T, h *weighTest) {
 		h.set("norcavm.partition", "100")
 		defer h.run()()
 		h.add(driverAlloc("exec", 1000), driverAlloc("vm", 4000))
@@ -316,43 +443,76 @@ func TestSliceWeigher_WithoutSystemd(t *testing.T) {
 	})
 }
 
-// A new agent gets the allocations of the old one, some of them twice, and counts each once.
+// A new agent knows the allocations of the old one before it looks, and gets them a second time
+// when they go on. Nothing is written while the VMs run.
 func TestSliceWeigher_RestoredAllocations(t *testing.T) {
-	weigh(t, func(h *weighTest) {
+	weigh(t, func(t *testing.T, h *weighTest) {
 		h.set(testVMGroup, "100")
 		task, vm := driverAlloc("exec", 1000), driverAlloc("vm", 4000)
 		stop := h.run()
 		h.add(task, vm)
 		stop()
 		h.weightsAre("40", "160") // the tasks and VMs go on without an agent
+		h.makeOld()
+		before := h.snapshot()
 
 		h.newWeigher(testTasksGroup)
-		h.add(task, vm) // before it runs
-		stop = h.run()
-		h.weightsAre("40", "160")
+		h.add(task, vm)
+		defer h.run()()
+		h.look()
 		h.add(vm, task)
-		h.weightsAre("40", "160")
+		h.look()
+		must.Eq(t, before, h.snapshot())
+		must.Eq(t, "", h.log.String())
+
+		// It cannot know the weight from before the VMs, and says so.
 		h.remove(vm)
 		h.weightsAre("100", "100")
-		stop()
+		must.Eq(t, 1, h.infos())
 	})
 }
 
-// The agent ended before it could write the weights without a VM, and the next one gets no
-// allocation with a VM.
+// The agent ended before it could put the weight back.
 func TestSliceWeigher_LeftFromBefore(t *testing.T) {
-	weigh(t, func(h *weighTest) {
-		h.set(testTasksGroup, "40")
-		h.set(testVMGroup, "160")
-		h.add(driverAlloc("exec", 1000))
-		defer h.run()()
-		h.weightsAre("100", "100")
-	})
+	task, vm := driverAlloc("exec", 1000), driverAlloc("vm", 4000)
+	for _, tc := range []struct {
+		name     string
+		tasks    string
+		vms      string // no such group if empty
+		restored []*structs.Allocation
+		exp      string
+	}{
+		{name: "no VM comes back", tasks: "40", vms: "160", restored: []*structs.Allocation{task}, exp: "100"},
+		{name: "the VM ended without an agent", tasks: "40", restored: []*structs.Allocation{task, vm}, exp: "100"},
+		{name: "systemd changed the VMs", tasks: "40", vms: "100", restored: []*structs.Allocation{task, vm}, exp: "40"},
+		{name: "an own weight", tasks: "50", restored: []*structs.Allocation{task, vm}, exp: "50"},
+		{name: "an own weight and no VM", tasks: "40", restored: []*structs.Allocation{task}, exp: "40"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			weigh(t, func(t *testing.T, h *weighTest) {
+				h.set(testTasksGroup, tc.tasks)
+				if tc.vms != "" {
+					h.set(testVMGroup, tc.vms)
+				}
+				h.add(tc.restored...)
+				defer h.run()()
+				h.look()
+				content, err := os.ReadFile(h.file(testTasksGroup))
+				must.NoError(t, err)
+				must.Eq(t, tc.exp, strings.TrimSpace(string(content)))
+				if tc.exp == tc.tasks {
+					must.Eq(t, 0, h.infos())
+				} else {
+					must.Eq(t, 1, h.infos())
+				}
+			})
+		})
+	}
 }
 
 // What cannot be written is tried again, is in the log once, and holds nobody up.
 func TestSliceWeigher_Failure(t *testing.T) {
-	weigh(t, func(h *weighTest) {
+	weigh(t, func(t *testing.T, h *weighTest) {
 		must.NoError(t, os.MkdirAll(h.file(testVMGroup), 0o755)) // a directory does not read
 		defer h.run()()
 		vm := driverAlloc("vm", 4000)
@@ -385,7 +545,7 @@ func TestSliceWeigher_Failure(t *testing.T) {
 
 // A dev agent goes on without the cgroup of its tasks.
 func TestSliceWeigher_NoGroupOfTasks(t *testing.T) {
-	weigh(t, func(h *weighTest) {
+	weigh(t, func(t *testing.T, h *weighTest) {
 		must.NoError(t, os.RemoveAll(filepath.Join(h.root, testTasksGroup)))
 		h.set(testVMGroup, "100")
 		defer h.run()()
@@ -400,7 +560,7 @@ func TestSliceWeigher_NoGroupOfTasks(t *testing.T) {
 func TestSliceWeigher_ParentNotAtTheTop(t *testing.T) {
 	for _, parent := range []string{"own.slice/tasks", "/"} {
 		t.Run(parent, func(t *testing.T) {
-			weigh(t, func(h *weighTest) {
+			weigh(t, func(t *testing.T, h *weighTest) {
 				h.set("own.slice/tasks", "100")
 				h.set("own.slice", "100")
 				h.set(testVMGroup, "100")
@@ -421,7 +581,7 @@ func TestSliceWeigher_ParentNotAtTheTop(t *testing.T) {
 }
 
 func TestSliceWeigher_ParentWithSlashes(t *testing.T) {
-	weigh(t, func(h *weighTest) {
+	weigh(t, func(t *testing.T, h *weighTest) {
 		h.set(testVMGroup, "100")
 		h.newWeigher("/" + testTasksGroup + "/")
 		defer h.run()()
@@ -433,7 +593,7 @@ func TestSliceWeigher_ParentWithSlashes(t *testing.T) {
 // A group can have a VM and tasks beside it. What counts is what the node reserves for them:
 // a prestart task and the main tasks never run together.
 func TestSliceWeigher_VMWithTasks(t *testing.T) {
-	weigh(t, func(h *weighTest) {
+	weigh(t, func(t *testing.T, h *weighTest) {
 		h.set(testVMGroup, "100")
 		defer h.run()()
 
@@ -460,7 +620,7 @@ func TestSliceWeigher_VMWithTasks(t *testing.T) {
 
 // An allocation that says little is no reason to end the agent.
 func TestSliceWeigher_OddAllocations(t *testing.T) {
-	weigh(t, func(h *weighTest) {
+	weigh(t, func(t *testing.T, h *weighTest) {
 		h.set(testVMGroup, "100")
 		defer h.run()()
 		h.add(nil, &structs.Allocation{ID: "no-resources"})
@@ -484,7 +644,7 @@ func (r *recordedCpusets) RemoveAlloc(allocID string)         { r.removed = appe
 // The weigher learns of the allocations where the cpusets do. Nobody waits for it: it does not
 // even run here.
 func TestWithSliceWeigher(t *testing.T) {
-	weigh(t, func(h *weighTest) {
+	weigh(t, func(t *testing.T, h *weighTest) {
 		h.set(testVMGroup, "100")
 		cpusets := new(recordedCpusets)
 		manager := WithSliceWeigher(cpusets, h.w)

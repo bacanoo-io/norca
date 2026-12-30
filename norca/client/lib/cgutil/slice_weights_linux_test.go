@@ -64,8 +64,9 @@ func TestSliceWeigher_Kernel(t *testing.T) {
 	vm := driverAlloc("vm", 4000)
 	k.w.AddAlloc(driverAlloc("exec", 1000))
 	k.w.AddAlloc(vm)
+	k.write(weightFile(tasks), "500")
 	must.True(t, k.w.look())
-	must.Eq(t, "100", k.weight(testTasksGroup)) // no VM runs yet
+	must.Eq(t, "500", k.weight(testTasksGroup)) // no VM runs yet
 
 	must.NoError(t, os.Mkdir(k.dir(testVMGroup), 0o755))
 	must.True(t, k.w.look())
@@ -75,25 +76,25 @@ func TestSliceWeigher_Kernel(t *testing.T) {
 	// The group goes and comes again with the next VM.
 	must.NoError(t, os.Remove(k.dir(testVMGroup)))
 	must.True(t, k.w.look())
-	must.Eq(t, "100", k.weight(testTasksGroup))
+	must.Eq(t, "500", k.weight(testTasksGroup))
 	must.NoError(t, os.Mkdir(k.dir(testVMGroup), 0o755))
 	must.True(t, k.w.look())
+	must.Eq(t, "40", k.weight(testTasksGroup))
 	must.Eq(t, "160", k.weight(testVMGroup))
-	must.Eq(t, "", k.log.String())
 
 	// The kernel takes the smallest and the largest weight.
 	k.w.AddAlloc(driverAlloc("vm", 100_000_000))
 	k.w.look()
 	must.Eq(t, "1", k.weight(testTasksGroup))
 	must.Eq(t, "199", k.weight(testVMGroup))
-	must.Eq(t, "", k.log.String())
 
 	for id := range k.w.reserved {
 		k.w.RemoveAlloc(id)
 	}
 	must.False(t, k.w.look())
-	must.Eq(t, "100", k.weight(testTasksGroup))
+	must.Eq(t, "500", k.weight(testTasksGroup))
 	must.Eq(t, "100", k.weight(testVMGroup))
+	must.StrNotContains(t, k.log.String(), "[WARN]")
 	k.limitsAre(task, "67108864", "50", "77")
 }
 
