@@ -83,6 +83,7 @@ func (p *pool) follow(ctx context.Context, q *queue) {
 		return
 	}
 	q.push(rawEvent{connected: true})
+	p.daemonBack()
 
 	ended := make(chan struct{})
 	var ping sync.WaitGroup

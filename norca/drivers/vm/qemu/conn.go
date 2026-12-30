@@ -19,8 +19,6 @@ import (
 	golibvirt "github.com/digitalocean/go-libvirt"
 	"github.com/digitalocean/go-libvirt/socket/dialers"
 	"github.com/hashicorp/go-hclog"
-
-	"github.com/bacanoo-io/norca/norca/drivers/vm/virt"
 )
 
 const (
@@ -91,7 +89,7 @@ type pool struct {
 	retryAt time.Time
 	trying  bool
 
-	guests map[virt.VMID]*guest
+	guests map[respondent]*guest
 }
 
 // newPool opens no connection yet. The events have one of their own beside size.
@@ -110,7 +108,7 @@ func newPool(socket string, size int, log hclog.Logger) *pool {
 		slowPlaces:  make(chan struct{}, maxSlow),
 
 		conns:  map[*conn]struct{}{},
-		guests: map[virt.VMID]*guest{},
+		guests: map[respondent]*guest{},
 	}
 }
 

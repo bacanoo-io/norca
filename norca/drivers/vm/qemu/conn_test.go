@@ -591,12 +591,15 @@ func TestGuest_OneAtATime(t *testing.T) {
 func TestGuest_TurnOfASilentGuest(t *testing.T) {
 	bubble(t, func(t *testing.T, p *pool, d *daemon) {
 		g := &guest{turn: make(chan struct{}, 1), silent: make(chan struct{}), users: 2}
-		p.leave("a", g, false, fmt.Errorf("%w: %w", errMaybeDone, errLimit))
+		p.leave(respondent{id: "a"}, g, false, fmt.Errorf("%w: %w", errMaybeDone, errLimit))
 		for range 50 {
 			must.ErrorIs(t, p.await(t.Context(), g, g.silent), errGuestSilent)
 		}
-		p.leave("a", g, true, nil)
+		g.urged = true
+		p.leave(respondent{id: "a"}, g, true, nil)
 		must.NoError(t, p.await(t.Context(), g, g.silent))
+		p.leave(respondent{id: "a"}, g, false, fmt.Errorf("%w: %w", errMaybeDone, errLimit))
+		must.False(t, g.urged, must.Sprint("this is a new silence"))
 	})
 }
 
@@ -686,7 +689,7 @@ func TestGuest_DaemonAwayIsNotSilent(t *testing.T) {
 		d.stop()
 		time.Sleep(guestPause)
 		must.ErrorIs(t, p.guest(t.Context(), "a", state("a")), errNotAsked)
-		must.MapContainsKey(t, p.guests, virt.VMID("a"))
+		must.MapContainsKey(t, p.guests, respondent{id: "a"})
 	})
 }
 
@@ -700,6 +703,132 @@ func TestGuest_SilentOnesAreForgotten(t *testing.T) {
 			time.Sleep(time.Hour)
 		}
 		must.MapLen(t, 1, p.guests)
+	})
+}
+
+// A dead agent says nothing about QEMU, and is common.
+func TestAgent_DoesNotDelayAShutdown(t *testing.T) {
+	bubble(t, func(t *testing.T, p *pool, d *daemon) {
+		release := d.hang(stateOf("agent"))
+		stop := func() {
+			t.Helper()
+			start := time.Now()
+			must.NoError(t, p.shutdown(t.Context(), "a", state("acpi")))
+			must.NoError(t, p.guest(t.Context(), "a", state("statistics")))
+			must.Eq(t, 0, time.Since(start))
+		}
+		done := make(chan error, 1)
+		go func() { done <- p.agent(t.Context(), "a", state("agent")) }()
+		synctest.Wait()
+		stop()
+		must.ErrorIs(t, <-done, errMaybeDone)
+		must.ErrorIs(t, p.agent(t.Context(), "a", state("agent")), errGuestSilent)
+		stop()
+		must.Len(t, 1, d.got(stateOf("agent")))
+
+		// The other way round it is the same.
+		release()
+		time.Sleep(guestPause)
+		must.NoError(t, p.agent(t.Context(), "a", state("agent")))
+		defer d.hang(stateOf("statistics"))()
+		must.ErrorIs(t, p.guest(t.Context(), "a", state("statistics")), errMaybeDone)
+		must.NoError(t, p.agent(t.Context(), "a", state("agent")))
+	})
+}
+
+func TestShutdown_TriesASilentGuestOnce(t *testing.T) {
+	bubble(t, func(t *testing.T, p *pool, d *daemon) {
+		release := d.hang(stateOf("a"))
+		ask := func() error { return p.guest(t.Context(), "a", state("a")) }
+		stop := func() error { return p.shutdown(t.Context(), "a", state("a")) }
+		must.ErrorIs(t, ask(), errMaybeDone)
+		must.ErrorIs(t, ask(), errGuestSilent)
+
+		must.ErrorIs(t, stop(), errMaybeDone)
+		start := time.Now()
+		for range 5 {
+			must.ErrorIs(t, stop(), errGuestSilent)
+		}
+		must.Eq(t, 0, time.Since(start))
+		must.Len(t, 2, d.got(stateOf("a")))
+
+		// Not while another call tries. That call is not the one of a shutdown.
+		time.Sleep(guestPause)
+		tries := make(chan error, 1)
+		go func() { tries <- ask() }()
+		synctest.Wait()
+		must.ErrorIs(t, stop(), errGuestSilent)
+		must.ErrorIs(t, <-tries, errMaybeDone)
+
+		// When the guest is well again, the next silence allows one more.
+		release()
+		time.Sleep(guestPause)
+		must.NoError(t, ask())
+		release = d.hang(stateOf("a"))
+		must.ErrorIs(t, ask(), errMaybeDone)
+		time.Sleep(guestPause)
+		must.ErrorIs(t, ask(), errMaybeDone)
+		release()
+		must.NoError(t, stop())
+		must.NoError(t, ask())
+	})
+}
+
+// One that libvirt never got does not count.
+func TestShutdown_NotAskedIsNoTry(t *testing.T) {
+	bubble(t, func(t *testing.T, p *pool, d *daemon) {
+		release := d.hang(proc(callState))
+		must.ErrorIs(t, p.guest(t.Context(), "a", state("a")), errMaybeDone)
+		var wg sync.WaitGroup
+		for range maxSlow {
+			wg.Go(func() { p.start(t.Context(), state("starts")) })
+		}
+		synctest.Wait()
+		must.ErrorIs(t, p.shutdown(t.Context(), "a", state("a")), errNotAsked)
+		release()
+		wg.Wait()
+		must.NoError(t, p.shutdown(t.Context(), "a", state("a")))
+	})
+}
+
+// A shutdown that waits for its turn behind a call that is over its limit.
+func TestShutdown_WaitsBehindACallThatHangs(t *testing.T) {
+	bubble(t, func(t *testing.T, p *pool, d *daemon) {
+		defer d.hang(stateOf("statistics"))()
+		go p.guest(t.Context(), "a", state("statistics"))
+		synctest.Wait()
+		start := time.Now()
+		must.NoError(t, p.shutdown(t.Context(), "a", state("acpi")))
+		must.Eq(t, limitCall, time.Since(start))
+	})
+}
+
+// The daemon stood still, not the guests.
+func TestGuest_AfterAHangOfTheDaemon(t *testing.T) {
+	bubble(t, func(t *testing.T, p *pool, d *daemon) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		events := p.events(ctx)
+		must.True(t, next(t, events).connected)
+		must.NoError(t, p.call(t.Context(), func(*golibvirt.Libvirt) error {
+			return p.call(t.Context(), state("a")) // two connections are open now
+		}))
+		release := d.hang(all)
+		var wg sync.WaitGroup
+		for _, name := range []string{"a", "b"} {
+			wg.Go(func() { must.ErrorIs(t, p.guest(t.Context(), virt.VMID(name), state(name)), errMaybeDone) })
+		}
+		synctest.Wait()
+		wg.Go(func() { must.ErrorIs(t, p.agent(t.Context(), "a", state("a")), errNotAsked) })
+		time.Sleep(15 * time.Second)
+		must.ErrorIs(t, p.guest(t.Context(), "a", state("a")), errGuestSilent)
+		wg.Wait()
+		release()
+		time.Sleep(awayPause + pingEvery)
+		for _, name := range []string{"a", "b"} {
+			must.NoError(t, p.guest(t.Context(), virt.VMID(name), state(name)))
+			must.NoError(t, p.agent(t.Context(), virt.VMID(name), state(name)))
+		}
 	})
 }
 
