@@ -255,7 +255,7 @@ func TestPool_OtherErrorsBreakTheConnection(t *testing.T) {
 	})
 }
 
-func TestPool_AtMostFourConnections(t *testing.T) {
+func TestPool_OneCallOnEachConnection(t *testing.T) {
 	bubble(t, func(t *testing.T, p *pool, d *daemon) {
 		release := d.hang(proc(callState))
 		var wg sync.WaitGroup
@@ -276,7 +276,8 @@ func TestPool_AtMostFourConnections(t *testing.T) {
 	})
 }
 
-// A longer call that holds all connections does not hang the others.
+// Longer calls that hold all connections do not hang the others. One that leaves
+// gives back the places that it has already.
 func TestPool_WaitingForAConnectionHasALimit(t *testing.T) {
 	bubble(t, func(t *testing.T, p *pool, d *daemon) {
 		release := d.hang(proc(callState))
@@ -288,8 +289,16 @@ func TestPool_WaitingForAConnectionHasALimit(t *testing.T) {
 		start := time.Now()
 		must.ErrorIs(t, p.call(t.Context(), state("a")), errNotAsked)
 		must.Eq(t, limitCall, time.Since(start))
+		for range poolSize {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			must.Error(t, p.guest(ctx, "b", state("b")))
+			cancel()
+			synctest.Wait()
+		}
+		must.Len(t, 0, d.got(stateOf("b")))
 		release()
 		wg.Wait()
+		must.NoError(t, p.guest(t.Context(), "b", state("b")))
 	})
 }
 
@@ -531,6 +540,31 @@ func TestShutdown_BesideDeadAgents(t *testing.T) {
 	})
 }
 
+// A node that comes back starts all its VMs at once.
+func TestShutdown_BesideStarts(t *testing.T) {
+	for name, starts := range map[string]int{"healthy": 30, "hangs": 3} {
+		t.Run(name, func(t *testing.T) {
+			bubble(t, func(t *testing.T, p *pool, d *daemon) {
+				defer d.hang(stateOf("hangs"))()
+				var wg sync.WaitGroup
+				for range starts {
+					wg.Go(func() {
+						p.start(t.Context(), func(l *golibvirt.Libvirt) error {
+							time.Sleep(3 * time.Second)
+							return state(name)(l)
+						})
+					})
+				}
+				synctest.Wait()
+				start := time.Now()
+				must.NoError(t, p.shutdown(t.Context(), "a", state("a")))
+				must.Eq(t, 0, time.Since(start))
+				wg.Wait()
+			})
+		})
+	}
+}
+
 func TestPool_StartsLeaveAPlace(t *testing.T) {
 	bubble(t, func(t *testing.T, p *pool, d *daemon) {
 		release := d.hang(func(r request) bool { return r.guest == "starts" || r.guest == "silent" })
@@ -542,50 +576,12 @@ func TestPool_StartsLeaveAPlace(t *testing.T) {
 			wg.Go(func() { p.guest(t.Context(), virt.VMID(fmt.Sprint(i)), state("silent")) })
 		}
 		synctest.Wait()
-		must.Eq(t, 3, d.connected())
-		must.Between(t, 1, len(d.got(stateOf("starts"))), 3)
-		must.LessEq(t, 2, len(d.got(stateOf("silent"))))
+		must.Len(t, 2, d.got(stateOf("starts")))
+		must.Len(t, 2, d.got(stateOf("silent")))
 		start := time.Now()
 		must.NoError(t, p.powerOff(t.Context(), state("well")))
 		must.NoError(t, p.call(t.Context(), state("well")))
 		must.Eq(t, 0, time.Since(start))
-		release()
-		wg.Wait()
-
-		// The places are free again.
-		for range 2 * poolSize {
-			must.NoError(t, p.start(t.Context(), state("a")))
-			must.NoError(t, p.guest(t.Context(), "a", state("a")))
-		}
-	})
-}
-
-// Guests alone may hold two places. One that leaves before it has all that it
-// needs gives back what it has.
-func TestPool_PlacesComeBack(t *testing.T) {
-	bubble(t, func(t *testing.T, p *pool, d *daemon) {
-		release := d.hang(stateOf("starts"))
-		var wg sync.WaitGroup
-		for range poolSize - 1 {
-			wg.Go(func() { must.NoError(t, p.start(t.Context(), state("starts"))) })
-		}
-		synctest.Wait()
-		for range poolSize {
-			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-			must.Error(t, p.guest(ctx, "a", state("a")))
-			cancel()
-			synctest.Wait()
-		}
-		must.Len(t, 0, d.got(stateOf("a")))
-		release()
-		wg.Wait()
-
-		release = d.hang(stateOf("a"))
-		for i := range poolSize {
-			wg.Go(func() { must.NoError(t, p.guest(t.Context(), virt.VMID(fmt.Sprint(i)), state("a"))) })
-		}
-		synctest.Wait()
-		must.Len(t, 2, d.got(stateOf("a")))
 		release()
 		wg.Wait()
 	})
@@ -1058,8 +1054,8 @@ func TestShutdown_NotAskedIsNoTry(t *testing.T) {
 		release := d.hang(proc(callState))
 		must.ErrorIs(t, p.guest(t.Context(), "a", state("a")), errMaybeDone)
 		var wg sync.WaitGroup
-		for range maxSlow {
-			wg.Go(func() { p.start(t.Context(), state("starts")) })
+		for range poolSize {
+			wg.Go(func() { p.powerOff(t.Context(), state("b")) })
 		}
 		synctest.Wait()
 		must.ErrorIs(t, p.shutdown(t.Context(), "a", state("a")), errNotAsked)
@@ -1253,8 +1249,8 @@ func TestPool_NoGoroutineLeft(t *testing.T) {
 			})
 		}
 		wg.Wait()
-		// 5 were closed at their limit. One for the events and at most 4 are open.
-		must.Between(t, 7, d.dialed(), 10)
+		// 5 were closed at their limit. One for the events is open, and those of the pool.
+		must.Between(t, 7, d.dialed(), 6+poolSize)
 		d.emit("a", 5, 0)
 		must.Eq(t, "a", (<-events).dom.Name)
 		cancel()

@@ -121,7 +121,7 @@ func (p *pool) ask(ctx context.Context, id respondent, urgent bool, f func(*goli
 	if urgent {
 		doubtful, guests = front{p.doubtfulPlaces}, front{p.guestPlaces}
 	}
-	places := []place{guests, p.slowPlaces, p.places}
+	places := []place{guests, p.places}
 	if trying || id.agent {
 		places = append([]place{doubtful}, places...)
 	}
