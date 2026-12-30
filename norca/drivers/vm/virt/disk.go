@@ -6,8 +6,13 @@ package virt
 import "context"
 
 // DiskFormat makes the disks of VMs in the format of one hypervisor. All calls
-// end with their context. Convert and Clone make a new file at dst. After an
-// error a part of it can be there, and the caller deletes it.
+// end with their context.
+//
+// Convert and Clone make a new file at dst, and never write over one that is
+// there. After an error the new file is gone again. After a call without an error
+// its whole content is on the disk of the host, also if the host loses its power
+// then. That is not so for its name: who renames the file syncs the directory. If
+// the agent ends in a call, a part of the file can stay.
 type DiskFormat interface {
 	// Name is the format of the disks that Convert and Clone make, for example
 	// "qcow2".
@@ -17,8 +22,12 @@ type DiskFormat interface {
 	// another format, or that names further files.
 	Inspect(ctx context.Context, path, format string) (virtualSize int64, err error)
 
-	// Convert writes the content of src into a new disk of this format.
-	Convert(ctx context.Context, src, srcFormat, dst string) error
+	// Convert writes the content of src into a new disk of this format. A small
+	// image can become a very large disk, whatever its own size is. So maxBytes is
+	// the most that the new file may take, and an image that needs more is an error.
+	// The caller gives what it can spare. There is no value for "no limit": 0 or less
+	// is an error too.
+	Convert(ctx context.Context, src, srcFormat, dst string, maxBytes int64) error
 
 	// Clone makes the disk dst with this size from base, a disk of this format. A
 	// size below that of base is refused. shared says that dst needs base as long

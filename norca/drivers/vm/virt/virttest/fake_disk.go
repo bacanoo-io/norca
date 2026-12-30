@@ -46,13 +46,17 @@ func (d *Disks) Inspect(ctx context.Context, path, _ string) (int64, error) {
 	})
 }
 
-func (d *Disks) Convert(ctx context.Context, src, _, dst string) error {
+func (d *Disks) Convert(ctx context.Context, src, _, dst string, maxBytes int64) error {
 	return d.do(ctx, "Convert", func() error {
 		size, content, _, err := readDisk(src)
 		if err != nil {
 			return err
 		}
-		return writeDisk(dst, size, content)
+		data := diskData(size, content)
+		if need := int64(len(data)); need > maxBytes {
+			return fmt.Errorf("the disk of %s needs %d bytes, and it may take %d", src, need, maxBytes)
+		}
+		return writeDisk(dst, data)
 	})
 }
 
@@ -68,7 +72,7 @@ func (d *Disks) Clone(ctx context.Context, base, dst string, size int64) (bool, 
 		if size < least {
 			return false, fmt.Errorf("a disk of %d bytes is smaller than its image with %d bytes", size, least)
 		}
-		return d.Shared, writeDisk(dst, size, content)
+		return d.Shared, writeDisk(dst, diskData(size, content))
 	})
 }
 
@@ -85,11 +89,18 @@ func readDisk(path string) (size int64, content []byte, made bool, err error) {
 	return size, content, true, nil
 }
 
-func writeDisk(path string, size int64, content []byte) error {
+func diskData(size int64, content []byte) []byte {
+	return append(fmt.Appendf(nil, diskHeader+"\n", size), content...)
+}
+
+func writeDisk(path string, data []byte) error {
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(file, diskHeader+"\n%s", size, content)
-	return errors.Join(err, file.Close())
+	_, err = file.Write(data)
+	if err = errors.Join(err, file.Close()); err != nil {
+		return errors.Join(err, os.Remove(path))
+	}
+	return nil
 }
