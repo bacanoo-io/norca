@@ -308,6 +308,11 @@ func TestState_Guest(t *testing.T) {
 			{link: testLink, dest: "0.0.0.0/0", via: "10.98.0.9", table: tableMain, more: attributes{number(routeMetric, 100)}},
 			{link: 9, dest: "0.0.0.0/0", via: "10.99.0.9", table: tableMain},
 		}, "10.98.0.2/24", "10.98.0.9", testRoutes("0.0.0.0/0 10.98.0.9")},
+		// DHCP cannot name such a gateway.
+		"a gateway of IPv6": {[]testRoute{
+			{link: testLink, dest: "10.98.0.0/24", table: tableMain},
+			{link: testLink, dest: "0.0.0.0/0", via: "fe80::1", table: tableMain},
+		}, "10.98.0.2/24", "invalid IP", nil},
 		"no routes": {nil, "10.98.0.2/32", "invalid IP", nil},
 	} {
 		s := &linkState{Index: testLink, Addresses: [][]byte{addressMessage(testLink, "10.98.0.2/24", 0x80, forever, forever)}}
