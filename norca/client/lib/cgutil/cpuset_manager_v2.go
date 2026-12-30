@@ -57,6 +57,7 @@ type cpusetManagerV2 struct {
 	shared    cpuset.CPUSet              // cores of the sharing tasks: the pool, or those of the host when it is empty
 	sharing   map[identity]nothing       // sharing tasks using cores only from the pool
 	isolating map[identity]cpuset.CPUSet // isolating tasks using cores from the pool + reserved cores
+	holdErr   string                     // why the controllers could not be held the last time
 }
 
 // NewCpusetManagerV2 creates a CpusetManager compatible with cgroups.v2. If
@@ -102,7 +103,7 @@ func newCpusetManagerV2(parent string, reservable, host []uint16, logger hclog.L
 		reservable = cpus
 	}
 
-	return &cpusetManagerV2{
+	c := &cpusetManagerV2{
 		initial:   cpuset.New(reservable...),
 		host:      cpuset.New(host...),
 		parent:    parent,
@@ -110,7 +111,9 @@ func newCpusetManagerV2(parent string, reservable, host []uint16, logger hclog.L
 		logger:    logger,
 		sharing:   make(map[identity]nothing),
 		isolating: make(map[identity]cpuset.CPUSet),
-	}, nil
+	}
+	c.hold()
+	return c, nil
 }
 
 // minimumControllers sets the minimum set of required controllers on the
@@ -123,7 +126,7 @@ func minimumRootControllers() error {
 		return err
 	}
 
-	required := set.From[string]([]string{"cpuset", "cpu", "io", "memory", "pids"})
+	required := set.From[string](taskControllers)
 	enabled := set.From[string](strings.Fields(s))
 	needed := required.Difference(enabled)
 
@@ -155,6 +158,9 @@ func (c *cpusetManagerV2) AddAlloc(alloc *structs.Allocation) {
 	c.lock.Lock()
 	defer c.lock.Unlock()
 
+	// the limits that were lost show before the cores are written again
+	c.hold()
+
 	// first update our tracking of isolating and sharing tasks
 	for task, resources := range alloc.AllocatedResources.Tasks {
 		id := makeID(alloc.ID, task)
@@ -180,6 +186,9 @@ func (c *cpusetManagerV2) RemoveAlloc(allocID string) {
 	// grab write lock while we recompute and apply changes.
 	c.lock.Lock()
 	defer c.lock.Unlock()
+
+	// the limits that were lost show before the cores are written again
+	c.hold()
 
 	// remove tasks of allocID from the sharing set
 	for id := range c.sharing {
@@ -220,6 +229,10 @@ func (c *cpusetManagerV2) CgroupPathFor(allocID, task string) CgroupPathGetter {
 			}
 
 			if mgr.Exists() {
+				// also a restart comes here, with no change of the allocations
+				c.lock.Lock()
+				c.hold()
+				c.lock.Unlock()
 				return path, nil
 			}
 
