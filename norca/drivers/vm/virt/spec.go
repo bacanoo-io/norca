@@ -1,0 +1,81 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package virt
+
+// Spec is a VM as the driver wants it. It says what is wanted, and the
+// hypervisor decides how. The paths in it are already those of this host.
+//
+// More fields will come, for example a list of devices. A new field with its
+// zero value means that the VM has nothing of it, and an implementation that
+// does not know a kind of device refuses the VM.
+type Spec struct {
+	ID    VMID
+	Owner Owner
+
+	VCPUs int
+	CPU   CPU
+
+	// MemoryBytes is what the guest sees. LimitBytes is the last guard for the
+	// whole VM on the host, with what the hypervisor itself needs.
+	MemoryBytes int64
+	LimitBytes  int64
+
+	Firmware Firmware
+	Disks    []Disk // the guest starts from the first one
+	Cards    []Card
+
+	// GuestAgent gives the guest a channel for its agent.
+	GuestAgent bool
+
+	// Options is what only this hypervisor knows, from its own block in the job,
+	// for example "machine" from qemu { }.
+	Options map[string]string
+}
+
+// Owner says to whom a VM belongs. The hypervisor keeps it with the VM, so a
+// client that lost its state can still tell whose VM this is.
+type Owner struct {
+	NodeID    string
+	Namespace string
+	JobID     string
+	AllocID   string
+	Task      string
+	Start     string // the ID of the task at this start (drivers.TaskConfig.ID)
+}
+
+// CPU is the share of a VM in the cores of the host.
+type CPU struct {
+	// Weight counts against the other VMs of the host when the cores are busy.
+	Weight uint64
+	// Dedicated has one core of the host for each vCPU, in this order. If it is
+	// empty, the vCPUs run on Shared.
+	Dedicated []int
+	// Shared has the cores for everything that has none of its own. If it is
+	// empty, these are all cores.
+	Shared []int
+}
+
+// Firmware is what starts the guest.
+type Firmware string
+
+const (
+	FirmwareUEFI Firmware = "uefi"
+	FirmwareBIOS Firmware = "bios"
+)
+
+// Disk is a file or device of the host that the guest sees as a disk.
+type Disk struct {
+	Name     string // the serial in the guest, at most 20 characters
+	Path     string
+	Format   string // of the content, for example "qcow2"
+	ReadOnly bool
+}
+
+// Card is a network card of the guest that the host network has prepared.
+type Card struct {
+	Name   string
+	Device string // what the hypervisor connects the card to, as HostNetwork named it
+	MAC    string
+	MTU    int
+}
