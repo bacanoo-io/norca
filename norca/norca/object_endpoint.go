@@ -1164,9 +1164,12 @@ func (c *CustomObject) Apply(args *structs.CustomObjectApplyRequest, reply *stru
 			return obj, operation, nil
 		},
 	}
-	if isVMStoreKind(in.Group, in.Kind) {
-		c.srv.vmStoreLock.Lock()
-		defer c.srv.vmStoreLock.Unlock()
+	if makesDefaultVMStore(args, spec) {
+		unlock, err := c.lockDefaultVMStore(args)
+		if err != nil {
+			return err
+		}
+		defer unlock()
 	}
 	return c.writeObject(w, reply)
 }

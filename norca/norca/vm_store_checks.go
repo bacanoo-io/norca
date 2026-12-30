@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 
+	"github.com/bacanoo-io/norca/norca/acl"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
@@ -18,9 +19,38 @@ import (
 // releases of Rigger go through the object API. What is checked here is the
 // spec, and that there is one default source.
 
+// makesDefaultVMStore reports whether the write can make a source the default
+// one.
+func makesDefaultVMStore(args *structs.CustomObjectApplyRequest, spec map[string]any) bool {
+	return isVMStoreKind(args.Object.Group, args.Object.Kind) && spec["default"] == true && !args.DryRun
+}
+
+// lockDefaultVMStore takes Server.vmStoreLock for a write that can make a
+// source the default one. Only somebody who may write a source gets to wait
+// for it: others would learn from the wait that one is being written, and
+// would hold up the writes of the administrators. The token is read again
+// after the wait, as it can be gone by then; writeObject reads its rights and
+// the state under the lock.
+func (c *CustomObject) lockDefaultVMStore(args *structs.CustomObjectApplyRequest) (unlock func(), err error) {
+	aclObj, err := c.srv.ResolveACL(args)
+	if err != nil {
+		return nil, err
+	}
+	ref := structs.ObjectKindRef(structs.VMGroup, structs.VMStoreKind)
+	if !aclObj.AllowObjectOperation(acl.ObjectClusterNamespace, ref, acl.ObjectCapabilityWrite) {
+		return nil, structs.ErrPermissionDenied
+	}
+	c.srv.vmStoreLock.Lock()
+	if err := c.srv.Authenticate(c.ctx, args); err != nil {
+		c.srv.vmStoreLock.Unlock()
+		return nil, structs.ErrPermissionDenied
+	}
+	return c.srv.vmStoreLock.Unlock, nil
+}
+
 // checkVMStoreApply checks a source of images that is written through the
-// object API. obj has the defaults of its schema. The caller holds
-// Server.vmStoreLock.
+// object API. obj has the defaults of its schema. For a write that can make
+// the source the default one, the caller holds Server.vmStoreLock.
 func checkVMStoreApply(snap *state.StateSnapshot, obj *structs.CustomObject) error {
 	// The error of the decoder has the names of the images in it.
 	images, _ := obj.Spec["image"].(map[string]any)

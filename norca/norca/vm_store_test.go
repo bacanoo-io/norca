@@ -6,6 +6,7 @@ package norca
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -185,6 +186,83 @@ func TestVMStore_OneDefault(t *testing.T) {
 		must.ErrorContains(t, err, "is the default source already")
 	}
 	must.Eq(t, 1, written)
+}
+
+// The lock for the default source is for the one who may write a source. Only
+// a write that can make a default source waits for it, and what changed about
+// the rights while it waited counts.
+func TestVMStore_LockAfterTheRights(t *testing.T) {
+	ci.Parallel(t)
+	c, cleanup := vmStoreTestServer(t)
+	defer cleanup()
+
+	const rules = `namespace "*" { object "vm.norca.io/VMStore" { capabilities = ["read", "write"] } }`
+	inNamespace := c.as(mock.CreatePolicyAndToken(t, c.s.State(), 1001, "team", `namespace "default" {
+  object "vm.norca.io/VMStore" { capabilities = ["read", "write"] }
+}`))
+	weakened := c.as(mock.CreatePolicyAndToken(t, c.s.State(), 1003, "weakened", rules))
+	deletedToken := mock.CreatePolicyAndToken(t, c.s.State(), 1005, "deleted", rules)
+	deleted := c.as(deletedToken)
+
+	apply := func(as *certTest, name string, isDefault, dryRun bool) error {
+		var resp structs.CustomObjectWriteResponse
+		return c.s.RPC("CustomObject.Apply", &structs.CustomObjectApplyRequest{
+			Object: vmStoreObject(name, func(spec map[string]any) { spec["default"] = isDefault }), DryRun: dryRun, WriteRequest: as.write("default"),
+		}, &resp)
+	}
+
+	c.s.vmStoreLock.Lock()
+	unlock := sync.OnceFunc(c.s.vmStoreLock.Unlock)
+	defer unlock()
+
+	type result struct {
+		who string
+		err error
+	}
+	results := make(chan result, 2)
+
+	// None of these waits: the test holds the lock.
+	withoutLock := func(as *certTest, isDefault, dryRun bool) error {
+		t.Helper()
+		done := make(chan error, 1)
+		go func() { done <- apply(as, "company", isDefault, dryRun) }()
+		select {
+		case err := <-done:
+			return err
+		case <-time.After(30 * time.Second):
+			t.Fatal("the write waits for the lock")
+			return nil
+		}
+	}
+	must.EqError(t, withoutLock(inNamespace, true, false), structs.ErrPermissionDenied.Error())
+	must.NoError(t, withoutLock(c, true, true))
+	must.NoError(t, withoutLock(c, false, false))
+
+	for who, as := range map[string]*certTest{"weakened": weakened, "deleted": deleted} {
+		go func() { results <- result{who, apply(as, who, true, false)} }()
+	}
+	// Both have passed the first check of their rights when they wait.
+	testutil.WaitForResultUntil(30*time.Second, func() (bool, error) {
+		buf := make([]byte, 16<<20)
+		stacks := string(buf[:runtime.Stack(buf, true)])
+		waiting := 0
+		for stack := range strings.SplitSeq(stacks, "\n\n") {
+			if strings.Contains(stack, "TestVMStore_LockAfterTheRights.func") && strings.Contains(stack, "sync.(*Mutex).Lock") {
+				waiting++
+			}
+		}
+		return waiting == 2, fmt.Errorf("%d writes wait for the lock, not 2", waiting)
+	}, func(err error) { must.NoError(t, err) })
+
+	mock.CreatePolicy(t, c.s.State(), 1100, "weakened", `namespace "*" { object "vm.norca.io/VMStore" { capabilities = ["read"] } }`)
+	must.NoError(t, c.s.State().DeleteACLTokens(structs.MsgTypeTestSetup, 1101, []string{deletedToken.AccessorID}))
+	unlock()
+	for range 2 {
+		got := <-results
+		must.EqError(t, got.err, structs.ErrPermissionDenied.Error(), must.Sprint(got.who))
+		must.Nil(t, c.vmStore(got.who))
+	}
+	must.NoError(t, apply(c, "company", true, false))
 }
 
 // What phase 1 does not have is refused with 400, and so is every image that
