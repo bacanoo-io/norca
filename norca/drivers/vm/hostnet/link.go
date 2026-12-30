@@ -6,6 +6,7 @@
 package hostnet
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -13,12 +14,16 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/drivers/vm/virt"
 	"github.com/containernetworking/plugins/pkg/ns"
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 )
+
+// untilUp is much more than the kernel needs, also on a host with a lot to do.
+const untilUp = 30 * time.Second
 
 // setting is a file below /proc/sys/net.
 type setting struct{ name, value string }
@@ -271,6 +276,38 @@ func (k *card) setUpOutside() error {
 		}
 		return nil
 	})
+}
+
+// waitUntilUp waits for the kernel. It lets frames through the pair, and through the port
+// that vm0 is in a bridge, only a moment after somebody set them up. It does that in the
+// background, and what comes before that gets lost. Then it says that they are up. The
+// tap has to wait for the hypervisor, which opens it.
+func (k *card) waitUntilUp(ctx context.Context) error {
+	late := time.After(untilUp)
+	isUp := func(name string) func(h *netlink.Handle) error {
+		return func(h *netlink.Handle) error {
+			for {
+				link, err := h.LinkByName(name)
+				if err != nil {
+					return err
+				}
+				if link.Attrs().OperState == netlink.OperUp {
+					return nil
+				}
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-late:
+					return fmt.Errorf("the interface %s does not come up", name)
+				case <-time.After(time.Millisecond):
+				}
+			}
+		}
+	}
+	if err := k.outside(isUp(k.pair)); err != nil {
+		return err
+	}
+	return k.inside(isUp(guestInterface))
 }
 
 // removeLinks removes interfaces of the host. The other end of a pair and the redirects

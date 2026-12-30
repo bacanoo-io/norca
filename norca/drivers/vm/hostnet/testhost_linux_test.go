@@ -352,6 +352,7 @@ func (h *testHost) guest(t *testing.T, conn *virt.Connection) *testVM {
 		vm.tap, err = openTap(conn.Card.Device, 0)
 		return err
 	})
+	h.waitUntilUp(t, conn.Card.Device)
 	addr, gateway := "192.0.0.2/29", "192.0.0.1"
 	if conn.Config.Mode == virt.CardDirect {
 		addr, gateway = conn.Config.Addresses[0].String(), bridgeAddr
@@ -407,6 +408,23 @@ func (h *testHost) guest(t *testing.T, conn *virt.Connection) *testVM {
 	})
 	listen(t, vm, vm.name, webPort)
 	return vm
+}
+
+// waitUntilUp waits until frames go to a guest. The kernel needs a moment for it after the
+// hypervisor opened the tap. A real guest needs much more to start.
+func (h *testHost) waitUntilUp(t *testing.T, tap string) {
+	t.Helper()
+	eventually(t, tap+" is up", func() error {
+		return inNetwork(h.node, func(l *netlink.Handle) error { return isUp(l, tap) })
+	})
+}
+
+func isUp(l *netlink.Handle, name string) error {
+	link, err := l.LinkByName(name)
+	if err == nil && link.Attrs().OperState != netlink.OperUp {
+		err = fmt.Errorf("%s is %s", name, link.Attrs().OperState)
+	}
+	return err
 }
 
 func (vm *testVM) see(frame []byte) {

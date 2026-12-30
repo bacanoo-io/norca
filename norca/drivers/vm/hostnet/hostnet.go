@@ -379,6 +379,9 @@ func (k *card) connect(ctx context.Context) error {
 			return fmt.Errorf("failed to %s: %w", s.name, err)
 		}
 	}
+	if err := k.waitUntilUp(ctx); err != nil {
+		return err
+	}
 	return ctx.Err() // nobody takes the card any more
 }
 

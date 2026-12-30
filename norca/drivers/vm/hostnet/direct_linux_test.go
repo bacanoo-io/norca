@@ -657,6 +657,47 @@ func TestDirect_WrongSender(t *testing.T) {
 	}
 }
 
+// When Connect returns, the first frame does not get lost any more, in both ways.
+func TestDirect_FirstFramePasses(t *testing.T) {
+	h := newTestHost(t)
+	n := h.network(t)
+	for range 15 { // often the kernel is faster than the test
+		a := h.alloc(t)
+		w := h.wire(t, a)
+		conn := mustConnect(t, n, a.direct("a"))
+		var tap *os.File
+		in(t, h.node, func(*netlink.Handle) (err error) {
+			tap, err = openTap(conn.Card.Device, 0)
+			return err
+		})
+		h.waitUntilUp(t, conn.Card.Device)
+		hw, err := net.ParseMAC(conn.Card.MAC)
+		must.NoError(t, err)
+		_, err = tap.Write(append(make([]byte, vnetHeader), frame(macB, mac(hw), unix.ETH_P_IP, packet(a.addr, bridgeAddr, 1000, "first out"))...))
+		must.NoError(t, err)
+		_, err = w.conn.Write(frame(mac(hw), macB, unix.ETH_P_IP, packet(bridgeAddr, a.addr, 1000, "first in")))
+		must.NoError(t, err)
+
+		must.NoError(t, tap.SetReadDeadline(time.Now().Add(5*time.Second)))
+		buf := make([]byte, 1<<16)
+		for {
+			size, err := tap.Read(buf)
+			must.NoError(t, err, must.Sprint("the first frame to the guest"))
+			if bytes.Contains(buf[:size], []byte("first in")) {
+				break
+			}
+		}
+		eventually(t, "the first frame of the guest", func() error {
+			if !w.sees(has([]byte("first out"))) {
+				return errors.New("not seen")
+			}
+			return nil
+		})
+		tap.Close()
+		must.NoError(t, n.Disconnect(t.Context(), conn))
+	}
+}
+
 // The guest gets what is for it or for all, and no announcement of a router.
 func TestDirect_ToTheGuest(t *testing.T) {
 	router := []byte{134, 0, 0, 0, 64, 0, 7, 8, 0, 0, 0, 0, 0, 0, 0, 0}
