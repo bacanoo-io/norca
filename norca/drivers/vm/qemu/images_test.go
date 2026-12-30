@@ -9,7 +9,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -38,12 +37,14 @@ type fakeTool struct {
 }
 
 // The parts of the shell programs. say hands a line to the test, and args are
-// the arguments of the program, each one in brackets.
+// the arguments of the program, each one in brackets. The program takes its own
+// directory from its name, because a path in the text of a script would be read
+// by the shell.
 const (
 	fakeHead = `#!/bin/sh
-own=%q
-say() { printf '%%s\n' "$*" > "$own/pipe"; }
-args() { say "$(printf '<%%s> ' "$@")"; }
+own=${0%/*}
+say() { printf '%s\n' "$*" > "$own/pipe"; }
+args() { say "$(printf '<%s> ' "$@")"; }
 info() { cat "$own/info"; }
 for last; do :; done
 `
@@ -61,7 +62,7 @@ func newFakeTool(t *testing.T, body string) *fakeTool {
 	own := t.TempDir()
 	program, pipe := filepath.Join(own, "qemu-img"), filepath.Join(own, "pipe")
 	must.NoError(t, os.WriteFile(filepath.Join(own, "info"), []byte(goodInfo), 0o644))
-	must.NoError(t, os.WriteFile(program, fmt.Appendf(nil, fakeHead+"%s\n", own, body), 0o755))
+	must.NoError(t, os.WriteFile(program, []byte(fakeHead+body+"\n"), 0o755))
 	must.NoError(t, unix.Mkfifo(pipe, 0o600))
 	fd, err := unix.Open(pipe, unix.O_RDWR|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	must.NoError(t, err)
