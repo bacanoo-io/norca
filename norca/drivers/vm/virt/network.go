@@ -116,7 +116,8 @@ type Connection struct {
 	Config CardConfig
 
 	// IPv6 are the addresses of the allocation that the guest has to be told by its
-	// seed, without those that it makes itself (fe80::). The length is 128 if the
+	// seed, without those that it makes itself (fe80::) and those that are good for a
+	// time only, because nobody gives the guest more time. The length is 128 if the
 	// guest reaches its neighbors only by the gateway. IPv6Gateway can be in none of
 	// these networks, so the guest has to know that it is on the link. It is the zero
 	// Addr if there is none. Only CardDirect has these two.

@@ -300,9 +300,9 @@ func TestState_Guest(t *testing.T) {
 	must.EqOp(t, "10.98.0.1", g.gateway.String())
 	must.Len(t, 2, g.ipv4())
 	must.Len(t, 1, g.ipv6())
-	must.SliceEqOp(t, []netip.Prefix{netip.MustParsePrefix("fd00::2/128")}, g.own6) // no route to fd00::/64
-	must.Eq(t, []string{"neighbor 10.98.0.1", "refused route to 10.60.0.0/16",
-		"refused route to fd60::/64", "refused route to 10.61.0.0/16", "route to fd01::/64", "route to fd02::/64"}, g.lost)
+	must.SliceEmpty(t, g.own6)
+	must.Eq(t, []string{"address fd00::2, which ends", "neighbor 10.98.0.1", "refused route to 10.60.0.0/16",
+		"refused route to fd60::/64", "refused route to 10.61.0.0/16"}, g.lost)
 	must.Eq(t, testRoutes("0.0.0.0/0 10.98.0.1", "10.5.0.0/16 10.98.0.7"), g.routes)
 	_, err = testState(t).guest(netip.MustParseAddr("10.98.0.4"))
 	must.ErrorContains(t, err, "does not have the address 10.98.0.4")
@@ -402,6 +402,23 @@ func TestState_GuestIPv6(t *testing.T) {
 			must.Eq(t, tc.lost, g.lost)
 		})
 	}
+}
+
+// An address that ends is not told, and one that the kernel only prefers no more is.
+func TestState_GuestLifetimes(t *testing.T) {
+	net := func(dest string) []byte {
+		return testRoute{link: testLink, dest: dest, table: tableMain, protocol: protocolKernel}.message()
+	}
+	s := &linkState{Index: testLink, Addresses: [][]byte{
+		addressMessage(testLink, "10.98.0.2/24", 0x80, forever, forever),
+		addressMessage(testLink, "fd00::2/64", 0x80, 0, forever),
+		addressMessage(testLink, "fd01::2/64", 0, 100, 300),
+	}, Routes: [][]byte{net("fd00::/64"), net("fd01::/64")}}
+	g, err := s.guest(netip.MustParseAddr("10.98.0.2"))
+	must.NoError(t, err)
+	must.SliceEqOp(t, []netip.Prefix{netip.MustParsePrefix("fd00::2/64")}, g.own6)
+	must.Eq(t, []string{"address fd01::2, which ends"}, g.lost)
+	must.Len(t, 2, g.ipv6()) // it can use both
 }
 
 func TestLinkLocal(t *testing.T) {

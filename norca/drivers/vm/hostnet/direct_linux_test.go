@@ -1378,7 +1378,8 @@ func TestDirect_AddressWithAnEnd(t *testing.T) {
 
 	for _, passed := range []uint32{30, 90} {
 		n := h.network(t)
-		mustConnect(t, n, config)
+		// The guest gets no other time for them, so nobody tells it these addresses.
+		must.SliceEqOp(t, []netip.Prefix{netip.MustParsePrefix(ownAddr6 + "/64")}, mustConnect(t, n, config).IPv6)
 		n.now = func() (uint32, error) {
 			now, err := secondsSinceStart()
 			return now + passed, err

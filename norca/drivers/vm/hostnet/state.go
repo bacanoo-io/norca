@@ -160,6 +160,7 @@ func (s *linkState) guest(addr netip.Addr) (*guestNetwork, error) {
 		return nil, err
 	}
 	g := &guestNetwork{}
+	var nets []netip.Prefix // of IPv6
 	for _, a := range addresses {
 		own := a.prefix.Addr()
 		if own.IsLinkLocalUnicast() && own.Is6() {
@@ -167,7 +168,12 @@ func (s *linkState) guest(addr netip.Addr) (*guestNetwork, error) {
 		}
 		g.own = append(g.own, own)
 		if own.Is6() {
-			g.own6 = append(g.own6, a.prefix)
+			nets = append(nets, a.prefix.Masked())
+			if a.valid == forever {
+				g.own6 = append(g.own6, a.prefix)
+			} else { // nobody tells the guest the end, or gives it more time
+				g.lost = append(g.lost, "address "+own.String()+", which ends")
+			}
 		}
 		if own == addr {
 			g.addr = a.prefix
@@ -245,7 +251,7 @@ func (s *linkState) guest(addr netip.Addr) (*guestNetwork, error) {
 	for _, r := range six {
 		byGateway := r.via.IsValid() && r.via == g.gateway6
 		itself := !r.via.IsValid() && (r.dest.Addr() == g.gateway6 && r.dest.IsSingleIP() || r.dest.Addr().IsLinkLocalUnicast() ||
-			slices.ContainsFunc(g.own6, func(p netip.Prefix) bool { return p.Masked() == r.dest }))
+			slices.Contains(nets, r.dest))
 		if !byGateway && !itself {
 			g.lost = append(g.lost, "route to "+r.dest.String())
 		}
