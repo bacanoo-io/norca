@@ -41,6 +41,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 )
 
 // ErrWrongType is the error for a name that is not what it must be: a
@@ -348,6 +349,35 @@ func (d *Dir) Open(name string) (*os.File, error) {
 	}
 	return d.openNode(name, os.O_RDONLY, isRegular)
 }
+
+// ReadSingle opens the regular file name and calls read with it. The file must have
+// no second name (hard link) while this lasts: it is for contents that go to another
+// place, and the second name could be that of a file elsewhere, which the task cannot
+// read itself. What read got counts only when ReadSingle returns nil. A file that
+// changes is read again for a while, so read can be called more than once, each time
+// with a new open file.
+//
+// On Linux this holds against a task that makes and removes links all the time; see
+// readSingle there for what it needs. It cannot find a file of the host whose own name
+// is gone, for example because a new version took its place, and that has only the name
+// here now. Who may make such a link is a matter of fs.protected_hardlinks.
+func (d *Dir) ReadSingle(name string, read func(f *os.File) error) error {
+	for end := time.Now().Add(changesWait); ; time.Sleep(changesPause) {
+		err := d.readSingle(name, read)
+		if !errors.Is(err, errChanging) || time.Now().After(end) {
+			return err
+		}
+	}
+}
+
+// A file that was written just now has to wait for the next step of the clock of its
+// file system, which is at most a second.
+const (
+	changesWait  = 2 * time.Second
+	changesPause = 5 * time.Millisecond
+)
+
+var errChanging = errors.New("the file changes all the time, or it has a time in the future")
 
 // ReadFile returns the contents of the regular file name.
 func (d *Dir) ReadFile(name string) ([]byte, error) {

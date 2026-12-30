@@ -5,6 +5,7 @@ package taskfs
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -191,6 +192,40 @@ func TestReadFile_Links(t *testing.T) {
 	must.ErrorIs(t, err, os.ErrNotExist)
 	_, err = ReadFile(l.base, l.secrets)
 	must.ErrorIs(t, err, ErrWrongType)
+}
+
+// ReadSingle is for a file whose contents go elsewhere: a hard link could bring one of
+// the host here.
+func TestDir_ReadSingle(t *testing.T) {
+	ci.Parallel(t)
+	l := newAllocLayout(t)
+	d, err := OpenDir(l.base, l.secrets)
+	must.NoError(t, err)
+	defer d.Close()
+	var got []byte
+	read := func(f *os.File) (err error) {
+		got, err = io.ReadAll(f)
+		return err
+	}
+	untouched := func(*os.File) error { t.Error("read"); return nil }
+
+	must.NoError(t, os.WriteFile(filepath.Join(l.secrets, "own"), []byte("own"), 0o600))
+	must.NoError(t, d.ReadSingle("own", read))
+	must.Eq(t, "own", string(got))
+	must.ErrorIs(t, d.ReadSingle("own", func(*os.File) error { return io.ErrUnexpectedEOF }), io.ErrUnexpectedEOF)
+
+	must.NoError(t, os.Link(l.hostFile, filepath.Join(l.secrets, "hard")))
+	err = d.ReadSingle("hard", untouched)
+	must.ErrorIs(t, err, ErrWrongType)
+	must.StrContains(t, err.Error(), "hard link")
+
+	must.ErrorIs(t, d.ReadSingle("missing", untouched), os.ErrNotExist)
+	must.Error(t, d.ReadSingle("../secrets/own", untouched))
+	must.NoError(t, os.Mkdir(filepath.Join(l.secrets, "dir"), 0o700))
+	must.ErrorIs(t, d.ReadSingle("dir", untouched), ErrWrongType)
+
+	symlink(t, l.hostFile, filepath.Join(l.secrets, "link"))
+	must.ErrorIs(t, d.ReadSingle("link", untouched), ErrWrongType)
 }
 
 func TestOpenAppend(t *testing.T) {
