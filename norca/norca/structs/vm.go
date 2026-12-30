@@ -4,9 +4,10 @@
 package structs
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"iter"
 	"maps"
 	"net/url"
 	"regexp"
@@ -78,14 +79,48 @@ type VMStoreImage struct {
 	Format string `json:"format,omitempty"`
 }
 
-// Validate checks the spec. Its errors name the image, but never repeat an
-// address, because somebody can have written a password into it.
+// DecodeVMStoreSpec decodes the spec of a source that somebody writes, and
+// refuses keys that a source does not have.
+//
+// An address with a password can be in any place of it by mistake, also as a
+// key, and more people read an error than a source: a release keeps it in its
+// status. So the error of the decoder, which names what it found, is not
+// passed on, and ours names only the keys that a source has.
+func DecodeVMStoreSpec(part map[string]any) (*VMStoreSpec, error) {
+	buf, err := json.Marshal(part)
+	if err != nil {
+		return nil, errors.New("the spec has no JSON form")
+	}
+	dec := json.NewDecoder(bytes.NewReader(buf))
+	dec.DisallowUnknownFields()
+	spec := &VMStoreSpec{}
+	err = dec.Decode(spec)
+	if err == nil {
+		return spec, nil
+	}
+	if wrongType, ok := errors.AsType[*json.UnmarshalTypeError](err); ok {
+		// The decoder takes a key in capitals too, and names it as it is.
+		found, _, _ := strings.Cut(wrongType.Field, ".")
+		for _, key := range []string{"use", "type", "namespaces", "default", "image"} {
+			if strings.EqualFold(found, key) {
+				return nil, fmt.Errorf("the value of %q has the wrong type", key)
+			}
+		}
+		return nil, errors.New("a value has the wrong type")
+	}
+	return nil, errors.New("a key is unknown: a source has use, type, namespaces, default and image, " +
+		"and an image has url, checksum and format")
+}
+
+// Validate checks the spec. Its errors name a key, and an image by its name if
+// that is a right one, but repeat no other text of the spec: see
+// DecodeVMStoreSpec.
 func (s *VMStoreSpec) Validate() error {
 	if s.Use != VMStoreUseImages {
-		return fmt.Errorf("use %q is not supported, it must be %q", s.Use, VMStoreUseImages)
+		return fmt.Errorf("use is not supported, it must be %q", VMStoreUseImages)
 	}
 	if s.Type != VMStoreTypeHTTPS {
-		return fmt.Errorf("type %q is not supported, it must be %q", s.Type, VMStoreTypeHTTPS)
+		return fmt.Errorf("type is not supported, it must be %q", VMStoreTypeHTTPS)
 	}
 	if s.Namespaces != nil && len(s.Namespaces) == 0 {
 		return errors.New("namespaces is empty: name a namespace, or leave it out to open the source to every namespace")
@@ -93,30 +128,20 @@ func (s *VMStoreSpec) Validate() error {
 	for _, ns := range s.Namespaces {
 		// A pattern would look like a rule and allow nothing.
 		if !validNamespaceName.MatchString(ns) {
-			return fmt.Errorf("invalid namespace %q, must match regex %s", ns, validNamespaceName)
+			return fmt.Errorf("a name in namespaces is invalid, it must match regex %s", validNamespaceName)
 		}
 	}
 	if len(s.Image) == 0 {
 		return errors.New("the source has no image")
 	}
-	if err := ValidateVMImageNames(maps.Keys(s.Image)); err != nil {
-		return err
+	for name := range s.Image {
+		if !validVMImageName.MatchString(name) {
+			return fmt.Errorf("the name of an image is invalid, it must match regex %s", validVMImageName)
+		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(s.Image)) {
 		if err := s.Image[name].validate(); err != nil {
 			return fmt.Errorf("image %q: %w", name, err)
-		}
-	}
-	return nil
-}
-
-// ValidateVMImageNames checks the names of the images of a source. The error
-// does not repeat a name that is wrong, because it can be an address with a
-// password.
-func ValidateVMImageNames(names iter.Seq[string]) error {
-	for name := range names {
-		if !validVMImageName.MatchString(name) {
-			return fmt.Errorf("the name of an image is invalid, it must match regex %s", validVMImageName)
 		}
 	}
 	return nil
@@ -140,6 +165,8 @@ func (i *VMStoreImage) validate() error {
 		return errors.New("url must have no user name and no password: everybody who can read the source sees them")
 	case u.Hostname() == "":
 		return errors.New("url has no host")
+	case strings.Contains(i.URL, "#"):
+		return errors.New(`url must have no "#": what comes after it is never sent to the server`)
 	}
 	if !validVMImageDigest.MatchString(i.Checksum) {
 		return errors.New(`checksum must be "sha256:" and 64 hexadecimal digits in lower case`)
@@ -148,7 +175,7 @@ func (i *VMStoreImage) validate() error {
 	case "", VMImageFormatQCOW2, VMImageFormatRaw:
 		return nil
 	}
-	return fmt.Errorf("format %q is not supported, it must be %q or %q", i.Format, VMImageFormatQCOW2, VMImageFormatRaw)
+	return fmt.Errorf("format is not supported, it must be %q or %q", VMImageFormatQCOW2, VMImageFormatRaw)
 }
 
 // AllowsNamespace reports whether jobs of the namespace can use the source.

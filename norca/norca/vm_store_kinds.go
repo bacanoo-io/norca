@@ -16,9 +16,9 @@ import (
 //
 // Object events are published as they are: a source has no login in it.
 
-// vmStoreKindSchema is the JSON Schema of the sources of images. What it
-// refuses and structs.VMStoreSpec.Validate does not are the unknown keys:
-// they are the keys of a later version, or a mistake. A source has no status.
+// vmStoreKindSchema is the JSON Schema of the sources of images. Its errors
+// repeat an unknown key, so structs.DecodeVMStoreSpec refuses one before it: it
+// is the key of a later version, or a mistake. A source has no status.
 const vmStoreKindSchema = `{
   "type": "object",
   "properties": {

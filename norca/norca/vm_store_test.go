@@ -5,6 +5,7 @@ package norca
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"runtime/pprof"
 	"strconv"
@@ -24,6 +25,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/stream"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/testutil"
+	"github.com/hashicorp/go-hclog"
 	"github.com/shoenig/test/must"
 )
 
@@ -293,21 +295,21 @@ func TestVMStore_OnlyWhatPhaseOneHas(t *testing.T) {
 		change func(map[string]any)
 		want   string
 	}{
-		{"use backups", func(s map[string]any) { s["use"] = "backups" }, "backups"},
-		{"type s3", func(s map[string]any) { s["type"] = "s3" }, "s3"},
+		{"use backups", func(s map[string]any) { s["use"] = "backups" }, "use is not supported"},
+		{"type s3", func(s map[string]any) { s["type"] = "s3" }, "type is not supported"},
 		{"no use", func(s map[string]any) { delete(s, "use") }, "use"},
 		{"no type", func(s map[string]any) { delete(s, "type") }, "type"},
-		{"key of a later phase", func(s map[string]any) { s["secret_path"] = "vm/images" }, "secret_path"},
+		{"key of a later phase", func(s map[string]any) { s["secret_path"] = "vm/images" }, "a key is unknown"},
 		{"key in capitals", func(s map[string]any) { s["Default"] = true }, "Default"},
 		{"default is a text", func(s map[string]any) { s["default"] = "true" }, "default"},
 		{"no image", func(s map[string]any) { delete(s, "image") }, "image"},
-		{"image name is an address", func(s map[string]any) { s["image"] = map[string]any{"https://h/?t=s3cret": map[string]any{}} }, "name of an image"},
-		{"address with an address", func(s map[string]any) { s["image"] = map[string]any{"https://h/?t=s3cret": "https://h/?t=s3cret"} }, "image"},
+		{"image name is an address", func(s map[string]any) { s["image"] = map[string]any{"https://h/": map[string]any{}} }, "name of an image"},
+		{"fragment", image(func(i map[string]any) { i["url"] = "https://images.example.com/d#part" }), `image "debian-13"`},
 		{"image is null", func(s map[string]any) { s["image"] = map[string]any{"debian-13": nil} }, "debian-13"},
 		{"empty list of namespaces", func(s map[string]any) { s["namespaces"] = []any{} }, "leave it out to open the source to every namespace"},
 		{"namespaces is null", func(s map[string]any) { s["namespaces"] = nil }, "namespaces"},
 		{"namespace with a glob", func(s map[string]any) { s["namespaces"] = []any{"*"} }, "namespace"},
-		{"key of an image", image(func(i map[string]any) { i["insecure"] = true }), "insecure"},
+		{"key of an image", image(func(i map[string]any) { i["insecure"] = true }), "a key is unknown"},
 		{"http", image(func(i map[string]any) { i["url"] = "http://images.example.com/d" }), `image "debian-13"`},
 		{"checksum", image(func(i map[string]any) { i["checksum"] = "sha256:0a" }), `image "debian-13"`},
 		{"format", image(func(i map[string]any) { i["format"] = "vmdk" }), `image "debian-13"`},
@@ -317,9 +319,115 @@ func TestVMStore_OnlyWhatPhaseOneHas(t *testing.T) {
 			must.Error(t, err)
 			must.Eq(t, 400, errCode(t, err))
 			must.ErrorContains(t, err, tt.want)
-			must.StrNotContains(t, err.Error(), "s3cret")
 			must.Nil(t, c.vmStore("company"))
 		})
+	}
+}
+
+// Somebody can write an address with a password into any place of the spec.
+// Wherever it is, no error repeats it, no log, and no status of a release,
+// which more people read than may read a source.
+func TestVMStore_NoPasswordInErrors(t *testing.T) {
+	ci.Parallel(t)
+
+	logs := &syncBuffer{}
+	c, cleanup := newReleaseTestClientConfig(t, func(c *Config) {
+		c.Logger = hclog.NewInterceptLogger(&hclog.LoggerOptions{Name: "server", Level: hclog.Trace, Output: logs})
+	})
+	defer cleanup()
+	waitOperatorKinds(t, c.srv)
+
+	const password = "s3cret"
+	texts := []string{
+		"https://user:" + password + "@images.example.com/debian-13.qcow2",
+		"HTTPS://" + password + "@images.example.com",
+		"https://images.example.com/debian-13.qcow2#" + password,
+		"https://images.example.com:" + password + "/debian-13.qcow2",
+		"user:" + password + "@images.example.com",
+		"/" + password + "~0~1%2F\n\"",
+	}
+
+	// places puts the text into each place of a right spec where a text can
+	// be: as a value, and as a key.
+	places := map[string]func(spec map[string]any, text string){
+		"unknown key": func(spec map[string]any, text string) { spec[text] = text },
+	}
+	spellings := func(key string) []string {
+		return []string{key, strings.ToUpper(key), strings.ToUpper(key[:1]) + key[1:]}
+	}
+	// The forms of a value: the text itself, and in a list and an object, as
+	// whoever mixes up the keys writes it.
+	forms := map[string]func(text string) any{
+		"text":             func(text string) any { return text },
+		"list":             func(text string) any { return []any{text} },
+		"key":              func(text string) any { return map[string]any{text: text} },
+		"key of an object": func(text string) any { return map[string]any{text: map[string]any{text: text}} },
+		"key with null":    func(text string) any { return map[string]any{text: nil} },
+		"key of an image":  func(text string) any { return map[string]any{"debian-13": map[string]any{text: text}} },
+	}
+	for form, value := range forms {
+		for _, key := range []string{"use", "type", "namespaces", "default", "image"} {
+			for _, spelled := range spellings(key) {
+				places[spelled+", "+form] = func(spec map[string]any, text string) { spec[spelled] = value(text) }
+				places["only "+spelled+", "+form] = func(spec map[string]any, text string) {
+					delete(spec, key)
+					spec[spelled] = value(text)
+				}
+			}
+		}
+		for _, key := range []string{"url", "checksum", "format"} {
+			for _, spelled := range spellings(key) {
+				places["image, "+spelled+", "+form] = func(spec map[string]any, text string) {
+					image := spec["image"].(map[string]any)["debian-13"].(map[string]any)
+					delete(image, key)
+					image[spelled] = value(text)
+				}
+			}
+		}
+	}
+	places["name of a right image"] = func(spec map[string]any, text string) {
+		images := spec["image"].(map[string]any)
+		images[text] = images["debian-13"]
+	}
+
+	object := func(place func(map[string]any, string), text string) *structs.CustomObject {
+		return vmStoreObject("company", func(spec map[string]any) { place(spec, text) })
+	}
+	apply := func(obj *structs.CustomObject, dryRun bool) error {
+		var resp structs.CustomObjectWriteResponse
+		return c.srv.RPC("CustomObject.Apply", &structs.CustomObjectApplyRequest{
+			Object: obj, DryRun: dryRun, WriteRequest: structs.WriteRequest{Region: "global", AuthToken: c.token},
+		}, &resp)
+	}
+	for name, place := range places {
+		for _, text := range texts {
+			what := must.Sprintf("%s: %s", name, text)
+			for _, dryRun := range []bool{true, false} {
+				err := apply(object(place, text), dryRun)
+				must.Error(t, err, what)
+				must.StrNotContains(t, err.Error(), password, what)
+			}
+		}
+	}
+
+	// A release keeps the error of an object in its status.
+	for _, name := range []string{"unknown key", "use, text", "Image, key", "image, format, text", "name of a right image"} {
+		must.MapContainsKey(t, places, name)
+		resource := &structs.ReleaseResource{Type: structs.ReleaseResourceObject, Object: object(places[name], texts[0])}
+		_, err := c.kvApply(c.token, "images", false, resource)
+		must.Error(t, err, must.Sprint(name))
+		must.StrNotContains(t, err.Error(), password, must.Sprint(name))
+		release := c.get("default", "images")
+		must.NotNil(t, release)
+		status, err := json.Marshal(release.Status)
+		must.NoError(t, err)
+		must.StrContains(t, string(status), "invalid VMStore", must.Sprint(name))
+		must.StrNotContains(t, string(status), password, must.Sprint(name))
+	}
+
+	must.StrContains(t, logs.String(), "server")
+	for line := range strings.Lines(logs.String()) {
+		must.StrNotContains(t, line, password)
 	}
 }
 
