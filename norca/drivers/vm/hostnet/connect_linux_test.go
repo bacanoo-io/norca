@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -930,6 +931,7 @@ func TestContract(t *testing.T) {
 				h.set(t, a, map[string]string{"ipv4/ip_forward": "1", "ipv4/conf/all/send_redirects": "0", "ipv4/conf/all/accept_redirects": "1"})
 				must.NoError(t, os.Symlink(pathOf(a), network))
 			},
+			IPv6: func(testing.TB, *virt.CardConfig) ([]netip.Prefix, netip.Addr) { return nil, netip.Addr{} },
 		}
 	})
 }

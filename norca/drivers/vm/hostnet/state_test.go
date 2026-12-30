@@ -283,6 +283,7 @@ func TestState_Guest(t *testing.T) {
 	must.EqOp(t, "10.98.0.1", g.gateway.String())
 	must.Len(t, 2, g.ipv4())
 	must.Len(t, 1, g.ipv6())
+	must.SliceEqOp(t, []netip.Prefix{netip.MustParsePrefix("fd00::2/128")}, g.own6) // no route to fd00::/64
 	must.Eq(t, testRoutes("0.0.0.0/0 10.98.0.1", "10.5.0.0/16 10.98.0.7"), g.routes)
 	_, err = testState(t).guest(netip.MustParseAddr("10.98.0.4"))
 	must.ErrorContains(t, err, "does not have the address 10.98.0.4")
@@ -318,6 +319,65 @@ func TestState_Guest(t *testing.T) {
 		must.EqOp(t, tc.addr, g.addr.String(), must.Sprint(name))
 		must.EqOp(t, tc.gateway, g.gateway.String(), must.Sprint(name))
 		must.Eq(t, tc.want, g.routes, must.Sprint(name))
+	}
+}
+
+// TestState_GuestIPv6: what the driver tells the guest of a network with IPv6.
+func TestState_GuestIPv6(t *testing.T) {
+	kernel := func(dest string) testRoute {
+		return testRoute{link: testLink, dest: dest, table: tableMain, protocol: protocolKernel}
+	}
+	ownNet, linkNet := kernel("fd00::/64"), kernel("fe80::/64")
+	gateway := func(via string, metric uint32) testRoute {
+		return testRoute{link: testLink, dest: "::/0", via: via, table: tableMain, more: attributes{number(routeMetric, metric)}}
+	}
+	for name, tc := range map[string]struct {
+		addresses []string
+		routes    []testRoute
+		want      []string
+		gateway   string
+		more      []string
+	}{
+		"bridge": {[]string{"fd00::2/64", "fe80::9/64"}, []testRoute{ownNet, linkNet, gateway("fd00::1", 1024)},
+			[]string{"fd00::2/64"}, "fd00::1", nil},
+		// The plugin removes the route of the kernel and makes two others.
+		"ptp": {[]string{"fd00::2/64"}, []testRoute{gateway("fd00::1", 1024), kernel("fd00::1/128"),
+			{link: testLink, dest: "fd00::/64", via: "fd00::1", table: tableMain}},
+			[]string{"fd00::2/128"}, "fd00::1", nil},
+		"a gateway of the link, and the smaller metric": {[]string{"fd00::3/64", "2001:db8::3/64"},
+			[]testRoute{ownNet, kernel("2001:db8::/64"), gateway("fd00::7", 200), gateway("fe80::1", 100)},
+			[]string{"fd00::3/64", "2001:db8::3/64"}, "fe80::1", nil},
+		"more routes": {[]string{"fd00::2/64"}, []testRoute{ownNet, gateway("fd00::1", 1), kernel("fd06::/64"),
+			{link: testLink, dest: "fd05::/64", via: "fd00::7", table: tableMain},
+			{link: testLink, dest: "fd07::/64", via: "fd00::1", table: tableMain},
+			{link: 9, dest: "fd08::/64", via: "fd00::7", table: tableMain}},
+			[]string{"fd00::2/64"}, "fd00::1", []string{"fd06::/64", "fd05::/64"}},
+		"no gateway": {[]string{"fd00::2/64"}, []testRoute{ownNet}, []string{"fd00::2/64"}, "invalid IP", nil},
+		"no address for the gateway": {[]string{"fe80::9/64"}, []testRoute{linkNet, gateway("fe80::1", 1024), kernel("fd06::/64")},
+			nil, "invalid IP", nil},
+		"no IPv6": {nil, []testRoute{linkNet, {link: testLink, dest: "0.0.0.0/0", via: "10.98.0.1", table: tableMain}}, nil, "invalid IP", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := &linkState{Index: testLink}
+			for _, a := range append([]string{"10.98.0.2/24"}, tc.addresses...) {
+				s.Addresses = append(s.Addresses, addressMessage(testLink, a, 0x80, forever, forever))
+			}
+			for _, r := range tc.routes {
+				s.Routes = append(s.Routes, r.message())
+			}
+			g, err := s.guest(netip.MustParseAddr("10.98.0.2"))
+			must.NoError(t, err)
+			var got, more []string
+			for _, p := range g.own6 {
+				got = append(got, p.String())
+			}
+			for _, p := range g.more {
+				more = append(more, p.String())
+			}
+			must.Eq(t, tc.want, got)
+			must.EqOp(t, tc.gateway, g.gateway6.String())
+			must.Eq(t, tc.more, more)
+		})
 	}
 }
 

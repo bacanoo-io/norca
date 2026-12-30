@@ -94,9 +94,12 @@ func newLease(guest, serverMAC mac, server netip.Addr, g *guestNetwork, mtu int,
 	add(optRouter, g.gateway.AsSlice())
 	add(optMTU, binary.BigEndian.AppendUint16(nil, uint16(min(mtu, 0xffff))))
 	for _, a := range g.own {
-		if a != g.addr.Addr() {
+		if a.Is4() && a != g.addr.Addr() { // Connect returns those of IPv6
 			left = append(left, "address "+a.String())
 		}
+	}
+	for _, p := range g.more {
+		left = append(left, "route to "+p.String())
 	}
 	var routes []byte
 	for _, r := range g.classless() {

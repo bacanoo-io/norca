@@ -141,10 +141,16 @@ func readState(text string) (*linkState, error) {
 // guestNetwork is what a guest has to know of its network, and what it can be there.
 type guestNetwork struct {
 	addr netip.Prefix // the length is 32 if the guest reaches nobody without a gateway
-	// own are all addresses that the guest can have, also the one in addr.
+	// own are all addresses that the guest can have, also the one in addr and those in own6.
 	own     []netip.Addr
 	gateway netip.Addr // not valid if there is none
 	routes  []guestRoute
+
+	// DHCP says nothing about IPv6. In more are the targets that the guest cannot reach by
+	// these addresses and this gateway alone.
+	own6     []netip.Prefix
+	gateway6 netip.Addr
+	more     []netip.Prefix
 }
 
 // guestRoute is a route of a guest. via is not valid if it needs no gateway.
@@ -170,6 +176,9 @@ func (s *linkState) guest(addr netip.Addr) (*guestNetwork, error) {
 			continue // the guest makes its own one from its MAC
 		}
 		g.own = append(g.own, own)
+		if own.Is6() {
+			g.own6 = append(g.own6, a.prefix)
+		}
 		if own == addr {
 			g.addr = a.prefix
 		}
@@ -189,24 +198,51 @@ func (s *linkState) guest(addr netip.Addr) (*guestNetwork, error) {
 		}
 		return cmp.Compare(a.metric, b.metric)
 	})
-	known := map[netip.Prefix]bool{}
-	direct := false
+	known, direct := map[netip.Prefix]bool{}, map[netip.Prefix]bool{}
+	var six []guestRoute
 	for _, r := range routes {
-		if r.head[0] != familyIPv4 || r.kind != kindUnicast || !r.leadsTo(s.Index) || known[r.dest] || r.via.Is6() {
+		ipv4 := r.dest.Addr().Is4()
+		if r.kind != kindUnicast || !r.leadsTo(s.Index) || known[r.dest] || r.via.IsValid() && r.via.Is4() != ipv4 {
 			continue
 		}
 		known[r.dest] = true
+		if !r.via.IsValid() {
+			direct[r.dest] = true
+		}
+		gateway, list := &g.gateway, &g.routes
+		if !ipv4 {
+			gateway, list = &g.gateway6, &six
+		}
 		if r.dest == g.addr.Masked() && !r.via.IsValid() {
-			direct = true
 			continue
 		}
 		if r.dest.Bits() == 0 {
-			g.gateway = r.via
+			*gateway = r.via
 		}
-		g.routes = append(g.routes, guestRoute{r.dest, r.via})
+		*list = append(*list, guestRoute{r.dest, r.via})
 	}
-	if !direct {
-		g.addr = netip.PrefixFrom(addr, addr.BitLen())
+	// The network of an address can be out of reach without the gateway.
+	reach := func(p netip.Prefix) netip.Prefix {
+		if direct[p.Masked()] {
+			return p
+		}
+		return netip.PrefixFrom(p.Addr(), p.Addr().BitLen())
+	}
+	g.addr = reach(g.addr)
+	for i, p := range g.own6 {
+		g.own6[i] = reach(p)
+	}
+	if len(g.own6) == 0 {
+		g.gateway6 = netip.Addr{} // no address could use it
+		return g, nil
+	}
+	for _, r := range six {
+		byGateway := r.via.IsValid() && r.via == g.gateway6
+		itself := !r.via.IsValid() && (r.dest.Addr() == g.gateway6 && r.dest.IsSingleIP() || r.dest.Addr().IsLinkLocalUnicast() ||
+			slices.ContainsFunc(g.own6, func(p netip.Prefix) bool { return p.Masked() == r.dest }))
+		if !byGateway && !itself {
+			g.more = append(g.more, r.dest)
+		}
 	}
 	return g, nil
 }

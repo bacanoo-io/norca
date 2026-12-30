@@ -76,7 +76,14 @@ func (h *testHost) giveIPv6(t *testing.T, a *testAlloc) {
 		t.Skip("the kernel has no IPv6")
 	}
 	in(t, h.node, func(l *netlink.Handle) error { return addAddr(l, "br0", nodeAddr6+"/64", 0, 0) })
-	in(t, a, func(l *netlink.Handle) error { return addAddr(l, "eth0", ownAddr6+"/64", 0, 0) })
+	h.giveIPv6At(t, a, ownAddr6)
+}
+
+func (h *testHost) giveIPv6At(t *testing.T, a *testAlloc, addr string) {
+	t.Helper()
+	in(t, a, func(l *netlink.Handle) error {
+		return errors.Join(addAddr(l, "eth0", addr+"/64", 0, 0), l.RouteAdd(&netlink.Route{Gw: net.ParseIP(nodeAddr6)}))
+	})
 }
 
 func addAddr(l *netlink.Handle, name, cidr string, valid, preferred int) error {
@@ -731,14 +738,21 @@ func TestDirect_ToTheGuest(t *testing.T) {
 	}
 }
 
-// The guest uses the IPv6 address of the plugin, if somebody tells it.
+// The guest uses the IPv6 address and the gateway of the plugin, as Connect returns them.
 func TestDirect_IPv6(t *testing.T) {
 	h := newTestHost(t)
 	a := h.alloc(t)
 	h.giveIPv6(t, a)
-	vm := h.guest(t, mustConnect(t, h.network(t), a.direct("a")))
+	const behind = "fd00:90::1" // the guest needs the gateway for it
+	in(t, h.node, func(l *netlink.Handle) error { return addAddr(l, "lo", behind+"/128", 0, 0) })
+	conn := mustConnect(t, h.network(t), a.direct("a"))
+	must.SliceEqOp(t, []netip.Prefix{netip.MustParsePrefix(ownAddr6 + "/64")}, conn.IPv6)
+	must.EqOp(t, nodeAddr6, conn.IPv6Gateway.String())
+	vm := h.guest(t, conn)
 	h.setIfThere(t, vm, disableIPv6("eth0"), "0")
-	in(t, vm, func(l *netlink.Handle) error { return addAddr(l, "eth0", ownAddr6+"/64", 0, 0) })
+	in(t, vm, func(l *netlink.Handle) error {
+		return errors.Join(addAddr(l, "eth0", conn.IPv6[0].String(), 0, 0), l.RouteAdd(&netlink.Route{Gw: conn.IPv6Gateway.AsSlice()}))
+	})
 	serve := func(n ns.NetNS) {
 		in(t, n, func(*netlink.Handle) error {
 			l, err := net.Listen("tcp6", ":9001")
@@ -761,7 +775,7 @@ func TestDirect_IPv6(t *testing.T) {
 	}
 	serve(h.node)
 	serve(vm)
-	for addr, from := range map[string]ns.NetNS{nodeAddr6: vm, ownAddr6: h.node} {
+	for addr, from := range map[string]ns.NetNS{nodeAddr6: vm, behind: vm, ownAddr6: h.node} {
 		eventually(t, "to "+addr, func() error {
 			return inNetwork(from, func(*netlink.Handle) error {
 				c, err := net.DialTimeout("tcp6", net.JoinHostPort(addr, "9001"), 500*time.Millisecond)
@@ -920,7 +934,18 @@ func (h *testHost) pointToPoint(t *testing.T) *testAlloc {
 				return err
 			}
 		}
-		return nil
+		if !h.hasIPv6() {
+			return nil
+		}
+		if err := addAddr(l, "eth0", "fd00:66::2/64", 0, 0); err != nil {
+			return err
+		}
+		six, gateway := net.ParseIP("fd00:66::"), net.ParseIP("fd00:66::1")
+		return errors.Join(
+			l.RouteDel(&netlink.Route{LinkIndex: index, Dst: &net.IPNet{IP: six, Mask: net.CIDRMask(64, 128)}}),
+			l.RouteAdd(&netlink.Route{LinkIndex: index, Dst: &net.IPNet{IP: gateway, Mask: net.CIDRMask(128, 128)}, Scope: netlink.SCOPE_LINK}),
+			l.RouteAdd(&netlink.Route{LinkIndex: index, Dst: &net.IPNet{IP: six, Mask: net.CIDRMask(64, 128)}, Gw: gateway}),
+			l.RouteAdd(&netlink.Route{LinkIndex: index, Gw: gateway}))
 	})
 	h.waitForIPv6(t, a)
 	return a
@@ -937,6 +962,10 @@ func TestDirect_PointToPointGetsPrefix32(t *testing.T) {
 	n := h.network(t)
 	config := a.direct("a")
 	conn := mustConnect(t, n, config)
+	if h.hasIPv6() {
+		must.SliceEqOp(t, []netip.Prefix{netip.MustParsePrefix("fd00:66::2/128")}, conn.IPv6)
+		must.EqOp(t, "fd00:66::1", conn.IPv6Gateway.String())
+	}
 
 	conn.Config.Addresses = []netip.Prefix{netip.MustParsePrefix(a.addr + "/32")} // for the guest of the test
 	vm := h.guest(t, conn)
@@ -1418,6 +1447,9 @@ func TestDirect_Contract(t *testing.T) {
 				c := a.direct(fmt.Sprint(h.allocs))
 				c.Network = filepath.Join(dir, fmt.Sprint(h.allocs))
 				addrs[c.Network] = a.addr
+				if h.hasIPv6() {
+					h.giveIPv6At(t, a, fmt.Sprintf("fd00:98::%x", 1+h.allocs))
+				}
 				must.NoError(t, os.Symlink(pathOf(a), c.Network))
 				return c
 			},
@@ -1425,6 +1457,12 @@ func TestDirect_Contract(t *testing.T) {
 			RenewNetwork: func(_ testing.TB, network string) {
 				must.NoError(t, os.Remove(network))
 				must.NoError(t, os.Symlink(pathOf(h.allocAt(t, addrs[network])), network))
+			},
+			IPv6: func(testing.TB, *virt.CardConfig) ([]netip.Prefix, netip.Addr) {
+				if !h.hasIPv6() {
+					t.Skip("the kernel has no IPv6")
+				}
+				return []netip.Prefix{netip.MustParsePrefix(fmt.Sprintf("fd00:98::%x/64", 1+h.allocs))}, netip.MustParseAddr(nodeAddr6)
 			},
 		}
 	})

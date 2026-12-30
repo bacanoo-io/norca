@@ -146,7 +146,7 @@ func (n *Network) Connect(ctx context.Context, c *virt.CardConfig) (*virt.Connec
 		if err != nil {
 			return errors.Join(err, n.disconnectOwn(c.ID, c.Name, c.Network))
 		}
-		conn = &virt.Connection{Card: k.card(), Config: *c, Restore: restore}
+		conn = &virt.Connection{Card: k.card(), Config: *c, IPv6: k.lan.own6, IPv6Gateway: k.lan.gateway6, Restore: restore}
 		return nil
 	}, func() {
 		if err := n.disconnectOwn(c.ID, c.Name, c.Network); err != nil {
