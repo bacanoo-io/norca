@@ -629,6 +629,7 @@ func TestDirect_WrongSender(t *testing.T) {
 				{"another MAC", frame(macB, macA, unix.ETH_P_IP, packet(own, bridgeAddr, 1000, "mac")), false, counterWrongSender},
 				{"ARP for another address", frame(broadcast, vm.mac, unix.ETH_P_ARP, arp(arpAnswer, vm.mac, bridgeAddr, "10.98.0.9")), false, counterWrongSender},
 				{"ARP for another MAC", frame(broadcast, vm.mac, unix.ETH_P_ARP, arp(arpAnswer, macA, own, "10.98.0.9")), false, counterWrongSender},
+				{"asks if another address is free", frame(broadcast, vm.mac, unix.ETH_P_ARP, arp(arpAsk, vm.mac, "0.0.0.0", "10.98.0.9")), false, counterWrongSender},
 				{"names a group with another address", four(groups("10.98.0.9", "239.1.2.3", 0x16)), false, counterWrongSender},
 				{"announces another MAC", frame(broadcast, vm.mac, unix.ETH_P_RARP, rarp(macA)), false, counterNotIPv4},
 				{"a tag of a VLAN", tagged(four(packet(own, bridgeAddr, 1000, "tagged"))), false, counterNotIPv4},

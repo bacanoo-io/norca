@@ -54,8 +54,14 @@ func (k *card) addSenderCheck(conn *nftables.Conn) {
 	for _, a := range k.lan.ipv4() {
 		r.add(chain, arpFrom(a), verdict(expr.VerdictAccept))
 	}
-	r.add(chain, arpFrom(netip.IPv4Unspecified()), verdict(expr.VerdictAccept)) // asks if its address is free
-	if k.direct {
+	free := arpFrom(netip.IPv4Unspecified()) // asks if an address is free
+	if !k.direct {
+		r.add(chain, free, verdict(expr.VerdictAccept))
+	} else {
+		// The machine that has the address takes the question for a conflict.
+		for _, a := range k.lan.ipv4() {
+			r.add(chain, free, field(network, 24, expr.CmpOpEq, a.AsSlice()), verdict(expr.VerdictAccept))
+		}
 		r.add(chain, frameType(unix.ETH_P_RARP), field(network, 8, expr.CmpOpEq, k.guest[:]), verdict(expr.VerdictAccept))
 		k.addRouterCheck(r, chain)
 	}
