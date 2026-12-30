@@ -584,6 +584,15 @@ func TestDirect_WrongSender(t *testing.T) {
 		binary.BigEndian.PutUint16(ip[10:], ^onesSum(ip[:ipLen]))
 		return ip
 	}
+	groups6 := func(source string, kind byte) []byte {
+		body := append([]byte{unix.IPPROTO_ICMPV6, 0, 5, 2, 0, 0, 1, 0}, kind, 0, 0, 0, 0, 0, 0, 1, 4, 0, 0, 0)
+		p := ip6Packet(source, "ff02::16", unix.IPPROTO_HOPOPTS, append(body, netip.MustParseAddr("ff05::7").AsSlice()...))
+		p[7] = 1
+		return p
+	}
+	hops := func(ip6 []byte, n byte) []byte { ip6[7] = n; return ip6 }
+	const otherLink = "fe80::a1b2:c3d4:e5f6:789" // not made from the MAC
+
 	for _, withIPv6 := range []bool{false, true} {
 		t.Run(fmt.Sprintf("IPv6 %t", withIPv6), func(t *testing.T) {
 			h := newTestHost(t)
@@ -659,12 +668,22 @@ func TestDirect_WrongSender(t *testing.T) {
 				{"asks with the address of the link", icmp6(linkOwn, "ff02::1:ff00:1", about(135, nodeAddr6)), true, ""},
 				{"says where it is", icmp6(ownAddr6, nodeAddr6, about(136, ownAddr6)), true, ""},
 				{"asks if its address is free", icmp6("::", "ff02::1:ff00:2", about(135, ownAddr6)), true, ""},
-				{"names its groups", icmp6("::", "ff02::16", []byte{143, 0, 0, 0, 0, 0, 0, 1, 4, 0, 0, 0}), true, ""},
+				{"names its groups", groups6("::", 143), true, ""},
+				{"names its groups with the address of the link", groups6(linkOwn, 143), true, ""},
+				{"names its groups with an address of the link that it made itself", groups6(otherLink, 143), true, ""},
+				{"names one group so", groups6(otherLink, 131), true, ""},
+				{"leaves a group so", groups6(otherLink, 132), true, ""},
 				{"asks for a router", icmp6(linkOwn, "ff02::2", []byte{133, 0, 0, 0, 0, 0, 0, 0}), true, ""},
 				{"a later part", ip6Packet(ownAddr6, nodeAddr6, unix.IPPROTO_FRAGMENT, append(fragment(unix.IPPROTO_ICMPV6, 1, 0), router...)), true, ""},
 
 				{"another address", ip6Packet("fd00:98::9", nodeAddr6, unix.IPPROTO_UDP, udp(5000, 1001, "other")), false, counterWrongIPv6},
 				{"another address of the link", icmp6("fe80::1", "ff02::1", []byte{128, 0, 0, 0, 0, 4, 0, 1}), false, counterWrongIPv6},
+				{"names its groups with an address of another network", groups6("fd00:98::9", 143), false, counterWrongIPv6},
+				{"names its groups to more than one hop", hops(groups6(otherLink, 143), 2), false, counterWrongIPv6},
+				{"names its groups to more than one hop without an address", hops(groups6("::", 143), 2), false, counterWrongIPv6},
+				{"asks for the groups with another address", groups6(otherLink, 130), false, counterWrongIPv6},
+				{"asks for a neighbor with another address of the link", icmp6(otherLink, "ff02::1:ff00:1", about(135, nodeAddr6)), false, counterWrongIPv6},
+				{"says where another address of the link is", icmp6(linkOwn, "ff02::1", about(136, otherLink)), false, counterWrongIPv6},
 				{"says where another one is", icmp6(ownAddr6, nodeAddr6, about(136, "fd00:98::9")), false, counterWrongIPv6},
 				{"asks if another address is free", icmp6("::", "ff02::1:ff00:9", about(135, "fd00:98::9")), false, counterWrongIPv6},
 				{"no address", ip6Packet("::", nodeAddr6, unix.IPPROTO_UDP, udp(5000, 1002, "none")), false, counterWrongIPv6},
@@ -776,6 +795,14 @@ func TestDirect_ToTheGuest(t *testing.T) {
 
 // The guest uses the IPv6 address and the gateway of the plugin, as Connect returns them.
 func TestDirect_IPv6(t *testing.T) {
+	// A guest makes its address of the link from its MAC, or in a way that nobody knows.
+	// With the second one it cannot send, but its other addresses work.
+	for name, way := range map[string]string{"link address by MAC": "0", "another link address": "3"} {
+		t.Run(name, func(t *testing.T) { testIPv6(t, way) })
+	}
+}
+
+func testIPv6(t *testing.T, linkAddressBy string) {
 	h := newTestHost(t)
 	a := h.alloc(t)
 	h.giveIPv6(t, a)
@@ -785,6 +812,7 @@ func TestDirect_IPv6(t *testing.T) {
 	must.SliceEqOp(t, []netip.Prefix{netip.MustParsePrefix(ownAddr6 + "/64")}, conn.IPv6)
 	must.EqOp(t, nodeAddr6, conn.IPv6Gateway.String())
 	vm := h.guest(t, conn)
+	h.setIfThere(t, vm, "ipv6/conf/eth0/addr_gen_mode", linkAddressBy)
 	h.setIfThere(t, vm, disableIPv6("eth0"), "0")
 	in(t, vm, func(l *netlink.Handle) error {
 		return errors.Join(addAddr(l, "eth0", conn.IPv6[0].String(), 0, 0), l.RouteAdd(&netlink.Route{Gw: conn.IPv6Gateway.AsSlice()}))

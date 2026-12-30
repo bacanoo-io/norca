@@ -420,6 +420,17 @@ func (k *card) addIPv6Check(r ruleset, chain *nftables.Chain) {
 	)
 	own := append(k.lan.ipv6(), linkLocal(k.guest))
 	packet := frameType(unix.ETH_P_IPV6)
+	// A guest can make its address of the link in another way than from its MAC. It cannot
+	// use that one here, because it could be the one of another machine. But a switch has
+	// to hear which groups the guest wants, or nobody finds the guest any more. Such a
+	// message says nothing about its sender, and it goes to no other network.
+	oneHop := join(packet, protocol(unix.IPPROTO_ICMPV6), field(network, 7, expr.CmpOpEq, []byte{1}))
+	for _, kind := range []byte{131, 132, 143} {
+		r.add(chain, oneHop, masked(network, 8, []byte{0xff, 0xc0}, expr.CmpOpEq, []byte{0xfe, 0x80}),
+			messageKind(kind), verdict(expr.VerdictAccept))
+		r.add(chain, oneHop, field(network, 8, expr.CmpOpEq, netip.IPv6Unspecified().AsSlice()),
+			messageKind(kind), verdict(expr.VerdictAccept))
+	}
 	about := func(a netip.Addr) []expr.Any { return field(transport, 8, expr.CmpOpEq, a.AsSlice()) }
 
 	known := r.conn.AddChain(&nftables.Chain{Name: "ipv6", Table: r.table})
@@ -427,13 +438,10 @@ func (k *card) addIPv6Check(r ruleset, chain *nftables.Chain) {
 		r.add(chain, packet, field(network, 8, expr.CmpOpEq, a.AsSlice()),
 			[]expr.Any{&expr.Verdict{Kind: expr.VerdictJump, Chain: known.Name}})
 	}
-	// Before it has an address: is it free, and which groups does the guest want.
+	// Before the guest has an address: is it free.
 	unknown := join(packet, field(network, 8, expr.CmpOpEq, netip.IPv6Unspecified().AsSlice()), protocol(unix.IPPROTO_ICMPV6))
 	for _, a := range own {
 		r.add(chain, unknown, messageKind(neighborSolicitation), about(a), verdict(expr.VerdictAccept))
-	}
-	for _, kind := range []byte{131, 143} {
-		r.add(chain, unknown, messageKind(kind), verdict(expr.VerdictAccept))
 	}
 	r.add(chain, packet, count(counterWrongIPv6), verdict(expr.VerdictDrop))
 
