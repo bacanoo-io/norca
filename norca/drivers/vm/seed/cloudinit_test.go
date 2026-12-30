@@ -333,6 +333,7 @@ func TestBootScript_AfterAStop(t *testing.T) {
 		"in the change":     {"norca.new", "norca.old"},
 		"after the change":  {"norca", "norca.old"},
 		"something else":    {"norca", "norca.old/norca"},
+		"nothing yet":       {},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := newGuest(t)
@@ -347,6 +348,38 @@ func TestBootScript_AfterAStop(t *testing.T) {
 			must.Eq(t, "a = 1\n", g.read(t, "local/app.conf"))
 			must.FileNotExists(t, filepath.Join(g.dir, "etc", "norca", "local", "old"))
 			g.clean(t)
+		})
+	}
+}
+
+// The guest stopped near the changes of names, and now the disk cannot be read. The
+// guest has the files of the last whole directory.
+func TestBootScript_AfterAStopWithoutDisk(t *testing.T) {
+	ci.Parallel(t)
+	for name, there := range map[string][]string{
+		"in the change":    {"norca.new", "norca.old"},
+		"after the change": {"norca", "norca.old"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newGuest(t)
+			etc := filepath.Join(g.dir, "etc")
+			must.NoError(t, os.RemoveAll(filepath.Join(etc, "norca")))
+			for _, d := range there {
+				must.NoError(t, os.Mkdir(filepath.Join(etc, d), 0o755))
+				must.NoError(t, os.WriteFile(filepath.Join(etc, d, "env"), []byte(d), 0o600))
+			}
+			must.NoError(t, os.WriteFile(filepath.Join(g.dir, "bin", "mount"), []byte("#!/bin/sh\nexit 32\n"), 0o755))
+			_, err := g.boot(t)
+			must.Error(t, err)
+			want := "norca"
+			if there[0] != "norca" {
+				want = "norca.old"
+			}
+			must.Eq(t, want, g.read(t, "env"))
+			must.FileNotExists(t, filepath.Join(etc, "norca", "norca.old"))
+			run, err := os.ReadDir(filepath.Join(g.dir, "run"))
+			must.NoError(t, err)
+			must.SliceEmpty(t, run)
 		})
 	}
 }

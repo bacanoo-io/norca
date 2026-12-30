@@ -306,6 +306,9 @@ set -eu
 umask 077
 dir='` + dir + `'
 new="$dir.new"
+# After a stop between the two changes of names below, only the old directory is whole.
+# It comes back first, because the disk can fail.
+if [ ! -e "$dir" ] && [ ! -L "$dir" ] && [ -d "$dir.old" ]; then mv "$dir.old" "$dir"; fi
 disk=$(mktemp -d '` + run + `/norca-seed.XXXXXX')
 trap 'umount "$disk" 2>/dev/null || :; rmdir "$disk"' EXIT
 mount -t iso9660 -o ro,nodev,nosuid,noexec LABEL=` + volumeLabel + ` "$disk"
