@@ -145,12 +145,6 @@ func checkDirect(link netlink.Link) error {
 
 // readInterface reads how the interface of the allocation is before the card changes it.
 func (k *card) readInterface(h *netlink.Handle) error {
-	// Another card changed it already.
-	if _, err := h.LinkByName(guestInterface); err == nil {
-		return errTaken
-	} else if !isNotFound(err) {
-		return err
-	}
 	link, err := h.LinkByName(k.config.Interface)
 	if err != nil {
 		return err
