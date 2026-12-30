@@ -20,7 +20,8 @@ import (
 var _ virt.HostNetwork = (*Network)(nil)
 
 // Network is a host network in memory. It keeps its cards by the ID of the VM
-// and the name of the card, so it can be asked again without the connection.
+// and the name of the card, so it can be asked again without the connection. A
+// card in a network with another name is a new one.
 type Network struct {
 	*faults
 
@@ -72,11 +73,12 @@ func (n *Network) Connect(ctx context.Context, c *virt.CardConfig) (*virt.Connec
 		}
 		key := cardKey{c.ID, c.Name}
 		conn, ok := n.cards[key]
-		if !ok {
+		if !ok || conn.Config.Network != c.Network {
 			n.made++
+			conn = virt.Connection{}
 			conn.Card = virt.Card{Name: c.Name, Device: fmt.Sprintf("card%d", n.made), MTU: 1500}
 			if c.Mode == virt.CardDirect {
-				conn.Restore = map[string]string{"mac": pluginMAC(key)}
+				conn.Restore = map[string]string{"mac": pluginMAC(c)}
 			}
 		}
 		conn.Card.MAC = c.MAC
@@ -90,8 +92,8 @@ func (n *Network) Connect(ctx context.Context, c *virt.CardConfig) (*virt.Connec
 }
 
 // pluginMAC is the MAC that the network of an operator gave to the allocation.
-func pluginMAC(key cardKey) string {
-	sum := sha256.Sum256([]byte(string(key.id) + "/" + key.name))
+func pluginMAC(c *virt.CardConfig) string {
+	sum := sha256.Sum256([]byte(string(c.ID) + "/" + c.Name + "/" + c.Network))
 	return fmt.Sprintf("0a:%x:%x:%x:%x:%x", sum[0:1], sum[1:2], sum[2:3], sum[3:4], sum[4:5])
 }
 

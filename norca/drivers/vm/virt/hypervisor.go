@@ -43,7 +43,9 @@ type Hypervisor interface {
 
 	// Start starts a VM that was defined, or one that ended. A VM that runs
 	// already is an error. If the host cannot start it, it is ended with
-	// ReasonFailed.
+	// ReasonFailed. If the call does not reach the hypervisor, the VM stays as it
+	// was. So an implementation that keeps a mark for a start connects first, and
+	// then writes the mark.
 	Start(ctx context.Context, id VMID) error
 
 	// Shutdown asks the guest to shut down and does not wait for it. A guest can
@@ -58,6 +60,8 @@ type Hypervisor interface {
 
 	// Remove deletes the definition of a VM and what the hypervisor keeps for it,
 	// but not its disks. A VM that runs is refused. It is no error if there is none.
+	// After it returned without an error, a start that was given up before cannot
+	// run the guest any more.
 	Remove(ctx context.Context, id VMID) error
 
 	// List returns the VMs that belong to this node, also those that the client
@@ -72,6 +76,11 @@ type Hypervisor interface {
 	// A caller that started a VM and then finds it with PhaseDefined, or not at
 	// all, knows that it ended and that nobody saw why. Somebody defined it again
 	// or removed it past the caller.
+	//
+	// This holds only for a start that returned without an error. After one that
+	// was given up, neither PhaseDefined nor PhaseEnded is an end, because the host
+	// can still carry it out. Only Remove without an error makes sure that it does
+	// not.
 	State(ctx context.Context, id VMID) (State, error)
 
 	// Events sends each change of the state of a VM from now on, until ctx ends.

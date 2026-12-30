@@ -226,6 +226,12 @@ var wrongHypervisors = []struct {
 	{"hung_poweroff_is_quiet", "context_ends_call", func(f *Fake, _ <-chan struct{}) virt.Hypervisor {
 		return quietPowerOff{f, context.DeadlineExceeded}
 	}},
+	{"starts_after_remove", "remove_ends_a_start_that_was_given_up", func(f *Fake, _ <-chan struct{}) virt.Hypervisor {
+		return lateStart{f}
+	}},
+	{"mark_before_connect", "lost_host_is_no_end", func(f *Fake, _ <-chan struct{}) virt.Hypervisor {
+		return &earlyMark{Fake: f, marked: map[virt.VMID]bool{}}
+	}},
 	{"lost_poweroff_is_quiet", "lost_host_is_no_end", func(f *Fake, _ <-chan struct{}) virt.Hypervisor {
 		return quietPowerOff{f, errAway}
 	}},
@@ -409,6 +415,42 @@ func changeState(from, to virt.State) func(*Fake, <-chan struct{}) virt.Hypervis
 
 type lister interface {
 	List(ctx context.Context) ([]virt.Info, error)
+}
+
+// lateStart carries out a start that was given up, also when the definition is
+// gone.
+type lateStart struct{ *Fake }
+
+func (h lateStart) Start(ctx context.Context, id virt.VMID) error {
+	spec := h.Spec(id)
+	err := h.Fake.Start(ctx, id)
+	if errors.Is(err, context.DeadlineExceeded) {
+		time.AfterFunc(goesOn, func() {
+			_ = h.Define(context.Background(), spec)
+			_ = h.Fake.Start(context.Background(), id)
+		})
+	}
+	return err
+}
+
+// earlyMark notes a start before it knows that the daemon is there. A VM with
+// this mark that does not run has ended for it.
+type earlyMark struct {
+	*Fake
+	marked map[virt.VMID]bool
+}
+
+func (h *earlyMark) Start(ctx context.Context, id virt.VMID) error {
+	h.marked[id] = true
+	return h.Fake.Start(ctx, id)
+}
+
+func (h *earlyMark) State(ctx context.Context, id virt.VMID) (virt.State, error) {
+	state, err := h.Fake.State(ctx, id)
+	if h.marked[id] && state == defined {
+		state = ended(virt.ReasonUnknown)
+	}
+	return state, err
 }
 
 type onlyFirstStart struct{ *Fake }

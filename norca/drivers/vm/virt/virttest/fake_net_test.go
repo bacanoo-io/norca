@@ -93,6 +93,23 @@ func TestNetwork_LostHandle(t *testing.T) {
 	must.Eq(t, lost.Restore, first.Restore)
 }
 
+// TestNetwork_NewNetwork: the client made a new network for the same allocation.
+// What was written down for the old one does not count there.
+func TestNetwork_NewNetwork(t *testing.T) {
+	n := NewNetwork()
+	config := &virt.CardConfig{ID: "norca-a-vm", Name: "main", Mode: virt.CardDirect, Network: "first"}
+	first, err := n.Connect(t.Context(), config)
+	must.NoError(t, err)
+
+	config.Network = "second"
+	second, err := n.Connect(t.Context(), config)
+	must.NoError(t, err)
+	must.NotEq(t, first.Card.MAC, second.Card.MAC)
+	must.NotEq(t, first.Restore, second.Restore)
+	must.NotEq(t, first.Card.Device, second.Card.Device)
+	must.Eq(t, []virt.Connection{*second}, n.Connections())
+}
+
 func TestNetwork_Fail(t *testing.T) {
 	n := NewNetwork()
 	broken := errors.New("broken")

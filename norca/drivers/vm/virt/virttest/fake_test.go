@@ -115,6 +115,24 @@ func TestFake_HangThenDo(t *testing.T) {
 	})
 }
 
+// TestFake_HangThenDo_Remove: only Remove makes sure that a start that was given
+// up does nothing any more.
+func TestFake_HangThenDo_Remove(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := New()
+		spec := newSpec("vm")
+		must.NoError(t, f.Define(t.Context(), spec))
+		release := f.HangThenDo("Start")
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		must.Error(t, f.Start(ctx, spec.ID))
+		must.NoError(t, f.Remove(t.Context(), spec.ID))
+		release()
+		must.False(t, f.Alive(spec.ID))
+		must.Nil(t, f.Spec(spec.ID))
+	})
+}
+
 // TestFake_HangThenDo_Order: what was given up is done in the order of the calls,
 // and a call that still waits goes on.
 func TestFake_HangThenDo_Order(t *testing.T) {

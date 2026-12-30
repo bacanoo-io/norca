@@ -90,6 +90,7 @@ var hypervisorTests = []hypervisorTest{
 	{"console_ends_with_the_vm", testConsoleEnds},
 	{"context_ended_before_call", testContextEndedBefore},
 	{"context_ends_call", testContextEndsCall},
+	{"remove_ends_a_start_that_was_given_up", testRemoveAfterGivenUpStart},
 	{"lost_host_is_no_end", testLostHost},
 	{"host_restart_is_an_end", testReboot},
 }
@@ -411,6 +412,26 @@ func testContextEndsCall(t testing.TB, h *Host) {
 		_, err := h.Hypervisor.List(h.ctx(t))
 		return err == nil
 	})
+}
+
+// testRemoveAfterGivenUpStart: the host can carry out the start later. After
+// Remove the caller deletes the disk, so then it must be over.
+func testRemoveAfterGivenUpStart(t testing.TB, h *Host) {
+	need(t, "Hang", h.Hang != nil)
+	spec := h.define(t)
+	release := h.Hang(t)
+	t.Cleanup(release)
+	ctx, cancel := context.WithTimeout(t.Context(), h.interval())
+	defer cancel()
+	must.Error(t, h.Hypervisor.Start(ctx, spec.ID))
+
+	release()
+	h.eventually(t, "the VM is removed", func() bool {
+		return h.Hypervisor.PowerOff(h.ctx(t), spec.ID) == nil && h.Hypervisor.Remove(h.ctx(t), spec.ID) == nil
+	})
+	for end := time.Now().Add(h.Timeout / 5); time.Now().Before(end); time.Sleep(h.interval()) {
+		must.False(t, h.Alive(t, spec.ID), must.Sprint("the VM was removed, and its guest runs after that"))
+	}
 }
 
 func testLostHost(t testing.TB, h *Host) {

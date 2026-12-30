@@ -16,7 +16,9 @@ import (
 // The agent can end before the driver stored what Connect returned. So Connect
 // writes down at the host what it is going to change, before it changes it, and
 // the next agent finds it by the ID of the VM. It can be lost only together with
-// the changes, as with a restart of the host.
+// the changes, as with a restart of the host. And it counts only for the network
+// in which it was made: a new network for the same allocation, also one with the
+// same name, never gets the address or MAC of the old one.
 type HostNetwork interface {
 	// Check says what the network of this host can do. An error means that no VM
 	// can have a network here.
