@@ -858,6 +858,34 @@ func TestJobVM_ConstraintsFollowTheConfig(t *testing.T) {
 	must.Eq(t, append(slices.Clone(ownNames), qemu, uefi, old, cni), constraintsOfVM(c.storedJob(job).TaskGroups[0]))
 }
 
+// A quota can have a default for memory_max, which a VM cannot have. All other
+// tasks and the other defaults keep it.
+func TestJobVM_QuotaDefaults(t *testing.T) {
+	ci.Parallel(t)
+	c, cleanup := vmJobServer(t)
+	defer cleanup()
+	must.NoError(t, c.s.State().UpsertQuotaSpecs(structs.MsgTypeTestSetup, 3000, []*structs.QuotaSpec{{
+		Name: "team", TaskDefaults: &structs.Resources{CPU: 700, MemoryMB: 512, MemoryMaxMB: 8192},
+	}}))
+	must.NoError(t, c.s.State().UpsertNamespaces(3001, []*structs.Namespace{{Name: "default", Quota: "team"}}))
+
+	job := vmJob(func(tg *structs.TaskGroup, task *structs.Task) {
+		task.Resources = nil
+		tg.Tasks = append(tg.Tasks, otherTask("logs"))
+	})
+	_, err := c.registerVMJob(job)
+	must.NoError(t, err)
+	tasks := c.storedJob(job).TaskGroups[0].Tasks
+	must.Eq(t, 0, tasks[0].Resources.MemoryMaxMB)
+	must.Eq(t, 512, tasks[0].Resources.MemoryMB)
+	must.Eq(t, 700, tasks[0].Resources.CPU)
+	must.Eq(t, 8192, tasks[1].Resources.MemoryMaxMB)
+
+	job.TaskGroups[0].Tasks[0].Resources.MemoryMaxMB = 8192
+	_, err = c.registerVMJob(job)
+	must.ErrorContains(t, err, "resources.memory_max is not possible with a VM")
+}
+
 // A webhook can choose another image or add a VM: the name is resolved after
 // it. The policies and the validating webhooks see the digest.
 func TestJobVM_AfterTheWebhooks(t *testing.T) {
