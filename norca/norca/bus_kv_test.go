@@ -423,6 +423,79 @@ func TestBusKV_CarryOverAlone(t *testing.T) {
 	})
 }
 
+// TestBusKV_CarryOverUnknownKey: a store put aside can have values that are
+// sealed with a root key which the state does not have (any more), as after a
+// restore of the state. They come into the bucket sealed with the active key,
+// which every server gets.
+func TestBusKV_CarryOverUnknownKey(t *testing.T) {
+	ci.Parallel(t)
+	s := newSealTest(t)
+	active := waitForActiveRootKey(t, s.srv).KeyID
+
+	// Two keys that the state does not have; the server holds one of them.
+	held, err := structs.NewRootKey(structs.EncryptionAlgorithmAES256GCM)
+	must.NoError(t, err)
+	must.NoError(t, s.srv.encrypter.AddKey(held))
+	lost, err := structs.NewRootKey(structs.EncryptionAlgorithmAES256GCM)
+	must.NoError(t, err)
+	other, err := newBackupKeyring([]*structs.RootKey{held, lost})
+	must.NoError(t, err)
+	seal := func(key *structs.RootKey, name, value string) []byte {
+		cipher := other.keyring[key.Meta.KeyID].cipher
+		nonce := make([]byte, cipher.NonceSize())
+		return append([]byte(consulKVSealMagic+key.Meta.KeyID), cipher.Seal(nonce, nonce, []byte(value),
+			consulKVSealData(key.Meta.KeyID, testConsulKVKey(name)))...)
+	}
+	known, err := s.srv.encrypter.sealConsulKV(testConsulKVKey("known"), []byte("v1"))
+	must.NoError(t, err)
+	stored := map[string][]byte{
+		"held":  seal(held, "held", "v2"),
+		"lost":  seal(lost, "lost", "v3"),
+		"known": known,
+		"plain": []byte("v4"),
+	}
+
+	// The store of an earlier bus.
+	cfg := s.srv.config.Bus.Copy()
+	cfg.ServerName, cfg.Region, cfg.BindAddr = "earlier", "global", "127.0.0.1"
+	cfg.StoreDir = t.TempDir()
+	ports := ci.PortAllocator.Grab(2)
+	cfg.Port, cfg.ClusterPort = ports[0], ports[1]
+	b, err := bus.New(cfg, testlog.HCLogger(t), func(bus.Credentials) (*bus.Grant, error) {
+		return nil, errors.New("denied")
+	})
+	must.NoError(t, err)
+	nc, err := b.Connect()
+	must.NoError(t, err)
+	js, err := jetstream.New(nc)
+	must.NoError(t, err)
+	kv, err := js.CreateKeyValue(t.Context(), jetstream.KeyValueConfig{Bucket: bus.ConsulKVBucket})
+	must.NoError(t, err)
+	for name, value := range stored {
+		_, err = kv.Put(t.Context(), testConsulKVKey(name), value)
+		must.NoError(t, err)
+	}
+	nc.Close()
+	b.Shutdown()
+
+	must.NoError(t, s.srv.copyStoredConsulKV(t.Context(), cfg.StoreDir, s.kv))
+	must.Eq(t, "v2", s.value("held"))
+	keyID, _ := consulKVSealKeyID(s.stored("held"))
+	must.Eq(t, active, keyID)
+	// The others are as they were: one that this server can't open may be
+	// opened by another one.
+	for _, name := range []string{"known", "lost", "plain"} {
+		must.Eq(t, stored[name], s.stored(name), must.Sprint(name))
+	}
+
+	// A sealed server can't open its keys yet: the store waits for them.
+	must.NoError(t, s.srv.reapplySealConfig(&structs.SealConfig{
+		ModifyIndex: 1, Seals: []*structs.SealInfo{{Type: structs.SealTypeShares, KeyID: "unknown"}}}))
+	must.True(t, s.srv.encrypter.isSealed())
+	_, err = s.srv.carriedConsulKVValue(testConsulKVKey("held"), stored["held"])
+	must.ErrorIs(t, err, structs.ErrSealed)
+}
+
 // openStoredConsulKV returns the value of a value of the bucket as stored
 // under natsKey, opened with the keyring of the server.
 func openStoredConsulKV(t *testing.T, srv *Server, natsKey string, stored []byte) string {

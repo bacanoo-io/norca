@@ -407,9 +407,10 @@ func (r *repeatedFailure) reset() {
 // aside into the bucket of the running bus once the leader created it, and
 // marks each store. Keys that are in the bucket are kept. The values are
 // copied as stored, under the same NATS keys: a sealed one stays sealed with
-// its root key, a clear one is sealed by its next write. copied remembers the
-// stores that were copied but not marked yet. done is true when there is
-// nothing (more) to carry over.
+// its root key as long as the state has that key (carriedConsulKVValue), a
+// clear one is sealed by its next write. copied remembers the stores that were
+// copied but not marked yet. done is true when there is nothing (more) to carry
+// over.
 func (s *Server) carryOverConsulKV(ctx context.Context, copied map[string]bool) (done bool, err error) {
 	stores, err := s.bus.AsideStores()
 	if err != nil || len(stores) == 0 {
@@ -457,7 +458,11 @@ func (s *Server) copyStoredConsulKV(ctx context.Context, dir string, kv jetstrea
 	defer cancel()
 	copied := 0
 	for _, e := range entries {
-		revision, err := kv.Create(ctx, e.Key, e.Value)
+		value, err := s.carriedConsulKVValue(e.Key, e.Value)
+		if err != nil {
+			return fmt.Errorf("key %q: %w", e.Key, err)
+		}
+		revision, err := kv.Create(ctx, e.Key, value)
 		if errors.Is(err, jetstream.ErrKeyExists) {
 			continue
 		}
@@ -472,6 +477,32 @@ func (s *Server) copyStoredConsulKV(ctx context.Context, dir string, kv jetstrea
 	s.logger.Info("system bus: carried the Consul KV of the standalone bus over",
 		"store", dir, "keys", len(entries), "copied", copied, "kept", len(entries)-copied)
 	return nil
+}
+
+// carriedConsulKVValue returns what the bucket of the running bus gets for a
+// stored value of a store put aside. The other servers get the root keys that
+// the state has: a value sealed with another one is sealed again with the
+// active key. One that this server can't open stays as it is, and may be opened
+// by another server.
+func (s *Server) carriedConsulKVValue(natsKey string, stored []byte) ([]byte, error) {
+	keyID, sealed := consulKVSealKeyID(stored)
+	if !sealed {
+		return stored, nil
+	}
+	known, err := s.State().RootKeyMetaByID(nil, keyID)
+	if err != nil || known != nil {
+		return stored, err
+	}
+	value, _, err := s.encrypter.openConsulKV(natsKey, stored)
+	switch {
+	case structs.IsErrSealed(err):
+		return nil, err // the store waits until the server is unsealed
+	case err != nil:
+		s.logger.Warn("system bus: a value of the Consul KV of the standalone bus is sealed with a root key that this server does not have",
+			"key", natsKey, "error", err)
+		return stored, nil
+	}
+	return s.encrypter.sealConsulKV(natsKey, value)
 }
 
 // bucketReplicated reports whether a second server holds everything the

@@ -384,6 +384,20 @@ func (e *Encrypter) GetKey(keyID string) ([]byte, error) {
 	return keyset.rootKey.Key, nil
 }
 
+// keyMeta returns a copy of the metadata that this server holds of a key, also
+// of one that is still sealed; nil without the key.
+func (e *Encrypter) keyMeta(keyID string) *structs.RootKeyMeta {
+	e.lock.RLock()
+	defer e.lock.RUnlock()
+	if keyset, ok := e.keyring[keyID]; ok {
+		return keyset.rootKey.Meta.Copy()
+	}
+	if sealed, ok := e.sealedKeys[keyID]; ok {
+		return sealed.Meta.Copy()
+	}
+	return nil
+}
+
 // activeKeySetLocked returns the keyset that belongs to the key marked as
 // active in the state store (so that it's consistent with raft). The
 // called must read-lock the keyring

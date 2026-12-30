@@ -139,10 +139,15 @@ func (s *Server) consulKVKeyIDs(ctx context.Context) (map[string]int, error) {
 		return nil, err
 	}
 	defer done()
-	ids := map[string]int{}
 	if kv == nil {
-		return ids, nil
+		return map[string]int{}, nil
 	}
+	return consulKVBucketKeyIDs(ctx, kv)
+}
+
+// consulKVBucketKeyIDs is consulKVKeyIDs for the bucket kv.
+func consulKVBucketKeyIDs(ctx context.Context, kv jetstream.KeyValue) (map[string]int, error) {
+	ids := map[string]int{}
 	lister, err := kv.ListKeys(ctx)
 	if err != nil {
 		return nil, err
@@ -161,6 +166,92 @@ func (s *Server) consulKVKeyIDs(ctx context.Context) (map[string]int, error) {
 		}
 	}
 	return ids, ctx.Err()
+}
+
+// keepConsulKVRootKeys keeps every root key that seals a value of the Consul KV
+// bucket in the Raft state: a server that joins gets the keys that the state
+// names and no others, and one that it does not name is lost with the last
+// server that holds it. The bucket is not part of the state, so a restore of
+// the state (an operator snapshot restore, a full restore, the
+// restore-bootstrap of a new cluster) can leave values there whose key the
+// restored state never had.
+//
+// The leader runs it. It looks when its leadership begins, and again when the
+// state is replaced. No write of a value makes it necessary, as each one is
+// sealed with a key that the state has.
+func (s *Server) keepConsulKVRootKeys(ctx context.Context, _ jetstream.JetStream) error {
+	for ctx.Err() == nil {
+		store := s.State()
+		done, err := s.addConsulKVRootKeys(ctx)
+		if err != nil {
+			return err
+		}
+		var again <-chan time.Time
+		if !done {
+			again = time.After(time.Second)
+		}
+		select {
+		case <-ctx.Done():
+		case <-store.AbandonCh():
+		case <-again:
+		}
+	}
+	return nil
+}
+
+// addConsulKVRootKeys writes the root keys that seal values of the Consul KV
+// bucket, that the state does not have and that this server holds, into the
+// state, as inactive keys. The key replication brings them to the other
+// servers then, and a full rotation, the garbage collection and the removal by
+// hand treat them as each other key. It returns false when it could not look
+// yet: there is no bucket, or a restore of the state is running.
+func (s *Server) addConsulKVRootKeys(ctx context.Context) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, consulKVMigrateTimeout)
+	defer cancel()
+	kv, closeBucket, err := s.consulKVBucket(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer closeBucket()
+	if kv == nil {
+		return false, nil
+	}
+	ids, err := consulKVBucketKeyIDs(ctx, kv)
+	if err != nil {
+		return false, err
+	}
+
+	// A key that is missing now can be the active one of a state that is
+	// restored between the look and the write, which would make it inactive.
+	if !s.restoreLock.TryLock() {
+		return false, nil
+	}
+	defer s.restoreLock.Unlock()
+	for keyID, values := range ids {
+		known, err := s.State().RootKeyMetaByID(nil, keyID)
+		if err != nil {
+			return false, err
+		}
+		if known != nil {
+			continue
+		}
+		meta := s.encrypter.keyMeta(keyID)
+		if meta == nil {
+			s.logger.Warn("system bus: values of the Consul KV are sealed with a root key that neither the state nor this server has",
+				"key_id", keyID, "values", values)
+			continue
+		}
+		meta.SetInactive()
+		if _, _, err := s.raftApply(structs.RootKeyMetaUpsertRequestType, structs.KeyringUpdateRootKeyMetaRequest{
+			RootKeyMeta:  meta,
+			WriteRequest: structs.WriteRequest{Region: s.Region()},
+		}); err != nil {
+			return false, fmt.Errorf("writing root key %s to the state: %w", keyID, err)
+		}
+		s.logger.Info("system bus: the state has a root key again that seals values of the Consul KV",
+			"key_id", keyID, "values", values)
+	}
+	return true, nil
 }
 
 // rekeyConsulKV seals the values of the Consul KV bucket that are sealed
