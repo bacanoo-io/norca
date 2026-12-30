@@ -79,7 +79,8 @@ func applyQuotaTaskDefaults(task *structs.Task, defaults *structs.Resources) {
 		(r.MemoryMaxMB <= 0 || defaults.MemoryMB <= r.MemoryMaxMB) {
 		r.MemoryMB = defaults.MemoryMB
 	}
-	if defaults.MemoryMaxMB > 0 && r.MemoryMaxMB == 0 && defaults.MemoryMaxMB >= r.MemoryMB {
+	// A VM cannot have memory_max: jobVMHook would refuse the job.
+	if defaults.MemoryMaxMB > 0 && r.MemoryMaxMB == 0 && defaults.MemoryMaxMB >= r.MemoryMB && !isVMTask(task) {
 		r.MemoryMaxMB = defaults.MemoryMaxMB
 	}
 }
