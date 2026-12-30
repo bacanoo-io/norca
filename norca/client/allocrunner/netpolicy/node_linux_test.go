@@ -14,14 +14,12 @@ import (
 	"runtime"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/google/nftables"
 	"github.com/google/nftables/binaryutil"
 	"github.com/google/nftables/expr"
 	"github.com/shoenig/test/must"
-	"github.com/shoenig/test/wait"
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
 	"golang.org/x/sync/errgroup"
@@ -226,14 +224,6 @@ func (n *testNode) serve(t *testing.T) {
 	}()
 }
 
-// waitFor waits until a connection succeeds: the bridges and the IPv6
-// neighbours of a new node take a moment.
-func (n *testNode) waitFor(t *testing.T, from *testNetNS, addr string, settings ...must.Setting) {
-	t.Helper()
-	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool { return dial(t, from, addr) }),
-		wait.Timeout(10*time.Second), wait.Gap(50*time.Millisecond)), settings...)
-}
-
 func (n *testNode) firewall() *Firewall { return &Firewall{NodeNS: n.ns.path} }
 
 func (n *testNode) webAlloc(id string) Alloc {
@@ -276,7 +266,7 @@ func TestNode_IngressPolicyHoldsForForwardedConnections(t *testing.T) {
 	all := []string{hostPort4, hostPort6, direct4, direct6}
 	for _, addr := range all {
 		for name, from := range map[string]*testNetNS{"node": n.ns, "web": n.web, "other": n.other, "third": n.third, "outside": n.outside} {
-			n.waitFor(t, from, addr, must.Sprintf("without a policy: %s to %s", name, addr))
+			waitFor(t, from, addr, must.Sprintf("without a policy: %s to %s", name, addr))
 		}
 	}
 
@@ -348,6 +338,9 @@ func TestNode_CountersAreAddedUp(t *testing.T) {
 	requireRootNftTests(t)
 	n := newTestNode(t)
 	fw, alloc := n.firewall(), n.webAlloc("11111111-aaaa")
+	// Only what arrives is counted.
+	waitFor(t, n.other, direct4)
+	waitFor(t, n.third, direct4)
 	must.NoError(t, fw.Apply(alloc, n.compile(t, denyIngress)))
 
 	must.False(t, dial(t, n.other, direct4)) // stays on the bridge
@@ -367,7 +360,9 @@ func TestNode_RulesOfAllocations(t *testing.T) {
 	n := newTestNode(t)
 	fw := n.firewall()
 	deny := n.compile(t, denyIngress)
-	n.waitFor(t, n.third, hostPort4)
+	waitFor(t, n.third, hostPort4)
+	waitFor(t, n.third, direct6)
+	waitFor(t, n.other, hostPort4)
 
 	// Nothing is written where nothing is restricted.
 	first := n.webAlloc("11111111-aaaa")
@@ -434,7 +429,7 @@ func TestNode_TableOfTheHost(t *testing.T) {
 	requireRootNftTests(t)
 	n := newTestNode(t)
 	fw, alloc := n.firewall(), n.webAlloc("11111111-aaaa")
-	n.waitFor(t, n.third, hostPort4)
+	waitFor(t, n.third, hostPort4)
 
 	conn, err := nftables.New(nftables.WithNetNSFd(int(n.ns.handle)))
 	must.NoError(t, err)

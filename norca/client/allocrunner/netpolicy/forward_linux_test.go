@@ -511,6 +511,7 @@ func TestForward_Removed(t *testing.T) {
 	eachForward(t, func(t *testing.T, vm *testVM) {
 		fw := vm.firewall()
 		out := row{"out", vm.guest, "tcp", "10.96.0.2:9000", true}
+		out.waitFor(t, "without a policy")
 		must.NoError(t, fw.Apply(vm.alloc(), vm.compile(t, denyAll())))
 		must.False(t, out.passes(t))
 		must.NoError(t, fw.Apply(vm.alloc(), nil))
