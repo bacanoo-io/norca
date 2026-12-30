@@ -81,6 +81,25 @@ func TestTaskRunner_Readiness(t *testing.T) {
 	must.Eq(t, []string{first, second}, asked)
 }
 
+// An update of the job asks for the readiness while the task runner may take a new driver,
+// because the plugin of the old one has died.
+func TestTaskRunner_Readiness_NewDriver(t *testing.T) {
+	ci.Parallel(t)
+	alloc := imageAlloc(1)
+	conf, cleanup := testTaskRunnerConfig(t, alloc, alloc.Job.TaskGroups[0].Tasks[0].Name)
+	defer cleanup()
+	conf.DriverManager = readyDriverManager{conf.DriverManager, readyDriver{asked: new([]string)}}
+	tr, err := NewTaskRunner(conf)
+	must.NoError(t, err)
+
+	done := make(chan error)
+	go func() { done <- tr.initDriver() }()
+	must.NotNil(t, tr.Readiness()) // a data race if this reads what initDriver writes
+	must.NoError(t, <-done)
+	tr.driver = nil
+	must.NotNil(t, tr.Readiness())
+}
+
 // A task of any other driver has nothing to say.
 func TestTaskRunner_Readiness_OtherDriver(t *testing.T) {
 	ci.Parallel(t)

@@ -290,6 +290,11 @@ func TestTracker_NamesTheTaskThatIsNotReady(t *testing.T) {
 			never := make(chan struct{})
 			web.answer.Store(func() (bool, error) { <-never; return true, nil })
 			time.AfterFunc(time.Hour, func() { close(never) })
+		}, map[string]string{"web": text + ": its driver does not answer, and said before: the guest agent does not answer"}},
+		{"never an answer", func(web *machine) {
+			never := make(chan struct{})
+			web.answer.Store(func() (bool, error) { <-never; return true, nil })
+			time.AfterFunc(time.Hour, func() { close(never) })
 		}, map[string]string{"web": text + ": its driver does not answer"}},
 		{"ready too late", func(web *machine) {
 			time.Sleep(55 * time.Second)
@@ -307,6 +312,33 @@ func TestTracker_NamesTheTaskThatIsNotReady(t *testing.T) {
 				tracker.cancelFn()
 				time.Sleep(2 * time.Hour) // the driver answers at last, and nobody listens
 			})
+		})
+	}
+}
+
+// A driver that is slow, as on a host under load, still says why the task is not ready. That
+// does not change with the moment of the deadline.
+func TestTracker_KeepsTheReasonOfASlowDriver(t *testing.T) {
+	ci.Parallel(t)
+	for _, slow := range []time.Duration{600 * time.Millisecond, 5 * time.Second} {
+		synctest.Test(t, func(t *testing.T) {
+			tracker, web, _ := machineTracker(t)
+			defer func() {
+				tracker.cancelFn()
+				time.Sleep(time.Minute)
+			}()
+			web.answer.Store(func() (bool, error) {
+				time.Sleep(slow)
+				return false, errors.New("the image has no guest agent")
+			})
+			tracker.Start()
+			noHealth(t, tracker, readyMinHealthyTime)
+			for range 100 {
+				noHealth(t, tracker, 130*time.Millisecond)
+				must.Eq(t, map[string]string{
+					"web": "Task runs, but was not ready by healthy_deadline of 5m0s: the image has no guest agent",
+				}, messagesOf(tracker, time.Now().Add(time.Minute)), must.Sprint(slow)) // the time still to come does not count
+			}
 		})
 	}
 }

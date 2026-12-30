@@ -172,6 +172,11 @@ type TaskRunner struct {
 	// driver is the driver for the task.
 	driver drivers.DriverPlugin
 
+	// readinessReporter is the driver, if it is one (Norca). It is set once, so an
+	// update of the job can read it while the task runner sets driver anew. That
+	// is only for an external plugin that died, and such a plugin is no reporter.
+	readinessReporter drivers.ReadinessReporter
+
 	// driverCapabilities is the set capabilities the driver supports
 	driverCapabilities *drivers.Capabilities
 
@@ -549,6 +554,7 @@ func NewTaskRunner(config *Config) (*TaskRunner, error) {
 		tr.logger.Error("failed to create driver", "error", err)
 		return nil, err
 	}
+	tr.readinessReporter, _ = tr.driver.(drivers.ReadinessReporter)
 
 	// Use the client secret only as the initial value; the identity hook will
 	// update this with a workload identity if one is available

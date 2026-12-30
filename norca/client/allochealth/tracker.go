@@ -30,6 +30,11 @@ const (
 	// checkLookupInterval is the pace at which we check if the Consul or Nomad
 	// checks for an allocation are healthy or unhealthy.
 	checkLookupInterval = 500 * time.Millisecond
+
+	// readyAnswerTime is how long a driver can take to say if a task is ready
+	// before an event says that it does not answer. On a host under load an
+	// answer can take seconds.
+	readyAnswerTime = 10 * time.Second
 )
 
 // Tracker tracks the health of an allocation and makes health events watchable
@@ -152,9 +157,9 @@ type expectedCheck struct {
 // one, so an answer that comes late says nothing about it (Norca).
 type process struct {
 	startedAt  time.Time
-	asked      bool      // the answer is still to come
+	askedAt    time.Time // zero if no answer is still to come
 	readySince time.Time // zero until the first yes
-	why        string    // it is not ready, empty if nobody said it
+	why        string    // it was not ready, by the last answer; it can be empty
 }
 
 type readyAnswer struct {
@@ -333,7 +338,7 @@ func (t *Tracker) TaskEvents(deadline time.Time) map[string]*structs.TaskEvent {
 	for _, task := range t.tg.Tasks {
 		message, ok := taskEvent(task, t.taskStates[task.Name], deadline, t.tg.Update.HealthyDeadline, t.tg.Update.MinHealthyTime)
 		if p := t.processes[task.Name]; !ok && p != nil {
-			message, ok = p.event(deadline, t.tg.Update.HealthyDeadline, t.tg.Update.MinHealthyTime)
+			message, ok = p.event(time.Now(), deadline, t.tg.Update.HealthyDeadline, t.tg.Update.MinHealthyTime)
 		}
 		if texts := failing[task.Name]; !ok && len(texts) > 0 {
 			message, ok = fmt.Sprintf("Checks not passing by healthy_deadline of %v: %s", t.tg.Update.HealthyDeadline, strings.Join(texts, "; ")), true
@@ -402,7 +407,7 @@ func (t *Tracker) run() {
 				t.setChecks(t.nomadChecksPass(), now)
 			}
 		}
-		if !now.Before(t.nextAsk) && t.askReady() {
+		if !now.Before(t.nextAsk) && t.askReady(now) {
 			t.nextAsk = now.Add(t.checkLookupInterval)
 		}
 		healthy, wait := t.look(now)
@@ -552,7 +557,7 @@ func (t *Tracker) lookAtProcess(task string, state *structs.TaskState) {
 // askReady asks each task that is not ready yet, unless its last answer is still
 // to come. The driver may take its time, or hang: then the task is not ready, and
 // the tracker goes on. It returns false if all are ready.
-func (t *Tracker) askReady() bool {
+func (t *Tracker) askReady(now time.Time) bool {
 	t.lock.Lock()
 	defer t.lock.Unlock()
 	waiting := false
@@ -561,11 +566,10 @@ func (t *Tracker) askReady() bool {
 			continue
 		}
 		waiting = true
-		if p.asked {
-			p.why = "its driver does not answer"
+		if !p.askedAt.IsZero() {
 			continue
 		}
-		p.asked = true
+		p.askedAt = now
 		ask := t.readiness[task]
 		go func() {
 			answer := readyAnswer{of: p}
@@ -583,7 +587,7 @@ func (t *Tracker) takeReady(answer readyAnswer, now time.Time) {
 	t.lock.Lock()
 	defer t.lock.Unlock()
 	p := answer.of
-	p.asked, p.why = false, ""
+	p.askedAt, p.why = time.Time{}, ""
 	switch {
 	case answer.err != nil:
 		p.why = structs.TruncateCheckOutput(answer.err.Error())
@@ -594,16 +598,23 @@ func (t *Tracker) takeReady(answer readyAnswer, now time.Time) {
 
 // event returns whether the process has kept the allocation from getting healthy
 // by the deadline, and an event description of why.
-func (p *process) event(deadline time.Time, healthyDeadline, minHealthyTime time.Duration) (string, bool) {
-	switch {
-	case !p.readySince.IsZero():
+func (p *process) event(now, deadline time.Time, healthyDeadline, minHealthyTime time.Duration) (string, bool) {
+	if !p.readySince.IsZero() {
 		return fmt.Sprintf("Task not ready for min_healthy_time of %v by healthy_deadline of %v", minHealthyTime, healthyDeadline),
 			p.readySince.Add(minHealthyTime).After(deadline)
-	case p.why != "":
-		return fmt.Sprintf("Task runs, but was not ready by healthy_deadline of %v: %s", healthyDeadline, p.why), true
-	default:
-		return fmt.Sprintf("Task runs, but was not ready by healthy_deadline of %v", healthyDeadline), true
 	}
+	why := p.why
+	if !p.askedAt.IsZero() && now.Sub(p.askedAt) >= readyAnswerTime {
+		why = "its driver does not answer"
+		if p.why != "" {
+			why += ", and said before: " + p.why
+		}
+	}
+	message := fmt.Sprintf("Task runs, but was not ready by healthy_deadline of %v", healthyDeadline)
+	if why != "" {
+		message += ": " + why
+	}
+	return message, true
 }
 
 // restarted returns whether a task has another start time than before. The
