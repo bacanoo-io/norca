@@ -735,6 +735,150 @@ func TestConnect_NetworkOfAnotherVM(t *testing.T) {
 	reaches(t, h.outside, fmt.Sprintf("%s:%d", hostAddr, a.hostPort), "a sees "+outsideAddr)
 }
 
+// givenUp is a context that ends after it was asked a number of times.
+type givenUp struct {
+	context.Context
+	after int
+}
+
+func (c *givenUp) Err() error {
+	if c.after == 0 {
+		return context.Canceled
+	}
+	c.after--
+	return nil
+}
+
+// A Connect that is given up after any of its steps takes away what it made, also the
+// one that ends when all is there. Nobody calls Disconnect for it.
+func TestConnect_GivenUp(t *testing.T) {
+	h := newTestHost(t)
+	a := h.alloc(t)
+	n := h.network(t)
+	before := [][]string{h.snapshot(t, h.node), h.snapshot(t, a), h.files(t)}
+	for after := range len((&card{}).steps()) + 2 {
+		conn, err := n.Connect(&givenUp{t.Context(), after}, a.config("a", macA))
+		must.ErrorIs(t, err, context.Canceled, must.Sprintf("after %d", after))
+		must.Nil(t, conn)
+		must.MapEmpty(t, n.servers)
+		must.Eq(t, before, [][]string{h.snapshot(t, h.node), h.snapshot(t, a), h.files(t)}, must.Sprintf("after %d", after))
+	}
+	mustConnect(t, n, a.config("a", macA))
+}
+
+// The new network with the same path has the card of another VM. Resume does not take
+// that one for its own.
+func TestResume_NetworkOfAnotherVM(t *testing.T) {
+	h := newTestHost(t)
+	first, second := h.alloc(t), h.alloc(t)
+	path := filepath.Join(t.TempDir(), "network")
+	must.NoError(t, os.Symlink(pathOf(first), path))
+	config := first.config("a", macA)
+	config.Network = path
+	conn := mustConnect(t, h.network(t), config)
+	n := h.network(t)
+	h.guest(t, mustConnect(t, n, second.config("b", macB)))
+
+	must.NoError(t, os.Remove(path))
+	must.NoError(t, os.Symlink(pathOf(second), path))
+	must.ErrorContains(t, h.network(t).Resume(t.Context(), conn), "the card is gone")
+	reaches(t, h.outside, fmt.Sprintf("%s:%d", hostAddr, second.hostPort), "b sees "+outsideAddr)
+}
+
+// The gateway does not tell the guest of a shorter way, where a packet leaves by the
+// interface at which it came.
+func TestConnect_NoRedirects(t *testing.T) {
+	h := newTestHost(t)
+	a := h.alloc(t)
+	vm := h.guest(t, mustConnect(t, h.network(t), a.config("a", macA)))
+	redirected := func(f []byte) bool {
+		const redirect = 5
+		return f[12] == 8 && f[13] == 0 && f[23] == unix.IPPROTO_ICMP && f[34] == redirect
+	}
+	reaches(t, vm, fmt.Sprintf("%s:%d", a.addr, webPort), "a sees 192.0.0.1")
+	must.False(t, vm.sees(redirected), must.Sprint("for the own address of the allocation"))
+
+	// A neighbor that does not exist, by the gateway. That one asks for it last.
+	vm.send(t, frame(gatewayMAC, macA, etherIPv4, packet("192.0.0.2", "192.0.0.3", 9999, "to a neighbor")))
+	eventually(t, "the gateway looks for the neighbor", func() error {
+		if !vm.sees(func(f []byte) bool {
+			return len(f) >= 42 && f[12] == 8 && f[13] == 6 && f[21] == arpAsk && slices.Equal(f[38:42], []byte{192, 0, 0, 3})
+		}) {
+			return fmt.Errorf("it does not ask")
+		}
+		return nil
+	})
+	must.False(t, vm.sees(redirected), must.Sprint("for a neighbor"))
+
+	// The kernel sends them if one of the two settings says so.
+	in(t, a, func(*netlink.Handle) error {
+		for _, name := range []string{"all", guestInterface} {
+			got, err := os.ReadFile(filepath.Join(h.proc, "sys/net/ipv4/conf", name, "send_redirects"))
+			if err != nil {
+				return err
+			}
+			if strings.TrimSpace(string(got)) != "0" {
+				return fmt.Errorf("send_redirects of %s is %s", name, got)
+			}
+		}
+		return nil
+	})
+}
+
+// The host itself never gets a frame of the guest, also if it does not look where a
+// packet comes from.
+func TestConnect_HostGetsNoFrame(t *testing.T) {
+	h := newTestHost(t)
+	h.set(t, h.node, map[string]string{"ipv4/conf/all/rp_filter": "0", "ipv4/conf/default/rp_filter": "0"})
+	a := h.alloc(t)
+	conn := mustConnect(t, h.network(t), a.config("a", macA))
+	vm := h.guest(t, conn)
+	host := receive(t, h.node, 9999)
+	var tap mac
+	in(t, h.node, func(l *netlink.Handle) error {
+		link, err := l.LinkByName(conn.Card.Device)
+		if err == nil {
+			tap = mac(link.Attrs().HardwareAddr)
+		}
+		return err
+	})
+	for name, to := range map[string]mac{"to the tap": tap, "to all": broadcast} {
+		eventually(t, "a frame after the one "+name, func() error {
+			vm.send(t, frame(to, macA, etherIPv4, packet("192.0.0.2", bridgeAddr, 9999, name)))
+			vm.send(t, frame(gatewayMAC, macA, etherIPv4, packet("192.0.0.2", bridgeAddr, 9999, "after "+name)))
+			time.Sleep(10 * time.Millisecond)
+			if !host.has("after " + name) {
+				return fmt.Errorf("it did not arrive")
+			}
+			return nil
+		})
+		must.False(t, host.has(name), must.Sprintf("the host got the frame %s", name))
+	}
+}
+
+// The interfaces at the host have no IPv6. The kernel gives them an address a moment
+// after they are up, so the setting is what counts here.
+func TestConnect_NoIPv6AtTheHost(t *testing.T) {
+	h := newTestHost(t)
+	conn := mustConnect(t, h.network(t), h.alloc(t).config("a", macA))
+	if _, err := os.Stat(filepath.Join(h.proc, "sys/net/ipv6")); os.IsNotExist(err) {
+		t.Skip("the kernel has no IPv6")
+	}
+	tap, pair := deviceNames(conn.Config.ID, conn.Config.Name)
+	got := map[string]string{}
+	in(t, h.node, func(*netlink.Handle) error {
+		for _, name := range []string{tap, pair} {
+			data, err := os.ReadFile(filepath.Join(h.proc, "sys/net/ipv6/conf", name, "disable_ipv6"))
+			if err != nil {
+				return err
+			}
+			got[name] = strings.TrimSpace(string(data))
+		}
+		return nil
+	})
+	must.Eq(t, map[string]string{tap: "1", pair: "1"}, got)
+}
+
 // The host of the test has all that a card needs, and what Check names loads by itself.
 func TestCheck(t *testing.T) {
 	requireRoot(t)
