@@ -773,6 +773,91 @@ func TestJobVM_OtherDriversUntouched(t *testing.T) {
 	must.NoError(t, err)
 }
 
+// What the servers added for an earlier config of the job goes with it, or a job
+// that somebody read, changed and submitted would find no node. What its author
+// wrote stays.
+func TestJobVM_ConstraintsFollowTheConfig(t *testing.T) {
+	ci.Parallel(t)
+	c, cleanup := vmJobServer(t)
+	defer cleanup()
+
+	const qemu, uefi = "${attr.driver.vm.hypervisor.qemu} is_set", "${attr.driver.vm.firmware.uefi} is_set"
+	const old, now = "${attr.driver.vm.qemu.machine.pc-q35-7.2} is_set", "${attr.driver.vm.qemu.machine.pc-q35-8.2} is_set"
+	const cni = "${attr.driver.vm.network.cni} is_set"
+	own := []*structs.Constraint{
+		{LTarget: "${attr.driver.vm.firmware.uefi}", RTarget: "true", Operand: "="},
+		{LTarget: "${attr.driver.vm.qemu.machine.pc-q35-6.2}", Operand: structs.ConstraintAttributeIsSet},
+		{LTarget: "${attr.driver.vm.qemu.machine.pc-q35-7.2}", Operand: structs.ConstraintAttributeIsNotSet},
+		{LTarget: "${attr.driver.docker}", Operand: structs.ConstraintAttributeIsSet},
+	}
+	ownNames := []string{"${attr.driver.vm.firmware.uefi} =", "${attr.driver.vm.qemu.machine.pc-q35-6.2} is_set",
+		"${attr.driver.vm.qemu.machine.pc-q35-7.2} is_not_set"}
+	job := vmJob(func(tg *structs.TaskGroup, task *structs.Task) {
+		tg.Constraints = own
+		tg.Networks[0].Mode = "cni/vlan20"
+		task.Config["qemu"] = map[string]any{"machine": "pc-q35-7.2"}
+	})
+	_, err := c.registerVMJob(job)
+	must.NoError(t, err)
+	must.Eq(t, append(slices.Clone(ownNames), qemu, uefi, old, cni), constraintsOfVM(c.storedJob(job).TaskGroups[0]))
+
+	change := func(job *structs.Job) *structs.Job {
+		job = job.Copy()
+		job.TaskGroups[0].Networks[0].Mode = "bridge"
+		config := job.TaskGroups[0].Tasks[0].Config
+		config["qemu"], config["firmware"] = map[string]any{"machine": "pc-q35-8.2"}, "bios"
+		return job
+	}
+	// Another job shows nothing about the constraints of this one.
+	copied := change(c.storedJob(job))
+	copied.ID = "copied"
+	_, err = c.registerVMJob(copied)
+	must.NoError(t, err)
+	must.Eq(t, append(slices.Clone(ownNames), qemu, uefi, old, cni, now), constraintsOfVM(c.storedJob(copied).TaskGroups[0]))
+
+	changed := change(c.storedJob(job))
+	for range 2 {
+		_, err = c.registerVMJob(changed)
+		must.NoError(t, err)
+		stored := c.storedJob(job)
+		must.Eq(t, 1, stored.Version)
+		must.Eq(t, append(slices.Clone(ownNames), qemu, now), constraintsOfVM(stored.TaskGroups[0]))
+		must.SliceContains(t, stored.TaskGroups[0].Constraints, own[3])
+		changed = stored
+	}
+
+	// A new group has no earlier config.
+	changed = c.storedJob(job).Copy()
+	group := changed.TaskGroups[0].Copy()
+	group.Name = "second"
+	group.Constraints = append(group.Constraints, &structs.Constraint{LTarget: "${attr.driver.vm.firmware.uefi}", Operand: structs.ConstraintAttributeIsSet})
+	changed.TaskGroups = append(changed.TaskGroups, group)
+	_, err = c.registerVMJob(changed)
+	must.NoError(t, err)
+	must.SliceContains(t, constraintsOfVM(c.storedJob(job).TaskGroups[1]), uefi)
+
+	// An author can write what the servers would add, or what this VM does not
+	// need. Nothing moves or goes away when the same file comes again.
+	for _, firmware := range []string{"uefi", "bios"} {
+		written := vmJob(func(tg *structs.TaskGroup, task *structs.Task) {
+			tg.Constraints = []*structs.Constraint{{LTarget: "${attr.driver.vm.firmware.uefi}", Operand: structs.ConstraintAttributeIsSet}}
+			tg.Tasks = append(tg.Tasks, otherTask("logs"))
+			task.Config["firmware"] = firmware
+		})
+		for range 2 {
+			_, err = c.registerVMJob(written)
+			must.NoError(t, err)
+			must.Eq(t, 0, c.storedJob(written).Version)
+			must.Eq(t, []string{uefi, qemu}, constraintsOfVM(c.storedJob(written).TaskGroups[0]))
+		}
+	}
+
+	// A revert has the ones of its version.
+	_, err = c.revertJob(job, 0)
+	must.NoError(t, err)
+	must.Eq(t, append(slices.Clone(ownNames), qemu, uefi, old, cni), constraintsOfVM(c.storedJob(job).TaskGroups[0]))
+}
+
 // A webhook can choose another image or add a VM: the name is resolved after
 // it. The policies and the validating webhooks see the digest.
 func TestJobVM_AfterTheWebhooks(t *testing.T) {

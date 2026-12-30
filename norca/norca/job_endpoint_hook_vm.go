@@ -74,20 +74,51 @@ func (h jobVMHook) Mutate(job *structs.Job) (*structs.Job, []error, error) {
 					task.Config["image_digest"] = image.Checksum
 				}
 			}
-			for _, attribute := range vmAttributes(tg, config) {
-				mutateConstraint(constraintMatcherFull, tg, &structs.Constraint{
-					LTarget: "${attr.driver.vm." + attribute + "}",
-					Operand: structs.ConstraintAttributeIsSet,
-				})
+			constraints := vmConstraints(tg, config)
+			if err := removeOldVMConstraints(snap, job, tg, constraints); err != nil {
+				return nil, nil, asServerError(err)
+			}
+			for _, constraint := range constraints {
+				mutateConstraint(constraintMatcherFull, tg, constraint)
 			}
 		}
 	}
 	return job, nil, nil
 }
 
-// vmAttributes returns the attributes of a node that the VM needs, below
-// "driver.vm.".
-func vmAttributes(tg *structs.TaskGroup, config *structs.VMTaskConfig) []string {
+// removeOldVMConstraints removes the constraints that Mutate added for an earlier
+// config of the VM, such as another machine type. They are in a job that somebody
+// reads from the servers, changes and submits.
+//
+// Its author can write the same constraint, and nothing in the job tells the two
+// apart. So one is only removed if a stored version of the job has a VM in this
+// group that needed it. All others stay.
+func removeOldVMConstraints(snap *state.StateSnapshot, job *structs.Job, tg *structs.TaskGroup, wanted []*structs.Constraint) error {
+	versions, err := snap.JobVersionsByID(nil, job.Namespace, job.ID)
+	if err != nil {
+		return err
+	}
+	var old []*structs.Constraint
+	for _, version := range versions {
+		stored := version.LookupTaskGroup(tg.Name)
+		if stored == nil {
+			continue
+		}
+		for _, task := range stored.Tasks {
+			if isVMTask(task) {
+				config, _ := structs.ParseVMTaskConfig(task.Config)
+				old = append(old, vmConstraints(stored, config)...)
+			}
+		}
+	}
+	tg.Constraints = slices.DeleteFunc(tg.Constraints, func(c *structs.Constraint) bool {
+		return slices.ContainsFunc(old, c.Equal) && !slices.ContainsFunc(wanted, c.Equal)
+	})
+	return nil
+}
+
+// vmConstraints returns the constraints on the nodes that can run the VM.
+func vmConstraints(tg *structs.TaskGroup, config *structs.VMTaskConfig) []*structs.Constraint {
 	attributes := []string{"hypervisor." + config.Hypervisor}
 	if config.Firmware == structs.VMFirmwareUEFI {
 		attributes = append(attributes, "firmware.uefi")
@@ -98,7 +129,14 @@ func vmAttributes(tg *structs.TaskGroup, config *structs.VMTaskConfig) []string 
 	if len(tg.Networks) > 0 && isCNIMode(tg.Networks[0].Mode) {
 		attributes = append(attributes, "network.cni")
 	}
-	return attributes
+	constraints := make([]*structs.Constraint, len(attributes))
+	for i, attribute := range attributes {
+		constraints[i] = &structs.Constraint{
+			LTarget: "${attr.driver.vm." + attribute + "}",
+			Operand: structs.ConstraintAttributeIsSet,
+		}
+	}
+	return constraints
 }
 
 // isCNIMode reports whether the mode of a network is "cni/<name>".
