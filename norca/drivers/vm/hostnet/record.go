@@ -27,6 +27,8 @@ type record struct {
 	Network string // the path of the network
 	Where   place  // the network that had this path
 	Before  map[string]string
+	// Interface is nil if the card does not change it.
+	Interface *linkState `json:",omitempty"`
 }
 
 // place is one network namespace, and no other one, ever. The path does not say that,

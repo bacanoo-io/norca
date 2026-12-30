@@ -23,10 +23,10 @@ import (
 // setting is a file below /proc/sys/net.
 type setting struct{ name, value string }
 
-// changedSettings are the settings of the whole network of an allocation that a card
+// translatedSettings are the settings of the whole network of an allocation that a card
 // needs. They are put back. Both happen in this order: when ip_forward changes, the
 // kernel sets accept_redirects too, to 1 if it is turned off.
-var changedSettings = []setting{
+var translatedSettings = []setting{
 	{"ipv4/ip_forward", "1"},
 	{"ipv4/conf/all/accept_redirects", "0"},
 	// The way to the own address of the allocation leads back where it came from. That
@@ -34,6 +34,32 @@ var changedSettings = []setting{
 	// they get lost on the way out, but by no rule of ours, so nothing promises that.
 	// Likely the address translation of the kernel drops them.
 	{"ipv4/conf/all/send_redirects", "0"},
+}
+
+// directSettings are the same for a guest in a network of the operator. The namespace
+// must not be a router there. The others belong to the module br_netfilter, which can
+// hand the frames of a bridge to the rules for the namespace itself, as if it forwarded
+// them.
+var directSettings = []setting{
+	{"ipv4/ip_forward", "0"},
+	{"ipv4/conf/all/accept_redirects", "0"},
+	{"bridge/bridge-nf-call-iptables", "0"},
+	{"bridge/bridge-nf-call-ip6tables", "0"},
+	{"bridge/bridge-nf-call-arptables", "0"},
+}
+
+// netfilterOfBridges begins the names that are there only with br_netfilter. Its default
+// is to hand the frames over.
+const (
+	netfilterOfBridges = "bridge/"
+	netfilterDefault   = "1"
+)
+
+func (k *card) settings() []setting {
+	if k.direct {
+		return directSettings
+	}
+	return translatedSettings
 }
 
 // guestSettings are those of vm0. They go with it. The namespace takes them from the
@@ -84,13 +110,22 @@ func (n *Network) setSetting(name, value string) error {
 			return nil // the kernel has no IPv6
 		}
 	}
+	if strings.HasPrefix(name, netfilterOfBridges) {
+		if _, err := os.Stat(n.setting(name)); errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+	}
 	return os.WriteFile(n.setting(name), []byte(value), 0o644)
 }
 
-func (n *Network) readSettings() (map[string]string, error) {
+func (k *card) readSettings() (map[string]string, error) {
 	out := map[string]string{}
-	for _, s := range changedSettings {
-		data, err := os.ReadFile(n.setting(s.name))
+	for _, s := range k.settings() {
+		data, err := os.ReadFile(k.setting(s.name))
+		if errors.Is(err, os.ErrNotExist) && strings.HasPrefix(s.name, netfilterOfBridges) {
+			out[s.name] = netfilterDefault // the module can come at any time
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -100,7 +135,7 @@ func (n *Network) readSettings() (map[string]string, error) {
 }
 
 func (n *Network) restoreSettings(before map[string]string) error {
-	for _, s := range changedSettings {
+	for _, s := range slices.Concat(translatedSettings, directSettings) {
 		if value, ok := before[s.name]; ok {
 			if err := n.setSetting(s.name, value); err != nil {
 				return err
@@ -117,7 +152,7 @@ func (n *Network) bootID() (string, error) {
 
 func (k *card) changeSettings() error {
 	return k.inside(func(*netlink.Handle) error {
-		for _, s := range slices.Concat(guestSettings, changedSettings) {
+		for _, s := range slices.Concat(guestSettings, k.settings()) {
 			if err := k.setSetting(s.name, s.value); err != nil {
 				return err
 			}
@@ -156,7 +191,9 @@ func (k *card) addPair() error {
 		attrs.Name, attrs.MTU = k.pair, k.mtu
 		pair := netlink.NewVeth(attrs)
 		pair.PeerName, pair.PeerMTU = guestInterface, uint32(k.mtu)
-		pair.PeerHardwareAddr = gatewayMAC[:]
+		if !k.direct {
+			pair.PeerHardwareAddr = gatewayMAC[:]
+		}
 		pair.PeerNamespace = netlink.NsFd(int(k.network.Fd()))
 		if err := h.LinkAdd(pair); errors.Is(err, unix.EEXIST) {
 			return errTaken

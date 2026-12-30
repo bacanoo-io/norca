@@ -106,6 +106,18 @@ func (h *testHost) set(t *testing.T, n ns.NetNS, settings map[string]string) {
 	})
 }
 
+// setIfThere is set for a setting that a kernel does not have to have.
+func (h *testHost) setIfThere(t *testing.T, n ns.NetNS, name, value string) {
+	t.Helper()
+	in(t, n, func(*netlink.Handle) error {
+		err := os.WriteFile(filepath.Join(h.proc, "sys/net", name), []byte(value), 0o644)
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	})
+}
+
 func setUp(h *netlink.Handle, name string, cidrs ...string) error {
 	link, err := h.LinkByName(name)
 	if err != nil {
@@ -207,6 +219,7 @@ type testAlloc struct {
 	ns.NetNS
 	addr     string
 	hostPort int
+	link     string // its interface at the node
 }
 
 // The settings that a new namespace has here, whatever the machine of the test has. The
@@ -215,15 +228,21 @@ var allocSettings = map[string]string{"ipv4/ip_forward": "0", "ipv4/conf/all/sen
 
 func (h *testHost) alloc(t *testing.T) *testAlloc {
 	t.Helper()
-	a := &testAlloc{NetNS: newNetNS(t), addr: fmt.Sprintf("10.98.0.%d", h.allocs+2), hostPort: hostPort + h.allocs}
+	return h.allocAt(t, fmt.Sprintf("10.98.0.%d", h.allocs+2))
+}
+
+func (h *testHost) allocAt(t *testing.T, addr string) *testAlloc {
+	t.Helper()
+	a := &testAlloc{NetNS: newNetNS(t), addr: addr, hostPort: hostPort + h.allocs, link: fmt.Sprintf("alloc%d", h.allocs+1)}
 	h.allocs++
 	h.set(t, a, allocSettings)
-	name := fmt.Sprintf("alloc%d", h.allocs)
+	// An address of IPv6 is there at once. The kernel would ask for a second if it is free.
+	h.setIfThere(t, a, "ipv6/conf/default/accept_dad", "0")
 	in(t, h.node, func(l *netlink.Handle) error {
-		if err := connectTo(l, name, "eth0", a, testMTU); err != nil {
+		if err := connectTo(l, a.link, "eth0", a, testMTU); err != nil {
 			return err
 		}
-		link, err := l.LinkByName(name)
+		link, err := l.LinkByName(a.link)
 		if err != nil {
 			return err
 		}
@@ -332,6 +351,10 @@ func (h *testHost) guest(t *testing.T, conn *virt.Connection) *testVM {
 		vm.tap, err = openTap(conn.Card.Device, 0)
 		return err
 	})
+	addr, gateway := "192.0.0.2/29", "192.0.0.1"
+	if conn.Config.Mode == virt.CardDirect {
+		addr, gateway = conn.Config.Addresses[0].String(), bridgeAddr
+	}
 	var inner *os.File
 	in(t, vm, func(l *netlink.Handle) (err error) {
 		if inner, err = openTap("eth0", unix.IFF_TUN_EXCL); err != nil {
@@ -354,10 +377,13 @@ func (h *testHost) guest(t *testing.T, conn *virt.Connection) *testVM {
 		if err := setUp(l, "lo"); err != nil {
 			return err
 		}
-		if err := setUp(l, "eth0", "192.0.0.2/29"); err != nil {
+		if err := setUp(l, "eth0", addr); err != nil {
 			return err
 		}
-		return addRoute(l, "", "192.0.0.1")
+		if !strings.HasSuffix(addr, "/32") {
+			return addRoute(l, "", gateway)
+		}
+		return nil // the test does it
 	})
 	var pumps sync.WaitGroup
 	pump := func(from, to *os.File, see func([]byte)) {
@@ -604,7 +630,16 @@ func counters(t *testing.T, n ns.NetNS) map[string]uint64 {
 	conn, err := rulesOf(n)
 	must.NoError(t, err)
 	out := map[string]uint64{}
-	for _, table := range []*nftables.Table{senderTable, translateTable} {
+	tables, err := conn.ListTables()
+	must.NoError(t, err)
+	want := 4
+	for _, table := range tables {
+		if table.Name != tableName {
+			continue
+		}
+		if table.Family == nftables.TableFamilyBridge {
+			want = 5
+		}
 		objects, err := conn.GetObjects(table)
 		must.NoError(t, err)
 		for _, o := range objects {
@@ -613,7 +648,7 @@ func counters(t *testing.T, n ns.NetNS) map[string]uint64 {
 			}
 		}
 	}
-	must.MapLen(t, 4, out)
+	must.MapLen(t, want, out)
 	return out
 }
 

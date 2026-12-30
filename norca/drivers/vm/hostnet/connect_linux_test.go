@@ -52,7 +52,7 @@ func TestConnect_ReachAndReturn(t *testing.T) {
 	must.Eq(t, virt.Card{Name: "main", Device: conn.Card.Device, MAC: "52:54:00:01:02:03", MTU: testMTU}, conn.Card)
 	must.Eq(t, allocSettings, conn.Restore)
 	in(t, a, func(*netlink.Handle) error {
-		for _, s := range slices.Concat(guestSettings, changedSettings) {
+		for _, s := range slices.Concat(guestSettings, translatedSettings) {
 			got, err := os.ReadFile(filepath.Join(h.proc, "sys/net", s.name))
 			if os.IsNotExist(err) && strings.HasPrefix(s.name, "ipv6/") {
 				continue // the kernel has none
@@ -627,7 +627,9 @@ func TestDisconnect_NothingLeft(t *testing.T) {
 		must.Eq(t, before[2], h.files(t))
 		_ = os.Remove(path)
 		// This one could not be put back, so the test does it.
-		must.NoError(t, h.network(t).putBack(pathOf(a), nil))
+		for _, s := range h.network(t).putBackSteps(config.ID, config.Name, pathOf(a), nil) {
+			must.NoError(t, s.do())
+		}
 		h.set(t, a, allocSettings)
 	}
 	isAsBefore(t)
@@ -1050,7 +1052,7 @@ func TestCheck(t *testing.T) {
 	requireRoot(t)
 	features, err := New(testLogger(t), t.TempDir()).Check(t.Context())
 	must.NoError(t, err)
-	must.Eq(t, map[string]bool{string(virt.CardTranslated): true}, features)
+	must.Eq(t, map[string]bool{string(virt.CardTranslated): true, string(virt.CardDirect): true}, features)
 	ended, cancel := context.WithCancel(t.Context())
 	cancel()
 	_, err = New(testLogger(t), t.TempDir()).Check(ended)
@@ -1059,11 +1061,12 @@ func TestCheck(t *testing.T) {
 
 // The names of the settings are those that the snapshots of the tests look at.
 func TestChangedSettings(t *testing.T) {
-	for _, s := range changedSettings {
+	for _, s := range translatedSettings {
 		must.MapContainsKey(t, allocSettings, s.name)
 		must.False(t, strings.HasPrefix(s.name, "/"))
 	}
 	// The kernel sets others with it.
-	must.Eq(t, "ipv4/ip_forward", changedSettings[0].name)
-	must.MapLen(t, len(changedSettings), allocSettings)
+	must.Eq(t, "ipv4/ip_forward", translatedSettings[0].name)
+	must.Eq(t, "ipv4/ip_forward", directSettings[0].name)
+	must.MapLen(t, len(translatedSettings), allocSettings)
 }

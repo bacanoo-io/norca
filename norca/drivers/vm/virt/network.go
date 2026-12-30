@@ -78,7 +78,9 @@ const (
 	// network mode "bridge" of a job.
 	CardTranslated CardMode = "bridge"
 	// CardDirect gives the guest the address of the allocation itself. This is
-	// the network mode "cni/<name>" of a job.
+	// the network mode "cni/<name>" of a job. The guest gets the IPv4 address by
+	// DHCP. It may also use the IPv6 addresses of the allocation, but Connect tells
+	// it none of them.
 	CardDirect CardMode = "cni"
 )
 

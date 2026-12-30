@@ -16,7 +16,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/drivers/vm/virt"
 )
 
-// neededModules are the parts of the kernel for a card with the mode "bridge". Some
+// neededModules are the parts of the kernel for a card with any mode. Some
 // distributions have a few of them in a package of their own. The counters need
 // nft_objref too, but newer kernels have it built in and do not say so anywhere.
 var neededModules = []string{
@@ -25,6 +25,10 @@ var neededModules = []string{
 	"nf_tables", "nft_ct", "nft_chain_nat", "nft_nat",
 	"af_packet",
 }
+
+// directModules are those for a card with the mode "cni" beside them. The policies need
+// nf_conntrack_bridge to see the connections in a bridge.
+var directModules = []string{"bridge", "nf_conntrack_bridge"}
 
 // Check looks if the kernel has what the cards need. It changes nothing, so it does not
 // wait for the other calls. A module that is not loaded counts, because the kernel
@@ -37,7 +41,12 @@ func (n *Network) Check(ctx context.Context) (map[string]bool, error) {
 	if err != nil {
 		return nil, err
 	}
-	missing, err := missingModules(filepath.Join(n.sys, "module"), filepath.Join(n.lib, strings.TrimSpace(string(release))), neededModules)
+	loaded, all := filepath.Join(n.sys, "module"), filepath.Join(n.lib, strings.TrimSpace(string(release)))
+	missing, err := missingModules(loaded, all, neededModules)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the modules of the kernel: %w", err)
+	}
+	missingDirect, err := missingModules(loaded, all, directModules)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read the modules of the kernel: %w", err)
 	}
@@ -52,5 +61,5 @@ func (n *Network) Check(ctx context.Context) (map[string]bool, error) {
 	if _, err := networkCookie(); err != nil {
 		return nil, err
 	}
-	return map[string]bool{string(virt.CardTranslated): true}, nil
+	return map[string]bool{string(virt.CardTranslated): true, string(virt.CardDirect): len(missingDirect) == 0}, nil
 }
