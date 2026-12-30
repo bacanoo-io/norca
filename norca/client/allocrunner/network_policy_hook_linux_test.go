@@ -20,12 +20,14 @@ import (
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/shoenig/test/must"
+	"github.com/shoenig/test/wait"
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
 )
 
 // testNamespaces are the network namespaces of a node and of an allocation,
-// connected with each other. The node listens on the ports 443 and 80.
+// connected with each other. The node listens on the ports 443 and 80, and the
+// allocation reaches it when newTestNamespaces returns.
 type testNamespaces struct {
 	node, alloc netns.NsHandle
 }
@@ -86,6 +88,12 @@ func newTestNamespaces(t *testing.T, node, alloc string) *testNamespaces {
 			t.Cleanup(func() { _ = l.Close() })
 		}
 	})
+
+	// node0 went up while its peer was down. The kernel starts its queue in the
+	// background when the peer is up too, and drops what is sent before. A lost
+	// packet is sent again after a second only, which is longer than reaches waits.
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool { return n.reaches(t, net.JoinHostPort(node, "443")) }),
+		wait.Timeout(10*time.Second), wait.Gap(50*time.Millisecond)), must.Sprint("the namespaces are not connected"))
 	return n
 }
 

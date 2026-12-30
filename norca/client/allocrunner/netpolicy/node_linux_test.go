@@ -14,14 +14,12 @@ import (
 	"runtime"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/google/nftables"
 	"github.com/google/nftables/binaryutil"
 	"github.com/google/nftables/expr"
 	"github.com/shoenig/test/must"
-	"github.com/shoenig/test/wait"
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
 	"golang.org/x/sync/errgroup"
@@ -49,6 +47,9 @@ const (
 	testHostPort = 20000
 	testPort     = 8080
 )
+
+// testHostPorts are the ports of the node that web publishes.
+var testHostPorts = []struct{ host, to uint16 }{{testHostPort, testPort}, {20022, testVMPort}}
 
 var (
 	webAddr4 = netip.MustParseAddr("10.98.0.2")
@@ -170,19 +171,21 @@ func (n *testNode) translate(t *testing.T) {
 			chain := conn.AddChain(&nftables.Chain{Name: name, Table: nat, Type: nftables.ChainTypeNAT,
 				Hooknum: hook, Priority: nftables.ChainPriorityNATDest})
 			for _, addr := range node {
-				exprs := append(addrExprs(structs.NetworkPolicyDirectionEgress, netip.MustParsePrefix(addr)),
-					portExprs(PortRange{Proto: ProtoTCP, From: testHostPort, To: testHostPort})...)
-				conn.AddRule(&nftables.Rule{Table: nat, Chain: chain, Exprs: append(exprs,
-					&expr.Immediate{Register: 1, Data: web.AsSlice()},
-					&expr.Immediate{Register: 2, Data: binaryutil.BigEndian.PutUint16(testPort)},
-					&expr.NAT{Type: expr.NATTypeDestNAT, Family: uint32(family), RegAddrMin: 1, RegProtoMin: 2})})
+				for _, port := range testHostPorts {
+					exprs := append(addrExprs(nftables.TableFamilyINet, structs.NetworkPolicyDirectionEgress, netip.MustParsePrefix(addr)),
+						portExprs(PortRange{Proto: ProtoTCP, From: port.host, To: port.host})...)
+					conn.AddRule(&nftables.Rule{Table: nat, Chain: chain, Exprs: append(exprs,
+						&expr.Immediate{Register: 1, Data: web.AsSlice()},
+						&expr.Immediate{Register: 2, Data: binaryutil.BigEndian.PutUint16(port.to)},
+						&expr.NAT{Type: expr.NATTypeDestNAT, Family: uint32(family), RegAddrMin: 1, RegProtoMin: 2})})
+				}
 			}
 		}
 		post := conn.AddChain(&nftables.Chain{Name: "postrouting", Table: nat, Type: nftables.ChainTypeNAT,
 			Hooknum: nftables.ChainHookPostrouting, Priority: nftables.ChainPriorityNATSource})
 		// From the bridge of web to its host port.
 		conn.AddRule(&nftables.Rule{Table: nat, Chain: post, Exprs: append(
-			addrExprs(structs.NetworkPolicyDirectionIngress, netip.MustParsePrefix(subnet)),
+			addrExprs(nftables.TableFamilyINet, structs.NetworkPolicyDirectionIngress, netip.MustParsePrefix(subnet)),
 			&expr.Ct{Register: 1, Key: expr.CtKeySTATUS},
 			&expr.Bitwise{SourceRegister: 1, DestRegister: 1, Len: 4,
 				Mask: binaryutil.NativeEndian.PutUint32(1 << 5), // IPS_DST_NAT
@@ -219,14 +222,6 @@ func (n *testNode) serve(t *testing.T) {
 			c.Close()
 		}
 	}()
-}
-
-// waitFor waits until a connection succeeds: the bridges and the IPv6
-// neighbours of a new node take a moment.
-func (n *testNode) waitFor(t *testing.T, from *testNetNS, addr string, settings ...must.Setting) {
-	t.Helper()
-	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool { return dial(t, from, addr) }),
-		wait.Timeout(10*time.Second), wait.Gap(50*time.Millisecond)), settings...)
 }
 
 func (n *testNode) firewall() *Firewall { return &Firewall{NodeNS: n.ns.path} }
@@ -271,7 +266,7 @@ func TestNode_IngressPolicyHoldsForForwardedConnections(t *testing.T) {
 	all := []string{hostPort4, hostPort6, direct4, direct6}
 	for _, addr := range all {
 		for name, from := range map[string]*testNetNS{"node": n.ns, "web": n.web, "other": n.other, "third": n.third, "outside": n.outside} {
-			n.waitFor(t, from, addr, must.Sprintf("without a policy: %s to %s", name, addr))
+			waitFor(t, from, addr, must.Sprintf("without a policy: %s to %s", name, addr))
 		}
 	}
 
@@ -343,6 +338,9 @@ func TestNode_CountersAreAddedUp(t *testing.T) {
 	requireRootNftTests(t)
 	n := newTestNode(t)
 	fw, alloc := n.firewall(), n.webAlloc("11111111-aaaa")
+	// Only what arrives is counted.
+	waitFor(t, n.other, direct4)
+	waitFor(t, n.third, direct4)
 	must.NoError(t, fw.Apply(alloc, n.compile(t, denyIngress)))
 
 	must.False(t, dial(t, n.other, direct4)) // stays on the bridge
@@ -362,7 +360,9 @@ func TestNode_RulesOfAllocations(t *testing.T) {
 	n := newTestNode(t)
 	fw := n.firewall()
 	deny := n.compile(t, denyIngress)
-	n.waitFor(t, n.third, hostPort4)
+	waitFor(t, n.third, hostPort4)
+	waitFor(t, n.third, direct6)
+	waitFor(t, n.other, hostPort4)
 
 	// Nothing is written where nothing is restricted.
 	first := n.webAlloc("11111111-aaaa")
@@ -429,7 +429,7 @@ func TestNode_TableOfTheHost(t *testing.T) {
 	requireRootNftTests(t)
 	n := newTestNode(t)
 	fw, alloc := n.firewall(), n.webAlloc("11111111-aaaa")
-	n.waitFor(t, n.third, hostPort4)
+	waitFor(t, n.third, hostPort4)
 
 	conn, err := nftables.New(nftables.WithNetNSFd(int(n.ns.handle)))
 	must.NoError(t, err)
@@ -442,7 +442,7 @@ func TestNode_TableOfTheHost(t *testing.T) {
 		forward := conn.AddChain(&nftables.Chain{Name: "forward", Table: host, Type: nftables.ChainTypeFilter,
 			Hooknum: nftables.ChainHookForward, Priority: nftables.ChainPriorityFilter, Policy: &policy})
 		conn.AddRule(&nftables.Rule{Table: host, Chain: forward, Exprs: append(
-			addrExprs(structs.NetworkPolicyDirectionIngress, netip.MustParsePrefix("10.200.0.0/16")),
+			addrExprs(nftables.TableFamilyINet, structs.NetworkPolicyDirectionIngress, netip.MustParsePrefix("10.200.0.0/16")),
 			&expr.Verdict{Kind: expr.VerdictDrop})})
 		must.NoError(t, conn.Flush())
 	}

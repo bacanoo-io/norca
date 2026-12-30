@@ -251,6 +251,12 @@ func (tr *TaskRunner) initHooks() {
 	if tr.driverCapabilities.RemoteTasks {
 		tr.runnerHooks = append(tr.runnerHooks, newRemoteTaskHook(tr, hookLogger))
 	}
+
+	// The last one, because the others can take long and the rules can change
+	// until the start (Norca).
+	if tr.networkPolicies != nil {
+		tr.runnerHooks = append(tr.runnerHooks, &networkPolicyHook{enforced: tr.networkPolicies, running: tr.HasDriverHandle})
+	}
 }
 
 // groupServiceEnv returns the environment the alloc runner's group service

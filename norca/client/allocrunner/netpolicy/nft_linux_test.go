@@ -17,6 +17,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/shoenig/test/must"
+	"github.com/shoenig/test/wait"
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
 )
@@ -56,7 +57,7 @@ func inNS(t *testing.T, ns netns.NsHandle, f func()) {
 }
 
 // newNSPair creates two namespaces linked by a veth pair: a (10.99.0.1)
-// and b (10.99.0.2).
+// and b (10.99.0.2). Connections from a to b pass when it returns.
 func newNSPair(t *testing.T) (a, b *testNetNS) {
 	t.Helper()
 	runtime.LockOSThread()
@@ -101,6 +102,15 @@ func newNSPair(t *testing.T) (a, b *testNetNS) {
 	}
 	setup(ha, "npa", "10.99.0.1/24")
 	setup(hb, "npb", "10.99.0.2/24")
+
+	// npa went up while its peer was down. The kernel starts its queue in the
+	// background when the peer is up too, and drops what is sent before. A lost
+	// packet is sent again after a second only, which is longer than dial waits.
+	var l net.Listener
+	inNS(t, b.handle, func() { l, err = net.Listen("tcp", "10.99.0.2:0") })
+	must.NoError(t, err)
+	defer l.Close()
+	waitFor(t, a, l.Addr().String(), must.Sprint("the pair of interfaces is not ready"))
 	return a, b
 }
 
@@ -142,6 +152,14 @@ func dial(t *testing.T, ns *testNetNS, addr string) bool {
 	return ok
 }
 
+// waitFor waits until a connection succeeds. It is for the first one on a way
+// through new interfaces: those, the bridges and the IPv6 neighbours take a moment.
+func waitFor(t *testing.T, from *testNetNS, addr string, settings ...must.Setting) {
+	t.Helper()
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool { return dial(t, from, addr) }),
+		wait.Timeout(10*time.Second), wait.Gap(50*time.Millisecond)), settings...)
+}
+
 func TestNft_EgressRules(t *testing.T) {
 	requireRootNftTests(t)
 
@@ -160,7 +178,7 @@ func TestNft_EgressRules(t *testing.T) {
 		}},
 	}})
 	must.NoError(t, err)
-	must.NoError(t, applyNetNS(a.path, rs))
+	must.NoError(t, applyNetNS(Alloc{NSPath: a.path}, rs))
 
 	// The allowed destination works, the other one is dropped and counted.
 	must.True(t, dial(t, a, "10.99.0.2:8001"))
@@ -170,10 +188,10 @@ func TestNft_EgressRules(t *testing.T) {
 	must.Positive(t, counts["egress_default"])
 
 	// Applying again replaces the rules atomically.
-	must.NoError(t, applyNetNS(a.path, rs))
+	must.NoError(t, applyNetNS(Alloc{NSPath: a.path}, rs))
 
 	// Removing the rule set restores the unrestricted behavior.
-	must.NoError(t, applyNetNS(a.path, nil))
+	must.NoError(t, applyNetNS(Alloc{NSPath: a.path}, nil))
 	must.True(t, dial(t, a, "10.99.0.2:8002"))
 	counts, err = readCounters(a.path, TableName, "")
 	must.NoError(t, err)
@@ -207,7 +225,7 @@ func TestNft_IngressAdminDeny(t *testing.T) {
 		},
 	})
 	must.NoError(t, err)
-	must.NoError(t, applyNetNS(b.path, rs))
+	must.NoError(t, applyNetNS(Alloc{NSPath: b.path}, rs))
 
 	must.True(t, dial(t, a, "10.99.0.2:9001"))
 	must.False(t, dial(t, a, "10.99.0.2:9002"))
@@ -324,7 +342,7 @@ func TestNft_ManyPrefixesAndPorts(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rs, err := Compile(&Input{Namespace: "default", Rules: tc.rules})
 			must.NoError(t, err)
-			must.NoError(t, applyNetNS(a.path, rs))
+			must.NoError(t, applyNetNS(Alloc{NSPath: a.path}, rs))
 			for i := 2; i <= 7; i++ {
 				must.Eq(t, slices.Contains(tc.open, i), dial(t, a, fmt.Sprintf("10.99.0.%d:8001", i)), must.Sprint(i))
 			}

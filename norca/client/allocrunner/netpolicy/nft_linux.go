@@ -41,6 +41,9 @@ const (
 	setElementsPerMessage = 1000
 )
 
+// inetTable is the table in the network namespace of an allocation.
+var inetTable = &nftables.Table{Name: TableName, Family: nftables.TableFamilyINet}
+
 // setIDs numbers the sets. The library does it too, but not safely for several
 // connections at a time.
 var setIDs atomic.Uint32
@@ -85,6 +88,9 @@ func openNetNS(nsPath string) (*nftables.Conn, func(), error) {
 // namespace and in the one of the node, each in one transaction. An empty rule
 // set removes them, which restores the unrestricted behavior.
 func (f *Firewall) Apply(alloc Alloc, rs *Ruleset) error {
+	if !rs.Empty() && rs.Forward != ForwardNone && alloc.AllocInterface == "" {
+		return errors.New("the interface of the allocation is not known, and the rules of its VM need it")
+	}
 	var ingress *Chain
 	var counters []*Counter
 	if rs != nil {
@@ -96,7 +102,7 @@ func (f *Firewall) Apply(alloc Alloc, rs *Ruleset) error {
 	if err := f.applyNode(alloc, ingress, counters); err != nil {
 		return err
 	}
-	return applyNetNS(alloc.NSPath, rs)
+	return applyNetNS(alloc, rs)
 }
 
 // Remove removes the rules of an allocation from the network namespace of the
@@ -109,47 +115,69 @@ func (f *Firewall) Remove(alloc Alloc) error {
 }
 
 // Applied reports whether the rules that Apply wrote are still in the network
-// namespace of the node.
+// namespace of the node, and those for the traffic of a VM in the one of the
+// allocation.
 func (f *Firewall) Applied(alloc Alloc, rs *Ruleset) (bool, error) {
-	if rs == nil || rs.Ingress == nil {
+	if rs.Empty() {
+		return true, nil
+	}
+	if rs.Forward != ForwardNone {
+		if ok, err := forwardApplied(alloc, rs); err != nil || !ok {
+			return false, err
+		}
+	}
+	if rs.Ingress == nil {
 		return true, nil
 	}
 	return f.nodeApplied(alloc)
 }
 
-// applyNetNS atomically replaces the rule set of the network namespace at
-// nsPath.
-func applyNetNS(nsPath string, rs *Ruleset) error {
-	conn, release, err := openNetNS(nsPath)
+// applyNetNS atomically replaces the rule set of the network namespace of the
+// allocation.
+func applyNetNS(alloc Alloc, rs *Ruleset) error {
+	conn, release, err := openNetNS(alloc.NSPath)
 	if err != nil {
 		return err
 	}
 	defer release()
 
-	if rs.Empty() {
+	tables := []*nftables.Table{inetTable}
+	switch {
+	case rs.Empty():
 		// Most allocations have none. Looking is faster than a transaction.
-		tables, err := conn.ListTablesOfFamily(nftables.TableFamilyINet)
+		found, err := conn.ListTables()
 		if err != nil {
 			return fmt.Errorf("failed to list the nftables tables: %w", err)
 		}
-		if !slices.ContainsFunc(tables, func(t *nftables.Table) bool { return t.Name == TableName }) {
+		tables = slices.DeleteFunc([]*nftables.Table{inetTable, bridgeTable}, func(t *nftables.Table) bool {
+			return !slices.ContainsFunc(found, func(f *nftables.Table) bool { return f.Name == t.Name && f.Family == t.Family })
+		})
+		if len(tables) == 0 {
 			return nil
 		}
+	case rs.Forward == ForwardBridged:
+		tables = append(tables, bridgeTable)
 	}
 
-	table := &nftables.Table{Name: TableName, Family: nftables.TableFamilyINet}
-	// Adding an existing table is a no-op, so the delete always succeeds;
-	// the whole batch is one transaction.
-	conn.AddTable(table)
-	conn.DelTable(table)
-	if !rs.Empty() {
+	for _, table := range tables {
+		// Adding an existing table is a no-op, so the delete always succeeds;
+		// the whole batch is one transaction.
 		conn.AddTable(table)
+		conn.DelTable(table)
+	}
+	if !rs.Empty() {
+		conn.AddTable(inetTable)
 		for _, chain := range []*Chain{rs.Ingress, rs.Egress} {
 			if chain != nil {
-				addCounters(conn, table, "", chain.Direction, rs.Counters)
-				if err := addChain(conn, table, chain); err != nil {
+				addCounters(conn, inetTable, "", chain.Direction, rs.Counters)
+				if err := addChain(conn, inetTable, chain); err != nil {
 					return err
 				}
+			}
+		}
+		if rs.Forward != ForwardNone {
+			if err := addForward(conn, alloc.AllocInterface, rs); err != nil {
+				return err
 			}
 		}
 	}
@@ -178,7 +206,9 @@ func (f *Firewall) ReadCounters(alloc Alloc) (map[string]uint64, error) {
 }
 
 // readCounters returns the counters of the table in the network namespace at
-// nsPath whose name has the prefix, by the rest of the name.
+// nsPath whose name has the prefix, by the rest of the name. A VM can have a table
+// of this name in the family bridge too: it has the same counters, and they are
+// added up.
 func readCounters(nsPath, tableName, prefix string) (map[string]uint64, error) {
 	conn, release, err := openNetNS(nsPath)
 	if err != nil {
@@ -186,7 +216,7 @@ func readCounters(nsPath, tableName, prefix string) (map[string]uint64, error) {
 	}
 	defer release()
 
-	table := &nftables.Table{Name: tableName, Family: nftables.TableFamilyINet}
+	table := &nftables.Table{Name: tableName, Family: nftables.TableFamilyUnspecified}
 	objs, err := conn.GetObjects(table)
 	if err != nil {
 		if errors.Is(err, unix.ENOENT) {
@@ -196,10 +226,12 @@ func readCounters(nsPath, tableName, prefix string) (map[string]uint64, error) {
 	}
 	out := make(map[string]uint64, len(objs))
 	for _, obj := range objs {
-		if c, ok := obj.(*nftables.CounterObj); ok {
-			if name, ok := strings.CutPrefix(c.Name, prefix); ok {
-				out[name] = c.Packets
-			}
+		c, ok := obj.(*nftables.CounterObj)
+		if !ok || c.Table.Family != inetTable.Family && c.Table.Family != bridgeTable.Family {
+			continue
+		}
+		if name, ok := strings.CutPrefix(c.Name, prefix); ok {
+			out[name] += c.Packets
 		}
 	}
 	return out, nil
@@ -229,42 +261,54 @@ func addChain(conn *nftables.Conn, table *nftables.Table, c *Chain) error {
 		Policy:   &policy,
 	})
 
-	add := func(chain *nftables.Chain, exprs ...expr.Any) {
-		conn.AddRule(&nftables.Rule{Table: table, Chain: chain, Exprs: exprs})
-	}
-
 	// Loopback traffic.
-	add(base,
+	addExprs(conn, base,
 		&expr.Meta{Key: ifnameKey, Register: 1},
 		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: ifname("lo")},
 		&expr.Verdict{Kind: expr.VerdictAccept})
-	// Replies and related traffic of allowed connections.
-	add(base, ctStateExprs(expr.CtStateBitESTABLISHED|expr.CtStateBitRELATED, expr.VerdictAccept)...)
-	add(base, ctStateExprs(expr.CtStateBitINVALID, expr.VerdictDrop)...)
-	// IPv6 neighbor discovery (ICMPv6 types 133-136).
-	add(base,
+	addConntrack(conn, base)
+	addNeighborDiscovery(conn, base)
+	addNodeAddrs(conn, base, c)
+	return addLayers(conn, base, "", c)
+}
+
+func addExprs(conn *nftables.Conn, chain *nftables.Chain, exprs ...expr.Any) {
+	conn.AddRule(&nftables.Rule{Table: chain.Table, Chain: chain, Exprs: exprs})
+}
+
+// addConntrack accepts the replies and the related traffic of allowed
+// connections.
+func addConntrack(conn *nftables.Conn, chain *nftables.Chain) {
+	addExprs(conn, chain, ctStateExprs(expr.CtStateBitESTABLISHED|expr.CtStateBitRELATED, expr.VerdictAccept)...)
+	addExprs(conn, chain, ctStateExprs(expr.CtStateBitINVALID, expr.VerdictDrop)...)
+}
+
+// addNeighborDiscovery accepts the neighbor discovery of IPv6 (ICMPv6 types
+// 133-136).
+func addNeighborDiscovery(conn *nftables.Conn, chain *nftables.Chain) {
+	addExprs(conn, chain,
 		&expr.Meta{Key: expr.MetaKeyL4PROTO, Register: 1},
 		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{ProtoICMPv6}},
 		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: 0, Len: 1},
 		&expr.Range{Op: expr.CmpOpEq, Register: 1, FromData: []byte{133}, ToData: []byte{136}},
 		&expr.Verdict{Kind: expr.VerdictAccept})
-	// The node itself.
+}
+
+// addNodeAddrs accepts the traffic of the node itself.
+func addNodeAddrs(conn *nftables.Conn, chain *nftables.Chain, c *Chain) {
 	for _, addr := range c.NodeAddrs {
-		exprs := addrExprs(c.Direction, netip.PrefixFrom(addr, addr.BitLen()))
-		add(base, append(exprs, &expr.Verdict{Kind: expr.VerdictAccept})...)
+		exprs := addrExprs(chain.Table.Family, c.Direction, netip.PrefixFrom(addr, addr.BitLen()))
+		addExprs(conn, chain, append(exprs, &expr.Verdict{Kind: expr.VerdictAccept})...)
 	}
-	return addLayers(conn, base, "", c)
 }
 
 // addLayers adds the chains of the admin layer and of the namespace layer of a
 // direction, and the jumps to them at the end of from. The names of the chains
 // and counters start with prefix.
 func addLayers(conn *nftables.Conn, from *nftables.Chain, prefix string, c *Chain) error {
-	table := from.Table
 	layer := func(name string) *nftables.Chain {
-		chain := conn.AddChain(&nftables.Chain{Name: prefix + name, Table: table})
-		conn.AddRule(&nftables.Rule{Table: table, Chain: from, Exprs: []expr.Any{
-			&expr.Verdict{Kind: expr.VerdictJump, Chain: chain.Name}}})
+		chain := conn.AddChain(&nftables.Chain{Name: prefix + name, Table: from.Table})
+		addExprs(conn, from, &expr.Verdict{Kind: expr.VerdictJump, Chain: chain.Name})
 		return chain
 	}
 	if len(c.Admin) > 0 {
@@ -282,9 +326,9 @@ func addLayers(conn *nftables.Conn, from *nftables.Chain, prefix string, c *Chai
 				return err
 			}
 		}
-		conn.AddRule(&nftables.Rule{Table: table, Chain: chain, Exprs: []expr.Any{
+		addExprs(conn, chain,
 			&expr.Objref{Type: nftObjectCounter, Name: prefix + c.DefaultCounter},
-			&expr.Verdict{Kind: expr.VerdictDrop}}})
+			&expr.Verdict{Kind: expr.VerdictDrop})
 	}
 	return nil
 }
@@ -308,11 +352,11 @@ func addRule(conn *nftables.Conn, chain *nftables.Chain, prefix, setName, direct
 	for _, m := range matches {
 		var exprs []expr.Any
 		if m.addrSet != "" {
-			exprs = append(exprs, addrField(direction, m.addrs[0].From.Is6())...)
+			exprs = append(exprs, addrField(chain.Table.Family, direction, m.addrs[0].From.Is6())...)
 			exprs = append(exprs, lookup(m.addrSet))
 		} else if len(m.addrs) > 0 {
 			prefix, _ := m.addrs[0].prefix()
-			exprs = append(exprs, addrExprs(direction, prefix)...)
+			exprs = append(exprs, addrExprs(chain.Table.Family, direction, prefix)...)
 		}
 		if m.portSet != "" {
 			exprs = append(exprs, portField(m.ports[0].Proto)...)
@@ -393,29 +437,44 @@ func ctStateMatch(bits uint32) []expr.Any {
 }
 
 // addrField matches the address family and loads the peer address: the source
-// for ingress, the destination for egress.
-func addrField(direction string, v6 bool) []expr.Any {
-	family, offset, length := byte(unix.NFPROTO_IPV4), uint32(12), uint32(4)
+// for ingress, the destination for egress. The rule is in a table of the family.
+func addrField(family nftables.TableFamily, direction string, v6 bool) []expr.Any {
+	offset, length := uint32(12), uint32(4)
 	if v6 {
-		family, offset, length = byte(unix.NFPROTO_IPV6), 8, 16
+		offset, length = 8, 16
 	}
 	if direction == structs.NetworkPolicyDirectionEgress {
 		offset += length
 	}
+	return append(ipVersionExprs(family, v6),
+		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: offset, Len: length})
+}
+
+// ipVersionExprs matches the packets of IPv4 or of IPv6. In the family bridge
+// the nfproto of all of them is the bridge, and the frame says what it holds.
+func ipVersionExprs(family nftables.TableFamily, v6 bool) []expr.Any {
+	key, data := expr.MetaKeyNFPROTO, []byte{unix.NFPROTO_IPV4}
+	switch {
+	case family == nftables.TableFamilyBridge && v6:
+		key, data = expr.MetaKeyPROTOCOL, binaryutil.BigEndian.PutUint16(unix.ETH_P_IPV6)
+	case family == nftables.TableFamilyBridge:
+		key, data = expr.MetaKeyPROTOCOL, binaryutil.BigEndian.PutUint16(unix.ETH_P_IP)
+	case v6:
+		data = []byte{unix.NFPROTO_IPV6}
+	}
 	return []expr.Any{
-		&expr.Meta{Key: expr.MetaKeyNFPROTO, Register: 1},
-		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{family}},
-		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: offset, Len: length},
+		&expr.Meta{Key: key, Register: 1},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: data},
 	}
 }
 
 // addrExprs matches the peer address with a prefix.
-func addrExprs(direction string, prefix netip.Prefix) []expr.Any {
+func addrExprs(family nftables.TableFamily, direction string, prefix netip.Prefix) []expr.Any {
 	addr := prefix.Addr()
-	exprs := addrField(direction, addr.Is6())
 	if prefix.Bits() == 0 {
-		return exprs[:2] // the family alone
+		return ipVersionExprs(family, addr.Is6())
 	}
+	exprs := addrField(family, direction, addr.Is6())
 	if length := addr.BitLen() / 8; prefix.Bits() < addr.BitLen() {
 		mask := netip.PrefixFrom(allOnes(addr.Is6()), prefix.Bits()).Masked().Addr().AsSlice()
 		exprs = append(exprs, &expr.Bitwise{
@@ -462,6 +521,10 @@ func portExprs(p PortRange) []expr.Any {
 		ToData:   binaryutil.BigEndian.PutUint16(p.To),
 	})
 }
+
+// Gateways returns the gateways of the default routes in the network namespace of
+// the allocation: the part of NodeAddrs that is read there.
+func (f *Firewall) Gateways(alloc Alloc) ([]netip.Addr, error) { return gateways(alloc.NSPath) }
 
 // NodeAddrs returns the addresses that connections of the node itself to the
 // allocation come from: the gateway of the allocation, and the addresses of

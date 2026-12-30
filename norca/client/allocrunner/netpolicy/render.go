@@ -112,6 +112,12 @@ func nodeMapName(v6 bool) string {
 
 func nodePrefix(allocID string) string { return nodeAllocPrefix + allocID + "_" }
 
+// vmForwardChainName is the chain in the hook forward that decides the traffic
+// of a VM, and vmChainName the one for a direction of it.
+const vmForwardChainName = "vm_forward"
+
+func vmChainName(direction string) string { return "vm_" + direction }
+
 // String renders the rule set in nft syntax. The output is deterministic
 // and is used to detect changes, in logs and in tests; Apply programs the
 // same rules through netlink.
@@ -158,10 +164,69 @@ func (r *Ruleset) NodeString(alloc Alloc) string {
 	r.Ingress.renderSets(&b, prefix)
 	fmt.Fprintf(&b, "\tchain %s {\n", chain)
 	for _, addr := range alloc.Addrs {
-		fmt.Fprintf(&b, "\t\t%s accept\n", addrMatchText(direction, netip.PrefixFrom(addr, addr.BitLen())))
+		fmt.Fprintf(&b, "\t\t%s accept\n", addrMatchText(direction, netip.PrefixFrom(addr, addr.BitLen()), false))
 	}
-	r.Ingress.renderLayers(&b, prefix)
+	r.Ingress.renderJumps(&b, prefix)
+	b.WriteString("\t}\n")
+	r.Ingress.renderLayers(&b, prefix, false)
 	b.WriteString("}\n")
+	return b.String()
+}
+
+// ForwardString renders what the network namespace of the allocation holds for the
+// traffic of a VM besides String, in nft syntax.
+func (r *Ruleset) ForwardString(alloc Alloc) string {
+	if r.Empty() || r.Forward == ForwardNone {
+		return ""
+	}
+	bridged := r.Forward == ForwardBridged
+	chains := []*Chain{r.Ingress, r.Egress}
+	var b strings.Builder
+	if bridged {
+		fmt.Fprintf(&b, "table bridge %s {\n", TableName)
+		r.renderCounters(&b, "", "")
+		for _, chain := range chains {
+			if chain != nil {
+				chain.renderSets(&b, "")
+			}
+		}
+	} else {
+		fmt.Fprintf(&b, "table inet %s {\n", TableName)
+	}
+	for _, chain := range chains {
+		if chain == nil {
+			continue
+		}
+		fmt.Fprintf(&b, "\tchain %s {\n", vmChainName(chain.Direction))
+		renderConntrack(&b)
+		if bridged {
+			renderNeighborDiscovery(&b)
+		}
+		chain.renderNodeAddrs(&b)
+		chain.renderJumps(&b, "")
+		b.WriteString("\t\taccept\n\t}\n")
+		if bridged {
+			chain.renderLayers(&b, "", true)
+		}
+	}
+
+	fmt.Fprintf(&b, "\tchain %s {\n", vmForwardChainName)
+	b.WriteString("\t\ttype filter hook forward priority filter; policy drop;\n")
+	if bridged {
+		b.WriteString("\t\tether type { arp, 0x8035 } accept\n")
+	} else {
+		fmt.Fprintf(&b, "\t\tiifname %q oifname %q accept\n", VMInterface, VMInterface)
+	}
+	pair := func(from, to string, chain *Chain) {
+		verdict := "accept"
+		if chain != nil {
+			verdict = "goto " + vmChainName(chain.Direction)
+		}
+		fmt.Fprintf(&b, "\t\tiifname %q oifname %q %s\n", from, to, verdict)
+	}
+	pair(VMInterface, alloc.AllocInterface, r.Egress)
+	pair(alloc.AllocInterface, VMInterface, r.Ingress)
+	b.WriteString("\t}\n}\n")
 	return b.String()
 }
 
@@ -212,52 +277,68 @@ func (c *Chain) render(b *strings.Builder) {
 	fmt.Fprintf(b, "\tchain %s {\n", baseChainName(c.Direction))
 	fmt.Fprintf(b, "\t\ttype filter hook %s priority filter; policy accept;\n", hook)
 	fmt.Fprintf(b, "\t\t%s \"lo\" accept\n", ifname)
-	b.WriteString("\t\tct state established,related accept\n")
-	b.WriteString("\t\tct state invalid drop\n")
-	b.WriteString("\t\tmeta l4proto ipv6-icmp icmpv6 type { nd-router-solicit, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept\n")
-	for _, addr := range c.NodeAddrs {
-		prefix := netip.PrefixFrom(addr, addr.BitLen())
-		fmt.Fprintf(b, "\t\t%s accept\n", addrMatchText(c.Direction, prefix))
-	}
-	c.renderLayers(b, "")
+	renderConntrack(b)
+	renderNeighborDiscovery(b)
+	c.renderNodeAddrs(b)
+	c.renderJumps(b, "")
+	b.WriteString("\t}\n")
+	c.renderLayers(b, "", false)
 }
 
-// renderLayers renders the end of the chain that jumps to the layers of the
-// direction, and the chains of the layers.
-func (c *Chain) renderLayers(b *strings.Builder, prefix string) {
+func renderConntrack(b *strings.Builder) {
+	b.WriteString("\t\tct state established,related accept\n")
+	b.WriteString("\t\tct state invalid drop\n")
+}
+
+func renderNeighborDiscovery(b *strings.Builder) {
+	b.WriteString("\t\tmeta l4proto ipv6-icmp icmpv6 type { nd-router-solicit, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept\n")
+}
+
+func (c *Chain) renderNodeAddrs(b *strings.Builder) {
+	for _, addr := range c.NodeAddrs {
+		prefix := netip.PrefixFrom(addr, addr.BitLen())
+		fmt.Fprintf(b, "\t\t%s accept\n", addrMatchText(c.Direction, prefix, false))
+	}
+}
+
+// renderJumps renders the jumps to the layers of the direction.
+func (c *Chain) renderJumps(b *strings.Builder, prefix string) {
 	if len(c.Admin) > 0 {
 		fmt.Fprintf(b, "\t\tjump %s\n", prefix+adminChainName(c.Direction))
 	}
 	if c.Isolated {
 		fmt.Fprintf(b, "\t\tjump %s\n", prefix+nsChainName(c.Direction))
 	}
-	b.WriteString("\t}\n")
+}
 
+// renderLayers renders the chains of the layers of the direction, in a table of
+// the family inet or bridge.
+func (c *Chain) renderLayers(b *strings.Builder, prefix string, bridge bool) {
 	if len(c.Admin) > 0 {
 		fmt.Fprintf(b, "\tchain %s {\n", prefix+adminChainName(c.Direction))
 		for i, rule := range c.Admin {
-			rule.render(b, prefix, ruleSetName(prefix+adminChainName(c.Direction), i), c.Direction)
+			rule.render(b, prefix, ruleSetName(prefix+adminChainName(c.Direction), i), c.Direction, bridge)
 		}
 		b.WriteString("\t}\n")
 	}
 	if c.Isolated {
 		fmt.Fprintf(b, "\tchain %s {\n", prefix+nsChainName(c.Direction))
 		for i, rule := range c.Allow {
-			rule.render(b, prefix, ruleSetName(prefix+nsChainName(c.Direction), i), c.Direction)
+			rule.render(b, prefix, ruleSetName(prefix+nsChainName(c.Direction), i), c.Direction, bridge)
 		}
 		fmt.Fprintf(b, "\t\tcounter name %q drop\n", prefix+c.DefaultCounter)
 		b.WriteString("\t}\n")
 	}
 }
 
-func (r *Rule) render(b *strings.Builder, prefix, setName, direction string) {
+func (r *Rule) render(b *strings.Builder, prefix, setName, direction string, bridge bool) {
 	for _, m := range r.matches(setName) {
 		var parts []string
 		if m.addrSet != "" {
 			parts = append(parts, addrFieldText(direction, m.addrs[0].From.Is6())+" @"+m.addrSet)
 		} else if len(m.addrs) > 0 {
 			prefix, _ := m.addrs[0].prefix()
-			parts = append(parts, addrMatchText(direction, prefix))
+			parts = append(parts, addrMatchText(direction, prefix, bridge))
 		}
 		if len(m.ports) > 0 {
 			ports := m.ports[0].String()
@@ -291,10 +372,15 @@ func addrFieldText(direction string, v6 bool) string {
 }
 
 // addrMatchText renders the match of the peer address with a prefix. A /0
-// prefix only matches the address family.
-func addrMatchText(direction string, prefix netip.Prefix) string {
+// prefix only matches the address family. In a table of the family bridge
+// "meta nfproto" is the bridge itself, and the frame says what it holds.
+func addrMatchText(direction string, prefix netip.Prefix, bridge bool) string {
 	v6 := prefix.Addr().Is6()
 	switch {
+	case prefix.Bits() == 0 && bridge && v6:
+		return "meta protocol ip6"
+	case prefix.Bits() == 0 && bridge:
+		return "meta protocol ip"
 	case prefix.Bits() == 0 && v6:
 		return "meta nfproto ipv6"
 	case prefix.Bits() == 0:

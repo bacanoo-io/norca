@@ -220,6 +220,9 @@ type TaskRunner struct {
 	// starts is Config.Starts
 	starts func()
 
+	// networkPolicies is Config.NetworkPolicies
+	networkPolicies func() error
+
 	// rpcClient is used by hooks that talk to the servers
 	rpcClient config.RPCer
 
@@ -426,6 +429,12 @@ type Config struct {
 	// is nil; not when the client attaches to one that runs (Norca).
 	Starts func()
 
+	// NetworkPolicies makes sure that the network policies of the allocation hold.
+	// It is called before each start of the task, unless it is nil, and with an
+	// error the task does not start; not when the client attaches to one that runs
+	// (Norca).
+	NetworkPolicies func() error
+
 	// SecretProviders and SecretAuditor override the secret providers and
 	// the audit recorder of the secret hook (Norca); by default they are
 	// built from the client configuration and RPCClient.
@@ -493,6 +502,7 @@ func NewTaskRunner(config *Config) (*TaskRunner, error) {
 		endedCh:                make(chan struct{}),
 		serversGoneCh:          config.ServersGoneCh,
 		starts:                 config.Starts,
+		networkPolicies:        config.NetworkPolicies,
 		csiManager:             config.CSIManager,
 		cpusetCgroupPathGetter: config.CpusetCgroupPathGetter,
 		devicemanager:          config.DeviceManager,

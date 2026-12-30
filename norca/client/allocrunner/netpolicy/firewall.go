@@ -12,6 +12,10 @@ type Alloc struct {
 	// NSPath is the path of the network namespace of the allocation.
 	NSPath string
 
+	// AllocInterface is the interface of the allocation in its namespace. Only
+	// the rules of a VM need it.
+	AllocInterface string
+
 	// Addrs are the addresses that the network configuration gave the
 	// allocation. They are not read from its namespace: a task that may
 	// configure the network there could add the address of a neighbour.
