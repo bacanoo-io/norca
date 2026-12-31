@@ -19,21 +19,28 @@ import (
 	golibvirt "github.com/digitalocean/go-libvirt"
 	"github.com/digitalocean/go-libvirt/socket/dialers"
 	"github.com/hashicorp/go-hclog"
+
+	"github.com/bacanoo-io/norca/norca/drivers/vm/virt"
 )
 
 const (
 	// poolSize is how many calls run at the same time. At most maxStart are starts,
-	// at most maxGuest are calls for guests, and at most maxPowerOff turn a VM off.
-	// If a storage stands still, many of all three can hang at once. So there is
-	// always a place for the state of a guest.
+	// at most maxGuest are calls for guests, at most maxPowerOff turn a VM off, and
+	// at most maxUndefine take a definition away. If a storage stands still, many of
+	// them can hang at once. So there is always a place for the state of a guest.
+	//
+	// Of the calls that turn a VM off, at most maxAgain are for VMs that did not end
+	// the last time. The driver tries that for ever, and the other VMs need a place too.
 	//
 	// Of the calls for guests, at most maxDoubtful are those that probably get no
 	// answer: tries for a guest that is silent already, and all calls to agents. So
 	// they leave a place for the shutdown of a guest that is well.
-	poolSize    = maxStart + maxGuest + maxPowerOff + 1
+	poolSize    = maxStart + maxGuest + maxPowerOff + maxUndefine + 1
 	maxStart    = 2
 	maxGuest    = 2
-	maxPowerOff = 2
+	maxPowerOff = 4
+	maxAgain    = 1
+	maxUndefine = 2
 	maxDoubtful = 1
 
 	// The limits of one call, after it got a connection.
@@ -88,7 +95,9 @@ type pool struct {
 	doubtfulPlaces *line
 	guestPlaces    *line
 	startPlaces    *line
+	againPlaces    *line
 	powerOffPlaces *line
+	undefinePlaces *line
 	places         *line // of all calls
 
 	mu     sync.Mutex
@@ -104,7 +113,8 @@ type pool struct {
 	retryAt time.Time
 	trying  bool
 
-	guests map[respondent]*guest
+	guests  map[respondent]*guest
+	hanging map[virt.VMID]bool // the last try to turn it off did not end it
 }
 
 // newPool opens no connection yet. The events have one of their own beside size.
@@ -121,11 +131,14 @@ func newPool(socket string, size int, log hclog.Logger) *pool {
 		doubtfulPlaces: newLine(maxDoubtful),
 		guestPlaces:    newLine(maxGuest),
 		startPlaces:    newLine(maxStart),
+		againPlaces:    newLine(maxAgain),
 		powerOffPlaces: newLine(maxPowerOff),
+		undefinePlaces: newLine(maxUndefine),
 		places:         newLine(size),
 
-		conns:  map[*conn]struct{}{},
-		guests: map[respondent]*guest{},
+		conns:   map[*conn]struct{}{},
+		guests:  map[respondent]*guest{},
+		hanging: map[virt.VMID]bool{},
 	}
 }
 
@@ -193,9 +206,36 @@ func (p *pool) start(ctx context.Context, f func(*golibvirt.Libvirt) error) erro
 	return p.do(ctx, limitStart, false, f, p.startPlaces, p.places)
 }
 
-// powerOff is call for turning a VM off.
-func (p *pool) powerOff(ctx context.Context, f func(*golibvirt.Libvirt) error) error {
-	return p.do(ctx, limitPowerOff, false, f, p.powerOffPlaces, p.places)
+// powerOff is call for turning a VM off. Ask with call first if the VM runs: the places
+// are few, and VMs that hang can keep them for long.
+func (p *pool) powerOff(ctx context.Context, id virt.VMID, f func(*golibvirt.Libvirt) error) error {
+	places := []place{p.powerOffPlaces, p.places}
+	p.mu.Lock()
+	if p.hanging[id] {
+		places = append([]place{p.againPlaces}, places...)
+	}
+	p.mu.Unlock()
+	err := p.do(ctx, limitPowerOff, false, f, places...)
+	if err == nil || golibvirt.IsNotFound(err) {
+		p.hasEnded(id)
+	} else if !errors.Is(err, errNotAsked) {
+		p.mu.Lock()
+		p.hanging[id] = true
+		p.mu.Unlock()
+	}
+	return err
+}
+
+// hasEnded says that a VM is off.
+func (p *pool) hasEnded(id virt.VMID) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.hanging, id)
+}
+
+// undefine is call for taking away the definition of a VM that is off.
+func (p *pool) undefine(ctx context.Context, f func(*golibvirt.Libvirt) error) error {
+	return p.do(ctx, p.limit, false, f, p.undefinePlaces, p.places)
 }
 
 // do is call with another limit, and with the places that the call needs. With

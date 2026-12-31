@@ -69,6 +69,7 @@ type Hypervisor struct {
 	sys       system
 	boot      func() (string, error)
 	kernelLog func(func(message string)) error
+	lastRun   func(virt.VMID) (string, error)
 	free      func(path string) (uint64, error)
 
 	spacePause time.Duration
@@ -78,6 +79,7 @@ type Hypervisor struct {
 	starting map[virt.VMID]int
 	waiting  map[virt.VMID]bool // for space, true if somebody asked since the last look
 	readings map[virt.VMID]*reading
+	logLooks map[virt.VMID]chan struct{} // closed when the look at the log ends
 	warned   bool
 }
 
@@ -99,12 +101,13 @@ func New(cfg Config, log hclog.Logger) (*Hypervisor, error) {
 	sys := system{root: "/"}
 	return &Hypervisor{
 		nodeID: cfg.NodeID, partition: partition, log: log, pool: p, proofs: proofs{cfg.RunDir},
-		sys: sys, boot: sys.bootID, kernelLog: kernelLog, free: freeBytes,
+		sys: sys, boot: sys.bootID, kernelLog: kernelLog, lastRun: sys.lastRun, free: freeBytes,
 		spacePause: spacePause,
 		cluesLimit: cluesLimit,
 		starting:   map[virt.VMID]int{},
 		waiting:    map[virt.VMID]bool{},
 		readings:   map[virt.VMID]*reading{},
+		logLooks:   map[virt.VMID]chan struct{}{},
 	}, nil
 }
 
@@ -340,7 +343,13 @@ func (h *Hypervisor) Start(ctx context.Context, id virt.VMID) error {
 
 	refused := make(chan error, 1)
 	asked := make(chan struct{}, 1)
-	logBefore := runMark(h.sys.lastRun(id))
+	// Without it, what the log says about an earlier run could be taken for the end of this
+	// one. So the VM does not start then.
+	earlier, err := h.logOf(ctx, id)
+	if err != nil {
+		return named("starting", id, err)
+	}
+	logBefore := runMark(earlier)
 	err = h.pool.start(ctx, func(l *golibvirt.Libvirt) error {
 		dom, a, err := ask(l, id)
 		if err != nil {
@@ -381,7 +390,9 @@ func (h *Hypervisor) Start(ctx context.Context, id virt.VMID) error {
 	}
 	// After an answer the function has ended, and the VM does not run.
 	if isAnswer(err) && len(asked) > 0 {
-		err = withLog(err, h.sys.runOf(id, &proof{LogBefore: logBefore}))
+		if run, unread := h.logOf(ctx, id); unread == nil && runMark(run) != logBefore {
+			err = withLog(err, run)
+		}
 		left := h.sys.waitGone(ctx, id, nil)
 		if left == nil {
 			left = h.change(id, func(p *proof) { p.Ended, p.Reason = true, virt.ReasonFailed })
@@ -414,25 +425,54 @@ func unlessOff(l *golibvirt.Libvirt, dom golibvirt.Domain, err error) error {
 	return err
 }
 
-func (h *Hypervisor) PowerOff(ctx context.Context, id virt.VMID) error {
-	done := make(chan struct{}, 1)
-	refused := make(chan error, 1)
-	err := h.pool.powerOff(ctx, func(l *golibvirt.Libvirt) error {
-		dom, a, err := ask(l, id)
-		if err != nil {
-			return err
-		}
-		if h.isForeign(id, a) {
-			refused <- errForeign
-			return nil
-		}
-		if err = l.DomainDestroyFlags(dom, 0); err == nil {
-			done <- struct{}{}
-		}
-		return unlessOff(l, dom, err)
+// isOn asks if there is something to turn off, with a usual place. a is nil if libvirt does
+// not know the VM.
+func (h *Hypervisor) isOn(ctx context.Context, id virt.VMID) (_ *answer, on bool, _ error) {
+	var a *answer
+	err := h.pool.call(ctx, func(l *golibvirt.Libvirt) (err error) {
+		_, a, err = ask(l, id)
+		return err
 	})
-	if err = orRefused(err, refused); err != nil && !golibvirt.IsNotFound(err) {
+	switch {
+	case golibvirt.IsNotFound(err):
+		h.pool.hasEnded(id)
+		return nil, false, nil
+	case err != nil:
+		return nil, false, err
+	case h.isForeign(id, a):
+		return nil, false, errForeign
+	case !a.off():
+		return a, true, nil
+	}
+	h.pool.hasEnded(id)
+	return a, false, nil
+}
+
+func (h *Hypervisor) PowerOff(ctx context.Context, id virt.VMID) error {
+	_, on, err := h.isOn(ctx, id)
+	if err != nil {
 		return named("turning off", id, err)
+	}
+	done := make(chan struct{}, 1)
+	if on {
+		refused := make(chan error, 1)
+		err := h.pool.powerOff(ctx, id, func(l *golibvirt.Libvirt) error {
+			dom, a, err := ask(l, id)
+			if err != nil {
+				return err
+			}
+			if h.isForeign(id, a) {
+				refused <- errForeign
+				return nil
+			}
+			if err = l.DomainDestroyFlags(dom, 0); err == nil {
+				done <- struct{}{}
+			}
+			return unlessOff(l, dom, err)
+		})
+		if err = orRefused(err, refused); err != nil && !golibvirt.IsNotFound(err) {
+			return named("turning off", id, err)
+		}
 	}
 	h.mu.Lock()
 	p, _ := h.proofs.load(id)
@@ -457,42 +497,14 @@ const undefineAll = golibvirt.DomainUndefineManagedSave | golibvirt.DomainUndefi
 	golibvirt.DomainUndefineNvram | golibvirt.DomainUndefineCheckpointsMetadata
 
 func (h *Hypervisor) Remove(ctx context.Context, id virt.VMID) error {
-	refused := make(chan error, 1)
-	answers := make(chan *answer, 1)
-	// This can turn a VM off, so it has the same limit.
-	err := h.pool.powerOff(ctx, func(l *golibvirt.Libvirt) error {
-		_, a, err := ask(l, id)
-		if err == nil && h.isForeign(id, a) {
-			refused <- errForeign
-			return nil
-		}
-		if err == nil && !a.off() {
-			refused <- errRuns
-			return nil
-		}
-		if err == nil {
-			answers <- a
-		}
-		for err == nil {
-			// A start that was given up can run at any moment until the definition is
-			// gone. If it was faster, the VM goes on without a definition.
-			var dom golibvirt.Domain
-			if dom, err = l.DomainLookupByName(string(id)); err != nil {
-				break
-			}
-			err = l.DomainUndefineFlags(dom, undefineAll)
-			if err == nil || hasCode(err, golibvirt.ErrOperationInvalid) {
-				if dom, err = l.DomainLookupByName(string(id)); err == nil {
-					err = unlessOff(l, dom, l.DomainDestroyFlags(dom, 0))
-				}
-			}
-		}
-		if golibvirt.IsNotFound(err) {
-			return nil
-		}
-		return err
-	})
-	if err = orRefused(err, refused); err != nil {
+	a, on, err := h.isOn(ctx, id)
+	if err == nil && on {
+		err = errRuns
+	}
+	if err == nil && a != nil {
+		err = h.undefine(ctx, id)
+	}
+	if err != nil {
 		return named("removing", id, err)
 	}
 
@@ -505,14 +517,11 @@ func (h *Hypervisor) Remove(ctx context.Context, id virt.VMID) error {
 	if p != nil {
 		err = h.sys.removeAppArmor(p.UUID)
 	}
-	var a *answer
-	select {
-	case a = <-answers:
+	if a != nil {
 		err = errors.Join(err, h.sys.removeAppArmor(a.uuid))
-	default:
 	}
 	// The reason of the end is partly in the log.
-	if state, same, wrong := h.find(id, a, p); same && wrong == nil {
+	if state, same, wrong := h.find(ctx, id, a, p); same && wrong == nil {
 		h.tellEnd(id, p, state)
 	}
 	if err := h.sys.removeLogs(id); err != nil {
@@ -524,6 +533,46 @@ func (h *Hypervisor) Remove(ctx context.Context, id virt.VMID) error {
 		delete(h.readings, id)
 	}
 	return named("removing", id, errors.Join(err, h.proofs.remove(id)))
+}
+
+// undefine takes the definition of a VM away until libvirt does not know the VM any more. A
+// start that was given up can run at any moment before that. Then the VM has to be turned
+// off, also if it goes on without a definition.
+func (h *Hypervisor) undefine(ctx context.Context, id virt.VMID) error {
+	refused := make(chan error, 1)
+	runs := make(chan struct{}, 1)
+	try := func(l *golibvirt.Libvirt, turnOff bool) error {
+		for {
+			dom, a, err := ask(l, id)
+			switch {
+			case golibvirt.IsNotFound(err):
+				return nil
+			case err != nil:
+				return err
+			case h.isForeign(id, a):
+				refused <- errForeign
+				return nil
+			case a.off():
+				err = l.DomainUndefineFlags(dom, undefineAll)
+				if hasCode(err, golibvirt.ErrOperationInvalid) {
+					err = nil // it can run now
+				}
+			case turnOff:
+				err = unlessOff(l, dom, l.DomainDestroyFlags(dom, 0))
+			default:
+				runs <- struct{}{}
+				return nil
+			}
+			if err != nil && !golibvirt.IsNotFound(err) {
+				return err
+			}
+		}
+	}
+	err := h.pool.undefine(ctx, func(l *golibvirt.Libvirt) error { return try(l, false) })
+	if err == nil && len(runs) > 0 {
+		err = h.pool.powerOff(ctx, id, func(l *golibvirt.Libvirt) error { return try(l, true) })
+	}
+	return orRefused(err, refused)
 }
 
 // isForeign says that a domain with the name of a VM does not belong to Norca. One
@@ -559,7 +608,7 @@ func (h *Hypervisor) State(ctx context.Context, id virt.VMID) (virt.State, error
 				return virt.State{}, named("reading the state of", id, err)
 			}
 		}
-		state, same, wrong := h.find(id, a, before)
+		state, same, wrong := h.find(ctx, id, a, before)
 		switch {
 		case wrong != nil:
 			return virt.State{}, named("reading the state of", id, wrong)
@@ -598,7 +647,7 @@ func (h *Hypervisor) living(id virt.VMID) (int, error) {
 // down what is new. same is false if the VM was started or defined again after
 // before was read, so that the answer can be older than that. With an error the
 // state is unknown.
-func (h *Hypervisor) find(id virt.VMID, a *answer, before *proof) (state virt.State, same bool, err error) {
+func (h *Hypervisor) find(ctx context.Context, id virt.VMID, a *answer, before *proof) (state virt.State, same bool, err error) {
 	boot, err := h.boot()
 	if err != nil {
 		return virt.State{}, true, err
@@ -661,7 +710,7 @@ func (h *Hypervisor) find(id virt.VMID, a *answer, before *proof) (state virt.St
 		// Before that, it is the reason of an earlier run.
 		reason = golibvirt.DomainShutoffReason(a.reason)
 	}
-	c, err := h.clues(id, p)
+	c, err := h.clues(ctx, id, p)
 	if err != nil {
 		return virt.State{}, true, err
 	}
@@ -714,11 +763,26 @@ type reading struct {
 	late  bool  // somebody waited for it in vain. Guarded by h.mu
 }
 
+// patience ends when a question about several VMs has waited long enough for these files,
+// for all of them together. If a look hangs already, the files of the other VMs most likely
+// hang too, and nobody waits.
+func (h *Hypervisor) patience(ctx context.Context) (context.Context, context.CancelFunc) {
+	limit := h.cluesLimit
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, r := range h.readings {
+		if r.late && !isClosed(r.done) {
+			limit = 0
+		}
+	}
+	return context.WithTimeoutCause(ctx, limit, errSlowClues)
+}
+
 // clues looks why the QEMU of a VM ended. After the limit nobody guesses: the error says
 // that the reason is not known yet. The look goes on, and its result is for the next
 // question about the same run. So the list and the events of all VMs do not hang with the
 // files of one, and there is one look at a time for each VM.
-func (h *Hypervisor) clues(id virt.VMID, p *proof) (clues, error) {
+func (h *Hypervisor) clues(ctx context.Context, id virt.VMID, p *proof) (clues, error) {
 	var about proof
 	if p != nil {
 		about = *p
@@ -746,19 +810,19 @@ func (h *Hypervisor) clues(id virt.VMID, p *proof) (clues, error) {
 	late := r.late
 	h.mu.Unlock()
 
+	ctx, cancel := context.WithTimeoutCause(ctx, h.cluesLimit, errSlowClues)
+	defer cancel()
 	if !late {
-		limit := time.NewTimer(h.cluesLimit)
-		defer limit.Stop()
 		select {
 		case <-r.done:
-		case <-limit.C:
+		case <-ctx.Done():
 		}
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if !isClosed(r.done) {
 		r.late = true
-		return clues{}, errSlowClues
+		return clues{}, cmp.Or(context.Cause(ctx), errSlowClues)
 	}
 	if h.readings[id] == r {
 		delete(h.readings, id)
@@ -783,12 +847,17 @@ func (h *Hypervisor) List(ctx context.Context) ([]virt.Info, error) {
 	if err != nil {
 		return nil, err
 	}
+	patient, cancel := h.patience(ctx)
+	defer cancel()
 	var infos []virt.Info
 	for id, a := range all.answers {
 		if a.meta.Owner.NodeID != h.nodeID {
 			continue
 		}
-		state, same, err := h.find(id, a, all.before[id])
+		state, same, err := h.find(patient, id, a, all.before[id])
+		if err != nil && ctx.Err() != nil {
+			return nil, fmt.Errorf("listing the VMs: %w", ctx.Err())
+		}
 		if err != nil {
 			h.log.Warn("the state of a VM cannot be read", "vm", id, "error", err)
 		}
@@ -953,7 +1022,7 @@ func (h *Hypervisor) Events(ctx context.Context) (<-chan virt.Event, error) {
 			if e.connected || e.lost {
 				return
 			}
-			event, ok := h.translate(e)
+			event, ok := h.translate(ctx, e)
 			if !ok {
 				continue
 			}
@@ -970,7 +1039,7 @@ func (h *Hypervisor) Events(ctx context.Context) (<-chan virt.Event, error) {
 // translate makes an event for the driver. It never asks libvirt, so one VM
 // cannot hold up the events of the others. If it is not sure what an event
 // means, it sends PhaseUnknown, and the reader asks for the state.
-func (h *Hypervisor) translate(e rawEvent) (virt.Event, bool) {
+func (h *Hypervisor) translate(ctx context.Context, e rawEvent) (virt.Event, bool) {
 	if !strings.HasPrefix(e.dom.Name, idPrefix) {
 		return virt.Event{}, false
 	}
@@ -989,7 +1058,7 @@ func (h *Hypervisor) translate(e rawEvent) (virt.Event, bool) {
 	case golibvirt.DomainEventPmsuspended:
 		event.State.Phase = virt.PhasePaused
 	case golibvirt.DomainEventStopped:
-		event.State = h.stopped(event.ID, uuidOf(e.dom), golibvirt.DomainEventStoppedDetailType(e.detail))
+		event.State = h.stopped(ctx, event.ID, uuidOf(e.dom), golibvirt.DomainEventStoppedDetailType(e.detail))
 	default:
 		return virt.Event{}, false
 	}
@@ -998,14 +1067,16 @@ func (h *Hypervisor) translate(e rawEvent) (virt.Event, bool) {
 
 // stopped returns the end that an event means. It is unknown while the VM lives,
 // because the event can be about an earlier run.
-func (h *Hypervisor) stopped(id virt.VMID, uuid string, detail golibvirt.DomainEventStoppedDetailType) virt.State {
+func (h *Hypervisor) stopped(ctx context.Context, id virt.VMID, uuid string, detail golibvirt.DomainEventStoppedDetailType) virt.State {
 	p, isStarting, _ := h.known(id)
 	if p == nil || p.UUID != uuid || !p.Started || isStarting || h.sys.gone(id, p) != nil {
 		return virt.State{}
 	}
 	reason := p.Reason
 	if !p.Ended {
-		c, err := h.clues(id, p)
+		patient, cancel := h.patience(ctx)
+		c, err := h.clues(patient, id, p)
+		cancel()
 		if err != nil {
 			return virt.State{} // the reader asks for the state
 		}

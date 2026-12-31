@@ -4,11 +4,13 @@
 package qemu
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"regexp"
 	"slices"
@@ -47,41 +49,45 @@ func (s system) logPath(id virt.VMID, end string) string {
 }
 
 // lastRun returns what the log of a VM has about its last run. The first line
-// has the time of the start.
-func (s system) lastRun(id virt.VMID) string {
-	run := s.readLog(id, ".log")
+// has the time of the start. With an error a part can be missing.
+func (s system) lastRun(id virt.VMID) (string, error) {
+	run, err := s.readLog(id, ".log")
 	if runStarted.MatchString(run) {
-		return run
+		return run, err
 	}
 	// The log went on in a new file in the middle of this run, unless the older one has
 	// the end of its run already.
-	if older := s.readLog(id, ".log.0"); run == "" || !runEnded.MatchString(older) {
-		return older + run
+	older, unread := s.readLog(id, ".log.0")
+	if run == "" || !runEnded.MatchString(older) {
+		run = older + run
 	}
-	return run
+	return run, errors.Join(err, unread)
 }
 
 // readLog returns the end of one part of a log, from the last start of a run on if there
-// is one.
-func (s system) readLog(id virt.VMID, end string) string {
+// is one. It is no error if there is no such file.
+func (s system) readLog(id virt.VMID, end string) (string, error) {
 	file, err := os.OpenFile(s.logPath(id, end), os.O_RDONLY|openPlain, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
 	if err != nil {
-		return ""
+		return "", err
 	}
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() {
-		return ""
+		return "", err
 	}
 	if info.Size() > maxLogTail {
 		_, _ = file.Seek(-maxLogTail, io.SeekEnd)
 	}
-	tail, _ := io.ReadAll(io.LimitReader(file, maxLogTail))
+	tail, err := io.ReadAll(io.LimitReader(file, maxLogTail))
 	text := string(tail)
 	if starts := runStarted.FindAllStringIndex(text, -1); len(starts) > 0 {
-		return text[starts[len(starts)-1][0]:]
+		return text[starts[len(starts)-1][0]:], err
 	}
-	return text
+	return text, err
 }
 
 // runMark tells a run from the one before it, by the time in its first line.
@@ -97,11 +103,48 @@ func runMark(run string) string {
 // runOf returns what the log has about the run that p is about. It is empty if that
 // one never got as far as QEMU, and the log still ends with an earlier run.
 func (s system) runOf(id virt.VMID, p *proof) string {
-	run := s.lastRun(id)
+	run, _ := s.lastRun(id)
 	if p != nil && p.LogBefore == runMark(run) {
 		return ""
 	}
 	return run
+}
+
+var errSlowLog = errors.New("the log of its earlier runs does not answer")
+
+// logOf is lastRun for a start, which must not hang with the log. After the limit it returns
+// an error, and the look goes on. There is one at a time for each VM.
+func (h *Hypervisor) logOf(ctx context.Context, id virt.VMID) (string, error) {
+	ctx, cancel := context.WithTimeoutCause(ctx, h.cluesLimit, errSlowLog)
+	defer cancel()
+	for {
+		h.mu.Lock()
+		done := h.logLooks[id]
+		var run string
+		var err error
+		mine := done == nil
+		if mine {
+			done = make(chan struct{})
+			h.logLooks[id] = done
+			go func() {
+				run, err = h.lastRun(id)
+				h.mu.Lock()
+				defer h.mu.Unlock()
+				delete(h.logLooks, id)
+				close(done)
+			}()
+		}
+		h.mu.Unlock()
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return "", context.Cause(ctx)
+		}
+		if mine {
+			return run, err
+		}
+		// What an earlier look found can be older than the last run.
+	}
 }
 
 // lastLines returns the last lines that QEMU and libvirt wrote in a run. Something

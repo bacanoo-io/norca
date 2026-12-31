@@ -147,7 +147,7 @@ func TestPool_LongerLimit(t *testing.T) {
 
 		defer d.hang(stateOf("starts"))()
 		start := time.Now()
-		must.ErrorIs(t, p.powerOff(t.Context(), state("starts")), errMaybeDone)
+		must.ErrorIs(t, p.powerOff(t.Context(), "norca-hangs", state("starts")), errMaybeDone)
 		must.Eq(t, limitPowerOff, time.Since(start))
 	})
 }
@@ -321,7 +321,7 @@ func TestPool_SilentGuestsLeaveAPlace(t *testing.T) {
 				}
 				for time.Since(begin) < 10*time.Minute {
 					start := time.Now()
-					must.NoError(t, p.powerOff(t.Context(), state("well")))
+					must.NoError(t, p.powerOff(t.Context(), "norca-well", state("well")))
 					must.NoError(t, p.call(t.Context(), state("well")))
 					must.Eq(t, 0, time.Since(start))
 					time.Sleep(7 * time.Second)
@@ -579,7 +579,7 @@ func TestPool_StartsLeaveAPlace(t *testing.T) {
 		must.Len(t, 2, d.got(stateOf("starts")))
 		must.Len(t, 2, d.got(stateOf("silent")))
 		start := time.Now()
-		must.NoError(t, p.powerOff(t.Context(), state("well")))
+		must.NoError(t, p.powerOff(t.Context(), "norca-well", state("well")))
 		must.NoError(t, p.call(t.Context(), state("well")))
 		must.Eq(t, 0, time.Since(start))
 		release()
@@ -593,16 +593,16 @@ func TestPool_PowerOffsLeaveAPlace(t *testing.T) {
 		defer d.hang(func(r request) bool { return r.proc == callState && r.guest != "well" })()
 		begin := time.Now()
 		var wg sync.WaitGroup
-		for range 20 {
+		for i := range 20 {
 			wg.Go(func() {
 				for time.Since(begin) < 10*time.Minute {
-					must.Error(t, p.powerOff(t.Context(), state("hangs")))
+					must.Error(t, p.powerOff(t.Context(), virt.VMID(fmt.Sprint(i)), state("hangs")))
 					time.Sleep(5 * time.Second)
 				}
 			})
 		}
 		synctest.Wait()
-		must.Len(t, 2, d.got(stateOf("hangs")))
+		must.Len(t, maxPowerOff, d.got(stateOf("hangs")))
 		for time.Since(begin) < 5*time.Minute {
 			start := time.Now()
 			must.NoError(t, p.call(t.Context(), state("well")))
@@ -621,13 +621,14 @@ func TestPool_AllThatHangsLeavesAPlace(t *testing.T) {
 		release := d.hang(func(r request) bool { return r.proc == callState && r.guest != "well" })
 		var wg sync.WaitGroup
 		for i := range 5 {
+			wg.Go(func() { p.undefine(t.Context(), state("undefines")) })
 			wg.Go(func() { p.start(t.Context(), state("starts")) })
 			wg.Go(func() { p.guest(t.Context(), virt.VMID(fmt.Sprint(i)), state("silent")) })
-			wg.Go(func() { p.powerOff(t.Context(), state("hangs")) })
+			wg.Go(func() { p.powerOff(t.Context(), virt.VMID(fmt.Sprint(i)), state("hangs")) })
 		}
 		synctest.Wait()
-		for _, name := range []string{"starts", "silent", "hangs"} {
-			must.Len(t, 2, d.got(stateOf(name)), must.Sprint(name))
+		for name, places := range map[string]int{"starts": maxStart, "silent": maxGuest, "hangs": maxPowerOff, "undefines": maxUndefine} {
+			must.Len(t, places, d.got(stateOf(name)), must.Sprint(name))
 		}
 		start := time.Now()
 		must.NoError(t, p.call(t.Context(), state("well")))

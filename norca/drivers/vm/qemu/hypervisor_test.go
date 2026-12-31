@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	golibvirt "github.com/digitalocean/go-libvirt"
@@ -35,6 +36,13 @@ func startVM(t *testing.T, h *Hypervisor) (*virt.Spec, string) {
 	must.NoError(t, h.Define(t.Context(), s))
 	must.NoError(t, h.Start(t.Context(), s.ID))
 	return s, string(s.ID)
+}
+
+func mustRun(t *testing.T, h *Hypervisor, id virt.VMID) {
+	t.Helper()
+	state, err := h.State(t.Context(), id)
+	must.NoError(t, err)
+	must.Eq(t, virt.PhaseRunning, state.Phase)
 }
 
 func mustEnd(t *testing.T, h *Hypervisor, id virt.VMID, exp virt.Reason) {
@@ -431,9 +439,13 @@ func TestReason_RotatedLog(t *testing.T) {
 			f.write(logDir+id+".log", tc.log)
 			mustEnd(t, h, s.ID, tc.exp)
 			if name == "between the signal and the end" {
-				must.Eq(t, tc.older+tc.log, h.sys.lastRun(s.ID))
+				run, err := h.sys.lastRun(s.ID)
+				must.NoError(t, err)
+				must.Eq(t, tc.older+tc.log, run)
 				f.remove(logDir + id + ".log")
-				must.StrContains(t, h.sys.lastRun(s.ID), signal, must.Sprint("the new part is not there yet"))
+				run, err = h.sys.lastRun(s.ID)
+				must.NoError(t, err)
+				must.StrContains(t, run, signal, must.Sprint("the new part is not there yet"))
 			}
 		})
 	}
@@ -690,6 +702,119 @@ func TestPowerOff_RealRefusal(t *testing.T) {
 	must.Error(t, h.Shutdown(t.Context(), s.ID))
 }
 
+// hangVMs starts VMs that do not end when they are turned off: each try takes 10 s.
+func hangVMs(t *testing.T, f *fakeHost, h *Hypervisor, n int) (ids []virt.VMID) {
+	hang := map[string]bool{}
+	for range n {
+		s, id := startVM(t, h)
+		ids, hang[id] = append(ids, s.ID), true
+	}
+	real := f.daemon.host
+	f.daemon.host = func(proc uint32, args []byte) ([]byte, *golibvirt.Error) {
+		if proc == callDestroy && hang[string(args[4:4+binary.BigEndian.Uint32(args)])] {
+			time.Sleep(10 * time.Second)
+			return nil, errInternal
+		}
+		return real(proc, args)
+	}
+	return ids
+}
+
+// VMs that hang keep the places for power offs. Only what has to turn a VM off needs one.
+func TestPowerOff_PlaceOnlyForVMsThatRun(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, h, _ := testHypervisor(t)
+		ended, id := startVM(t, h)
+		f.on(id, func(d *fakeDomain) {
+			f.end(d, golibvirt.DomainShutoffShutdown, golibvirt.DomainEventStoppedShutdown)
+		})
+		for _, id := range hangVMs(t, f, h, 8) {
+			go func() { _ = h.PowerOff(t.Context(), id) }()
+		}
+		synctest.Wait()
+		must.Len(t, maxPowerOff, f.got(proc(callDestroy)))
+
+		start := time.Now()
+		next := testSpec(t)
+		for _, id := range []virt.VMID{next.ID, ended.ID} {
+			must.NoError(t, h.PowerOff(t.Context(), id))
+			must.NoError(t, h.Remove(t.Context(), id))
+		}
+		must.NoError(t, h.Define(t.Context(), next))
+		must.NoError(t, h.Start(t.Context(), next.ID))
+		mustRun(t, h, next.ID)
+		must.Zero(t, time.Since(start))
+		time.Sleep(time.Minute)
+	})
+}
+
+// The driver tries for ever to turn a VM off that hangs. The others get a place too.
+func TestPowerOff_AgainLeavesAPlace(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, h, _ := testHypervisor(t)
+		s, _ := startVM(t, h)
+		begin := time.Now()
+		ids := hangVMs(t, f, h, 8)
+		for _, id := range ids {
+			go func() {
+				for time.Since(begin) < 3*time.Minute {
+					_ = h.PowerOff(t.Context(), id)
+					time.Sleep(time.Second)
+				}
+			}()
+		}
+		time.Sleep(time.Minute) // each of them had its first try
+		for time.Since(begin) < 2*time.Minute {
+			start := time.Now()
+			must.NoError(t, h.PowerOff(t.Context(), s.ID))
+			must.NoError(t, h.Remove(t.Context(), s.ID))
+			must.Zero(t, time.Since(start))
+			must.NoError(t, h.Define(t.Context(), s))
+			must.NoError(t, h.Start(t.Context(), s.ID))
+			time.Sleep(3 * time.Second)
+		}
+		time.Sleep(3 * time.Minute)
+		synctest.Wait()
+		must.MapLen(t, 8, h.pool.hanging)
+		for _, id := range ids {
+			f.on(string(id), func(d *fakeDomain) {
+				f.end(d, golibvirt.DomainShutoffDestroyed, golibvirt.DomainEventStoppedDestroyed)
+			})
+			must.NoError(t, h.Remove(t.Context(), id))
+		}
+		must.MapEmpty(t, h.pool.hanging)
+	})
+}
+
+// The VM ends by itself, or is gone, after the driver saw that it runs.
+func TestPowerOff_EndsMeanwhile(t *testing.T) {
+	for name, gone := range map[string]bool{"ended": false, "gone": true} {
+		t.Run(name, func(t *testing.T) {
+			f, h, _ := testHypervisor(t)
+			s, id := startVM(t, h)
+			real, asked := f.daemon.host, 0
+			f.daemon.host = func(proc uint32, args []byte) ([]byte, *golibvirt.Error) {
+				if proc == callLookup {
+					if asked++; asked == 2 {
+						f.on(id, func(d *fakeDomain) {
+							f.end(d, golibvirt.DomainShutoffShutdown, golibvirt.DomainEventStoppedShutdown)
+							if gone {
+								delete(f.domains, id)
+							}
+						})
+					}
+				}
+				return real(proc, args)
+			}
+			must.NoError(t, h.PowerOff(t.Context(), s.ID))
+			if !gone {
+				mustEnd(t, h, s.ID, virt.ReasonShutdown)
+			}
+			must.NoError(t, h.Remove(t.Context(), s.ID))
+		})
+	}
+}
+
 func TestRemove_AppArmorFiles(t *testing.T) {
 	f, h, runDir := testHypervisor(t)
 	dir := "/etc/apparmor.d/libvirt/"
@@ -752,24 +877,28 @@ func TestRemove_AppArmorFiles(t *testing.T) {
 // TestRemove_StartWasFaster: a start that was given up runs just when the
 // definition goes away.
 func TestRemove_StartWasFaster(t *testing.T) {
-	f, h, _ := testHypervisor(t)
-	s := testSpec(t)
-	must.NoError(t, h.Define(t.Context(), s))
-	real, first := f.daemon.host, true
-	f.daemon.host = func(proc uint32, args []byte) ([]byte, *golibvirt.Error) {
-		if proc == callUndefine && first {
-			first = false
-			f.lock.Lock()
-			defer f.lock.Unlock()
-			f.run(f.domains[string(s.ID)])
-			return nil, nil
-		}
-		return real(proc, args)
+	for name, answer := range map[string]*golibvirt.Error{"goes on without a definition": nil, "definition stays": errOff} {
+		t.Run(name, func(t *testing.T) {
+			f, h, _ := testHypervisor(t)
+			s := testSpec(t)
+			must.NoError(t, h.Define(t.Context(), s))
+			real, first := f.daemon.host, true
+			f.daemon.host = func(proc uint32, args []byte) ([]byte, *golibvirt.Error) {
+				if proc == callUndefine && first {
+					first = false
+					f.on(string(s.ID), f.run)
+					if answer != nil {
+						return nil, answer
+					}
+				}
+				return real(proc, args)
+			}
+			must.NoError(t, h.Remove(t.Context(), s.ID))
+			must.False(t, f.alive(string(s.ID)))
+			_, err := h.State(t.Context(), s.ID)
+			must.ErrorIs(t, err, virt.ErrNotFound)
+		})
 	}
-	must.NoError(t, h.Remove(t.Context(), s.ID))
-	must.False(t, f.alive(string(s.ID)))
-	_, err := h.State(t.Context(), s.ID)
-	must.ErrorIs(t, err, virt.ErrNotFound)
 }
 
 func TestList_OnlyThisNode(t *testing.T) {
@@ -1016,6 +1145,36 @@ func TestDefine_KeepsTheOldOne(t *testing.T) {
 	must.Error(t, h.Define(t.Context(), unseen))
 	_, err := h.State(t.Context(), unseen.ID)
 	must.ErrorIs(t, err, virt.ErrNotFound)
+}
+
+// The same while VMs that hang keep all places for power offs: the VM that runs without a
+// definition is not forgotten.
+func TestRemove_StartWasFasterNoPlace(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, h, _ := testHypervisor(t)
+		s := testSpec(t)
+		must.NoError(t, h.Define(t.Context(), s))
+		ids := hangVMs(t, f, h, 3*maxPowerOff)
+		real, first := f.daemon.host, true
+		f.daemon.host = func(proc uint32, args []byte) ([]byte, *golibvirt.Error) {
+			if proc == callUndefine && first {
+				first = false
+				f.on(string(s.ID), f.run)
+			}
+			return real(proc, args)
+		}
+		for _, id := range ids {
+			go func() { _ = h.PowerOff(t.Context(), id) }()
+		}
+		synctest.Wait()
+		must.Error(t, h.Remove(t.Context(), s.ID))
+		mustRun(t, h, s.ID)
+		time.Sleep(time.Minute)
+		must.ErrorIs(t, h.Remove(t.Context(), s.ID), errRuns)
+		must.NoError(t, h.PowerOff(t.Context(), s.ID))
+		must.NoError(t, h.Remove(t.Context(), s.ID))
+		must.False(t, f.alive(string(s.ID)))
+	})
 }
 
 // TestLateCall_MissesTheNextVM: a call for a guest goes on when its caller has
@@ -1476,6 +1635,35 @@ func TestForeignDomain(t *testing.T) {
 	f.on(id, func(d *fakeDomain) { must.Eq(t, "foreign", d.text) })
 }
 
+// Somebody makes a domain with the same name after the driver asked if the VM runs.
+func TestForeignDomain_Meanwhile(t *testing.T) {
+	for name, runs := range map[string]bool{"PowerOff": true, "Remove": false} {
+		t.Run(name, func(t *testing.T) {
+			f, h, _ := testHypervisor(t)
+			s, id := startVM(t, h)
+			call := h.PowerOff
+			if !runs {
+				must.NoError(t, h.PowerOff(t.Context(), s.ID))
+				call = h.Remove
+			}
+			real, asked := f.daemon.host, 0
+			f.daemon.host = func(proc uint32, args []byte) ([]byte, *golibvirt.Error) {
+				if proc == callLookup {
+					if asked++; asked == 2 {
+						f.on(id, f.foreign)
+					}
+				}
+				return real(proc, args)
+			}
+			must.ErrorIs(t, call(t.Context(), s.ID), errForeign)
+			f.on(id, func(d *fakeDomain) {
+				must.Eq(t, "foreign", d.text)
+				must.Eq(t, runs, d.pid > 0)
+			})
+		})
+	}
+}
+
 // TestForeignDomain_LostElement: somebody edited the definition of a VM of Norca. It
 // is still that VM.
 func TestForeignDomain_LostElement(t *testing.T) {
@@ -1601,7 +1789,7 @@ func TestReason_LogHangs(t *testing.T) {
 				err = errors.Join(err, fmt.Errorf("in the list the state of %s is %v", info.ID, info.State))
 			}
 		}
-		if state := h.stopped(first.ID, uuid, golibvirt.DomainEventStoppedShutdown); state != (virt.State{}) {
+		if state := h.stopped(t.Context(), first.ID, uuid, golibvirt.DomainEventStoppedShutdown); state != (virt.State{}) {
 			err = errors.Join(err, fmt.Errorf("the event says %v", state))
 		}
 		others <- errors.Join(err, listErr, h.PowerOff(context.Background(), other.ID), h.Remove(context.Background(), other.ID),
@@ -1624,6 +1812,210 @@ func TestReason_LogHangs(t *testing.T) {
 	waitFor(t, func() bool { _, err := h.State(t.Context(), first.ID); return err == nil })
 	mustEnd(t, h, first.ID, virt.ReasonCrashed)
 	must.Eq(t, 1, reads.Load())
+}
+
+// hangLogs starts VMs, makes their logs hang, and ends them.
+func hangLogs(t *testing.T, f *fakeHost, h *Hypervisor, n int) (goOn func()) {
+	wait := make(chan struct{})
+	h.kernelLog = func(func(string)) error { <-wait; return nil }
+	for range n {
+		_, id := startVM(t, h)
+		crash(f, id)
+	}
+	return func() { close(wait) }
+}
+
+// The logs of all VMs hang together, and nobody waits for one after the other.
+func TestList_LogsHang(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, h, _ := testHypervisor(t)
+		healthy, _ := startVM(t, h)
+		goOn := hangLogs(t, f, h, 8)
+		// After the first time nobody waits at all.
+		for _, exp := range []time.Duration{cluesLimit, 0} {
+			start := time.Now()
+			infos, err := h.List(t.Context())
+			must.NoError(t, err)
+			must.Eq(t, exp, time.Since(start))
+			must.SliceLen(t, 9, infos)
+			for _, info := range infos {
+				state := virt.State{}
+				if info.ID == healthy.ID {
+					state.Phase = virt.PhaseRunning
+				}
+				must.Eq(t, state, info.State)
+			}
+		}
+		// It hangs for a VM that ended later too.
+		_, id := startVM(t, h)
+		crash(f, id)
+		start := time.Now()
+		_, err := h.List(t.Context())
+		must.NoError(t, err)
+		must.Zero(t, time.Since(start))
+
+		// The logs answer again, also for one that ends now.
+		goOn()
+		synctest.Wait()
+		_, id = startVM(t, h)
+		crash(f, id)
+		infos, err := h.List(t.Context())
+		must.NoError(t, err)
+		must.SliceLen(t, 11, infos)
+		for _, info := range infos {
+			if info.ID != healthy.ID {
+				must.Eq(t, virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonCrashed}, info.State)
+			}
+		}
+	})
+}
+
+func TestReason_CallerLeaves(t *testing.T) {
+	for name, ask := range map[string]func(context.Context, *Hypervisor, virt.VMID) error{
+		"list":  func(ctx context.Context, h *Hypervisor, _ virt.VMID) error { _, err := h.List(ctx); return err },
+		"state": func(ctx context.Context, h *Hypervisor, id virt.VMID) error { _, err := h.State(ctx, id); return err },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f, h, _ := testHypervisor(t)
+				defer hangLogs(t, f, h, 1)()
+				s, id := startVM(t, h)
+				crash(f, id)
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				start := time.Now()
+				must.ErrorIs(t, ask(ctx, h, s.ID), context.DeadlineExceeded)
+				must.Eq(t, time.Second, time.Since(start))
+			})
+		})
+	}
+}
+
+func TestEvents_LogsHang(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, h, _ := testHypervisor(t)
+		healthy, id := startVM(t, h)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		events, err := h.Events(ctx)
+		must.NoError(t, err)
+		start := time.Now()
+		defer hangLogs(t, f, h, 8)()
+		f.on(id, func(d *fakeDomain) { f.emitFor(d.dom, int32(golibvirt.DomainEventSuspended), 0) })
+		ended := 0
+		for e := range events {
+			if e.ID == healthy.ID {
+				must.Eq(t, virt.PhasePaused, e.State.Phase)
+				break
+			}
+			if e.State.Phase != virt.PhaseRunning {
+				must.Eq(t, virt.State{}, e.State)
+				ended++
+			}
+		}
+		must.Eq(t, 8, ended)
+		must.Eq(t, cluesLimit, time.Since(start))
+	})
+}
+
+// Nobody waits for the logs after the reader of the events has left.
+func TestEvents_LogsHangAndReaderLeaves(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, h, _ := testHypervisor(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		events, err := h.Events(ctx)
+		must.NoError(t, err)
+		defer hangLogs(t, f, h, 1)()
+		synctest.Wait()
+		start := time.Now()
+		cancel()
+		for range events {
+		}
+		must.Zero(t, time.Since(start))
+	})
+}
+
+// Without its place in the log a start could take the end of an earlier run for its own.
+func TestStart_LogHangs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, h, _ := testHypervisor(t)
+		s, id := startVM(t, h)
+		crash(f, id)
+		mustEnd(t, h, s.ID, virt.ReasonCrashed)
+		before, err := h.proofs.load(s.ID)
+		must.NoError(t, err)
+
+		goOn := make(chan struct{})
+		looks := 0
+		h.lastRun = func(id virt.VMID) (string, error) {
+			if id == s.ID {
+				looks++
+				<-goOn
+			}
+			return h.sys.lastRun(id)
+		}
+		creates := len(f.got(proc(callCreate)))
+		for range 2 {
+			start := time.Now()
+			must.ErrorIs(t, h.Start(t.Context(), s.ID), errSlowLog)
+			must.Eq(t, cluesLimit, time.Since(start))
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		start := time.Now()
+		must.ErrorIs(t, h.Start(ctx, s.ID), context.DeadlineExceeded)
+		must.Eq(t, time.Second, time.Since(start))
+		synctest.Wait()
+		must.Eq(t, 1, looks)
+		must.Len(t, creates, f.got(proc(callCreate)))
+		after, err := h.proofs.load(s.ID)
+		must.NoError(t, err)
+		must.Eq(t, before, after)
+		mustEnd(t, h, s.ID, virt.ReasonCrashed)
+		_, other := startVM(t, h)
+		must.True(t, f.alive(other))
+
+		// The first look began before the last start, so it is not used.
+		close(goOn)
+		must.NoError(t, h.Start(t.Context(), s.ID))
+		must.Eq(t, 2, looks)
+		must.True(t, f.alive(id))
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		must.MapEmpty(t, h.logLooks)
+	})
+}
+
+func TestStart_LogUnread(t *testing.T) {
+	f, h, _ := testHypervisor(t)
+	s := testSpec(t)
+	must.NoError(t, h.Define(t.Context(), s))
+	h.lastRun = func(virt.VMID) (string, error) { return "", os.ErrPermission }
+	must.ErrorIs(t, h.Start(t.Context(), s.ID), os.ErrPermission)
+	must.SliceEmpty(t, f.got(proc(callCreate)))
+}
+
+// libvirt refused the start, and the log hangs when it could say more.
+func TestStart_FailsAndLogHangs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, h, _ := testHypervisor(t)
+		s := testSpec(t)
+		must.NoError(t, h.Define(t.Context(), s))
+		must.NoError(t, os.Remove(s.Disks[0].Path))
+		goOn := make(chan struct{})
+		defer close(goOn)
+		h.lastRun = func(virt.VMID) (string, error) {
+			if len(f.got(proc(callCreate))) > 0 {
+				<-goOn
+			}
+			return "", nil
+		}
+		start := time.Now()
+		err := h.Start(t.Context(), s.ID)
+		must.ErrorContains(t, err, errInternal.Message)
+		must.Eq(t, cluesLimit, time.Since(start))
+		mustEnd(t, h, s.ID, virt.ReasonFailed)
+	})
 }
 
 // The VM was started again while the files of its earlier run hang.
@@ -1664,7 +2056,7 @@ func TestReason_StartedWhileLooking(t *testing.T) {
 		"event": func(t *testing.T, h *Hypervisor, s *virt.Spec, f *fakeHost) {
 			var uuid string
 			f.on(string(s.ID), func(d *fakeDomain) { uuid = uuidOf(d.dom) })
-			must.Eq(t, virt.State{}, h.stopped(s.ID, uuid, golibvirt.DomainEventStoppedShutdown))
+			must.Eq(t, virt.State{}, h.stopped(t.Context(), s.ID, uuid, golibvirt.DomainEventStoppedShutdown))
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1722,7 +2114,7 @@ func TestReason_WrittenWhileLooking(t *testing.T) {
 	f.on(id, func(d *fakeDomain) { uuid = uuidOf(d.dom) })
 	crash(f, id)
 	must.Eq(t, virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonPowerOff},
-		h.stopped(s.ID, uuid, golibvirt.DomainEventStoppedShutdown))
+		h.stopped(t.Context(), s.ID, uuid, golibvirt.DomainEventStoppedShutdown))
 
 	// It is about another definition than the answer of libvirt.
 	s, id = startVM(t, h)
@@ -1804,31 +2196,31 @@ func TestClues_OnlyOfThisRun(t *testing.T) {
 
 	t.Run("late", func(t *testing.T) {
 		h, goOn := begin(t, 20*time.Millisecond)
-		_, err := h.clues(id, first)
+		_, err := h.clues(t.Context(), id, first)
 		must.ErrorIs(t, err, errSlowClues)
 		// Who asks again does not wait again.
 		h.cluesLimit = 10 * time.Second
 		begin := time.Now()
-		_, err = h.clues(id, first)
+		_, err = h.clues(t.Context(), id, first)
 		must.ErrorIs(t, err, errSlowClues)
 		must.Less(t, 5*time.Second, time.Since(begin))
 		r := h.readings[id]
 		goOn()
 		<-r.done
-		c, err := h.clues(id, first)
+		c, err := h.clues(t.Context(), id, first)
 		must.NoError(t, err)
 		must.True(t, c.forMemory)
 		must.MapEmpty(t, h.readings)
 	})
 	t.Run("late and of another run", func(t *testing.T) {
 		h, goOn := begin(t, 20*time.Millisecond)
-		_, err := h.clues(id, first)
+		_, err := h.clues(t.Context(), id, first)
 		must.ErrorIs(t, err, errSlowClues)
 		r := h.readings[id]
 		goOn()
 		<-r.done
 		h.cluesLimit = time.Hour
-		c, err := h.clues(id, second)
+		c, err := h.clues(t.Context(), id, second)
 		must.NoError(t, err)
 		must.False(t, c.forMemory)
 	})
@@ -1837,22 +2229,22 @@ func TestClues_OnlyOfThisRun(t *testing.T) {
 		old := &reading{done: make(chan struct{}), clues: clues{byHost: true}, late: true}
 		close(old.done)
 		h.readings[id] = old
-		c, err := h.clues(id, nil)
+		c, err := h.clues(t.Context(), id, nil)
 		must.NoError(t, err)
 		must.False(t, c.byHost)
 	})
 	t.Run("another run asks meanwhile", func(t *testing.T) {
 		h, goOn := begin(t, time.Hour)
 		one := make(chan clues, 1)
-		go func() { c, _ := h.clues(id, first); one <- c }()
+		go func() { c, _ := h.clues(t.Context(), id, first); one <- c }()
 		waitFor(t, func() bool { h.mu.Lock(); defer h.mu.Unlock(); return h.readings[id] != nil })
 		two := make(chan error, 1)
-		go func() { _, err := h.clues(id, second); two <- err }()
+		go func() { _, err := h.clues(t.Context(), id, second); two <- err }()
 		time.Sleep(20 * time.Millisecond) // it waits for the same look
 		goOn()
 		must.True(t, (<-one).forMemory)
 		must.ErrorIs(t, <-two, errSlowClues)
-		c, err := h.clues(id, second)
+		c, err := h.clues(t.Context(), id, second)
 		must.NoError(t, err)
 		must.False(t, c.forMemory)
 	})

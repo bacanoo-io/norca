@@ -64,7 +64,9 @@ func TestLastLines(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f, h, _ := testHypervisor(t)
 			f.write(logDir+"norca-a-web.log", tc.log)
-			lines := lastLines(h.sys.lastRun("norca-a-web"))
+			run, err := h.sys.lastRun("norca-a-web")
+			must.NoError(t, err)
+			lines := lastLines(run)
 			must.Eq(t, tc.exp, lines)
 			must.LessEq(t, maxLogText, len(text(lines)))
 		})
@@ -73,14 +75,21 @@ func TestLastLines(t *testing.T) {
 
 func TestLastRun_OnlyFiles(t *testing.T) {
 	f, h, _ := testHypervisor(t)
-	must.Eq(t, "", h.sys.lastRun("norca-a-web"), must.Sprint("no file"))
+	run, err := h.sys.lastRun("norca-a-web")
+	must.NoError(t, err)
+	must.Eq(t, "", run, must.Sprint("no file"))
+	// It is there, or can be, and cannot be read.
+	_, err = h.sys.lastRun("norca-\x00")
+	must.Error(t, err)
 	f.write("/secret", "secret\n")
 	if err := os.Symlink(filepath.Join(f.root, "secret"), filepath.Join(f.root, "norca-a-web.log")); err != nil {
 		t.Skip("no right to make a link here")
 	}
 	f.write(logDir+"x", "")
 	must.NoError(t, os.Rename(filepath.Join(f.root, "norca-a-web.log"), filepath.Join(f.root, logDir, "norca-a-web.log")))
-	must.Eq(t, "", h.sys.lastRun("norca-a-web"))
+	run, err = h.sys.lastRun("norca-a-web")
+	must.Error(t, err)
+	must.Eq(t, "", run)
 	must.NoError(t, h.sys.removeLogs("norca-a-web"))
 	must.True(t, h.sys.has("/secret"))
 	must.False(t, h.sys.has(logDir+"norca-a-web.log"))
