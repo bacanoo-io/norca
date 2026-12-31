@@ -111,7 +111,8 @@ func newTag(job *structs.Job) {
 }
 
 // After a start of its agent a node has none of the attributes of the driver for a while, and a
-// running VM goes on. A change of its job that does not touch the VM must not replace it.
+// running VM goes on. A change of its job that does not touch the VM must not replace it. What
+// the job did not ask before is checked.
 func TestVM_UpdateInPlaceWithoutAttributes(t *testing.T) {
 	ci.Parallel(t)
 	for _, jobType := range []string{structs.JobTypeService, structs.JobTypeSystem, structs.JobTypeSysBatch} {
@@ -120,11 +121,41 @@ func TestVM_UpdateInPlaceWithoutAttributes(t *testing.T) {
 			replaced    bool
 		}{
 			"new tag": {func(*structs.Job) {}, newTag, false},
-			"new constraint of the servers": {
+			"from the job to the group": {
+				func(job *structs.Job) {
+					job.Constraints, job.TaskGroups[0].Constraints = append(job.Constraints, isSet("driver.vm.pool.fast")), nil
+				},
+				func(job *structs.Job) {
+					job.Constraints = job.Constraints[:len(job.Constraints)-1]
+					job.TaskGroups[0].Constraints = []*structs.Constraint{isSet("driver.vm.pool.fast")}
+				}, false},
+			"from the task to the job": {
+				func(job *structs.Job) {
+					job.TaskGroups[0].Constraints, job.TaskGroups[0].Tasks[0].Constraints = nil, []*structs.Constraint{isSet("driver.vm.pool.fast")}
+				},
+				func(job *structs.Job) {
+					job.Constraints, job.TaskGroups[0].Tasks[0].Constraints = append(job.Constraints, isSet("driver.vm.pool.fast")), nil
+				}, false},
+
+			"new constraint": {
 				func(job *structs.Job) { job.TaskGroups[0].Constraints = nil },
 				func(job *structs.Job) {
 					job.TaskGroups[0].Constraints = []*structs.Constraint{isSet("driver.vm.pool.fast")}
-				}, false},
+				}, true},
+			"new constraint beside the others": {func(*structs.Job) {}, func(job *structs.Job) {
+				job.TaskGroups[0].Constraints = append(job.TaskGroups[0].Constraints, isSet("driver.vm.firmware.uefi"))
+			}, true},
+			"new constraint of the job": {func(*structs.Job) {}, func(job *structs.Job) {
+				job.Constraints = append(job.Constraints, isSet("unique.driver.vm.migration_address"))
+			}, true},
+			"another group had it": {
+				func(job *structs.Job) {
+					other := job.TaskGroups[0].Copy()
+					other.Name, other.Count = "other", 0
+					job.TaskGroups[0].Constraints = nil
+					job.TaskGroups = append(job.TaskGroups, other)
+				},
+				func(job *structs.Job) { job.TaskGroups[0].Constraints = job.TaskGroups[1].Constraints }, true},
 			"constraint of the job": {
 				func(job *structs.Job) { job.Constraints = append(job.Constraints, isSet("driver.vm.hypervisor.qemu")) }, newTag, false},
 			"constraint of the task": {
@@ -139,6 +170,9 @@ func TestVM_UpdateInPlaceWithoutAttributes(t *testing.T) {
 			"another attribute": {func(*structs.Job) {}, func(job *structs.Job) {
 				job.TaskGroups[0].Constraints = append(job.TaskGroups[0].Constraints, isSet("driver.vmware"))
 			}, true},
+			"another attribute, as before": {func(job *structs.Job) {
+				job.TaskGroups[0].Constraints = append(job.TaskGroups[0].Constraints, isSet("gpu"))
+			}, newTag, true}, // the node does not have it any more
 			"another attribute, of the job": {
 				func(job *structs.Job) { job.Constraints = append(job.Constraints, isSet("driver.vm.hypervisor.qemu")) },
 				func(job *structs.Job) { job.Constraints = append(job.Constraints, isSet("gpu")) }, true},
@@ -155,6 +189,7 @@ func TestVM_UpdateInPlaceWithoutAttributes(t *testing.T) {
 				if jobType == structs.JobTypeService {
 					u.addNode(func(n *structs.Node) { // a place for a new one
 						n.Attributes["driver.vmware"], n.Attributes["gpu"], n.Meta["driver.vm.zone"] = "1", "1", "1"
+						n.Attributes["driver.vm.firmware.uefi"], n.Attributes["unique.driver.vm.migration_address"] = "1", "10.9.0.5"
 					})
 				}
 				stopped, written := u.update(tc.update)
@@ -170,6 +205,71 @@ func TestVM_UpdateInPlaceWithoutAttributes(t *testing.T) {
 				must.Eq(t, u.job.JobModifyIndex, u.h.Plans[0].Job.JobModifyIndex)
 			})
 		}
+	}
+}
+
+// A constraint that is new or changed counts for what runs, as any other: for a VM and for the
+// work of another driver. The nodes are ready and say all.
+func TestVM_UpdateInPlaceChecksWhatIsNew(t *testing.T) {
+	ci.Parallel(t)
+	version := func(least string) *structs.Constraint {
+		return &structs.Constraint{LTarget: "${attr.driver.vm.qemu.version}", RTarget: ">= " + least, Operand: structs.ConstraintVersion}
+	}
+	noVMs := &structs.Constraint{LTarget: "${attr.driver.vm.hypervisor.qemu}", Operand: structs.ConstraintAttributeIsNotSet}
+	constraints := func(all ...*structs.Constraint) func(*structs.Job) {
+		return func(job *structs.Job) { newTag(job); job.TaskGroups[0].Constraints = all }
+	}
+	for name, tc := range map[string]struct {
+		driver string
+		// The versions of the job: that of the allocation, one that did not get to it if
+		// there is one, and the new one.
+		versions []func(*structs.Job)
+		moves    bool
+	}{
+		"container off the nodes with VMs": {"exec", []func(*structs.Job){constraints(), constraints(noVMs)}, true},
+		"new for a VM":                     {"vm", []func(*structs.Job){constraints(), constraints(version("9.0"))}, true},
+		"changed":                          {"vm", []func(*structs.Job){constraints(version("8.0")), constraints(version("9.0"))}, true},
+		"new, and met":                     {"vm", []func(*structs.Job){constraints(), constraints(version("8.0"))}, false},
+		"changed, and met":                 {"vm", []func(*structs.Job){constraints(version("8.0")), constraints(version("8.1"))}, false},
+		"gone":                             {"vm", []func(*structs.Job){constraints(version("8.0")), constraints()}, false},
+		// What counts is the version of the allocation, not the one that is stored.
+		"new in the version between":  {"vm", []func(*structs.Job){constraints(), constraints(version("9.0")), constraints(version("9.0"))}, true},
+		"gone in the version between": {"vm", []func(*structs.Job){constraints(noVMs), constraints(), constraints(noVMs)}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			u := newVMUpdate(t, structs.JobTypeService, func(job *structs.Job) {
+				tc.versions[0](job)
+				job.TaskGroups[0].Tasks[0].Driver = tc.driver
+			})
+			ready := u.node.Copy()
+			maps.Copy(ready.Attributes, vmNodeAttributes)
+			ready.Attributes["driver.vm.qemu.version"] = "8.2.0"
+			ready.Drivers[structs.VMDriver].Healthy = true
+			must.NoError(t, ready.ComputeClass())
+			must.NoError(t, u.h.State.UpsertNode(structs.MsgTypeTestSetup, u.h.NextIndex(), ready))
+			u.addNode(func(n *structs.Node) { n.Attributes["driver.vm.qemu.version"] = "10.0.0" })
+			u.addNode(func(n *structs.Node) {
+				for name := range vmNodeAttributes {
+					delete(n.Attributes, name)
+				}
+			})
+
+			if len(tc.versions) == 3 {
+				between := u.job.Copy()
+				tc.versions[1](between)
+				u.writeJob(between)
+			}
+			stopped, written := u.update(tc.versions[len(tc.versions)-1])
+			if tc.moves {
+				must.Len(t, 1, stopped)
+				must.Eq(t, u.alloc.ID, stopped[0].ID)
+				must.MapNotContainsKey(t, written, u.node.ID)
+				return
+			}
+			must.SliceEmpty(t, stopped)
+			must.Len(t, 1, written[u.node.ID])
+			must.Eq(t, u.alloc.ID, written[u.node.ID][0].ID)
+		})
 	}
 }
 
@@ -224,12 +324,16 @@ func TestVM_UpdateInPlaceIsNoAnswerForTheClass(t *testing.T) {
 				u := newVMUpdate(t, jobType, change)
 				node := u.node.Copy()
 				node.Drivers[structs.VMDriver].Healthy = true
-				_, ctx := testContext(t)
-				stack := Stack(NewGenericStack(false, ctx))
-				if jobType == structs.JobTypeSystem {
-					stack = NewSystemStack(false, ctx)
+				newStack := func() (Stack, *EvalContext) {
+					_, ctx := testContext(t)
+					stack := Stack(NewGenericStack(false, ctx))
+					if jobType == structs.JobTypeSystem {
+						stack = NewSystemStack(false, ctx)
+					}
+					stack.SetJob(u.job)
+					return stack, ctx
 				}
-				stack.SetJob(u.job)
+				stack, ctx := newStack()
 				for _, inPlace := range []bool{true, false, true, false} {
 					options := &SelectOptions{AllocName: u.alloc.Name}
 					if inPlace {
@@ -239,6 +343,19 @@ func TestVM_UpdateInPlaceIsNoAnswerForTheClass(t *testing.T) {
 					must.Eq(t, inPlace, stack.Select(u.job.TaskGroups[0], options) != nil)
 				}
 				must.Eq(t, map[string]bool{node.ComputedClass: false}, ctx.Eligibility().GetClasses())
+
+				// If nothing is left out, the answer is that for the class. So it is for an
+				// allocation whose job did not have the constraint, or is not known.
+				without := u.job.Copy()
+				without.Constraints, without.TaskGroups[0].Constraints = nil, nil
+				for _, old := range []*structs.Job{without, nil} {
+					alloc := u.alloc.Copy()
+					alloc.Job = old
+					stack, ctx := newStack()
+					stack.SetNodes([]*structs.Node{node})
+					must.Nil(t, stack.Select(u.job.TaskGroups[0], &SelectOptions{AllocName: alloc.Name, Update: alloc}))
+					must.Eq(t, map[string]bool{node.ComputedClass: false}, ctx.Eligibility().GetClasses())
+				}
 			})
 		}
 	}
