@@ -151,14 +151,10 @@ func (s *SystemScheduler) Process(eval *structs.Evaluation) (err error) {
 	}
 	if err := retryMax(limit, s.process, progress); err != nil {
 		if statusErr, ok := err.(*SetStatusError); ok {
-			if err := s.addBlocked(); err != nil {
-				return err
-			}
 			// (Norca) An evaluation that came forward and ran out of tries
-			// leaves work to do that no blocked evaluation waits for.
-			// Another one goes on after a while; each needs progress of its
-			// own to make the next one, so they come to an end. Without
-			// progress the updates that max_parallel holds back still go on.
+			// leaves work to do. Another one goes on after a while. Without
+			// progress the updates that max_parallel holds back still go on,
+			// and a system job without such ones waits as a blocked evaluation.
 			// A sysbatch job would count as finished without another one.
 			if !progressed && !s.sysbatch {
 				if err := s.continueUpdate(); err != nil {
@@ -171,13 +167,16 @@ func (s *SystemScheduler) Process(eval *structs.Evaluation) (err error) {
 					return err
 				}
 			}
+			if err := s.addBlocked(s.nextEval == nil); err != nil {
+				return err
+			}
 			return setStatus(s.logger, s.planner, s.eval, s.nextEval, s.blocked, s.failedTGAllocs, statusErr.EvalStatus, err.Error(),
 				s.queuedAllocs, "")
 		}
 		return err
 	}
 
-	if err := s.addBlocked(); err != nil {
+	if err := s.addBlocked(false); err != nil {
 		return err
 	}
 
@@ -897,9 +896,11 @@ func (s *SystemScheduler) annotate(desired map[string]*structs.DesiredUpdates, s
 // (worker.go), which keeps the eval for execution later. There is one for all the
 // nodes, as the leader tracks one for each job: it is made after the last try, from
 // which it has every failure and the eligibility of every class. Its node is the first
-// one that had no room. Without anything that waits there is none.
-func (s *SystemScheduler) addBlocked() error {
-	if !s.blocks {
+// one that had no room. Without anything that waits there is none. planFailure is set
+// when all plans were refused and nothing else goes on with the work: then there is one
+// in any case, and its trigger reason tells the leader to try it again after a while.
+func (s *SystemScheduler) addBlocked(planFailure bool) error {
+	if !s.blocks && !planFailure {
 		return nil
 	}
 	e := s.ctx.Eligibility()
@@ -915,6 +916,12 @@ func (s *SystemScheduler) addBlocked() error {
 	blocked.StatusDescription = blockedEvalFailedPlacements
 	if s.waitsFor != nil {
 		blocked.NodeID = s.waitsFor.ID
+	}
+	if planFailure {
+		// What the last plan placed did not fail: each change of any class may help
+		blocked.ClassEligibility = nil
+		blocked.TriggeredBy = structs.EvalTriggerMaxPlans
+		blocked.StatusDescription = blockedEvalMaxPlanDesc
 	}
 
 	s.blocked = blocked
@@ -941,6 +948,7 @@ func (s *SystemScheduler) canHandle(trigger string) bool {
 	case structs.EvalTriggerReconnect:
 	case structs.EvalTriggerMaxDisconnectTimeout:
 	case structs.EvalTriggerRetryFailedAlloc:
+	case structs.EvalTriggerMaxPlans:
 	default:
 		switch s.sysbatch {
 		case true:

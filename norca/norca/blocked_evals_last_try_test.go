@@ -144,3 +144,93 @@ func TestBlockedEvals_WokenAfterRefusedPlan(t *testing.T) {
 		}
 	}
 }
+
+// refusingPlanner is a worker for which every plan is refused as a whole. It writes
+// evaluations as a worker does, with the index of the first snapshot.
+type refusingPlanner struct {
+	w     *waitServer
+	index uint64
+}
+
+func (p *refusingPlanner) SubmitPlan(*structs.Plan) (*structs.PlanResult, scheduler.State, error) {
+	snap, err := p.w.s.State().Snapshot()
+	return &structs.PlanResult{RefreshIndex: 1}, snap, err
+}
+
+func (p *refusingPlanner) CreateEval(eval *structs.Evaluation) error {
+	eval.SnapshotIndex = p.index
+	return p.UpdateEval(eval)
+}
+
+func (p *refusingPlanner) UpdateEval(eval *structs.Evaluation) error {
+	p.w.apply(structs.EvalUpdateRequestType, &structs.EvalUpdateRequest{Evals: []*structs.Evaluation{eval}})
+	return nil
+}
+func (p *refusingPlanner) ReblockEval(*structs.Evaluation) error                 { return nil }
+func (p *refusingPlanner) ServersMeetMinimumVersion(*version.Version, bool) bool { return true }
+
+// TestBlockedEvals_SystemOutOfTries: every plan of a system job is refused. Its evaluation waits
+// until the servers try such ones again or a node changes, and does not wake itself. The job has
+// one that waits, however often that is, and none when it is deregistered.
+func TestBlockedEvals_SystemOutOfTries(t *testing.T) {
+	ci.Parallel(t)
+	s, cleanup := TestServer(t, func(c *Config) { c.NumSchedulers = 0 })
+	t.Cleanup(cleanup)
+	testutil.WaitForLeader(t, s.RPC)
+	w := &waitServer{t: t, s: s}
+	node := mock.Node()
+	w.apply(structs.NodeRegisterRequestType, &structs.NodeRegisterRequest{Node: node})
+	job := mock.SystemJob()
+	w.register(job)
+
+	// run takes the one evaluation that is ready.
+	run := func() {
+		t.Helper()
+		must.Eq(t, 1, s.evalBroker.Stats().TotalReady)
+		eval, token, err := s.evalBroker.Dequeue([]string{structs.JobTypeSystem, structs.JobTypeService}, 5*time.Second)
+		must.NoError(t, err)
+		must.NotNil(t, eval)
+		snap, err := s.State().Snapshot()
+		must.NoError(t, err)
+		index, err := snap.LatestIndex()
+		must.NoError(t, err)
+		sched, err := scheduler.NewScheduler(eval.Type, testlog.HCLogger(t), nil, snap, &refusingPlanner{w: w, index: index})
+		must.NoError(t, err)
+		must.NoError(t, sched.Process(eval.Copy()))
+		must.NoError(t, s.evalBroker.Ack(eval.ID, token))
+	}
+	// waiting checks how many evaluations wait, and that none is ready.
+	waiting := func(want int) {
+		t.Helper()
+		must.Eq(t, want, s.blockedEvals.Stats().TotalBlocked)
+		must.Eq(t, 0, s.evalBroker.Stats().TotalReady)
+		evals, err := s.State().EvalsByJob(nil, job.Namespace, job.ID)
+		must.NoError(t, err)
+		open := 0
+		for _, e := range evals {
+			if !e.TerminalStatus() {
+				open++
+			}
+		}
+		must.Eq(t, want, open)
+	}
+	run()
+	waiting(1)
+	for range 3 {
+		s.blockedEvals.UnblockFailed()
+		run()
+		waiting(1)
+	}
+	s.blockedEvals.Unblock(node.ComputedClass, s.raft.LastIndex())
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool { return s.evalBroker.Stats().TotalReady == 1 }),
+		wait.Timeout(5*time.Second), wait.Gap(10*time.Millisecond)))
+	run()
+	waiting(1)
+
+	req := &structs.JobDeregisterRequest{JobID: job.ID, WriteRequest: structs.WriteRequest{Region: "global", Namespace: job.Namespace}}
+	must.NoError(t, s.RPC("Job.Deregister", req, &structs.JobDeregisterResponse{}))
+	run() // it has nothing to stop
+	waiting(0)
+	s.blockedEvals.UnblockFailed()
+	waiting(0)
+}

@@ -109,18 +109,73 @@ func TestScheduler_OutOfTriesGoesOn(t *testing.T) {
 	}
 }
 
-// A system job for which the servers refuse every plan does not try for ever.
+// The servers refuse every plan of a system job. One evaluation waits then, for any class, and
+// goes on when it is woken: once for each time, and until the plan is accepted. The same holds
+// for the allocations of a job that is stopped or gone.
 func TestSystemSched_OutOfTriesWithoutProgress(t *testing.T) {
 	ci.Parallel(t)
-	h := NewHarness(t)
-	must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), mock.Node()))
-	job := mock.SystemJob()
-	must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, job))
-	h.Planner = &RejectPlan{h}
-	must.NoError(t, h.Process(NewSystemScheduler, &structs.Evaluation{
-		ID: uuid.Generate(), Namespace: job.Namespace, JobID: job.ID, Type: job.Type, Priority: job.Priority,
-		TriggeredBy: structs.EvalTriggerJobRegister, Status: structs.EvalStatusPending,
-	}))
-	must.Eq(t, structs.EvalStatusFailed, h.Evals[0].Status)
-	must.Len(t, 0, h.CreateEvals)
+	for name, tc := range map[string]struct {
+		before func(*testing.T, *Harness, *structs.Job) // the job is placed before
+		runs   int                                      // allocations at the end
+	}{
+		"to place": {runs: 3},
+		"to stop": {before: func(t *testing.T, h *Harness, job *structs.Job) {
+			stopped := job.Copy()
+			stopped.Stop = true
+			must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, stopped))
+		}},
+		"job is gone": {before: func(t *testing.T, h *Harness, job *structs.Job) {
+			must.NoError(t, h.State.DeleteJob(h.NextIndex(), job.Namespace, job.ID))
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := NewHarness(t)
+			for range 3 {
+				must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), mock.Node()))
+			}
+			job := mock.SystemJob()
+			must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, job))
+			run := func(eval *structs.Evaluation) *structs.Evaluation {
+				h.Evals, h.CreateEvals = nil, nil
+				must.NoError(t, h.State.UpsertEvals(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Evaluation{eval}))
+				must.NoError(t, h.Process(NewSystemScheduler, eval))
+				must.Len(t, 1, h.Evals)
+				return h.Evals[0]
+			}
+			registered := func() *structs.Evaluation {
+				return &structs.Evaluation{
+					ID: uuid.Generate(), Namespace: job.Namespace, JobID: job.ID, Type: job.Type, Priority: job.Priority,
+					TriggeredBy: structs.EvalTriggerJobRegister, Status: structs.EvalStatusPending,
+				}
+			}
+			if tc.before != nil {
+				run(registered())
+				tc.before(t, h, job)
+			}
+
+			h.Planner = &RejectPlan{h}
+			next := registered()
+			for range 3 {
+				done := run(next)
+				must.Eq(t, structs.EvalStatusFailed, done.Status)
+				must.Eq(t, "", done.NextEval)
+				must.Len(t, 1, h.CreateEvals)
+				blocked := h.CreateEvals[0]
+				must.Eq(t, blocked.ID, done.BlockedEval)
+				must.Eq(t, structs.EvalStatusBlocked, blocked.Status)
+				must.Eq(t, structs.EvalTriggerMaxPlans, blocked.TriggeredBy)
+				must.Eq(t, blockedEvalMaxPlanDesc, blocked.StatusDescription)
+				must.MapEmpty(t, blocked.ClassEligibility)
+				next = blocked.Copy()
+			}
+
+			h.Planner = nil
+			done := run(next)
+			must.Eq(t, structs.EvalStatusComplete, done.Status)
+			must.SliceEmpty(t, h.CreateEvals)
+			allocs, err := h.State.AllocsByJob(nil, job.Namespace, job.ID, true)
+			must.NoError(t, err)
+			must.Len(t, tc.runs, slices.DeleteFunc(allocs, (*structs.Allocation).ServerTerminalStatus))
+		})
+	}
 }

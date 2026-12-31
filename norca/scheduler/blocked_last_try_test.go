@@ -284,6 +284,13 @@ func TestSystemSched_BlockedByLastTry(t *testing.T) {
 			must.Len(t, 1, blocked)
 			must.Eq(t, blocked[0].ID, done.BlockedEval)
 			must.Eq(t, l.nodes[1].ID, blocked[0].NodeID)
+			if always {
+				must.Eq(t, structs.EvalTriggerMaxPlans, blocked[0].TriggeredBy)
+				must.MapEmpty(t, blocked[0].ClassEligibility)
+			} else {
+				must.Eq(t, structs.EvalTriggerQueuedAllocs, blocked[0].TriggeredBy)
+				must.MapNotEmpty(t, blocked[0].ClassEligibility)
+			}
 			must.Eq(t, p.plans, p.createdAt[len(p.createdAt)-1])
 		})
 	}
