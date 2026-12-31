@@ -1379,6 +1379,10 @@ type FeasibilityWrapper struct {
 	// answer for a node is then not that for its class: it is neither read nor
 	// stored. jobHeld says the same of the job.
 	held, jobHeld bool
+
+	// inPlace says that the select is for an update in place, on the one node of the
+	// allocation: it tells nothing of the other nodes.
+	inPlace bool
 }
 
 // NewFeasibilityWrapper returns a FeasibleIterator based on the passed source
@@ -1441,6 +1445,8 @@ OUTER:
 				// failed a job check.
 				if !jobEscaped {
 					evalElig.SetJobEligibility(false, option.ComputedClass)
+				} else if !w.inPlace {
+					evalElig.SetNodeSuffices(false, w.tg, option.ComputedClass)
 				}
 				continue OUTER
 			}
@@ -1488,6 +1494,8 @@ OUTER:
 					if policy, ok := check.(*NetworkPolicyChecker); ok {
 						evalElig.SetPolicyRefusal(policy.reason, w.tg, option.ComputedClass)
 					}
+				} else if !w.inPlace {
+					evalElig.SetNodeSuffices(false, w.tg, option.ComputedClass)
 				}
 				continue OUTER
 			}
@@ -1729,11 +1737,14 @@ func (c *NodeChecker) Feasible(option *structs.Node) bool {
 }
 
 // NodeKindSuffices returns whether a new node of the same kind as the node could
-// take the task group: one with the same networks, the same host volumes and the
-// same devices, all of them healthy and free. The state of this node does not
+// take the task group: one with the same drivers, the same networks, the same host
+// volumes and the same devices, all of them healthy and free. The state of this node does not
 // matter. A host volume of each allocation (per_alloc) is not looked for.
 func NodeKindSuffices(node *structs.Node, tg *structs.TaskGroup) bool {
 	ctx := NewEvalContext(nil, nil, nil, log.NewNullLogger())
+	if !NewDriverKindChecker(ctx, taskGroupConstraints(tg).drivers).Feasible(node) {
+		return false
+	}
 	if len(tg.Networks) > 0 && node.NodeResources != nil {
 		network := NewNetworkChecker(ctx)
 		network.SetNetwork(tg.Networks[0])

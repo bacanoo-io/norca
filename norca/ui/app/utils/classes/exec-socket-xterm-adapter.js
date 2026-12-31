@@ -1,5 +1,6 @@
 /**
  * Copyright (c) HashiCorp, Inc.
+ * Modifications Copyright (c) 2026 Norca contributors
  * SPDX-License-Identifier: MPL-2.0
  */
 
@@ -34,11 +35,17 @@ export default class ExecSocketXtermAdapter {
       }
     };
 
-    socket.onclose = () => {
+    socket.onclose = (event) => {
       this.stopHeartbeat();
       this.terminal.writeln('');
       this.terminal.write(ANSI_UI_GRAY_400);
       this.terminal.writeln('The connection has closed.');
+      // Why the agent has ended the session, or refused it. A reason can have
+      // a name from a job in it, so no control characters go to the terminal.
+      if (event?.reason) {
+        // eslint-disable-next-line no-control-regex
+        this.terminal.writeln(event.reason.replace(/[\x00-\x1f\x7f-\x9f]/g, ' '));
+      }
       // Issue to add interpretation of close events: https://github.com/hashicorp/nomad/issues/7464
     };
 

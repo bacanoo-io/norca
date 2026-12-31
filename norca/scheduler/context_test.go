@@ -413,7 +413,7 @@ func TestEvalEligibility_FailedVersions(t *testing.T) {
 		escaped bool
 	}{
 		// With no failed placement every version counts
-		{name: "none", classes: map[string]bool{"both": false, "old": true, "new": true}, escaped: true},
+		{name: "none", classes: map[string]bool{"both": false, "old": true, "new": true}, short: []string{"both", "old"}, escaped: true},
 		{name: "the earlier", failed: []*structs.Job{version(0)}, classes: map[string]bool{"both": false, "old": true, "new": false}, short: []string{"old"}},
 		{name: "the current", failed: []*structs.Job{version(1)}, classes: map[string]bool{"both": false, "old": false, "new": true}},
 		{name: "both", failed: []*structs.Job{version(0), version(1)}, classes: map[string]bool{"both": false, "old": true, "new": true}, short: []string{"old"}},
@@ -443,6 +443,57 @@ func TestEvalEligibility_FailedVersions(t *testing.T) {
 			must.Eq(t, tc.escaped, e.HasEscaped())
 			must.Eq(t, tc.classes, e.GetClasses())
 			must.Eq(t, tc.short, e.DeviceShortClasses())
+		})
+	}
+}
+
+// TestGenericStack_ShortOfWhatEscapes: a class of which no node meets an escaped constraint is
+// short, one with a node that meets it is not. A select for an update in place looks at one
+// node only, and tells nothing of the class.
+func TestGenericStack_ShortOfWhatEscapes(t *testing.T) {
+	ci.Parallel(t)
+	h := NewHarness(t)
+	node := func(class, memory string) *structs.Node {
+		n := mock.Node()
+		n.NodeClass, n.Attributes["memory.totalbytes"] = class, memory
+		must.NoError(t, n.ComputeClass())
+		must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), n))
+		return n
+	}
+	small, mixed, large := node("small", "4000"), node("mixed", "4000"), node("mixed", "8000")
+	must.Eq(t, mixed.ComputedClass, large.ComputedClass)
+
+	memory := []*structs.Constraint{{LTarget: "${attr.memory.totalbytes}", Operand: ">=", RTarget: "8000"}}
+	for name, change := range map[string]func(*structs.Job){
+		"job":   func(job *structs.Job) { job.Constraints = memory },
+		"group": func(job *structs.Job) { job.TaskGroups[0].Constraints = memory },
+		"task":  func(job *structs.Job) { job.TaskGroups[0].Tasks[0].Constraints = memory },
+	} {
+		t.Run(name, func(t *testing.T) {
+			job := mock.Job()
+			change(job)
+			job.TaskGroups[0].Tasks[0].Resources.CPU = 1_000_000 // no node has the room
+			ctx := NewEvalContext(nil, h.State, &structs.Plan{EvalID: uuid.Generate()}, testlog.HCLogger(t))
+			stack := NewGenericStack(false, ctx)
+			stack.SetJob(job)
+
+			alloc := mock.Alloc()
+			alloc.Job, alloc.NodeID = job, small.ID
+			stack.SetNodes([]*structs.Node{small})
+			must.Nil(t, stack.Select(job.TaskGroups[0], &SelectOptions{AllocName: alloc.Name, Update: alloc}))
+			must.SliceEmpty(t, ctx.Eligibility().DeviceShortClasses())
+
+			for _, nodes := range [][]*structs.Node{{small, mixed, large}, {large, mixed, small}} {
+				stack.SetNodes(nodes)
+				must.Nil(t, stack.Select(job.TaskGroups[0], &SelectOptions{}))
+				must.True(t, ctx.Eligibility().HasEscaped())
+				must.Eq(t, []string{small.ComputedClass}, ctx.Eligibility().DeviceShortClasses())
+			}
+
+			// Nor does one that leaves nodes out
+			must.Nil(t, stack.Select(job.TaskGroups[0], &SelectOptions{NodeFilterName: "hint",
+				NodeFilter: func(n *structs.Node) bool { return n.ID != large.ID }}))
+			must.SliceEmpty(t, ctx.Eligibility().DeviceShortClasses())
 		})
 	}
 }

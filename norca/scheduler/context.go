@@ -312,7 +312,9 @@ type classAnswers struct {
 
 	// nodeShort tells by task group and computed node class whether all the
 	// nodes seen of the class lacked something of their own that the group needs:
-	// a healthy driver, a network or enough healthy devices.
+	// a healthy driver, a network or enough healthy devices. When the constraints
+	// have escaped, no answer is that of a class, so it has all that the nodes
+	// lacked, whether by their class or not.
 	nodeShort map[string]map[string]bool
 
 	// policyRefusals has why the nodes of a class cannot enforce a required network
@@ -479,7 +481,8 @@ func (a *classAnswers) classes() map[string]bool {
 }
 
 // SetNodeSuffices records whether a node of the class has for itself what the task
-// group needs, in use or not: healthy drivers, networks and healthy devices.
+// group needs, in use or not: healthy drivers, networks and healthy devices, and what
+// escaped constraints ask for.
 func (e *EvalEligibility) SetNodeSuffices(suffices bool, tg, class string) {
 	classes, ok := e.nodeShort[tg]
 	if !ok {
@@ -498,14 +501,29 @@ func (e *EvalEligibility) SetNodesLeftOut() {
 
 // DeviceShortClasses returns the eligible classes of which no node seen had enough
 // healthy devices, or a healthy driver or network that is needed, for any of the
-// task groups the class is eligible for.
+// task groups the class is eligible for. When constraints have escaped, it returns the
+// classes of which no node seen could take a task group, whatever the node lacked.
 func (e *EvalEligibility) DeviceShortClasses() []string {
-	if e.nodesLeftOut || e.HasEscaped() {
+	if e.nodesLeftOut {
 		return nil
 	}
 	waiting := e.waiting()
+	classes := e.GetClasses()
+	if e.HasEscaped() {
+		// An evaluation that escaped is woken for a class that is ineligible too
+		for class := range classes {
+			classes[class] = true
+		}
+		for _, answers := range waiting {
+			for _, seen := range answers.nodeShort {
+				for class := range seen {
+					classes[class] = true
+				}
+			}
+		}
+	}
 	var short []string
-	for class, eligible := range e.GetClasses() {
+	for class, eligible := range classes {
 		if eligible && !slices.ContainsFunc(waiting, func(a *classAnswers) bool { return a.mayFit(class) }) {
 			short = append(short, class)
 		}
@@ -524,6 +542,13 @@ func (a *classAnswers) mayFit(class string) bool {
 	for tg, classes := range a.taskGroups {
 		status, seen := classes[class]
 		if status == EvalComputedClassEligible && !a.nodeShort[tg][class] {
+			return true
+		}
+		known = known || seen
+	}
+	for tg, classes := range a.nodeShort {
+		short, seen := classes[class]
+		if seen && !short && a.tgEscapedConstraints[tg] {
 			return true
 		}
 		known = known || seen

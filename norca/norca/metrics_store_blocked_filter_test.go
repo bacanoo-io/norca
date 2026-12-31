@@ -26,7 +26,9 @@ func TestFilteredForNewNodes(t *testing.T) {
 
 	job := mock.Job()
 	tg := job.TaskGroups[0]
-	tg.Constraints = append(tg.Constraints, &structs.Constraint{LTarget: "${node.class}", Operand: "=", RTarget: "gpu"})
+	tg.Constraints = append(tg.Constraints, &structs.Constraint{LTarget: "${node.class}", Operand: "=", RTarget: "gpu"},
+		&structs.Constraint{LTarget: "${attr.cpu.frequency}", Operand: ">=", RTarget: "2002"},
+		&structs.Constraint{LTarget: "${attr.unique.hostname}", Operand: "regexp", RTarget: "^a"})
 	_, noNftables := structs.NetworkPolicyNodeCanEnforce(&structs.Node{}, "bridge")
 
 	cases := []struct {
@@ -67,6 +69,15 @@ func TestFilteredForNewNodes(t *testing.T) {
 			NodesEvaluated: 3, NodesFiltered: 3, ConstraintFiltered: map[string]int{noNftables: 2,
 				"distinct_property: ${meta.rack}=r1 used by 1 allocs": 1},
 		}, ""},
+		{"a measured value", structs.AllocMetric{
+			NodesEvaluated: 3, NodesFiltered: 3, ConstraintFiltered: map[string]int{"${attr.cpu.frequency} >= 2002": 3},
+		}, "${attr.cpu.frequency} >= 2002"},
+		{"a measured value, and distinct_hosts on a node that has it", structs.AllocMetric{
+			NodesEvaluated: 3, NodesFiltered: 3, ConstraintFiltered: map[string]int{"${attr.cpu.frequency} >= 2002": 2, structs.ConstraintDistinctHosts: 1},
+		}, ""},
+		{"a unique value next to distinct_hosts", structs.AllocMetric{
+			NodesEvaluated: 3, NodesFiltered: 3, ConstraintFiltered: map[string]int{"${attr.unique.hostname} regexp ^a": 2, structs.ConstraintDistinctHosts: 1},
+		}, "${attr.unique.hostname} regexp ^a"},
 		{"missing devices", structs.AllocMetric{
 			NodesEvaluated: 1, NodesFiltered: 1, ConstraintFiltered: map[string]int{"missing devices": 1},
 		}, "missing devices"},
@@ -86,16 +97,21 @@ func TestFilteredForNewNodes(t *testing.T) {
 // noPolicy is for a task group that no network policy selects.
 func noPolicy(*structs.Node) bool { return true }
 
+// kindOf is a kind with one node.
+func kindOf(node *structs.Node) []*scheduler.NodeKind {
+	return []*scheduler.NodeKind{{Nodes: []*structs.Node{node}}}
+}
+
 func TestIneligibleNodeGroups(t *testing.T) {
 	ci.Parallel(t)
 
-	of := func(classes ...string) (nodes []*structs.Node) {
+	of := func(classes ...string) (kinds []*scheduler.NodeKind) {
 		for _, class := range classes {
-			nodes = append(nodes, &structs.Node{ComputedClass: class})
+			kinds = append(kinds, kindOf(&structs.Node{ComputedClass: class, Attributes: map[string]string{"driver.exec": "1"}})...)
 		}
-		return nodes
+		return kinds
 	}
-	classes := map[string][]*structs.Node{
+	classes := map[string][]*scheduler.NodeKind{
 		"gpu-pool":   of("v1:1"),
 		"mixed":      of("v1:1", "v1:2"),
 		"cpu-pool":   of("v1:2"),
@@ -120,10 +136,10 @@ func TestIneligibleNodeGroups(t *testing.T) {
 func TestIneligibleNodeGroups_TaskGroup(t *testing.T) {
 	ci.Parallel(t)
 
-	node := func(arch string) []*structs.Node {
-		return []*structs.Node{{Name: arch, ComputedClass: arch, Attributes: map[string]string{"cpu.arch": arch}}}
+	node := func(arch string) []*scheduler.NodeKind {
+		return kindOf(&structs.Node{Name: arch, ComputedClass: arch, Attributes: map[string]string{"cpu.arch": arch, "driver.exec": "1"}})
 	}
-	groups := map[string][]*structs.Node{"amd": node("amd64"), "arm": node("arm64")}
+	groups := map[string][]*scheduler.NodeKind{"amd": node("amd64"), "arm": node("arm64")}
 	eval := &structs.Evaluation{ClassEligibility: map[string]bool{"amd64": true, "arm64": true}}
 	amd64 := &structs.Constraint{LTarget: "${attr.cpu.arch}", RTarget: "amd64", Operand: "="}
 
@@ -155,15 +171,15 @@ func TestIneligibleNodeGroups_Networks(t *testing.T) {
 		return n
 	}
 	plain := node(func(*structs.NodeResources) {})
-	groups := map[string][]*structs.Node{
-		"plain": {plain},
-		"mesh": {node(func(r *structs.NodeResources) {
+	groups := map[string][]*scheduler.NodeKind{
+		"plain": kindOf(plain),
+		"mesh": kindOf(node(func(r *structs.NodeResources) {
 			r.Networks = append(r.Networks, &structs.NetworkResource{Mode: "cni/mesh"})
-		})},
-		"public": {node(func(r *structs.NodeResources) {
+		})),
+		"public": kindOf(node(func(r *structs.NodeResources) {
 			r.NodeNetworks = []*structs.NodeNetworkResource{{Mode: "host", Device: "eth1",
 				Addresses: []structs.NodeNetworkAddress{{Alias: "public", Address: "10.0.0.1"}}}}
-		})},
+		})),
 	}
 	eval := &structs.Evaluation{ClassEligibility: map[string]bool{plain.ComputedClass: true}}
 	job := mock.Job()
@@ -177,9 +193,9 @@ func TestIneligibleNodeGroups_Networks(t *testing.T) {
 	s, cleanup := TestServer(t, nil)
 	defer cleanup()
 	index := uint64(1000)
-	for _, nodes := range groups {
+	for _, kinds := range groups {
 		index++
-		stored := nodes[0].Copy()
+		stored := kinds[0].Nodes[0].Copy()
 		stored.Meta[structs.NodeMetaNodeGroup] = "workers"
 		must.NoError(t, stored.ComputeClass())
 		must.NoError(t, s.fsm.State().UpsertNode(structs.MsgTypeTestSetup, index, stored))
@@ -369,7 +385,7 @@ func TestCollectBlocked_FilteredWorkIsNotDemand(t *testing.T) {
 // those of the others. One of each allocation is not looked for.
 func TestIneligibleNodeGroups_HostVolumes(t *testing.T) {
 	ci.Parallel(t)
-	groups := map[string][]*structs.Node{}
+	groups := map[string][]*scheduler.NodeKind{}
 	for name, volumes := range map[string]map[string]*structs.ClientHostVolumeConfig{
 		"none":     nil,
 		"readonly": {"data": {Name: "data", ReadOnly: true}},
@@ -378,7 +394,7 @@ func TestIneligibleNodeGroups_HostVolumes(t *testing.T) {
 		node := mock.Node()
 		node.HostVolumes = volumes
 		must.NoError(t, node.ComputeClass())
-		groups[name] = []*structs.Node{node}
+		groups[name] = kindOf(node)
 	}
 	job := mock.Job()
 	tg := job.TaskGroups[0]
@@ -391,6 +407,122 @@ func TestIneligibleNodeGroups_HostVolumes(t *testing.T) {
 	must.SliceEmpty(t, ineligibleNodeGroups(&structs.Evaluation{}, job, tg, groups, noPolicy))
 	request.PerAlloc, request.Type = false, structs.VolumeTypeCSI
 	must.SliceEmpty(t, ineligibleNodeGroups(&structs.Evaluation{}, job, tg, groups, noPolicy))
+}
+
+// Equal machines of a group are one kind, whatever a client measures and whatever node scaling
+// writes to each of them. A constraint on such a value is asked of all of them: the group grows if
+// one of its nodes meets it, and never for work that names a node.
+func TestIneligibleNodeGroups_OutsideClass(t *testing.T) {
+	ci.Parallel(t)
+	store := testStateStore(t)
+	for i := range 3 {
+		node := mock.Node()
+		node.Meta[structs.NodeMetaNodeGroup] = "workers"
+		node.Meta[structs.NodeMetaInstance] = fmt.Sprint("workers-", i)
+		node.Meta[structs.NodeMetaRequest] = fmt.Sprint("request-", i)
+		node.Meta[structs.NodeMetaCreatedAt] = fmt.Sprintf("2026-12-0%dT00:00:00Z", 1+i)
+		node.Meta[structs.NodeMetaCertExpires] = fmt.Sprintf("2027-02-0%dT00:00:00Z", 1+i)
+		node.Attributes["memory.totalbytes"] = fmt.Sprint(8000 + i)
+		node.Attributes["cpu.frequency"] = fmt.Sprint(2000 + i)
+		node.Attributes["cpu.totalcompute"] = fmt.Sprint(4 * (2000 + i))
+		must.NoError(t, node.ComputeClass())
+		must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, uint64(10+i), node))
+	}
+	snap, err := store.Snapshot()
+	must.NoError(t, err)
+	groups := nodeGroupNodes(snap)
+	must.Len(t, 1, groups["workers"])
+	must.Len(t, 3, groups["workers"][0].Nodes)
+
+	const instance = "${meta.norca.instance}"
+	for _, tc := range []struct {
+		l, op, r string
+		grows    bool
+	}{
+		{"${attr.memory.totalbytes}", ">=", "8002", true}, // one of them
+		{"${attr.memory.totalbytes}", ">=", "8003", false},
+		{"8003", "<=", "${attr.memory.totalbytes}", false},
+		{"${attr.cpu.frequency}", "<", "2001", true},
+		{"${attr.cpu.totalcompute}", "<", "8000", false},
+		{instance, "=", "workers-1", false},
+		{instance, "!=", "workers-1", true},
+		{instance, structs.ConstraintAttributeIsNotSet, "", false},
+		{instance, structs.ConstraintRegex, "^db-", false},
+		{instance, structs.ConstraintRegex, "-2$", true},
+		{"${node.unique.name}", "!=", "x", true},
+	} {
+		job := mock.Job()
+		tg := job.TaskGroups[0]
+		tg.Constraints = []*structs.Constraint{{LTarget: tc.l, Operand: tc.op, RTarget: tc.r}}
+		eval := &structs.Evaluation{EscapedComputedClass: true}
+		got := ineligibleNodeGroups(eval, job, tg, groups, noPolicy)
+		must.Eq(t, tc.grows, len(got) == 0, must.Sprintf("%s %s %s", tc.l, tc.op, tc.r))
+
+		// One node has to meet all of them
+		tg.Constraints = append(tg.Constraints, &structs.Constraint{LTarget: "${attr.cpu.frequency}", Operand: ">", RTarget: "2001"},
+			&structs.Constraint{LTarget: "${attr.memory.totalbytes}", Operand: "<", RTarget: "8001"})
+		must.Eq(t, []string{"workers"}, ineligibleNodeGroups(eval, job, tg, groups, noPolicy))
+		tg.Constraints = tg.Constraints[:1]
+
+		// What the class says counts too, though the evaluation escaped it
+		job.Constraints = append(job.Constraints, &structs.Constraint{LTarget: "${attr.kernel.name}", Operand: "=", RTarget: "windows"})
+		must.Eq(t, []string{"workers"}, ineligibleNodeGroups(eval, job, tg, groups, noPolicy))
+		job.Constraints = nil
+		tg.Tasks[0].Driver = "qemu"
+		must.Eq(t, []string{"workers"}, ineligibleNodeGroups(eval, job, tg, groups, noPolicy))
+	}
+}
+
+// Work that names a node waits for that one: no new node takes it, also when the node is there
+// and has no room. A list can name one that is still to come.
+func TestCollectBlocked_NamesNode(t *testing.T) {
+	ci.Parallel(t)
+	for name, tc := range map[string]struct {
+		constraint *structs.Constraint
+		isDemand   bool
+	}{
+		"the instance":     {&structs.Constraint{LTarget: "${meta.norca.instance}", RTarget: "workers-1", Operand: "="}, false},
+		"a list of one":    {&structs.Constraint{LTarget: "${meta.norca.instance}", RTarget: "workers-1", Operand: structs.ConstraintSetContainsAny}, false},
+		"one of instances": {&structs.Constraint{LTarget: "workers-1,workers-3", RTarget: "${meta.norca.instance}", Operand: structs.ConstraintSetContains}, true},
+		"the name":         {&structs.Constraint{LTarget: "${node.unique.name}", RTarget: "workers-1", Operand: "="}, false},
+		"the cgroups":      {&structs.Constraint{LTarget: "${attr.unique.cgroup.version}", RTarget: "v2", Operand: "="}, true},
+		"another instance": {&structs.Constraint{LTarget: "${meta.norca.instance}", RTarget: "workers-2", Operand: "!="}, true},
+		"the memory":       {&structs.Constraint{LTarget: "${attr.memory.totalbytes}", RTarget: "8000", Operand: ">="}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ci.Parallel(t)
+			w := newWaitServer(t)
+			w.apply(structs.NodeUpdateEligibilityRequestType, &structs.NodeUpdateEligibilityRequest{NodeID: w.node.ID,
+				Eligibility: structs.NodeSchedulingIneligible})
+			for i := range 2 {
+				node := mock.Node()
+				node.Name = fmt.Sprint("workers-", 1+i)
+				node.Meta[structs.NodeMetaNodeGroup], node.Meta[structs.NodeMetaInstance] = "workers", node.Name
+				node.Attributes["memory.totalbytes"] = fmt.Sprint(8000 - i)
+				node.Attributes["unique.cgroup.version"] = "v2"
+				must.NoError(t, node.ComputeClass())
+				w.apply(structs.NodeRegisterRequestType, &structs.NodeRegisterRequest{Node: node})
+			}
+			job := affJob("web")
+			tg := job.TaskGroups[0]
+			tg.Tasks[0].Resources.CPU = 3000
+			tg.Count, tg.Constraints = 3, []*structs.Constraint{tc.constraint}
+			w.register(job)
+			w.blocked()
+
+			snap, err := w.s.State().Snapshot()
+			must.NoError(t, err)
+			for _, u := range collectBlocked(snap, w.s.blockedEvals.Evals())[[2]string{"dc1", "default"}].unplacedOf(job.ID) {
+				must.Eq(t, tc.isDemand, u.Unverifiable == "", must.Sprint(u.Unverifiable))
+				must.Eq(t, !tc.isDemand, u.NoNewNode)
+				if tc.isDemand {
+					must.SliceEmpty(t, u.IneligibleGroups)
+				}
+				return
+			}
+			t.Fatal("no blocked work")
+		})
+	}
 }
 
 // The nodes of a computed class can differ in their host volumes, so one of them does not speak for
@@ -511,6 +643,19 @@ func TestNoNewNodeHelps(t *testing.T) {
 		{"colocate", func(tg *structs.TaskGroup) { tg.Colocate = []*structs.AllocAffinity{{Required: true}} }, true},
 		{"missing devices", constraint("${node.unique.id}", "=", "x"), true},
 		{"missing devices", constraint("x", "is", "${attr.unique.hostname}"), true},
+		{"missing devices", constraint("${attr.unique.network.ip-address}", "=", "10.0.0.1"), true},
+		{"missing devices", constraint("${attr.unique.platform.aws.instance-id}", "=", "i-1"), true},
+		{"missing devices", constraint("${attr.nomad.advertise.address}", "=", "10.0.0.1:4646"), true},
+		{"missing devices", constraint("${meta.norca.instance}", "=", "x"), true},
+		// Many nodes can have the same one, whatever its key says
+		{"missing devices", constraint("${attr.unique.cgroup.version}", "=", "v2"), false},
+		{"missing devices", constraint("${attr.unique.storage.volume}", "=", "/dev/sda1"), false},
+		{"missing devices", constraint("${attr.unique.platform.gce.tag.web}", "=", "true"), false},
+		{"missing devices", constraint("${attr.unique.platform.gce.attr.role}", "=", "web"), false},
+		{"missing devices", constraint("${meta.unique.rack}", "=", "r1"), false},
+		{"missing devices", constraint("${meta.norca.instance}", "!=", "x"), false},
+		{"missing devices", constraint("${attr.unique.hostname}", "=", "${meta.norca.instance}"), false},
+		{"missing devices", constraint("${attr.memory.totalbytes}", "=", "8000"), false},
 		{scheduler.FilterConstraintQuotaExhausted, same, true},
 		{fmt.Sprintf(scheduler.FilterConstraintCSIVolumeNotFoundTemplate, "v"), same, true},
 		{fmt.Sprintf(scheduler.FilterConstraintCSIVolumeNoWriteTemplate, "v"), same, true},

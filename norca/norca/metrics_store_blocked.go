@@ -80,6 +80,11 @@ func collectBlocked(snap *state.StateSnapshot, evals []*structs.Evaluation) map[
 			if u.Unverifiable == "" {
 				u.Unverifiable = filteredForNewNodes(job, tg, metric)
 			}
+			if all := constraintsOf(job, tg); u.Unverifiable == "" {
+				if i := slices.IndexFunc(all, scheduler.NamesOneNode); i >= 0 {
+					u.Unverifiable = all[i].String() // the node that it waits for has no room
+				}
+			}
 			u.NoNewNode = u.Unverifiable != "" && noNewNodeHelps(job, tg, metric)
 			u.IneligibleGroups = ineligibleNodeGroups(eval, job, tg, groupNodes, scheduler.NodeEnforcesPolicies(snap, job, tg))
 			// Tasks that never run together share the CPU and the memory, as
@@ -301,13 +306,8 @@ func preferredDatacenters(job *structs.Job, tg *structs.TaskGroup) []string {
 // the node (its own, those of the job and of its tasks). One with an operand
 // that cannot be checked against a group makes the demand unverifiable.
 func classConstraints(job *structs.Job, tg *structs.TaskGroup, u *autoscaler.Unplaced) []autoscaler.ClassConstraint {
-	all := append([]*structs.Constraint{}, job.Constraints...)
-	all = append(all, tg.Constraints...)
-	for _, task := range tg.Tasks {
-		all = append(all, task.Constraints...)
-	}
 	var out []autoscaler.ClassConstraint
-	for _, c := range all {
+	for _, c := range constraintsOf(job, tg) {
 		if c.LTarget != "${node.class}" {
 			continue
 		}
@@ -339,7 +339,8 @@ const computedClassIneligible = "computed class ineligible"
 // ${node.class} that the demand checks against the class of each group, and
 // the computed class of a node skipped after another of its class failed. A
 // network policy is one only beside a distinct_*: some nodes can enforce it, and
-// ineligibleNodeGroups names the groups that cannot. Any
+// ineligibleNodeGroups names the groups that cannot. So is a constraint on a value in which
+// equal machines differ, such as the frequency of the CPU. Any
 // other reason (an attribute or meta, a driver, a device, a host volume, a CSI
 // volume or plugin, a network, a colocate or separate rule, a quota) would
 // stop a new node the same way.
@@ -347,19 +348,14 @@ func filteredForNewNodes(job *structs.Job, tg *structs.TaskGroup, metric *struct
 	if metric.NodesEvaluated == 0 || metric.NodesExhausted > 0 {
 		return ""
 	}
-	classes := map[string]bool{}
-	for _, cs := range [][]*structs.Constraint{job.Constraints, tg.Constraints} {
-		for _, c := range cs {
-			if c.LTarget == "${node.class}" {
-				classes[c.String()] = true
-			}
+	classes, differing := map[string]bool{}, map[string]bool{}
+	for _, c := range constraintsOf(job, tg) {
+		if c.LTarget == "${node.class}" {
+			classes[c.String()] = true
 		}
-	}
-	for _, task := range tg.Tasks {
-		for _, c := range task.Constraints {
-			if c.LTarget == "${node.class}" {
-				classes[c.String()] = true
-			}
+		switch max(structs.TargetScope(c.LTarget), structs.TargetScope(c.RTarget)) {
+		case structs.NodeValueMeasured, structs.NodeValueOfMachine:
+			differing[c.String()] = true
 		}
 	}
 	reasons := make([]string, 0, len(metric.ConstraintFiltered))
@@ -374,8 +370,8 @@ func filteredForNewNodes(job *structs.Job, tg *structs.TaskGroup, metric *struct
 	for _, reason := range reasons {
 		switch {
 		case isDistinct(reason), reason == computedClassIneligible, classes[reason],
-			// The nodes that a distinct_* filters have passed the network policies
-			hasDistinct && structs.NetworkPolicyFiltered(reason):
+			// The nodes that a distinct_* filters have passed the network policies and the constraints
+			hasDistinct && (structs.NetworkPolicyFiltered(reason) || differing[reason]):
 			continue
 		}
 		return "every node was filtered out for a reason a new node would have too: " + reason
@@ -388,11 +384,7 @@ func filteredForNewNodes(job *structs.Job, tg *structs.TaskGroup, metric *struct
 // the quota, a volume that is not there or is in use, or the allocations that a colocate
 // rule asks for.
 func noNewNodeHelps(job *structs.Job, tg *structs.TaskGroup, metric *structs.AllocMetric) bool {
-	constraints := slices.Concat(job.Constraints, tg.Constraints)
-	for _, task := range tg.Tasks {
-		constraints = append(constraints, task.Constraints...)
-	}
-	if slices.ContainsFunc(constraints, namesNode) ||
+	if slices.ContainsFunc(constraintsOf(job, tg), scheduler.NamesNode) ||
 		slices.ContainsFunc(tg.Colocate, func(rule *structs.AllocAffinity) bool { return rule.Required }) {
 		return true
 	}
@@ -405,26 +397,24 @@ func noNewNodeHelps(job *structs.Job, tg *structs.TaskGroup, metric *structs.All
 	return false
 }
 
-// namesNode reports whether the constraint asks for one of the nodes that it names, by an
-// attribute that is unique to each.
-func namesNode(c *structs.Constraint) bool {
-	switch c.Operand {
-	case "=", "==", "is", structs.ConstraintSetContains, structs.ConstraintSetContainsAll, structs.ConstraintSetContainsAny:
-		return strings.Contains(c.LTarget, "unique.") || strings.Contains(c.RTarget, "unique.")
+// constraintsOf returns the constraints of the task group, those of its job and its tasks included.
+func constraintsOf(job *structs.Job, tg *structs.TaskGroup) []*structs.Constraint {
+	constraints := slices.Concat(job.Constraints, tg.Constraints)
+	for _, task := range tg.Tasks {
+		constraints = append(constraints, task.Constraints...)
 	}
-	return false
+	return constraints
 }
 
-// nodeGroupNodes returns the nodes of each node group, by the name the nodes
-// carry in their meta: one for each computed class, number of devices, networks
-// and host volumes.
-func nodeGroupNodes(snap *state.StateSnapshot) map[string][]*structs.Node {
+// nodeGroupNodes returns the nodes of each node group by their kind, by the name of the group
+// that the nodes carry in their meta.
+func nodeGroupNodes(snap *state.StateSnapshot) map[string][]*scheduler.NodeKind {
 	iter, err := snap.Nodes(nil)
 	if err != nil {
 		return nil
 	}
-	out := map[string][]*structs.Node{}
-	seen := map[string]bool{}
+	out := map[string][]*scheduler.NodeKind{}
+	seen := map[string]int{} // to the place in the list of the group
 	for raw := iter.Next(); raw != nil; raw = iter.Next() {
 		node := raw.(*structs.Node)
 		group := node.Meta[structs.NodeMetaNodeGroup]
@@ -448,10 +438,12 @@ func nodeGroupNodes(snap *state.StateSnapshot) map[string][]*structs.Node {
 		for _, name := range slices.Sorted(maps.Keys(node.HostVolumes)) {
 			kind += fmt.Sprintf(" %q=%v", name, node.HostVolumes[name].ReadOnly)
 		}
-		if !seen[kind] {
-			seen[kind] = true
-			out[group] = append(out[group], node)
+		i, ok := seen[kind]
+		if !ok {
+			i = len(out[group])
+			seen[kind], out[group] = i, append(out[group], &scheduler.NodeKind{})
 		}
+		out[group][i].Nodes = append(out[group][i].Nodes, node)
 	}
 	return out
 }
@@ -464,22 +456,21 @@ func nodeGroupNodes(snap *state.StateSnapshot) map[string][]*structs.Node {
 // class does not stand for) knows of no such class. Nor can a node that has
 // too few devices, also if all of them were healthy and free, or that lacks a
 // network of the group; the nodes of a class can differ in that. The class has one
-// answer for all task groups of the job, so the constraints of this one, and whether
-// the node can enforce its network policies, are checked as well.
-func ineligibleNodeGroups(eval *structs.Evaluation, job *structs.Job, tg *structs.TaskGroup, groupNodes map[string][]*structs.Node,
+// answer for all task groups of the job, so the constraints of this one, its drivers, and
+// whether the node can enforce its network policies, are checked as well. A constraint on
+// what is measured, or on what is of one machine only, is asked of all nodes of a kind.
+func ineligibleNodeGroups(eval *structs.Evaluation, job *structs.Job, tg *structs.TaskGroup, groupNodes map[string][]*scheduler.NodeKind,
 	enforces func(*structs.Node) bool) []string {
 	var out []string
-	for group, nodes := range groupNodes {
-		ineligible := len(nodes) > 0
-		for _, node := range nodes {
+	for group, kinds := range groupNodes {
+		ineligible := len(kinds) > 0
+		for _, kind := range kinds {
+			node := kind.Nodes[0]
 			eligible, known := eval.ClassEligibility[node.ComputedClass]
 			if known && !eligible && !eval.EscapedComputedClass {
 				continue
 			}
-			if meets, _ := scheduler.NodeKindMeets(node, job, tg); !meets || !enforces(node) {
-				continue
-			}
-			if scheduler.NodeKindSuffices(node, tg) {
+			if enforces(node) && scheduler.NodeKindSuffices(node, tg) && kind.Meets(job, tg) {
 				ineligible = false
 				break
 			}

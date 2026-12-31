@@ -378,43 +378,31 @@ func (b *BlockedEvals) missedUnblock(eval *structs.Evaluation, concerns func(id 
 		}
 	}
 
-	var max uint64 = 0
 	for id, index := range indexes {
-		if concerns != nil && eval.SnapshotIndex < index && !concerns(id) {
-			index = 0
+		// Only what came after the snapshot of the evaluation counts
+		if eval.SnapshotIndex >= index || concerns != nil && !concerns(id) {
+			continue
 		}
-
-		// Calculate the max unblock index
-		if max < index {
-			max = index
+		// No node of the class can take the work, so an allocation that ended
+		// there is nothing to it
+		if slices.Contains(eval.DeviceShortClasses, id) && eval.SnapshotIndex >= b.nodeIndexes[id] {
+			continue
 		}
-
-		elig, ok := eval.ClassEligibility[id]
-		if !ok && eval.SnapshotIndex < index {
-			// The evaluation was processed and did not encounter this class
-			// because it was added after it was processed. Thus for correctness
-			// we need to unblock it.
+		// It can use the class, or did not encounter it because it was added
+		// later, or it escaped, so that the class does not tell.
+		if elig, known := eval.ClassEligibility[id]; elig || !known || eval.EscapedComputedClass {
 			return true
 		}
-
-		// The evaluation could use the computed node class and the eval was
-		// processed before the last unblock.
-		if slices.Contains(eval.DeviceShortClasses, id) {
-			index = b.nodeIndexes[id]
-		}
-		if elig && eval.SnapshotIndex < index {
-			return true
-		}
-	}
-
-	// If the evaluation has escaped, and the map contains an index older than
-	// the evaluations, it should be unblocked.
-	if eval.EscapedComputedClass && eval.SnapshotIndex < max {
-		return true
 	}
 
 	// The evaluation is ahead of all recent unblocks.
 	return false
+}
+
+// onlyNodesHelp reports whether no node of the class can take the work of the evaluation
+// before the node changes: it does not wait for the room of an allocation there, nor for a quota.
+func onlyNodesHelp(eval *structs.Evaluation, class string) bool {
+	return eval.QuotaLimitReached == "" && slices.Contains(eval.DeviceShortClasses, class)
 }
 
 // waitsForNode reports whether a task group of the evaluation waits for room on
@@ -663,7 +651,8 @@ func (b *BlockedEvals) unblock(computedClass, quota string, allocEnded bool) {
 	}
 
 	// Every eval that has escaped computed node class has to be unblocked
-	// because any node could potentially be feasible.
+	// because any node could potentially be feasible, unless an allocation ended
+	// on a class of which no node could take the work.
 	numEscaped := len(b.escaped)
 	unblocked := make(map[*structs.Evaluation]string, max(uint64(numEscaped), 4))
 
@@ -675,7 +664,8 @@ func (b *BlockedEvals) unblock(computedClass, quota string, allocEnded bool) {
 
 	if numEscaped != 0 && (computedClass != "" || quotaOnly) {
 		for _, wrapped := range b.escaped {
-			if quotaOnly && wrapped.eval.QuotaLimitReached != quota {
+			if quotaOnly && wrapped.eval.QuotaLimitReached != quota ||
+				allocEnded && onlyNodesHelp(wrapped.eval, computedClass) {
 				continue
 			}
 			unblocked[wrapped.eval] = wrapped.token
@@ -709,8 +699,7 @@ func (b *BlockedEvals) unblock(computedClass, quota string, allocEnded bool) {
 			// as ineligible.
 			continue
 		}
-		if allocEnded && wrapped.eval.QuotaLimitReached == "" &&
-			slices.Contains(wrapped.eval.DeviceShortClasses, computedClass) {
+		if allocEnded && onlyNodesHelp(wrapped.eval, computedClass) {
 			// The nodes of the class have too few devices, in use or not
 			continue
 		}

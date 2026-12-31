@@ -38,8 +38,10 @@ func (s *serversOff) RPC(method string, args, reply any) error {
 }
 
 // startACLClient starts a server and a client whose calls can be cut off. What
-// the client has cached is out of date at once.
-func startACLClient(t *testing.T) (*norca.Server, *structs.ACLToken, *Client, *serversOff) {
+// the client has cached is out of date at once. change is for the configuration
+// of the client: it is not safe to change it while the client registers its
+// node with a server of the same process.
+func startACLClient(t *testing.T, change ...func(*config.Config)) (*norca.Server, *structs.ACLToken, *Client, *serversOff) {
 	t.Helper()
 	s1, _, root, cleanupS1 := testACLServer(t, nil)
 	t.Cleanup(cleanupS1)
@@ -50,6 +52,9 @@ func startACLClient(t *testing.T) (*norca.Server, *structs.ACLToken, *Client, *s
 		c.RPCHandler = conn
 		c.ACLEnabled = true
 		c.ACLTokenTTL, c.ACLPolicyTTL, c.ACLRoleTTL = 0, 0, 0
+		for _, change := range change {
+			change(c)
+		}
 	})
 	t.Cleanup(func() { _ = cleanupC1() })
 	return s1, root, c1, conn

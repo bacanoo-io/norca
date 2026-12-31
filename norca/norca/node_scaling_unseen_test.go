@@ -85,6 +85,11 @@ func TestFleet_StaticRefuses(t *testing.T) {
 		{name: "attribute", job: constrained("${attr.cpu.arch}", "=", "arm64"), own: func(n *simtest.NodeSpec) { n.Attr = map[string]string{"cpu.arch": "arm64"} }, made: 3},
 		{name: "attribute, not there either", job: constrained("${attr.cpu.arch}", "=", "arm64"), made: 1},
 		{name: "meta", job: constrained("${meta.rack}", "=", "r1"), own: func(n *simtest.NodeSpec) { n.Meta = map[string]string{"rack": "r1"} }, made: 3},
+		{name: "measured value, not there either", job: constrained("${attr.memory.totalbytes}", ">=", "9000000000"), made: 1},
+		{name: "value that is unique by its key only", job: constrained("${attr.unique.cgroup.version}", "=", "v2"),
+			own: func(n *simtest.NodeSpec) { n.Attr = map[string]string{"unique.cgroup.version": "v2"} }, made: 3},
+		{name: "value that is unique by its key only, not there either", job: constrained("${attr.unique.cgroup.version}", "=", "v2"), made: 1},
+		{name: "no machine of the node scaling", job: constrained("${meta.norca.instance}", "is_not_set", ""), made: 1},
 		{name: "class by an operand that is not known for a group", job: constrained("${node.class}", "regexp", "^big"),
 			own: func(n *simtest.NodeSpec) { n.Class = "big" }, made: 3},
 		{name: "network", static: func(n *structs.Node) { n.NodeResources.Networks, n.NodeResources.NodeNetworks = nil, nil },
@@ -99,6 +104,7 @@ func TestFleet_StaticRefuses(t *testing.T) {
 		// No new node helps these.
 		{name: "no: a node by its name", job: constrained("${node.unique.name}", "=", "other"), made: 0},
 		{name: "no: a node by its host name", job: constrained("${attr.unique.hostname}", "set_contains_any", "x,y"), made: 0},
+		{name: "no: a node by its instance", job: constrained("${meta.norca.instance}", "=", "other"), made: 0},
 		{name: "no: a volume that is not there", change: withCSI("missing"), made: 0},
 		{name: "no: beside allocations that are not there", job: func(j *simtest.JobSpec) {
 			j.Groups[0].Colocate = []simtest.RuleSpec{{App: "other"}}
@@ -134,6 +140,72 @@ func TestFleet_StaticRefuses(t *testing.T) {
 			} else {
 				must.Eq(t, 0, f.scale("a"))
 			}
+		})
+	}
+}
+
+// TestFleet_OutsideClass: work with a constraint on what differs between the equal machines of a
+// group. The group has one node, which takes one of the allocations if the constraint allows it,
+// and gets nodes only for work that they take: never for work that names a machine or a node.
+func TestFleet_OutsideClass(t *testing.T) {
+	const memory, instance = "${attr.memory.totalbytes}", "${meta.norca.instance}"
+	for _, tc := range []struct {
+		name     string
+		l, op, r string
+		made     int
+	}{
+		{"enough memory", memory, ">=", "4000000000", 4},
+		{"too much memory", memory, ">=", "9000000000", 1},
+		{"frequency", "${attr.cpu.frequency}", ">=", "2000", 4},
+		{"too high a frequency", "4000", "<=", "${attr.cpu.frequency}", 1},
+		{"compute", "${attr.cpu.totalcompute}", "<", "9000", 4},
+		{"the instance that is there", instance, "=", "a-1", 1},
+		{"an instance to come", instance, "=", "a-2", 1},
+		{"another instance", instance, "!=", "a-9", 4},
+		// No node passes, which is all that the demand sees, as with the name of the node
+		{"not the only one", instance, "!=", "a-1", 1},
+		{"no instance", instance, "is_not_set", "", 1},
+		{"any instance", instance, "is_set", "", 4},
+		{"a request", "request-1", "=", "${meta.norca.request}", 1},
+		{"the name that is there", "${node.unique.name}", "=", "a-1", 1},
+		{"an ID", "${node.unique.id}", "=", "x", 1},
+		{"one name in a list", "${node.unique.name}", "set_contains_any", "a-1", 1},
+		{"names of nodes to come", "${node.unique.name}", "set_contains_any", "a-1,a-2,a-3,a-4", 4},
+		{"instances to come", "${meta.norca.instance}", "set_contains_any", "a-1,a-2,a-3,a-4", 4},
+		{"a value that all have", "${attr.unique.cgroup.version}", "=", "v2", 4},
+		{"the volume that all have", "/dev/sda1", "=", "${attr.unique.storage.volume}", 4},
+		{"an own key that all have", "${meta.unique.rack}", "set_contains", "r1", 4},
+		{"made since", "${meta.norca.created_at}", ">", "1999-01-01T00:00:00Z", 4},
+		{"made before", "${meta.norca.created_at}", "<", "1999-01-01T00:00:00Z", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			node := fleetNode("dc1")
+			node.Attr = map[string]string{"unique.cgroup.version": "v2", "unique.storage.volume": "/dev/sda1"}
+			node.Meta = map[string]string{"unique.rack": "r1"}
+			f := runFleet(t, 1, nil, []*fleetGroup{{name: "a", node: node, start: 1, min: 1, max: 20}},
+				[]simtest.JobSpec{fleetJob("web", 4, 3000, 500, constrained(tc.l, tc.op, tc.r))}, 2*hour)
+			t.Logf("made %d, scales %s, waiting %q, unhelped %q, reasons %q", f.made, f.scales(), f.waiting, f.unhelped, f.reasons)
+			must.Eq(t, tc.made, f.made)
+			must.Eq(t, tc.made < 4, len(f.waiting)+len(f.unhelped) > 0)
+		})
+	}
+}
+
+// TestFleet_OutsideClassDistinct: some of the equal machines have the frequency that the job asks
+// for (all but each fourth and fifth), and each of them takes one allocation. So a new node can
+// take the next one. When one comes that does not, the group is given up as documented: it does
+// not grow until it has the machines by luck.
+func TestFleet_OutsideClassDistinct(t *testing.T) {
+	for _, tc := range []struct{ count, unhelped, atMost int }{{3, 0, 4}, {8, 1, 12}} {
+		t.Run(fmt.Sprint(tc.count), func(t *testing.T) {
+			job := fleetJob("web", tc.count, 500, 500, func(j *simtest.JobSpec) {
+				j.Constraints = []simtest.ConstraintSpec{{Op: "distinct_hosts"}, {L: "${attr.cpu.frequency}", Op: ">=", R: "2002"}}
+			})
+			f := runFleet(t, 1, nil, []*fleetGroup{{name: "a", node: fleetNode("dc1"), start: 2, min: 1, max: 50}}, []simtest.JobSpec{job}, 2*hour)
+			t.Logf("made %d, scales %s, waiting %q, unhelped %q, reasons %q", f.made, f.scales(), f.waiting, f.unhelped, f.reasons)
+			must.SliceEmpty(t, f.waiting)
+			must.Len(t, tc.unhelped, f.unhelped)
+			must.LessEq(t, tc.atMost, f.made)
 		})
 	}
 }

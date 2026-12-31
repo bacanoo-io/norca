@@ -383,8 +383,8 @@ func (a *ACL) GetPolicies(args *structs.ACLPolicySetRequest, reply *structs.ACLP
 	if !a.srv.config.ACLEnabled {
 		return aclDisabled
 	}
-	authErr := a.srv.Authenticate(a.ctx, args)
-	if done, err := a.srv.forward("ACL.GetPolicies", args, args, reply); done {
+	done, authErr, err := a.srv.authenticateAndForward(a.ctx, "ACL.GetPolicies", args, reply)
+	if done {
 		return err
 	}
 	a.srv.MeasureRPCRate("acl", structs.RateMetricList, args)
@@ -455,8 +455,8 @@ func (a *ACL) GetPolicies(args *structs.ACLPolicySetRequest, reply *structs.ACLP
 // Similar to GetPolicies except an error will *not* be returned if ACLs are
 // disabled.
 func (a *ACL) GetClaimPolicies(args *structs.GenericRequest, reply *structs.ACLPolicySetResponse) error {
-	authErr := a.srv.Authenticate(a.ctx, args)
-	if done, err := a.srv.forward("ACL.GetClaimPolicies", args, args, reply); done {
+	done, authErr, err := a.srv.authenticateAndForward(a.ctx, "ACL.GetClaimPolicies", args, reply)
+	if done {
 		return err
 	}
 	a.srv.MeasureRPCRate("acl", structs.RateMetricList, args)
@@ -1484,8 +1484,8 @@ func (a *ACL) GetRolesByID(args *structs.ACLRolesByIDRequest, reply *structs.ACL
 	if !a.srv.config.ACLEnabled {
 		return aclDisabled
 	}
-	authErr := a.srv.Authenticate(a.ctx, args)
-	if done, err := a.srv.forward(structs.ACLGetRolesByIDRPCMethod, args, args, reply); done {
+	done, authErr, err := a.srv.authenticateAndForward(a.ctx, structs.ACLGetRolesByIDRPCMethod, args, reply)
+	if done {
 		return err
 	}
 	a.srv.MeasureRPCRate("acl", structs.RateMetricList, args)
@@ -2028,8 +2028,8 @@ func (a *ACL) GetAuthMethod(
 // TODO: At some point we might want to give this an equivalent HTTP endpoint
 // once other Workload Identity work is solidified
 func (a *ACL) WhoAmI(args *structs.GenericRequest, reply *structs.ACLWhoAmIResponse) error {
-	authErr := a.srv.Authenticate(a.ctx, args)
-	if done, err := a.srv.forward("ACL.WhoAmI", args, args, reply); done {
+	done, authErr, err := a.srv.authenticateAndForward(a.ctx, "ACL.WhoAmI", args, reply)
+	if done {
 		return err
 	}
 	a.srv.MeasureRPCRate("acl", structs.RateMetricRead, args)
