@@ -14,7 +14,17 @@ import (
 	"github.com/bacanoo-io/norca/norca/drivers/vm/virt"
 )
 
-// StopTask shuts the guest down, and turns the VM off when the time is over.
+// stopOrder says that the VM of a task has to end.
+type stopOrder struct {
+	timeout time.Duration
+	waiting []chan<- error // who wants to know how the next try ends
+}
+
+// StopTask shuts the guest down, and turns the VM off when the time is over. If that fails,
+// the driver goes on trying: the client asks only a few times, and then waits for the end.
+//
+// The order is only in the memory of the agent. The client has it in its own state, or gets
+// it from the servers, and asks again after a restart.
 func (d *Driver) StopTask(id string, timeout time.Duration, _ string) error {
 	t, err := d.taskOf(id)
 	if err != nil {
@@ -23,34 +33,115 @@ func (d *Driver) StopTask(id string, timeout time.Duration, _ string) error {
 	if t.hasEnded() {
 		return nil
 	}
+	select {
+	case <-t.done:
+		return nil
+	case err := <-d.orderStop(t, timeout, true):
+		return err
+	case <-d.ctx.Done():
+		return d.ctx.Err()
+	}
+}
+
+// orderStop lets the VM of a task end, whatever it takes. The result has the error of the next
+// try that fails. The time of the client counts more than that of the driver.
+func (d *Driver) orderStop(t *task, timeout time.Duration, isOfClient bool) <-chan error {
+	failed := make(chan error, 1)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.order == nil {
+		t.order = &stopOrder{timeout: timeout}
+		d.work.Go(func() { d.carryOut(t) })
+	}
+	if isOfClient {
+		t.order.timeout = timeout
+	}
+	t.order.waiting = append(t.order.waiting, failed)
+	return failed
+}
+
+// carryOut tries to end the VM of a task until it has ended.
+func (d *Driver) carryOut(t *task) {
+	told := ""
+	for isAgain := false; !t.hasEnded(); isAgain = true {
+		t.mu.Lock()
+		timeout := t.order.timeout
+		t.mu.Unlock()
+		err := d.stop(t, timeout, isAgain)
+		if err == nil {
+			return
+		}
+		t.mu.Lock()
+		waiting := t.order.waiting
+		t.order.waiting = nil
+		t.mu.Unlock()
+		for _, failed := range waiting {
+			failed <- err
+		}
+		if d.ctx.Err() != nil {
+			return
+		}
+		if told != err.Error() {
+			told = err.Error()
+			d.log.Warn("a VM that has to end still runs, trying again", "vm", t.vm.VMID, "error", err)
+		}
+		if !d.pause(d.times.again) {
+			return
+		}
+	}
+}
+
+// stop tries once to end the VM of a task. Without an error the task has ended.
+func (d *Driver) stop(t *task, timeout time.Duration, isAgain bool) error {
 	ctx, cancel := context.WithTimeout(d.ctx, d.times.call)
 	defer cancel()
 	host, _, err := d.awaitOpen(ctx, d.hostOpen)
 	if err != nil {
 		return err
 	}
-	return d.stop(d.ctx, host, t, timeout)
-}
-
-// stop ends the VM of a task.
-func (d *Driver) stop(ctx context.Context, host *Host, t *task, timeout time.Duration) error {
-	state, err := d.shutDown(ctx, host, t.vm.VMID, t.vm.Agent, timeout, t.done)
-	if err != nil {
-		return err
+	if isAgain {
+		// Else the time of the guest would go by while nobody can ask it, and it would be
+		// turned off as soon as the hypervisor is back.
+		if _, err := d.stateOf(d.ctx, host, t.vm.VMID); err != nil && !errors.Is(err, virt.ErrNotFound) {
+			return fmt.Errorf("the hypervisor does not answer: %w", err)
+		}
 	}
-	if !t.hasEnded() {
-		t.saw(state, nil)
+	state, hasEnded := d.askToEnd(d.ctx, host, t.vm.VMID, t.vm.Agent, timeout, t.done)
+	if !hasEnded {
+		// The next start has the same ID, and only the lock says whose VM it is.
+		unlock, err := d.lock(d.ctx, t.vm.VMID)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		if t.hasEnded() {
+			return nil
+		}
+		if state, err = d.turnOff(d.ctx, host, t.vm.VMID); err != nil {
+			return err
+		}
 	}
+	t.saw(state, nil)
 	return nil
 }
 
-// shutDown ends a VM: it asks the guest agent, then it presses the power button, and when
-// the time is over it turns the VM off. Without an error the guest cannot write any more.
+// shutDown ends a VM. Without an error the guest cannot write any more. The caller has the lock
+// of the VM.
+func (d *Driver) shutDown(ctx context.Context, host *Host, id virt.VMID, timeout time.Duration) error {
+	// Nobody knows if the guest has an agent. Without one it costs only a moment to ask.
+	if _, hasEnded := d.askToEnd(ctx, host, id, true, timeout, nil); hasEnded {
+		return nil
+	}
+	_, err := d.turnOff(ctx, host, id)
+	return err
+}
+
+// askToEnd asks the guest agent, and then it presses the power button. It returns false if the
+// guest has not ended when the time is over. It returns at once when ended is closed.
 //
 // The guest can miss the button while it boots, so it is pressed again. A hypervisor that
 // does not answer was not asked, and is asked again soon.
-func (d *Driver) shutDown(ctx context.Context, host *Host, id virt.VMID, hasAgent bool, timeout time.Duration, ended <-chan struct{}) (virt.State, error) {
-	off := virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonPowerOff}
+func (d *Driver) askToEnd(ctx context.Context, host *Host, id virt.VMID, hasAgent bool, timeout time.Duration, ended <-chan struct{}) (virt.State, bool) {
 	limited, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
@@ -70,20 +161,24 @@ func (d *Driver) shutDown(ctx context.Context, host *Host, id virt.VMID, hasAgen
 			if err != nil || state.Phase == virt.PhaseDefined {
 				state = virt.State{Phase: virt.PhaseEnded}
 			}
-			return state, nil
+			return state, true
 		}
 		again := time.NewTimer(d.times.look)
 		select {
 		case <-again.C:
 		case <-ended:
 			again.Stop()
-			return off, nil // the task knows the reason
+			return virt.State{Phase: virt.PhaseEnded}, true // the task knows the reason
 		case <-limited.Done():
 			again.Stop()
 		}
 	}
+	return virt.State{}, false
+}
 
-	limited, cancel = context.WithTimeout(ctx, d.times.clean)
+// turnOff ends a VM at once. The caller has the lock of the VM.
+func (d *Driver) turnOff(ctx context.Context, host *Host, id virt.VMID) (virt.State, error) {
+	limited, cancel := context.WithTimeout(ctx, d.times.clean)
 	defer cancel()
 	if err := host.Hypervisor.PowerOff(limited, id); err != nil {
 		return virt.State{}, fmt.Errorf("the VM %s cannot be turned off: %w", id, err)
@@ -92,7 +187,7 @@ func (d *Driver) shutDown(ctx context.Context, host *Host, id virt.VMID, hasAgen
 	if state, err := d.stateOf(limited, host, id); err == nil && state.Phase == virt.PhaseEnded {
 		return state, nil
 	}
-	return off, nil
+	return virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonPowerOff}, nil
 }
 
 func (d *Driver) stateOf(ctx context.Context, host *Host, id virt.VMID) (virt.State, error) {
@@ -212,8 +307,7 @@ func (d *Driver) tryTakeAway(r *remain) error {
 		return err
 	}
 
-	seed := seedPath(host, r.allocID, r.id)
-	for _, path := range []string{seed, seed + ".tmp", seed[:len(seed)-len(".seed")] + ".ready"} {
+	for _, path := range filesOf(host, r.allocID, r.id) {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}

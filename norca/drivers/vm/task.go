@@ -56,6 +56,7 @@ type task struct {
 	ended time.Time
 	// replaced is set when the VM with this ID belongs to a later start.
 	replaced bool
+	order    *stopOrder // nil until the VM has to end
 }
 
 func newTask(cfg *drivers.TaskConfig, vm handleState, card *virt.Connection) *task {
@@ -249,8 +250,8 @@ func (d *Driver) follow(t *task) {
 			cardAgain = time.Now().Add(d.times.again)
 		}
 		d.askReady(host, t)
-		now := d.cpuOf(t.cfg)
-		if cpu != nil && slices.Equal(now.Shared, cpu.Shared) || time.Now().Before(cpuAgain) || t.lastState().Phase == virt.PhaseUnknown {
+		now, isKnown := d.cpuOf(t.cfg)
+		if !isKnown || cpu != nil && slices.Equal(now.Shared, cpu.Shared) || time.Now().Before(cpuAgain) || t.lastState().Phase == virt.PhaseUnknown {
 			continue
 		}
 		if err := d.setCPUs(host, t, now); err != nil {
@@ -287,6 +288,8 @@ func (d *Driver) serveCard(host *Host, t *task) bool {
 	case !errors.Is(err, virt.ErrCardGone):
 		d.log.Warn("the network of a VM is not served yet", "vm", t.vm.VMID, "error", err)
 		return false
+	case t.lastState().Phase == virt.PhaseUnknown:
+		return false // after a restart of the host the VM is gone too, and that is the reason
 	}
 	// This guest never gets a network again, and a new start does. So the task fails, and
 	// its restart block decides.
@@ -294,18 +297,7 @@ func (d *Driver) serveCard(host *Host, t *task) bool {
 	t.fail(why)
 	d.log.Error(why, "vm", t.vm.VMID, "error", err)
 	d.tell(t.cfg, "The network of the VM is gone, so the VM is shut down")
-	d.work.Go(func() {
-		for !t.hasEnded() {
-			err := d.stop(d.ctx, host, t, d.times.clean)
-			if err == nil {
-				return
-			}
-			d.log.Warn("a VM without a network still runs", "vm", t.vm.VMID, "error", err)
-			if !d.pause(d.times.again) {
-				return
-			}
-		}
-	})
+	d.orderStop(t, d.times.clean, false)
 	return true
 }
 
@@ -448,6 +440,18 @@ func (d *Driver) wasReady(host *Host, t *task) bool {
 // allocDir has the files of the VMs of an allocation. Everybody can pass it, but not list
 // it: the user of the VMs has to reach a seed disk.
 func allocDir(host *Host, allocID string) string { return filepath.Join(host.RunDir, allocID) }
+
+// filesOf returns all that the driver writes for one VM.
+func filesOf(host *Host, allocID string, id virt.VMID) []string {
+	path := filepath.Join(allocDir(host, allocID), string(id))
+	files := make([]string, len(fileEnds))
+	for i, end := range fileEnds {
+		files[i] = path + end
+	}
+	return files
+}
+
+var fileEnds = []string{".seed", ".ready", ".ready.tmp"}
 
 func readyPath(host *Host, t *task) string {
 	return filepath.Join(allocDir(host, t.cfg.AllocID), string(t.vm.VMID)+".ready")

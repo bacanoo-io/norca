@@ -59,7 +59,12 @@ var (
 	_ drivers.StrayStopper      = (*Driver)(nil)
 )
 
-// Host is what the driver needs of the computer that it runs on.
+// openFunc returns the host. It does not need a hypervisor that answers.
+type openFunc func(c *Config, log hclog.Logger) (*Host, error)
+
+// Host is what the driver needs of the computer that it runs on. It is there also while the
+// daemon of the hypervisor is away: after a restart of the agent the cards of the VMs that run
+// have to be served, and a guest that was ready still is.
 type Host struct {
 	Hypervisor virt.Hypervisor
 	Disks      virt.DiskFormat
@@ -126,7 +131,7 @@ type Driver struct {
 
 	ctx    context.Context // ends with the agent. The VMs go on
 	log    hclog.Logger
-	open   func(*Config) (*Host, error)
+	open   openFunc
 	times  times
 	starts chan struct{} // has a value for each VM that starts now
 
@@ -157,7 +162,7 @@ type Driver struct {
 
 // New returns a driver that is off until SetConfig turns it on. It calls open then, and
 // again as long as open returns an error. When ctx ends, the driver lets go of the host.
-func New(ctx context.Context, log hclog.Logger, open func(*Config) (*Host, error)) *Driver {
+func New(ctx context.Context, log hclog.Logger, open openFunc) *Driver {
 	return &Driver{
 		ctx:       ctx,
 		log:       log.Named(pluginName),
@@ -284,7 +289,7 @@ func (d *Driver) openHost() error {
 	d.mu.Lock()
 	config := *d.config
 	d.mu.Unlock()
-	host, err := d.open(&config)
+	host, err := d.open(&config, d.log)
 	if err != nil {
 		return err
 	}

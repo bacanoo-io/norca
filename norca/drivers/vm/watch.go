@@ -93,11 +93,9 @@ func (d *Driver) happened(event virt.Event) {
 // compare looks for tasks whose VM is not as the driver knows it.
 func (d *Driver) compare(host *Host) error {
 	tasks := d.allTasks() // before the list, so that a VM that starts now is not missed in it
-	ctx, cancel := context.WithTimeout(d.ctx, d.times.call)
-	defer cancel()
-	vms, err := host.Hypervisor.List(ctx)
+	vms, err := d.list(d.ctx, host)
 	if err != nil {
-		return fmt.Errorf("no list of the VMs: %w", err)
+		return err
 	}
 	there := map[virt.VMID]virt.Info{}
 	for _, vm := range vms {

@@ -607,11 +607,214 @@ func TestStop_LastMoment(t *testing.T) {
 		a := newAgent(t, h)
 		cfg := newConfig(t, h)
 		a.start(cfg)
-		task, err := a.taskOf(cfg.ID)
-		must.NoError(t, err)
-		h.IgnoreShutdown()
-		state, err := a.shutDown(t.Context(), &Host{Hypervisor: lastMoment{h.Fake}}, vmOf(cfg), true, 0, task.done)
+		state, err := a.turnOff(t.Context(), &Host{Hypervisor: lastMoment{h.Fake}}, vmOf(cfg))
 		must.NoError(t, err)
 		must.Eq(t, virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonShutdown}, state)
+	})
+}
+
+// The client asks for a stop five times and then only waits. A hypervisor can be away longer.
+func TestStop_GoesOn(t *testing.T) {
+	ci.Parallel(t)
+	bubble(t, func(t *testing.T, h *host) {
+		a := newAgent(t, h)
+		cfg := newConfig(t, h)
+		a.start(cfg)
+		result := a.wait(cfg.ID)
+		h.Lose()
+		for _, pause := range []time.Duration{5, 20, 80, 120, 120} {
+			must.Error(t, a.StopTask(cfg.ID, 30*time.Second, ""))
+			time.Sleep(pause * time.Second)
+		}
+		time.Sleep(time.Hour)
+		mustRun(t, result)
+		h.Return()
+		must.True(t, mustEnd(t, result).Successful())
+		must.False(t, h.Alive(vmOf(cfg)))
+		must.NoError(t, a.StopTask(cfg.ID, 30*time.Second, ""))
+
+		// Nothing goes on after that.
+		calls := h.Calls("PowerOff") + h.Calls("Shutdown")
+		time.Sleep(5 * time.Minute)
+		must.Eq(t, calls, h.Calls("PowerOff")+h.Calls("Shutdown"))
+	})
+}
+
+// Several calls for one task are one stop with the time of the last one.
+func TestStop_Once(t *testing.T) {
+	ci.Parallel(t)
+	bubble(t, func(t *testing.T, h *host) {
+		a := newAgent(t, h)
+		cfg := newConfig(t, h)
+		a.start(cfg)
+		h.IgnoreShutdown()
+		h.Fail("PowerOff", errTest)
+		calls := h.Calls("PowerOff")
+		results := make(chan error, 3)
+		for range 3 {
+			go func() { results <- a.StopTask(cfg.ID, 10*time.Second, "") }()
+		}
+		for range 3 {
+			must.ErrorIs(t, <-results, errTest)
+		}
+		must.Eq(t, calls+1, h.Calls("PowerOff"))
+		begin := time.Now()
+		h.Fail("PowerOff", nil)
+		must.NoError(t, a.StopTask(cfg.ID, 20*time.Second, ""))
+		must.Eq(t, a.times.again+20*time.Second, time.Since(begin))
+	})
+}
+
+// A stop that still goes on when the client destroys the task does not turn off the next start.
+func TestStop_LeavesTheNextStart(t *testing.T) {
+	ci.Parallel(t)
+	bubble(t, func(t *testing.T, h *host) {
+		a := newAgent(t, h)
+		cfg := newConfig(t, h)
+		a.start(cfg)
+		h.IgnoreShutdown()
+		go func() { _ = a.StopTask(cfg.ID, 30*time.Second, "") }()
+		time.Sleep(29500 * time.Millisecond)
+		must.NoError(t, a.DestroyTask(cfg.ID, true))
+		again := cfg.Copy()
+		again.ID += "2"
+		a.start(again)
+		mustRun(t, a.wait(again.ID))
+		must.True(t, h.Alive(vmOf(cfg)))
+	})
+}
+
+// The end of the agent ends a stop. The client asks the next agent again.
+func TestStop_AgentEnds(t *testing.T) {
+	ci.Parallel(t)
+	bubble(t, func(t *testing.T, h *host) {
+		first := newAgent(t, h)
+		cfg := newConfig(t, h)
+		handle := first.start(cfg)
+		h.Lose()
+		must.Error(t, first.StopTask(cfg.ID, 10*time.Second, ""))
+		done := make(chan error, 1)
+		go func() { done <- first.StopTask(cfg.ID, time.Hour, "") }()
+		time.Sleep(2 * time.Second) // it waits for the next try
+		first.stop()
+		must.ErrorIs(t, <-done, context.Canceled)
+		h.Return()
+
+		a := newAgent(t, h)
+		must.NoError(t, a.RecoverTask(handle))
+		mustRun(t, a.wait(cfg.ID))
+		must.NoError(t, a.StopTask(cfg.ID, 10*time.Second, ""))
+		must.False(t, h.Alive(vmOf(cfg)))
+	})
+}
+
+// The file with the cores can be away for a moment. An empty answer would mean all cores.
+func TestCores_NoAnswer(t *testing.T) {
+	ci.Parallel(t)
+	bubble(t, func(t *testing.T, h *host) {
+		cfg := newConfig(t, h)
+		group := cfg.Resources.LinuxResources.CpusetCgroupPath
+		must.NoError(t, os.MkdirAll(group, 0o755))
+		file := filepath.Join(group, "cpuset.cpus")
+		must.NoError(t, os.WriteFile(file, []byte("0-1\n"), 0o644))
+		first := newAgent(t, h)
+		handle := first.start(cfg)
+		first.stop()
+		a := newAgent(t, h)
+		must.NoError(t, a.RecoverTask(handle))
+		for _, text := range []string{"", "\n", "x"} {
+			must.NoError(t, os.WriteFile(file, []byte(text), 0o644))
+			time.Sleep(10 * time.Second)
+			synctest.Wait() // the driver has the file open for a moment
+		}
+		must.NoError(t, os.Remove(file))
+		time.Sleep(10 * time.Second)
+		must.Zero(t, h.Calls("SetCPUs"))
+		must.NoError(t, os.WriteFile(file, []byte("2-3\n"), 0o644))
+		time.Sleep(10 * time.Second)
+		must.Eq(t, []int{2, 3}, h.Spec(vmOf(cfg)).CPU.Shared)
+	})
+}
+
+func TestDestroy_HalfAFile(t *testing.T) {
+	ci.Parallel(t)
+	bubble(t, func(t *testing.T, h *host) {
+		a := newAgent(t, h)
+		cfg := newConfig(t, h)
+		a.start(cfg)
+		ready := readyPath(a.opened(), &task{cfg: cfg, vm: handleState{VMID: vmOf(cfg)}})
+		must.NoError(t, os.WriteFile(ready+".tmp", nil, 0o600)) // the agent ended while it wrote
+		must.NoError(t, a.DestroyTask(cfg.ID, true))
+		h.mustBeClean(t)
+	})
+}
+
+// Whenever the hypervisor comes back, the guest has all its time to shut down.
+func TestStop_WholeTimeAfterAGap(t *testing.T) {
+	ci.Parallel(t)
+	for gap := 30 * time.Second; gap < 80*time.Second; gap += 7 * time.Second {
+		t.Run(gap.String(), func(t *testing.T) {
+			bubble(t, func(t *testing.T, h *host) {
+				a := newAgent(t, h)
+				cfg := newConfig(t, h)
+				a.start(cfg)
+				result := a.wait(cfg.ID)
+				h.IgnoreShutdown()
+				h.Lose()
+				must.Error(t, a.StopTask(cfg.ID, 30*time.Second, ""))
+				time.Sleep(gap)
+				h.Return()
+				begin := time.Now()
+				must.ErrorContains(t, mustEnd(t, result).Err, "turned off")
+				must.Between(t, 30*time.Second, time.Since(begin), 30*time.Second+a.times.again)
+				must.LessEq(t, 2, strings.Count(h.log.String(), "still runs, trying again"))
+			})
+		})
+	}
+}
+
+// The next start of the task has the same VM ID. An old order to stop is not for it.
+func TestStop_OldOrder(t *testing.T) {
+	ci.Parallel(t)
+	begin := func(t *testing.T, h *host) (*agent, *drivers.TaskConfig, *drivers.TaskConfig) {
+		a := newAgent(t, h)
+		cfg := newConfig(t, h)
+		a.start(cfg)
+		h.IgnoreShutdown()
+		again := cfg.Copy()
+		again.ID += "2"
+		return a, cfg, again
+	}
+	t.Run("between two tries", func(t *testing.T) {
+		bubble(t, func(t *testing.T, h *host) {
+			a, cfg, again := begin(t, h)
+			h.Fail("PowerOff", errTest)
+			must.Error(t, a.StopTask(cfg.ID, time.Second, ""))
+			h.Fail("PowerOff", nil)
+			a.start(again)
+			calls := h.Calls("ShutdownGuest") + h.Calls("Shutdown")
+			mustRun(t, a.wait(again.ID))
+			must.Eq(t, calls, h.Calls("ShutdownGuest")+h.Calls("Shutdown"))
+		})
+	})
+	t.Run("before it is turned off", func(t *testing.T) {
+		bubble(t, func(t *testing.T, h *host) {
+			a, cfg, again := begin(t, h)
+			stopped := make(chan error, 1)
+			go func() { stopped <- a.StopTask(cfg.ID, 10*time.Second, "") }()
+			time.Sleep(9 * time.Second)
+			release := h.Hang("PowerOff") // the start still takes the old VM away when the time is over
+			started := make(chan error, 1)
+			go func() {
+				_, _, err := a.StartTask(again)
+				started <- err
+			}()
+			time.Sleep(3 * time.Second)
+			release()
+			must.NoError(t, <-started)
+			must.NoError(t, <-stopped)
+			mustRun(t, a.wait(again.ID))
+			must.True(t, h.Alive(vmOf(again)))
+		})
 	})
 }

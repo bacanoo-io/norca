@@ -5,6 +5,8 @@ package vm
 
 import (
 	"context"
+	"os"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -345,4 +347,201 @@ func TestIsOurs(t *testing.T) {
 	must.ErrorIs(t, err, context.DeadlineExceeded)
 	unlock()
 	must.False(t, d.isOurs(ofAlloc(alloc)))
+}
+
+// The host was started again. Its network is gone too, and that is not why the VM ended.
+func TestRecover_HostRestart(t *testing.T) {
+	ci.Parallel(t)
+	bubble(t, func(t *testing.T, h *host) {
+		first := newAgent(t, h)
+		cfg := newConfig(t, h)
+		handle := first.start(cfg)
+		first.stop()
+		h.Reboot()
+		h.net.EndNetwork(cfg.NetworkIsolation.Path)
+		h.Fail("State", errTest)
+		a := newAgent(t, h)
+		must.NoError(t, a.RecoverTask(handle))
+		result := a.wait(cfg.ID)
+		time.Sleep(10 * time.Second)
+		h.Fail("State", nil)
+		must.ErrorContains(t, mustEnd(t, result).Err, "host was started again")
+		must.SliceEmpty(t, a.told())
+	})
+}
+
+// The agent starts while the daemon is away. The cards are served and the guest stays ready.
+func TestRecover_WithoutTheDaemon(t *testing.T) {
+	ci.Parallel(t)
+	bubble(t, func(t *testing.T, h *host) {
+		first := newAgent(t, h)
+		cfg := newConfig(t, h)
+		handle := first.start(cfg)
+		time.Sleep(5 * time.Second)
+		ready, err := first.TaskReady(cfg.ID)
+		must.NoError(t, err)
+		must.True(t, ready)
+		first.stop()
+
+		h.Lose()
+		var works atomic.Bool
+		h.group = groupWhen(&works)
+		a := newAgent(t, h)
+		must.NoError(t, a.RecoverTask(handle))
+		synctest.Wait()
+		ready, err = a.TaskReady(cfg.ID)
+		must.NoError(t, err)
+		must.True(t, ready)
+		time.Sleep(2 * time.Second)
+		must.Eq(t, 1, h.net.Calls("Resume"))
+		must.Eq(t, drivers.TaskStateUnknown, a.state(cfg.ID))
+		must.Eq(t, drivers.HealthStateUnhealthy, a.fingerprint(t.Context(), map[string]string{}).Health)
+
+		h.Return()
+		works.Store(true)
+		mustRun(t, a.wait(cfg.ID))
+		must.Eq(t, drivers.TaskStateRunning, a.state(cfg.ID))
+		must.Eq(t, drivers.HealthStateHealthy, a.fingerprint(t.Context(), map[string]string{}).Health)
+	})
+}
+
+// A VM of an old node ID runs. Its card and its seed belong to it.
+func TestStrays_OtherNode(t *testing.T) {
+	ci.Parallel(t)
+	bubble(t, func(t *testing.T, h *host) {
+		old, gone := newConfig(t, h), newConfig(t, h)
+		a := newAgent(t, h)
+		for _, cfg := range []*drivers.TaskConfig{old, gone} {
+			_, err := h.net.Connect(t.Context(), &virt.CardConfig{ID: vmOf(cfg), Name: cardName, Network: cfg.AllocID})
+			must.NoError(t, err)
+			must.NoError(t, os.MkdirAll(allocDir(a.opened(), cfg.AllocID), 0o711))
+			must.NoError(t, os.WriteFile(seedPath(a.opened(), cfg.AllocID, vmOf(cfg)), nil, 0o600))
+		}
+		h.SetOthers(virt.Info{ID: vmOf(old), Owner: virt.Owner{NodeID: "old", AllocID: old.AllocID, Task: "vm"}})
+		h.Fail("ListOthers", errTest)
+		_, err := a.NodeVMs(t.Context())
+		must.NoError(t, err)
+		time.Sleep(10 * time.Minute)
+		must.SliceLen(t, 2, h.net.Connections(), must.Sprint("nobody knew whose they are"))
+		must.DirExists(t, allocDir(a.opened(), gone.AllocID))
+
+		h.Fail("ListOthers", nil)
+		time.Sleep(10 * time.Minute)
+		must.SliceLen(t, 1, h.net.Connections())
+		must.Eq(t, vmOf(old), h.net.Connections()[0].Config.ID)
+		must.FileExists(t, seedPath(a.opened(), old.AllocID, vmOf(old)))
+		must.DirNotExists(t, allocDir(a.opened(), gone.AllocID))
+	})
+}
+
+// onlyHypervisor cannot say if there are VMs of another node ID.
+type onlyHypervisor struct{ virt.Hypervisor }
+
+func TestStrays_NobodyKnowsOthers(t *testing.T) {
+	ci.Parallel(t)
+	bubble(t, func(t *testing.T, h *host) {
+		h.hypervisor = onlyHypervisor{h.Fake}
+		_, err := h.net.Connect(t.Context(), &virt.CardConfig{ID: "norca-old-vm", Name: cardName, Network: "old"})
+		must.NoError(t, err)
+		a := newAgent(t, h)
+		_, err = a.NodeVMs(t.Context())
+		must.NoError(t, err)
+		time.Sleep(10 * time.Minute)
+		must.SliceLen(t, 1, h.net.Connections())
+	})
+}
+
+// slowNetwork holds the first Disconnect that has only the ID and the name of a card.
+type slowNetwork struct {
+	virt.HostNetwork
+	began, goOn chan struct{}
+	isLater     atomic.Bool
+}
+
+func (n *slowNetwork) Disconnect(ctx context.Context, c *virt.Connection) error {
+	if !n.isLater.Swap(true) {
+		close(n.began)
+		<-n.goOn
+	}
+	return n.HostNetwork.Disconnect(ctx, c)
+}
+
+// A start begins while the card of an old VM with the same ID is taken away. The start waits.
+func TestStrays_AndAStart(t *testing.T) {
+	ci.Parallel(t)
+	bubble(t, func(t *testing.T, h *host) {
+		cfg := newConfig(t, h)
+		_, err := h.net.Connect(t.Context(), &virt.CardConfig{ID: vmOf(cfg), Name: cardName, Network: "old"})
+		must.NoError(t, err)
+		slow := &slowNetwork{HostNetwork: h.net, began: make(chan struct{}), goOn: make(chan struct{})}
+		h.network = slow
+		a := newAgent(t, h)
+		_, err = a.NodeVMs(t.Context())
+		must.NoError(t, err)
+		<-slow.began
+		started := make(chan error, 1)
+		go func() {
+			_, _, err := a.StartTask(cfg)
+			started <- err
+		}()
+		synctest.Wait()
+		close(slow.goOn)
+		must.NoError(t, <-started)
+		synctest.Wait()
+		must.True(t, h.Alive(vmOf(cfg)))
+		must.SliceLen(t, 1, h.net.Connections())
+		must.Eq(t, cfg.NetworkIsolation.Path, h.net.Connections()[0].Config.Network)
+	})
+}
+
+// The client asks first, so this is only a second guard.
+func TestStopStray_WithATask(t *testing.T) {
+	ci.Parallel(t)
+	bubble(t, func(t *testing.T, h *host) {
+		a := newAgent(t, h)
+		cfg := newConfig(t, h)
+		a.start(cfg)
+		vm := drivers.NodeVM{AllocID: cfg.AllocID, Task: cfg.Name, StartID: cfg.ID}
+		must.ErrorContains(t, a.StopStray(t.Context(), vm, "a test"), "has a task")
+		must.True(t, h.Alive(vmOf(cfg)))
+	})
+}
+
+// A list that hangs does not hold up the starts.
+func TestStopStray_ListHangs(t *testing.T) {
+	ci.Parallel(t)
+	bubble(t, func(t *testing.T, h *host) {
+		a := newAgent(t, h)
+		cfg := newConfig(t, h)
+		h.Hang("List")
+		begin := time.Now()
+		_, err := a.NodeVMs(t.Context())
+		must.ErrorIs(t, err, context.DeadlineExceeded)
+		must.Error(t, a.StopStray(t.Context(), drivers.NodeVM{AllocID: cfg.AllocID, Task: cfg.Name, StartID: "old"}, "a test"))
+		must.Eq(t, 2*a.times.call, time.Since(begin))
+		a.start(cfg)
+	})
+}
+
+func TestIfUnused(t *testing.T) {
+	ci.Parallel(t)
+	bubble(t, func(t *testing.T, h *host) {
+		a := newAgent(t, h)
+		cfg := newConfig(t, h)
+		a.start(cfg)
+		called := func(id virt.VMID) (is bool) {
+			ctx, cancel := contextWithin(t, time.Second)
+			defer cancel()
+			a.ifUnused(ctx, id, func() { is = true })
+			return is
+		}
+		must.False(t, called(vmOf(cfg)))
+		other := vmOf(newConfig(t, h))
+		must.True(t, called(other))
+		unlock, err := a.lock(t.Context(), other)
+		must.NoError(t, err)
+		must.False(t, called(other))
+		unlock()
+		must.True(t, called(other))
+	})
 }

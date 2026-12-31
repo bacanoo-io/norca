@@ -214,7 +214,7 @@ func TestDriver_Off(t *testing.T) {
 	ci.Parallel(t)
 	bubble(t, func(t *testing.T, h *host) {
 		ctx, cancel := context.WithCancel(t.Context())
-		d := New(ctx, hclog.NewNullLogger(), func(*Config) (*Host, error) {
+		d := New(ctx, hclog.NewNullLogger(), func(*Config, hclog.Logger) (*Host, error) {
 			t.Error("the host was opened")
 			return nil, errTest
 		})
@@ -259,7 +259,7 @@ func TestSetConfig_Again(t *testing.T) {
 	ci.Parallel(t)
 	bubble(t, func(t *testing.T, h *host) {
 		a := newAgent(t, h)
-		a.Driver.open = func(*Config) (*Host, error) {
+		a.Driver.open = func(*Config, hclog.Logger) (*Host, error) {
 			t.Error("the host was opened again")
 			return nil, errTest
 		}
@@ -279,7 +279,7 @@ func TestDriver_HostOpensLater(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				begin := time.Now()
-				d := New(ctx, hclog.NewNullLogger(), func(*Config) (*Host, error) {
+				d := New(ctx, hclog.NewNullLogger(), func(*Config, hclog.Logger) (*Host, error) {
 					if !works || time.Since(begin) < time.Minute {
 						return nil, errTest
 					}

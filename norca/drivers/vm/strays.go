@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -44,8 +45,7 @@ func (d *Driver) StopLeftover(ctx context.Context, start *drivers.TaskStart, tim
 		return false, fmt.Errorf("the hypervisor does not say if a VM is left: %w", err)
 	}
 	if found = !isOver(state, err); found {
-		// Nobody knows if the guest has an agent. Without one it costs only a moment to ask.
-		if _, err := d.shutDown(ctx, host, id, true, timeout, nil); err != nil {
+		if err := d.shutDown(ctx, host, id, timeout); err != nil {
 			return true, err
 		}
 	}
@@ -67,9 +67,9 @@ func (d *Driver) NodeVMs(ctx context.Context) ([]drivers.NodeVM, error) {
 	if err != nil {
 		return nil, err
 	}
-	vms, err := host.Hypervisor.List(ctx)
+	vms, err := d.list(ctx, host)
 	if err != nil {
-		return nil, fmt.Errorf("the hypervisor does not list its VMs: %w", err)
+		return nil, err
 	}
 	all := make([]drivers.NodeVM, 0, len(vms))
 	for _, vm := range vms {
@@ -100,9 +100,12 @@ func (d *Driver) StopStray(ctx context.Context, vm drivers.NodeVM, why string) e
 	}
 	defer unlock()
 
-	vms, err := host.Hypervisor.List(ctx)
+	if d.isUsed(func(other virt.VMID) bool { return other == id }) {
+		return fmt.Errorf("the VM %s has a task here", id)
+	}
+	vms, err := d.list(ctx, host)
 	if err != nil {
-		return fmt.Errorf("the hypervisor does not list its VMs: %w", err)
+		return err
 	}
 	at := slices.IndexFunc(vms, func(info virt.Info) bool { return info.ID == id })
 	if at < 0 || vms[at].Owner.Start != vm.StartID {
@@ -110,20 +113,31 @@ func (d *Driver) StopStray(ctx context.Context, vm drivers.NodeVM, why string) e
 	}
 	d.log.Info("shutting down a VM that belongs to nobody", "vm", id, "reason", why)
 	if !isOver(vms[at].State, nil) {
-		if _, err := d.shutDown(ctx, host, id, true, strayTimeout, nil); err != nil {
+		if err := d.shutDown(ctx, host, id, strayTimeout); err != nil {
 			return err
 		}
 	}
 	return d.takeAway(&remain{id: id, allocID: vm.AllocID})
 }
 
+func (d *Driver) list(ctx context.Context, host *Host) ([]virt.Info, error) {
+	ctx, cancel := context.WithTimeout(ctx, d.times.call)
+	defer cancel()
+	vms, err := host.Hypervisor.List(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("the hypervisor does not list its VMs: %w", err)
+	}
+	return vms, nil
+}
+
 // removeUnowned takes away the cards and the seeds of VMs that nobody knows, and names their
-// disks.
+// disks. It does nothing until it knows all VMs of this host, also those of another node ID.
 func (d *Driver) removeUnowned() {
 	d.mu.Lock()
 	host, disks, isKnown := d.host, d.disks, d.allKnown
 	d.mu.Unlock()
-	if !isKnown {
+	other, ok := host.Hypervisor.(virt.OtherNodes)
+	if !isKnown || !ok {
 		return
 	}
 	ctx, cancel := context.WithTimeout(d.ctx, d.times.clean)
@@ -132,33 +146,35 @@ func (d *Driver) removeUnowned() {
 	// of its VM before it makes anything, and gives it back when it has a task.
 	cards, cardErr := host.Network.Cards(ctx)
 	dirs, dirErr := os.ReadDir(host.RunDir)
-	vms, err := host.Hypervisor.List(ctx)
-	if err := errors.Join(cardErr, dirErr, err); err != nil {
+	vms, listErr := d.list(ctx, host)
+	others, err := other.ListOthers(ctx)
+	if err := errors.Join(cardErr, dirErr, listErr, err); err != nil {
 		d.log.Warn("cannot look for what is left of old VMs", "error", err)
 		return
 	}
+	all := slices.Concat(vms, others)
 	isOwned := func(id virt.VMID) bool {
-		return slices.ContainsFunc(vms, func(vm virt.Info) bool { return vm.ID == id }) ||
+		return slices.ContainsFunc(all, func(vm virt.Info) bool { return vm.ID == id }) ||
 			d.isOurs(func(other virt.VMID) bool { return other == id })
 	}
 	for _, card := range cards {
 		if isOwned(card.ID) {
 			continue
 		}
-		d.log.Info("taking away the network card of a VM that is gone", "vm", card.ID)
-		if err := host.Network.Disconnect(ctx, &virt.Connection{Config: virt.CardConfig{ID: card.ID, Name: card.Name}}); err != nil {
-			d.log.Warn("a network card of a VM that is gone is left", "vm", card.ID, "error", err)
-		}
+		d.ifUnused(ctx, card.ID, func() {
+			d.log.Info("taking away the network card of a VM that is gone", "vm", card.ID)
+			if err := host.Network.Disconnect(ctx, &virt.Connection{Config: virt.CardConfig{ID: card.ID, Name: card.Name}}); err != nil {
+				d.log.Warn("a network card of a VM that is gone is left", "vm", card.ID, "error", err)
+			}
+		})
 	}
 	for _, dir := range dirs {
 		alloc := dir.Name()
 		if !dir.IsDir() || !helper.IsUUID(alloc) || d.isOurs(ofAlloc(alloc)) ||
-			slices.ContainsFunc(vms, func(vm virt.Info) bool { return vm.Owner.AllocID == alloc }) {
+			slices.ContainsFunc(all, func(vm virt.Info) bool { return vm.Owner.AllocID == alloc }) {
 			continue
 		}
-		if err := os.RemoveAll(allocDir(host, alloc)); err != nil {
-			d.log.Warn("the seed disk of a VM that is gone is left", "error", err)
-		}
+		d.removeFiles(ctx, allocDir(host, alloc))
 	}
 
 	var notes []string
@@ -167,14 +183,8 @@ func (d *Driver) removeUnowned() {
 			notes = append(notes, "a disk of no VM: "+path)
 		}
 	}
-	if other, ok := host.Hypervisor.(virt.OtherNodes); ok {
-		others, err := other.ListOthers(ctx)
-		if err != nil {
-			d.log.Warn("cannot look for VMs of another node ID", "error", err)
-		}
-		for _, vm := range others {
-			notes = append(notes, fmt.Sprintf("a VM of the node ID %s, which this host has no more: %s", vm.Owner.NodeID, vm.ID))
-		}
+	for _, vm := range others {
+		notes = append(notes, fmt.Sprintf("a VM of the node ID %s, which this host has no more: %s", vm.Owner.NodeID, vm.ID))
 	}
 	d.mu.Lock()
 	before := d.notes
@@ -184,6 +194,41 @@ func (d *Driver) removeUnowned() {
 		if !slices.Contains(before, note) {
 			d.log.Warn("something here belongs to nobody, and only an operator can say if it is needed", "what", note)
 		}
+	}
+}
+
+// removeFiles removes the directory of an allocation whose VMs are gone.
+func (d *Driver) removeFiles(ctx context.Context, dir string) {
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		d.log.Warn("cannot look for the files of VMs that are gone", "error", err)
+		return
+	}
+	for _, file := range files {
+		for _, end := range fileEnds {
+			id, ok := strings.CutSuffix(file.Name(), end)
+			if !ok {
+				continue
+			}
+			d.ifUnused(ctx, virt.VMID(id), func() {
+				if err := os.Remove(filepath.Join(dir, file.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+					d.log.Warn("a file of a VM that is gone is left", "vm", id, "error", err)
+				}
+			})
+		}
+	}
+	_ = os.Remove(dir) // stays if a start has made a file in it since
+}
+
+// ifUnused calls f if the VM belongs to nobody. No start of it can begin before f returns.
+func (d *Driver) ifUnused(ctx context.Context, id virt.VMID, f func()) {
+	unlock, err := d.lock(ctx, id)
+	if err != nil {
+		return // the next pass sees it again
+	}
+	defer unlock()
+	if !d.isUsed(func(other virt.VMID) bool { return other == id }) {
+		f()
 	}
 }
 
@@ -197,12 +242,20 @@ func ofAlloc(allocID string) func(virt.VMID) bool {
 // later.
 func (d *Driver) isOurs(is func(virt.VMID) bool) bool {
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	for id := range d.busy {
 		if is(id) {
+			d.mu.Unlock()
 			return true
 		}
 	}
+	d.mu.Unlock()
+	return d.isUsed(is)
+}
+
+// isUsed is isOurs for a caller that has the lock of the VM itself.
+func (d *Driver) isUsed(is func(virt.VMID) bool) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	for id := range d.remains {
 		if is(id) {
 			return true

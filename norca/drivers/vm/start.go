@@ -316,6 +316,7 @@ func (s *start) makeSpec() error {
 	s.d.mu.Lock()
 	nodeID := s.d.config.NodeID
 	s.d.mu.Unlock()
+	cpu, _ := s.d.cpuOf(s.cfg) // if the shared cores are not known, follow sets them later
 	s.spec = &virt.Spec{
 		ID: s.id,
 		Owner: virt.Owner{
@@ -323,7 +324,7 @@ func (s *start) makeSpec() error {
 			AllocID: s.cfg.AllocID, Task: s.cfg.Name, Start: s.cfg.ID,
 		},
 		VCPUs:       vcpus,
-		CPU:         s.d.cpuOf(s.cfg),
+		CPU:         cpu,
 		MemoryBytes: guest,
 		LimitBytes:  reserved + limitExtra,
 		Firmware:    virt.Firmware(s.config.Firmware),
@@ -338,10 +339,12 @@ func (s *start) makeSpec() error {
 // cpuOf returns the share of a task in the cores of the host. The client changes the shared
 // cores when tasks with cores of their own come and go. It writes them into the control group
 // of the task, where no VM is, together with the cores of the task itself.
-func (d *Driver) cpuOf(cfg *drivers.TaskConfig) virt.CPU {
-	cpu := virt.CPU{Weight: virt.CPUWeightNormal}
+//
+// isKnown is false if that cannot be read now. No shared cores would mean all of them.
+func (d *Driver) cpuOf(cfg *drivers.TaskConfig) (cpu virt.CPU, isKnown bool) {
+	cpu.Weight = virt.CPUWeightNormal
 	if cfg.Resources == nil || cfg.Resources.NomadResources == nil {
-		return cpu
+		return cpu, true
 	}
 	for _, core := range cfg.Resources.NomadResources.Cpu.ReservedCores {
 		cpu.Dedicated = append(cpu.Dedicated, int(core))
@@ -355,11 +358,11 @@ func (d *Driver) cpuOf(cfg *drivers.TaskConfig) virt.CPU {
 	if linux := cfg.Resources.LinuxResources; linux != nil && linux.CpusetCgroupPath != "" {
 		text, err := os.ReadFile(filepath.Join(linux.CpusetCgroupPath, "cpuset.cpus"))
 		if err != nil {
-			return cpu
+			return cpu, false
 		}
 		set, err := cpuset.Parse(strings.TrimSpace(string(text)))
-		if err != nil {
-			return cpu
+		if err != nil || set.Size() == 0 {
+			return cpu, false
 		}
 		for _, core := range set.ToSlice() {
 			if !slices.Contains(cpu.Dedicated, int(core)) {
@@ -367,7 +370,7 @@ func (d *Driver) cpuOf(cfg *drivers.TaskConfig) virt.CPU {
 			}
 		}
 	}
-	return cpu
+	return cpu, true
 }
 
 func (s *start) cardConfig() (*virt.CardConfig, error) {

@@ -210,7 +210,7 @@ func newAgent(t *testing.T, h *host) *agent {
 	ctx, cancel := context.WithCancel(t.Context())
 	log := hclog.New(&hclog.LoggerOptions{Level: hclog.Trace, Output: h.log})
 	a := &agent{t: t, host: h}
-	a.Driver = New(ctx, log, func(*Config) (*Host, error) {
+	a.Driver = New(ctx, log, func(*Config, hclog.Logger) (*Host, error) {
 		return &Host{Hypervisor: h.hypervisor, Disks: virttest.NewDisks(), Network: h.network, RunDir: h.runDir,
 			Group: func(ctx context.Context) (int, error) { return h.group(ctx) }}, nil
 	})
