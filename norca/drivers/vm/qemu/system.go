@@ -85,31 +85,66 @@ func (s system) qemu(id virt.VMID) (pid int, start uint64, err error) {
 	if err != nil {
 		return 0, 0, err
 	}
-	pid, err = strconv.Atoi(strings.TrimSpace(string(text)))
-	if err != nil {
-		return 0, 0, err
-	}
-	start, alive, err := s.process(pid)
-	if err != nil || !alive {
-		return 0, 0, err
+	if pid, err = strconv.Atoi(strings.TrimSpace(string(text))); err != nil {
+		return s.byName(id) // libvirt did not write it to the end
 	}
 	// The file can be an old one, and the number belong to another process now.
-	line, err := os.ReadFile(s.path(fmt.Sprintf("/proc/%d/cmdline", pid)))
-	if isGone(err) {
+	isIt, start, err := s.runs(pid, id)
+	if err != nil {
+		return 0, 0, fmt.Errorf("the QEMU of %s: %w", id, err)
+	}
+	if !isIt {
 		return 0, 0, nil
 	}
+	return pid, start, nil
+}
+
+// byName looks at all processes of the host.
+func (s system) byName(id virt.VMID) (pid int, start uint64, err error) {
+	entries, err := os.ReadDir(s.path("/proc"))
 	if err != nil {
 		return 0, 0, err
 	}
-	for arg := range strings.SplitSeq(string(line), "\x00") {
-		if name, _, _ := strings.Cut(arg, ","); name == "guest="+string(id) {
+	for _, e := range entries {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil {
+			continue
+		}
+		isIt, start, err := s.runs(pid, id)
+		if err != nil {
+			return 0, 0, fmt.Errorf("the number of the QEMU of %s cannot be read, and: %w", id, err)
+		}
+		if isIt {
 			return pid, start, nil
 		}
 	}
-	if len(line) == 0 {
-		return 0, 0, fmt.Errorf("the process %d has no command line", pid) // its first thread has ended
-	}
 	return 0, 0, nil
+}
+
+// runs says if a process is the QEMU of a VM.
+func (s system) runs(pid int, id virt.VMID) (isIt bool, start uint64, err error) {
+	start, alive, err := s.process(pid)
+	if err != nil || !alive {
+		return false, 0, err
+	}
+	line, err := os.ReadFile(s.path(fmt.Sprintf("/proc/%d/cmdline", pid)))
+	if isGone(err) {
+		return false, 0, nil
+	}
+	if err != nil {
+		return false, 0, err
+	}
+	for arg := range strings.SplitSeq(string(line), "\x00") {
+		if name, _, _ := strings.Cut(arg, ","); name == "guest="+string(id) {
+			return true, start, nil
+		}
+	}
+	// A QEMU has no command line any more when its first thread has ended. A thread
+	// of the kernel never has one.
+	if len(line) == 0 && strings.HasPrefix(s.read(fmt.Sprintf("/proc/%d/comm", pid)), "qemu") {
+		return false, 0, fmt.Errorf("the process %d has no command line", pid)
+	}
+	return false, 0, nil
 }
 
 // living returns the number of the QEMU of this VM, or 0 if there is none. After

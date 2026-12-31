@@ -191,6 +191,7 @@ func (f *fakeHost) run(d *fakeDomain) {
 	d.pid, d.state, d.reason = f.lastPID, golibvirt.DomainRunning, 1
 	dir := fmt.Sprintf("/proc/%d/", d.pid)
 	f.write(dir+"stat", stat(d.pid, "S", uint64(d.pid)*10))
+	f.write(dir+"comm", "qemu (x) y\n")
 	f.write(dir+"cmdline", "/usr/bin/qemu-system-x86_64\x00-name\x00guest="+d.dom.Name+",debug-threads=on\x00-S\x00")
 	f.write(dir+"cgroup", "0::/norcavm.slice/"+d.dom.Name+"/libvirt/emulator\n")
 	f.write("/sys/fs/cgroup/norcavm.slice/"+d.dom.Name+"/libvirt/memory.current", "4096\n")

@@ -1206,6 +1206,38 @@ func TestList_AllLost(t *testing.T) {
 	back()
 }
 
+// TestList_BadPIDFile: a file without a number, or with one that belongs to something
+// else now, is no reason to have no list.
+func TestList_BadPIDFile(t *testing.T) {
+	const old = "/run/libvirt/qemu/norca-old-vm.pid"
+	for name, text := range map[string]string{"empty": "", "no number": "x", "thread of the kernel": "55"} {
+		t.Run(name, func(t *testing.T) {
+			own := virt.PhaseRunning // of a VM with such a file
+			if text == "55" {
+				own = virt.PhaseUnknown
+			}
+			f, h, _ := testHypervisor(t)
+			s, id := startVM(t, h)
+			f.write("/proc/55/stat", stat(55, "S", 5))
+			f.write("/proc/55/comm", "kworker/0:1\n")
+			f.write("/proc/55/cmdline", "")
+			f.write("/proc/self/x", "")
+			f.write(old, text)
+			for _, exp := range []virt.Phase{virt.PhaseRunning, own} {
+				infos, err := h.List(t.Context())
+				must.NoError(t, err)
+				must.Eq(t, []virt.Info{{ID: s.ID, Owner: s.Owner, State: virt.State{Phase: exp}}}, infos)
+				others, err := h.ListOthers(t.Context())
+				must.NoError(t, err)
+				must.SliceEmpty(t, others)
+				// The next time it is the file of the VM itself.
+				f.write("/run/libvirt/qemu/"+id+".pid", text)
+				must.NoError(t, h.change(s.ID, func(p *proof) { p.PIDStart++ }))
+			}
+		})
+	}
+}
+
 // foreign makes a domain that somebody else calls like a VM of Norca.
 func (f *fakeHost) foreign(d *fakeDomain) {
 	d.meta, d.text = "", "foreign"
