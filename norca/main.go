@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"sort"
 	"strings"
@@ -25,6 +26,7 @@ import (
 	// Don't move any other code imports above the import block above!
 	"github.com/bacanoo-io/norca/norca/command"
 	"github.com/bacanoo-io/norca/norca/version"
+	"github.com/bacanoo-io/norca/rigger/httplog"
 	"github.com/mitchellh/cli"
 )
 
@@ -89,6 +91,8 @@ func main() {
 }
 
 func Run(args []string) int {
+	log.SetOutput(httplog.Writer(os.Stderr)) // the agent sets its own
+
 	if rigger, ok := riggerArgs(args); ok {
 		return (&command.RiggerCommand{}).Run(rigger)
 	}

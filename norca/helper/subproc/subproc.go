@@ -10,9 +10,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"strings"
 	"time"
+
+	"github.com/bacanoo-io/norca/rigger/httplog"
 )
 
 const (
@@ -40,6 +43,7 @@ type MainFunc func() int
 // running any other part of Nomad.
 func Do(name string, f MainFunc) {
 	if len(os.Args) > 1 && os.Args[1] == name {
+		log.SetOutput(httplog.Writer(os.Stderr)) // the caller may write it into its own log
 		os.Exit(f())
 	}
 }

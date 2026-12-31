@@ -6,6 +6,7 @@ package main
 
 import (
 	"io"
+	"log"
 	"os"
 	"slices"
 	"strings"
@@ -42,6 +43,36 @@ func TestRiggerArgs(t *testing.T) {
 
 // TestRun_RiggerCommandHelp: -h after a command of Rigger prints the help of
 // that command, not the help of "norca rigger".
+// What a server sends without a request can repeat the token of an earlier one, so
+// no command shows it.
+func TestRun_StandardLog(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stderr, output := os.Stderr, log.Writer()
+	os.Stderr = w
+	defer func() { os.Stderr = stderr; log.SetOutput(output) }()
+
+	for _, args := range [][]string{{"version"}, {"rigger", "--help"}} {
+		log.SetOutput(w)
+		if code := Run(args); code != 0 {
+			t.Fatalf("%v ended with %d", args, code)
+		}
+		log.Print("a line")
+		log.Print(`Unsolicited response received on idle HTTP channel starting with "s3cret"`)
+	}
+	w.Close()
+	text, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(text), "s3cret") || strings.Count(string(text), "a line") != 2 ||
+		strings.Count(string(text), "Unsolicited response") != 2 {
+		t.Errorf("the log has %q", text)
+	}
+}
+
 func TestRun_RiggerCommandHelp(t *testing.T) {
 	setCompLine(t, "")
 
