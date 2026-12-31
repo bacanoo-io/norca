@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -221,7 +222,8 @@ func (s system) written() (ids []virt.VMID, err error) {
 }
 
 var (
-	qemuSignaled = regexp.MustCompile(`terminating on signal \d+ from pid (\d+) \(([^)]*)`)
+	// QEMU leaves the sender out if the kernel gives it no number.
+	qemuSignaled = regexp.MustCompile(`terminating on signal \d+(?: from pid (\d+) \(([^)]*)|\r?\n)`)
 	// The kernel cuts the name of the program to 15 characters.
 	memoryKill = regexp.MustCompile(`Killed process (\d+) \(qemu`)
 )
@@ -235,9 +237,14 @@ func (s system) daemon() int {
 	return pid
 }
 
-// auditNames says if the audit of the host has a process as the daemon that ended this
-// VM. It is only for what nobody saw, because the file can be long.
-func (s system) auditNames(id virt.VMID, pid string) bool {
+// auditNames says if the audit of the host has a process as the daemon that saw the
+// guest of this VM shut down. An earlier VM of the task has the same name, but another
+// UUID. It is only for what nobody saw, because the file can be long.
+func (s system) auditNames(id virt.VMID, p *proof, pid string) bool {
+	if p == nil {
+		return false
+	}
+	words := []string{" pid=" + pid + " ", " op=stop ", " reason=shutdown ", ` vm="` + string(id) + `" `, " uuid=" + p.UUID + " "}
 	for _, name := range []string{"audit.log", "audit.log.1"} {
 		file, err := os.Open(s.path("/var/log/audit/" + name))
 		if err != nil {
@@ -246,8 +253,8 @@ func (s system) auditNames(id virt.VMID, pid string) bool {
 		defer file.Close()
 		for lines := bufio.NewScanner(file); lines.Scan(); {
 			line := lines.Text()
-			if strings.HasPrefix(line, "type=VIRT_CONTROL ") && strings.Contains(line, " pid="+pid+" ") &&
-				strings.Contains(line, " op=stop ") && strings.Contains(line, ` vm="`+string(id)+`" `) {
+			if strings.HasPrefix(line, "type=VIRT_CONTROL ") &&
+				!slices.ContainsFunc(words, func(word string) bool { return !strings.Contains(line, word) }) {
 				return true
 			}
 		}
@@ -269,11 +276,13 @@ func (s system) lastEnd(id virt.VMID, p *proof) (c clues) {
 		sender, _ := strconv.Atoi(m[1])
 		name := s.read("/proc/" + m[1] + "/comm")
 		switch {
+		case sender == 0:
+			c.bySomebody = true
 		case daemons[filepath.Base(m[2])], sender == before, sender == now, daemons[name]:
 			c.byDaemon = true
 		case m[2] != "<unknown process>", before > 0 && before == now:
 			c.byHost = true
-		case s.auditNames(id, m[1]):
+		case s.auditNames(id, p, m[1]):
 			c.byDaemon = true
 		case name != "":
 			c.byHost = true
