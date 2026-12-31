@@ -39,6 +39,10 @@ func NewDisks() *Disks {
 
 func (d *Disks) Name() string { return diskFormat }
 
+func (d *Disks) Check(ctx context.Context) error {
+	return d.do(ctx, "Check", func() error { return nil })
+}
+
 func (d *Disks) Inspect(ctx context.Context, path, _ string) (int64, error) {
 	return answer(ctx, d.faults, "Inspect", func() (int64, error) {
 		size, _, _, err := readDisk(path)

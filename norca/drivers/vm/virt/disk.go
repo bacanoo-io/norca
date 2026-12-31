@@ -30,6 +30,10 @@ type DiskFormat interface {
 	// "qcow2".
 	Name() string
 
+	// Check looks if this host can make disks now. The error says what is missing and
+	// what to do. No VM can start here then.
+	Check(ctx context.Context) error
+
 	// Inspect returns the size that a guest would see. It refuses a file that has
 	// another format, or that names further files.
 	Inspect(ctx context.Context, path, format string) (virtualSize int64, err error)

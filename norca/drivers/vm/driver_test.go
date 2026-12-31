@@ -165,6 +165,7 @@ func (l *textLog) String() string {
 type host struct {
 	*virttest.Fake
 	net     *virttest.Network
+	format  *virttest.Disks
 	disks   *testDisks
 	log     *textLog
 	runDir  string
@@ -182,7 +183,7 @@ type host struct {
 func newHost(t *testing.T) *host {
 	dir := t.TempDir()
 	h := &host{
-		Fake: virttest.New(), net: virttest.NewNetwork(), log: &textLog{},
+		Fake: virttest.New(), net: virttest.NewNetwork(), format: virttest.NewDisks(), log: &textLog{},
 		disks:  &testDisks{dir: filepath.Join(dir, "pool"), holds: map[string]bool{}, disks: map[string]string{}},
 		runDir: filepath.Join(dir, "run"), allocs: filepath.Join(dir, "allocs"), cgroups: filepath.Join(dir, "cgroups"),
 		group:  func(context.Context) (int, error) { return -1, nil },
@@ -211,7 +212,7 @@ func newAgent(t *testing.T, h *host) *agent {
 	log := hclog.New(&hclog.LoggerOptions{Level: hclog.Trace, Output: h.log})
 	a := &agent{t: t, host: h}
 	a.Driver = New(ctx, log, func(*Config, hclog.Logger) (*Host, error) {
-		return &Host{Hypervisor: h.hypervisor, Disks: virttest.NewDisks(), Network: h.network, RunDir: h.runDir,
+		return &Host{Hypervisor: h.hypervisor, Disks: h.format, Network: h.network, RunDir: h.runDir,
 			Group: func(ctx context.Context) (int, error) { return h.group(ctx) }}, nil
 	})
 	a.openDisks = func(*Config, *Host, int, hclog.Logger) (disks, error) { return h.disks, nil }
