@@ -10,7 +10,9 @@ import { guidFor } from '@ember/object/internals';
 /**
  * A modal dialog (Tabler markup, Ember behavior: no Bootstrap JavaScript).
  * Focus stays inside while open, Escape and the backdrop close it, focus
- * returns to the opener afterwards.
+ * returns to the opener afterwards. The first element with the attribute
+ * autofocus gets the focus, not the {{autofocus}} modifier: that one runs
+ * before the dialog looks where the focus was.
  *
  *   {{#if this.isOpen}}
  *     <Ui::Modal @title="Stop job?" @onClose={{this.close}}>

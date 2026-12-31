@@ -181,6 +181,7 @@ module('Integration | Component | ui lists', function (hooks) {
     this.set('viewState', { status: ['dead'] });
     await click('[data-test-saved-views] [data-test-dropdown-trigger]');
     await click('[data-test-save-view]');
+    assert.dom('[data-test-save-view-name]').isFocused();
     await fillIn('[data-test-save-view-name]', 'Dead jobs');
     await click('[data-test-save-view-submit]');
 
@@ -230,6 +231,18 @@ module('Integration | Component | ui lists', function (hooks) {
     await click('[data-test-confirm] [data-test-confirm-button]');
     assert.equal(this.confirmed, 1);
 
+    await click('[data-test-typed] [data-test-idle-button]');
+    assert.dom('[data-test-typed-confirmation-input]').isFocused();
+    await triggerKeyEvent(
+      '[data-test-typed-confirmation-input]',
+      'keydown',
+      'Escape'
+    );
+    assert.dom('[data-test-typed-confirmation]').doesNotExist();
+    assert.equal(this.confirmed, 1, 'Escape does not confirm');
+    assert
+      .dom('[data-test-typed] [data-test-idle-button]')
+      .isFocused('the focus goes back');
     await click('[data-test-typed] [data-test-idle-button]');
     assert
       .dom('[data-test-typed-confirmation] [data-test-confirm-button]')

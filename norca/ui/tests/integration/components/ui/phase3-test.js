@@ -6,7 +6,14 @@
 /* eslint-disable qunit/require-expect */
 import { module, test } from 'qunit';
 import { setupRenderingTest } from 'ember-qunit';
-import { click, fillIn, render } from '@ember/test-helpers';
+import {
+  click,
+  fillIn,
+  focus,
+  render,
+  settled,
+  triggerKeyEvent,
+} from '@ember/test-helpers';
 import { hbs } from 'ember-cli-htmlbars';
 import { componentA11yAudit, STRICT } from 'nomad-ui/tests/helpers/a11y-audit';
 
@@ -24,6 +31,7 @@ module('Integration | Component | ui phase 3 additions', function (hooks) {
         Its resources are removed.
       </Ui::Confirm>`);
 
+    assert.dom('[data-test-confirm-typed]').isFocused();
     assert.dom('[data-test-modal-title]').hasText('Delete the release?');
     assert
       .dom('[data-test-confirm-body]')
@@ -60,6 +68,40 @@ module('Integration | Component | ui phase 3 additions', function (hooks) {
     this.set('running', true);
     assert.dom('[data-test-confirm-submit]').isDisabled();
     assert.dom('[data-test-confirm-cancel]').isDisabled();
+  });
+
+  test('Ui::Confirm begins on Cancel and stays open while the request runs', async function (assert) {
+    this.running = true;
+    this.closed = 0;
+    this.close = () => this.closed++;
+    await render(hbs`
+      <button type="button" data-test-opener>Open</button>
+      {{#if this.isOpen}}
+        <Ui::Confirm @title="Roll back?" @onClose={{this.close}} @isRunning={{this.running}} />
+      {{/if}}`);
+    this.set('isOpen', true);
+
+    await triggerKeyEvent('[role="dialog"]', 'keydown', 'Escape');
+    await click('[data-test-modal-close]');
+    await click('[data-test-modal]');
+    assert.strictEqual(this.closed, 0, 'nothing closes a running operation');
+
+    this.set('running', false);
+    await triggerKeyEvent('[role="dialog"]', 'keydown', 'Escape');
+    assert.strictEqual(this.closed, 1, 'Escape');
+    await click('[data-test-modal-close]');
+    assert.strictEqual(this.closed, 2, 'the cross');
+    await click('[data-test-modal]');
+    assert.strictEqual(this.closed, 3, 'the backdrop');
+
+    this.set('isOpen', false);
+    await focus('[data-test-opener]');
+    this.set('isOpen', true);
+    await settled();
+    assert.dom('[data-test-confirm-cancel]').isFocused();
+    this.set('isOpen', false);
+    await settled();
+    assert.dom('[data-test-opener]').isFocused('the focus goes back');
   });
 
   test('Ui::Datagrid renders items and item blocks', async function (assert) {

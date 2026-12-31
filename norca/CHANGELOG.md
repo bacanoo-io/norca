@@ -408,6 +408,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* ui: A dialog that asks for a confirmation stays open while its request runs. Before, the Escape key, the cross and a click beside the dialog closed it, and an error of the request was not seen. The first focus is on Cancel, or on the field to type in, and no longer on the cross.
+
 * ui: The terminal of exec shows a character that comes in two parts, such as an accented letter or a line of a frame in a large output. Before, it showed two or more replacement characters instead.
 
 * ui: The page of an object asks the servers only for the objects that the object owns, at most every ten seconds. Before, it read all objects of all kinds in all namespaces after each event of the object, which was slow in a region with many objects.
