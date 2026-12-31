@@ -2,7 +2,7 @@
   SPDX-FileCopyrightText: 2026 Norca contributors
   SPDX-License-Identifier: MPL-2.0
 ~}}
-<Ui::Modal @title={{this.title}} @size="xl" @onClose={{@onClose}} data-test-kind-editor>
+<Ui::Modal @title={{this.title}} @size="xl" @onClose={{@onClose}} data-test-kind-editor as |modal|>
   <p class="text-secondary">
     The type definition in JSON; Schema is the JSON Schema of the object's {spec, status} document and its default
     values are filled in on every write. Plan checks the change on the server: the stored objects are checked
@@ -22,6 +22,7 @@
     @submitLabel={{if this.isNew "Create type definition" "Save type definition"}}
     @permission="write object kinds"
     @onCancel={{@onClose}}
+    @onBusy={{modal.setBusy}}
     @minHeight="20rem"
     @autofocus={{true}}
   >

@@ -2,7 +2,7 @@
   SPDX-FileCopyrightText: 2026 Norca contributors
   SPDX-License-Identifier: MPL-2.0
 ~}}
-<Ui::Modal @title={{this.title}} @size="xl" @onClose={{@onClose}} data-test-object-editor>
+<Ui::Modal @title={{this.title}} @size="xl" @onClose={{@onClose}} data-test-object-editor as |modal|>
   <p class="text-secondary">
     The name, labels and spec of the {{this.kindId}} object in JSON. The spec is checked against the schema of the
     type while you type; Dry run checks it on the server (schema defaults, CEL rules, admission webhooks)
@@ -33,6 +33,7 @@
     @submitLabel={{if this.isNew "Create object" "Save object"}}
     @permission="write objects of this kind"
     @onCancel={{@onClose}}
+    @onBusy={{modal.setBusy}}
     @minHeight="18rem"
     @autofocus={{true}}
   >

@@ -34,6 +34,9 @@ import localStorageProperty from 'nomad-ui/utils/properties/local-storage';
  * @onSubmit(text, language, preview). Errors of each step are shown with
  * the editor.
  *
+ * While @onSubmit runs, @onBusy(true) and then @onBusy(false) is called: the
+ * dialog around the editor stays open.
+ *
  * @languages lists the formats the user can switch between
  * (@onLanguageChange); @readOnly shows the code without the steps;
  * @noReview submits directly (for drafts that change nothing yet).
@@ -163,6 +166,9 @@ export default class UiEditor extends Component {
   @task({ drop: true })
   *submit() {
     this.submitError = null;
+    // Kept: the dialog, and this with it, may be gone at the end.
+    const { onBusy } = this.args;
+    onBusy?.(true);
     try {
       yield this.args.onSubmit?.(this.text, this.language, this.preview);
       if (!this.isDestroying && !this.isDestroyed) {
@@ -174,6 +180,8 @@ export default class UiEditor extends Component {
         err,
         this.args.permission || 'make this change'
       );
+    } finally {
+      onBusy?.(false);
     }
   }
 

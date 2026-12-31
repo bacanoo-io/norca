@@ -2,7 +2,7 @@
   SPDX-FileCopyrightText: 2026 Norca contributors
   SPDX-License-Identifier: MPL-2.0
 ~}}
-<Ui::Modal @title={{this.title}} @size="xl" @onClose={{@onClose}} data-test-admission-editor>
+<Ui::Modal @title={{this.title}} @size="xl" @onClose={{@onClose}} data-test-admission-editor as |modal|>
   <div class="row g-3">
     <div class="col-lg-8">
       <p class="text-secondary">
@@ -22,6 +22,7 @@
         @submitLabel={{if this.isNew "Create policy" "Save policy"}}
         @permission="write admission policies"
         @onCancel={{@onClose}}
+        @onBusy={{modal.setBusy}}
         @minHeight="20rem"
         @autofocus={{true}}
       />

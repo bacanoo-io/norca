@@ -157,7 +157,7 @@
     <Ui::Button @icon="list-check" @isLoading={{this.isPlanning}} @disabled={{not this.canSubmit}} {{on "click" this.runPlan}} data-test-btn-plan>Plan</Ui::Button>
     <div class="d-flex gap-2">
       {{#if @onClose}}
-        <Ui::Button @variant="ghost" {{on "click" @onClose}} data-test-btn-cancel>Cancel</Ui::Button>
+        <Ui::Button @variant="ghost" @disabled={{this.isDeploying}} {{on "click" @onClose}} data-test-btn-cancel>Cancel</Ui::Button>
       {{/if}}
       <Ui::Button @variant="primary" @icon="rocket" @isLoading={{this.isDeploying}} @disabled={{not this.canSubmit}} {{on "click" this.deploy}} data-test-btn-deploy>
         {{this.applyLabel}}

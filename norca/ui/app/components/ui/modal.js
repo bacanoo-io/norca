@@ -4,6 +4,7 @@
  */
 
 import Component from '@glimmer/component';
+import { tracked } from '@glimmer/tracking';
 import { action } from '@ember/object';
 import { guidFor } from '@ember/object/internals';
 
@@ -24,11 +25,30 @@ import { guidFor } from '@ember/object/internals';
  *     </Ui::Modal>
  *   {{/if}}
  *
+ * While @isBusy is true, nothing closes the dialog: the request that runs goes
+ * on, and its error needs a place. What is in the block can say so too, with
+ * the setBusy that the block gets (Ui::Editor calls it as its @onBusy):
+ *
+ *     <Ui::Modal @title="Change" @onClose={{this.close}} as |modal|>
+ *       <Ui::Editor @onBusy={{modal.setBusy}} ... />
+ *     </Ui::Modal>
+ *
  * @size: sm, lg, xl. @tone: danger renders the status bar of dangerous
  * confirmations.
  */
 export default class UiModal extends Component {
   titleId = `${guidFor(this)}-title`;
+
+  @tracked isBlockBusy = false;
+
+  get isBusy() {
+    return !!this.args.isBusy || this.isBlockBusy;
+  }
+
+  @action
+  setBusy(isBusy) {
+    this.isBlockBusy = isBusy;
+  }
 
   get sizeClass() {
     return this.args.size ? `modal-${this.args.size}` : '';
@@ -36,6 +56,7 @@ export default class UiModal extends Component {
 
   @action
   close() {
+    if (this.isBusy) return;
     this.args.onClose?.();
   }
 

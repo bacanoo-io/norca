@@ -142,6 +142,7 @@
       }}
       @size="lg"
       @onClose={{this.closeEdit}}
+      @isBusy={{this.isSaving}}
       data-test-registry-modal
     >
       {{#if this.formError}}
@@ -252,6 +253,7 @@
       <div class="d-flex justify-content-end gap-2 pt-3 border-top">
         <Ui::Button
           @variant="ghost"
+          @disabled={{this.isSaving}}
           {{on "click" this.closeEdit}}
           data-test-btn-cancel-registry
         >Cancel</Ui::Button>

@@ -13,6 +13,7 @@ import {
   render,
   settled,
   triggerKeyEvent,
+  waitFor,
 } from '@ember/test-helpers';
 import { hbs } from 'ember-cli-htmlbars';
 import { componentA11yAudit, STRICT } from 'nomad-ui/tests/helpers/a11y-audit';
@@ -82,7 +83,7 @@ module('Integration | Component | ui phase 3 additions', function (hooks) {
     this.set('isOpen', true);
 
     await triggerKeyEvent('[role="dialog"]', 'keydown', 'Escape');
-    await click('[data-test-modal-close]');
+    assert.dom('[data-test-modal-close]').isDisabled();
     await click('[data-test-modal]');
     assert.strictEqual(this.closed, 0, 'nothing closes a running operation');
 
@@ -102,6 +103,30 @@ module('Integration | Component | ui phase 3 additions', function (hooks) {
     this.set('isOpen', false);
     await settled();
     assert.dom('[data-test-opener]').isFocused('the focus goes back');
+  });
+
+  test('an editor keeps its dialog open while its change is submitted', async function (assert) {
+    this.setProperties({ text: 'a = 2\n', closed: 0 });
+    this.setText = (text) => this.set('text', text);
+    this.close = () => this.closed++;
+    this.submit = () =>
+      new Promise((resolve, reject) => (this.refuse = reject));
+    await render(hbs`
+      <Ui::Modal @title="Rules" @onClose={{this.close}} as |modal|>
+        <Ui::Editor @label="Rules" @language="hcl" @original="a = 1" @value={{this.text}}
+          @onChange={{this.setText}} @onSubmit={{this.submit}} @onBusy={{modal.setBusy}} />
+      </Ui::Modal>`);
+
+    await click('[data-test-editor-review-button]');
+    await click('[data-test-editor-submit]');
+    assert.dom('[data-test-modal-close]').isDisabled();
+    await triggerKeyEvent('[role="dialog"]', 'keydown', 'Escape');
+    assert.strictEqual(this.closed, 0);
+
+    this.refuse(new Error('no answer'));
+    await waitFor('[data-test-editor-submit-error]');
+    await click('[data-test-modal-close]');
+    assert.strictEqual(this.closed, 1);
   });
 
   test('Ui::Datagrid renders items and item blocks', async function (assert) {

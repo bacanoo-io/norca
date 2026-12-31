@@ -18,6 +18,7 @@ import { setupMirage } from 'ember-cli-mirage/test-support';
 import a11yAudit, { STRICT } from 'nomad-ui/tests/helpers/a11y-audit';
 import { seedSecrets } from 'nomad-ui/mirage/norca/secrets';
 import {
+  assertStaysOpen,
   useToken,
   lastRequest,
   lastBody,
@@ -343,6 +344,21 @@ module('Acceptance | secrets', function (hooks) {
     assert.notOk('Items' in body, 'no version is written');
     assert.dom('[data-test-secret-metadata]').includesText('team-checkout');
     assert.dom('[data-test-secret-detail]').includesText('pci=yes');
+  });
+
+  test('the dialogs of a secret stay open while they save', async function (assert) {
+    await visit('/secrets/s/prod/api/stripe?namespace=default');
+    const save = (button) =>
+      assertStaysOpen(assert, button, 'put', '/secret/*path');
+
+    await click('[data-test-new-secret-version]');
+    await fillIn('[data-test-secret-item-value]', 'x');
+    await save('[data-test-secret-form-submit]');
+
+    await click('[data-test-edit-secret-meta]');
+    await setEditorText({ ...editorJSON(), Owner: 'team-checkout' });
+    await click('[data-test-editor-review-button]');
+    await save('[data-test-editor-submit]');
   });
 
   test('the jobs that reference a path are listed', async function (assert) {

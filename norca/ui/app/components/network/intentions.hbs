@@ -59,7 +59,7 @@
   {{/if}}
 
   {{#if this.editing}}
-    <Ui::Modal @title={{if this.editing.isNew "New intention" "Change intention"}} @onClose={{this.closeEditor}} data-test-intention-editor>
+    <Ui::Modal @title={{if this.editing.isNew "New intention" "Change intention"}} @onClose={{this.closeEditor}} @isBusy={{this.isSaving}} data-test-intention-editor>
       <:default>
         <form id="norca-intention-form" {{on "submit" this.save}}>
           <div class="row">

@@ -94,7 +94,7 @@
         >{{if @noReview (or @submitLabel "Apply") (or @reviewLabel "Review changes")}}</Ui::Button>
         {{yield to="actions"}}
         {{#if @onCancel}}
-          <Ui::Button @variant="ghost" data-test-editor-cancel {{on "click" @onCancel}}>Cancel</Ui::Button>
+          <Ui::Button @variant="ghost" @disabled={{this.submit.isRunning}} data-test-editor-cancel {{on "click" @onCancel}}>Cancel</Ui::Button>
         {{/if}}
         {{#if this.isUnchanged}}
           <span class="text-secondary small align-self-center" data-test-editor-unchanged>No changes yet.</span>

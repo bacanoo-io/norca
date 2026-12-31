@@ -2,7 +2,7 @@
   SPDX-FileCopyrightText: 2026 Norca contributors
   SPDX-License-Identifier: MPL-2.0
 ~}}
-<Ui::Modal @title="Back up now" @onClose={{@onClose}} data-test-backup-now-modal>
+<Ui::Modal @title="Back up now" @onClose={{@onClose}} @isBusy={{this.isRunning}} data-test-backup-now-modal>
   <:default>
     <form id="norca-backup-now-form" {{on "submit" this.submit}}>
       <p class="text-secondary">

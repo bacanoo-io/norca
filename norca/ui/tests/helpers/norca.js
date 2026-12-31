@@ -5,7 +5,15 @@
 
 // Helpers of the acceptance tests of the new feature areas.
 
-import { settled, waitUntil } from '@ember/test-helpers';
+import {
+  click,
+  find,
+  rerender,
+  settled,
+  waitFor,
+  waitUntil,
+} from '@ember/test-helpers';
+import { Response } from 'miragejs';
 
 // Signs in with a new token. With rulesJSON the token gets one policy with
 // those parsed rules (as the agent returns them); type "management" passes
@@ -89,6 +97,28 @@ export function holdTimers(delay) {
       Object.assign(window, { setTimeout, clearTimeout });
     },
   };
+}
+
+// Clicks the button that sends the request of the open dialog, and checks that
+// nothing closes the dialog until the answer is there, and that the dialog
+// shows it. The answer is a failure.
+export async function assertStaysOpen(assert, button, method, path) {
+  let answer;
+  const response = new Promise((resolve) => (answer = resolve));
+  server[method](path, () => response);
+  const sent = click(button);
+  await waitFor('[data-test-modal-close]:disabled');
+  find('[role="dialog"]').dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })
+  );
+  find('[data-test-modal]').click();
+  await rerender();
+  assert.dom('[role="dialog"]').exists('nothing closes it');
+  answer(new Response(500, {}, 'No cluster leader'));
+  await sent;
+  assert.dom('[role="dialog"]').includesText('No cluster leader');
+  await click('[data-test-modal-close]');
+  assert.dom('[role="dialog"]').doesNotExist('it closes again');
 }
 
 export function lastBody(method, fragment) {
