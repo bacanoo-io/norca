@@ -981,10 +981,9 @@ type ConstraintChecker struct {
 	ctx         Context
 	constraints []*structs.Constraint
 
-	// inPlace says that an allocation is updated in place. The constraints on
-	// what the driver of VMs says of the node are not checked then, see
-	// onVMAttribute.
-	inPlace bool
+	// met has the constraints that are not checked, because the allocation that is
+	// updated in place met them already, see SelectOptions.metOnVMs.
+	met []*structs.Constraint
 }
 
 // NewConstraintChecker creates a ConstraintChecker for a set of constraints
@@ -1002,7 +1001,7 @@ func (c *ConstraintChecker) SetConstraints(constraints []*structs.Constraint) {
 func (c *ConstraintChecker) Feasible(option *structs.Node) bool {
 	// Use this node if possible
 	for _, constraint := range c.constraints {
-		if c.inPlace && onVMAttribute(constraint) {
+		if c.isMet(constraint) {
 			continue
 		}
 		if !c.meetsConstraint(constraint, option) {
@@ -1016,14 +1015,16 @@ func (c *ConstraintChecker) Feasible(option *structs.Node) bool {
 // leavesOut returns whether Feasible does not check all constraints. Its answer for
 // a node is then not that for the class of the node.
 func (c *ConstraintChecker) leavesOut() bool {
-	return c.inPlace && slices.ContainsFunc(c.constraints, onVMAttribute)
+	return slices.ContainsFunc(c.constraints, c.isMet)
+}
+
+func (c *ConstraintChecker) isMet(constraint *structs.Constraint) bool {
+	return slices.ContainsFunc(c.met, constraint.Equal)
 }
 
 // onVMAttribute returns whether a constraint is on an attribute of the driver of VMs.
 // A node has none of them for a while after a start of its agent, until the driver
-// has opened the hypervisor and the pools. A VM that runs there goes on, and it met
-// the constraint when it was placed: an update with another config of the VM is not
-// one in place.
+// has opened the hypervisor and the pools. What runs there goes on.
 func onVMAttribute(constraint *structs.Constraint) bool {
 	for _, target := range []string{constraint.LTarget, constraint.RTarget} {
 		if strings.HasPrefix(target, "${attr.driver.vm.") || strings.HasPrefix(target, "${attr.unique.driver.vm.") {
