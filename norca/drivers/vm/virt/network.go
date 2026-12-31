@@ -120,7 +120,7 @@ type Connection struct {
 	// time only, because nobody gives the guest more time. The length is 128 if the
 	// guest reaches its neighbors only by the gateway. IPv6Gateway can be in none of
 	// these networks, so the guest has to know that it is on the link. It is the zero
-	// Addr if there is none. Only CardDirect has these two.
+	// Addr if there is none, or if IPv6 is empty. Only CardDirect has these two.
 	IPv6        []netip.Prefix
 	IPv6Gateway netip.Addr
 

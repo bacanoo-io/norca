@@ -42,6 +42,9 @@ type place struct {
 // errForeign says that the names of a card belong to another card already.
 var errForeign = errors.New("the names of its interfaces belong to another card")
 
+// errNoRecord says that somebody removed the record of a card that is still there.
+var errNoRecord = errors.New("the record is gone, and the card is still there")
+
 // deviceNames returns the names of the interfaces of a card at the host. They have at
 // most 15 characters, so there is a part of a sum in them, and not of the ID of the
 // allocation, which two allocations can share.

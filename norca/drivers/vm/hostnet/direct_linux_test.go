@@ -647,6 +647,7 @@ func TestDirect_WrongSender(t *testing.T) {
 				{"PIM in parts", four(part(ipPacket(own, "224.0.0.13", 103, []byte{0x20, 0, 0, 0, 0, 1, 0, 3}), 0, true)), false, counterAsRouter},
 				{"VRRP", four(ipPacket(own, "224.0.0.18", 112, []byte{0x21, 7, 255, 1, 0, 1, 0, 0, 10, 98, 0, 1})), false, counterAsRouter},
 				{"OSPF", four(ipPacket(own, "224.0.0.5", 89, []byte{2, 1, 0, 44, 10, 98, 0, 2, 0, 0, 0, 0})), false, counterAsRouter},
+				{"EIGRP", four(ipPacket(own, "224.0.0.10", 88, []byte{2, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1})), false, counterAsRouter},
 				{"answers DHCP", four(ipPacket(own, "255.255.255.255", unix.IPPROTO_UDP, udp(67, 68, "offer"))), false, counterAsRouter},
 				{"asks another DHCP server", four(ipPacket(own, bridgeAddr, unix.IPPROTO_UDP, udp(68, 67, "request"))), false, ""},
 			} {
@@ -700,6 +701,7 @@ func TestDirect_WrongSender(t *testing.T) {
 				{"PIM behind another header", ip6Packet(linkOwn, "ff02::d", 0, append(slices.Concat([]byte{103}, hopByHop[1:]), 0x20, 0, 0, 0, 0, 1, 0, 5)), false, counterAsRouter},
 				{"VRRP", ip6Packet(linkOwn, "ff02::12", 112, []byte{0x31, 7, 255, 1, 0, 100, 0, 6}), false, counterAsRouter},
 				{"OSPF", ip6Packet(linkOwn, "ff02::5", 89, []byte{3, 1, 0, 36, 0, 0, 0, 7}), false, counterAsRouter},
+				{"EIGRP", ip6Packet(linkOwn, "ff02::a", 88, []byte{2, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2}), false, counterAsRouter},
 				{"OSPF as a first part", ip6Packet(linkOwn, "ff02::5", unix.IPPROTO_FRAGMENT, append(fragment(89, 0, 1), 3, 1, 0, 36, 0, 0, 0, 8)), false, counterAsRouter},
 				{"asks for the groups", icmp6(linkOwn, "ff02::1", about(130, "::")), false, counterAsRouter},
 				{"answers DHCP", ip6Packet(linkOwn, nodeAddr6, unix.IPPROTO_UDP, udp(547, 546, "offer6")), false, counterAsRouter},
@@ -1483,22 +1485,66 @@ func TestDirect_Resume(t *testing.T) {
 	must.ErrorIs(t, n.Resume(t.Context(), conn), virt.ErrCardGone)
 }
 
-// Nobody can read the record any more. Its copy in the connection says how it was.
-func TestDirect_DamagedRecord(t *testing.T) {
+// The record is damaged or gone. Its copy in the connection says how it was.
+func TestDirect_LostRecord(t *testing.T) {
+	for name, lose := range map[string]func(path string) error{
+		"damaged": func(path string) error { return os.WriteFile(path, []byte("{"), 0o600) },
+		"gone":    os.Remove,
+	} {
+		t.Run(name, func(t *testing.T) { testLostRecord(t, lose) })
+	}
+}
+
+func testLostRecord(t *testing.T, lose func(path string) error) {
 	h := newTestHost(t)
 	a := h.alloc(t)
 	h.furnish(t, a)
 	n := h.network(t)
-	config := a.direct("a")
-	damage := func() {
-		must.NoError(t, os.WriteFile(n.records.path(config.ID, config.Name), []byte("{"), 0o600))
+	var said bytes.Buffer
+	n.log = hclog.New(&hclog.LoggerOptions{Output: &said, Level: hclog.Warn})
+	const notBack = "does not get back"
+	connect := func(config *virt.CardConfig) *virt.Connection {
+		t.Helper()
+		conn := mustConnect(t, n, config)
+		must.NoError(t, lose(n.records.path(config.ID, config.Name)))
+		said.Reset()
+		return conn
 	}
+	config := a.direct("a")
 	before := h.exact(t, a)
-	conn := mustConnect(t, n, config)
-	damage()
+	conn := connect(config)
 	must.NoError(t, n.Disconnect(t.Context(), conn))
 	must.Eq(t, before, h.exact(t, a))
 	must.SliceEmpty(t, h.files(t))
+	must.StrContains(t, said.String(), "record")
+	must.StrNotContains(t, said.String(), notBack)
+
+	// Now there is no record because all is done, and the copy changes nothing.
+	in(t, a, func(l *netlink.Handle) error {
+		link, err := l.LinkByName("eth0")
+		if err != nil {
+			return err
+		}
+		return l.NeighDel(&netlink.Neigh{LinkIndex: link.Attrs().Index, IP: net.ParseIP("10.98.0.9")})
+	})
+	changed := h.exact(t, a)
+	must.NotEq(t, before, changed)
+	said.Reset()
+	must.NoError(t, n.Disconnect(t.Context(), conn))
+	must.Eq(t, changed, h.exact(t, a))
+	must.EqOp(t, "", said.String())
+
+	// The other mode changes only settings.
+	settings := h.snapshot(t, a)
+	conn = connect(a.config("a", macA))
+	must.NoError(t, n.Disconnect(t.Context(), conn))
+	must.Eq(t, settings, h.snapshot(t, a))
+
+	// The interfaces of the host are gone too, but the interface has not its own MAC.
+	conn = connect(config)
+	must.NoError(t, n.removeLinks(deviceNames(config.ID, config.Name)))
+	must.NoError(t, n.Disconnect(t.Context(), conn))
+	must.Eq(t, changed, h.exact(t, a))
 
 	// The copy is not that of this network, and says nothing about it.
 	other := h.allocAt(t, a.addr)
@@ -1506,8 +1552,7 @@ func TestDirect_DamagedRecord(t *testing.T) {
 	must.NoError(t, os.Symlink(pathOf(a), path))
 	moved := *config
 	moved.Network = path
-	conn = mustConnect(t, n, &moved)
-	damage()
+	conn = connect(&moved)
 	must.NoError(t, os.Remove(path))
 	must.NoError(t, os.Symlink(pathOf(other), path))
 	before = h.exact(t, other)
@@ -1518,10 +1563,10 @@ func TestDirect_DamagedRecord(t *testing.T) {
 	// Without the copy, the bridge and the rules go, but the address is lost. No later
 	// Connect takes that for the network of the plugin.
 	config = other.direct("a")
-	conn = mustConnect(t, n, config)
-	damage()
+	conn = connect(config)
 	conn.Restore = nil
 	must.NoError(t, n.Disconnect(t.Context(), conn))
+	must.StrContains(t, said.String(), notBack)
 	for _, line := range h.snapshot(t, other) {
 		must.StrNotContains(t, line, tableName)
 		must.StrNotContains(t, line, guestInterface)
