@@ -508,7 +508,8 @@ func TestSession_EndsWithItsLogin(t *testing.T) {
 			mustEnd(user, "the ACL token has no right to the session any more")
 
 			token = mock.ACLManagementToken()
-			expires := time.Now().Add(2 * time.Second)
+			// A token is refused already 2 seconds before it expires, so this one can be used for 2
+			expires := time.Now().Add(4 * time.Second)
 			token.ExpirationTime = &expires
 			must.NoError(t, store.UpsertACLTokens(structs.MsgTypeTestSetup, next(), []*structs.ACLToken{token}))
 			user = open(token.SecretID)
