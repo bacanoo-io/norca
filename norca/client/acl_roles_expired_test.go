@@ -47,6 +47,7 @@ func TestClient_resolveTokenACLRoles_ExpiredCacheOnRPCError(t *testing.T) {
 	testClient, cleanup := TestClient(t, func(c *config.Config) {
 		c.RPCHandler = handler
 		c.ACLEnabled = true
+		c.ACLRoleTTL = time.Minute
 	})
 	defer cleanup()
 

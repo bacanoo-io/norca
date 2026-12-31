@@ -53,7 +53,9 @@ type strayBench struct {
 	list  func(count int, resp *structs.NodeClientAllocsResponse)
 	alloc func(count int, resp *structs.AllocsGetResponse)
 	beat  func(count int, resp *structs.NodeUpdateResponse)
-	stop  func(ctx context.Context) error
+
+	ask  func(method string) // a question is on its way, and the bench is not locked
+	stop func(ctx context.Context, vm drivers.NodeVM) error
 }
 
 func (b *strayBench) step(name string) (before int) {
@@ -73,6 +75,8 @@ func (b *strayBench) done() []string {
 	return slices.Clone(b.steps)
 }
 
+// set changes something of the bench or an allocation of the servers while the client runs. A
+// time.Sleep of the test alone does not order the change before what the client reads.
 func (b *strayBench) set(change func()) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -80,6 +84,12 @@ func (b *strayBench) set(change func()) {
 }
 
 func (b *strayBench) RPC(method string, args, reply any) error {
+	b.mu.Lock()
+	ask := b.ask
+	b.mu.Unlock()
+	if ask != nil {
+		ask(method)
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	meta := structs.QueryMeta{Index: 100, KnownLeader: true}
@@ -151,7 +161,9 @@ func (d strayDriver) StopStray(ctx context.Context, vm drivers.NodeVM, why strin
 		d.b.t.Error("no reason")
 	}
 	if block != nil {
-		return block(ctx)
+		if err := block(ctx, vm); err != nil {
+			return err
+		}
 	}
 	d.b.mu.Lock()
 	defer d.b.mu.Unlock()
@@ -365,7 +377,9 @@ func TestStrays_KnownAllocationIsLeft(t *testing.T) {
 	strayTest(t, func(t *testing.T, b *strayBench) {
 		running, invalid := b.vm(strayHistory), b.vm(strayHistory)
 		b.runner(b.serverAlloc(running, structs.AllocClientStatusLost))
+		b.c.invalidAllocsLock.Lock()
 		b.c.invalidAllocs[invalid.AllocID] = struct{}{}
+		b.c.invalidAllocsLock.Unlock()
 		time.Sleep(time.Hour)
 		b.mustStop()
 		must.SliceNotContains(t, b.done(), "list") // there is nothing to ask
@@ -408,7 +422,7 @@ func TestStrays_AllocationOnThisNodeIsLeft(t *testing.T) {
 			strayTest(t, func(t *testing.T, b *strayBench) {
 				vm := b.vm(strayHistory)
 				alloc := b.serverAlloc(vm, status)
-				alloc.DesiredStatus = desired
+				b.set(func() { alloc.DesiredStatus = desired })
 				time.Sleep(time.Hour)
 				b.mustStop()
 				b.runner(alloc)
@@ -542,7 +556,8 @@ func TestStrays_OtherClusterIsLeft(t *testing.T) {
 	strayTest(t, func(t *testing.T, b *strayBench) {
 		other, unknown, moved := b.vm("history-b"), b.vm(""), b.vm(strayHistory)
 		b.serverAlloc(other, structs.AllocClientStatusFailed) // a copy of its cluster says so
-		b.serverAlloc(moved, structs.AllocClientStatusLost).NodeID = "other-node"
+		elsewhere := b.serverAlloc(moved, structs.AllocClientStatusLost)
+		b.set(func() { elsewhere.NodeID = "other-node" })
 		lost := b.vm(strayHistory)
 		b.serverAlloc(lost, structs.AllocClientStatusLost)
 		gone := b.vm(strayHistory)
@@ -617,17 +632,88 @@ func TestStrays_OldHeartbeatDoesNotCount(t *testing.T) {
 	}
 }
 
+// A heartbeat is answered while the first question is on its way, and then the servers get the
+// state of another cluster, which they do not confirm yet. Both answers are from that state.
+func TestStrays_HeartbeatDuringTheFirstQuestionDoesNotCount(t *testing.T) {
+	strayTest(t, func(t *testing.T, b *strayBench) {
+		b.serverAlloc(b.vm(strayHistory), structs.AllocClientStatusRunning)
+		var once sync.Once
+		b.set(func() {
+			b.ask = func(string) {
+				once.Do(func() {
+					time.Sleep(12 * time.Second)
+					b.set(func() {
+						clear(b.allocs)
+						b.beat = func(_ int, resp *structs.NodeUpdateResponse) { resp.Lineage = "" }
+					})
+				})
+			}
+		})
+		time.Sleep(time.Hour)
+		must.Eq(t, []string{"heartbeat", "list", "alloc"}, b.done()[:3])
+		b.mustStop()
+	})
+}
+
+// Guests can need minutes to shut down. The servers are asked again before the next VM is
+// stopped.
+func TestStrays_OldAnswerStopsNothing(t *testing.T) {
+	strayTest(t, func(t *testing.T, b *strayBench) {
+		var vms []drivers.NodeVM
+		for range 5 {
+			vms = append(vms, b.vm(strayHistory))
+		}
+		var answered time.Time
+		b.set(func() {
+			b.alloc = func(int, *structs.AllocsGetResponse) { answered = time.Now() }
+			b.stop = func(context.Context, drivers.NodeVM) error {
+				b.set(func() {
+					if old := time.Since(answered); old > time.Minute {
+						t.Errorf("the answer is %s old", old)
+					}
+				})
+				time.Sleep(5 * time.Minute)
+				return nil
+			}
+		})
+		time.Sleep(time.Hour)
+		b.mustStop(vms...)
+		must.Len(t, len(vms), b.events())
+		b.mustBeDone()
+	})
+}
+
+// A VM that cannot be stopped does not keep the client from the others.
+func TestStrays_OneThatStaysHoldsNoOtherUp(t *testing.T) {
+	strayTest(t, func(t *testing.T, b *strayBench) {
+		stays, others := b.vm(strayHistory), []drivers.NodeVM{b.vm(strayHistory), b.vm(strayHistory)}
+		b.set(func() {
+			b.stop = func(_ context.Context, vm drivers.NodeVM) error {
+				if vm != stays {
+					return nil
+				}
+				time.Sleep(5 * time.Minute)
+				return errors.New("the guest does not answer")
+			}
+		})
+		time.Sleep(24 * time.Hour)
+		b.mustStop(others...)
+	})
+}
+
 // The client gets the allocation while it asks.
 func TestStrays_AllocationThatComesIsLeft(t *testing.T) {
 	strayTest(t, func(t *testing.T, b *strayBench) {
 		vm := b.vm(strayHistory)
-		b.alloc = func(count int, _ *structs.AllocsGetResponse) {
-			if count == 1 { // the second answer, just before the stop
-				alloc := mock.Alloc()
-				alloc.ID = vm.AllocID
-				b.runner(alloc)
+		b.set(func() {
+			b.alloc = func(count int, _ *structs.AllocsGetResponse) {
+				if count == 1 { // the second answer, just before the stop
+					alloc := mock.Alloc()
+					alloc.ID = vm.AllocID
+					b.runner(alloc)
+				}
 			}
-		}
+		})
 		time.Sleep(time.Hour)
 		b.mustStop()
 		b.mustBeDone()
@@ -685,10 +771,12 @@ func TestStrays_NoEventIsLost(t *testing.T) {
 func TestStrays_EndsWithTheClient(t *testing.T) {
 	strayTest(t, func(t *testing.T, b *strayBench) {
 		b.vm(strayHistory)
-		b.stop = func(ctx context.Context) error {
-			<-ctx.Done()
-			return ctx.Err()
-		}
+		b.set(func() {
+			b.stop = func(ctx context.Context, _ drivers.NodeVM) error {
+				<-ctx.Done()
+				return ctx.Err()
+			}
+		})
 		time.Sleep(15 * time.Second)
 		must.SliceContains(t, b.done(), "stop")
 	})
@@ -702,7 +790,7 @@ func TestStrays_EndsWithTheClient(t *testing.T) {
 func TestStrays_UnknownClusterIsLeft(t *testing.T) {
 	strayTest(t, func(t *testing.T, b *strayBench) {
 		b.vm("")
-		b.vms = append(b.vms, drivers.NodeVM{Cluster: strayHistory})
+		b.set(func() { b.vms = append(b.vms, drivers.NodeVM{Cluster: strayHistory}) })
 		time.Sleep(time.Minute)
 		b.mustStop()
 		must.Len(t, 1, b.events())
