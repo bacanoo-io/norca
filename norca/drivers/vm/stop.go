@@ -45,7 +45,8 @@ func (d *Driver) StopTask(id string, timeout time.Duration, _ string) error {
 
 // orderStop lets the VM of a task end, whatever it takes. The result has the error of the first
 // try that begins from now on, if it fails. One that goes on already says nothing about now. The
-// time of the client counts more than that of the driver.
+// time of the client counts more than that of the driver, from the next try on: a shorter one
+// does not cut the try that goes on.
 func (d *Driver) orderStop(t *task, timeout time.Duration, isOfClient bool) <-chan error {
 	failed := make(chan error, 1)
 	t.mu.Lock()
@@ -134,19 +135,19 @@ func (d *Driver) ifCurrent(ctx context.Context, t *task, f func()) bool {
 	return true
 }
 
-// ifCurrentNow is ifCurrent for work that can wait for its next turn. It does not wait for the
-// lock.
-func (d *Driver) ifCurrentNow(t *task, f func()) bool {
-	unlock, _ := d.tryLock(t.vm.VMID)
+// ifCurrentNow is ifCurrent for work that can wait for its next turn. If somebody has the lock,
+// it returns what is closed when that is over.
+func (d *Driver) ifCurrentNow(t *task, f func()) (isDone bool, held <-chan struct{}) {
+	unlock, held := d.tryLock(t.vm.VMID)
 	if unlock == nil {
-		return false
+		return false, held
 	}
 	defer unlock()
 	if t.hasEnded() {
-		return false
+		return false, nil
 	}
 	f()
-	return true
+	return true, nil
 }
 
 // shutDown ends a VM. Without an error the guest cannot write any more. The caller has the lock
