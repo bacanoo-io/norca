@@ -8,7 +8,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -186,7 +185,6 @@ func (s system) written() (ids []virt.VMID, err error) {
 }
 
 var (
-	qemuStarted  = " starting up libvirt version"
 	qemuSignaled = regexp.MustCompile(`terminating on signal \d+ from pid (\d+) \(([^)]*)`)
 	// The kernel cuts the name of the program to 15 characters.
 	memoryKill = regexp.MustCompile(`Killed process (\d+) \(qemu`)
@@ -195,29 +193,23 @@ var (
 // daemons are the programs of libvirt that run QEMU.
 var daemons = map[string]bool{"libvirtd": true, "virtqemud": true}
 
-const maxLogTail = 64 << 10
-
-// endedByHost says if a program of the host ended the last QEMU of this VM with
-// a signal. QEMU itself names the sender in its log. After a shutdown by the
-// guest this is the daemon of libvirt.
-func (s system) endedByHost(id virt.VMID) bool {
-	file, err := os.Open(s.path("/var/log/libvirt/qemu/" + string(id) + ".log"))
-	if err != nil {
-		return false
-	}
-	defer file.Close()
-	if info, err := file.Stat(); err == nil && info.Size() > maxLogTail {
-		_, _ = file.Seek(-maxLogTail, io.SeekEnd)
-	}
-	text, _ := io.ReadAll(io.LimitReader(file, maxLogTail))
-	last := string(text[max(0, strings.LastIndex(string(text), qemuStarted)):])
-	for _, m := range qemuSignaled.FindAllStringSubmatch(last, -1) {
+// lastEnd reads in the log of a VM how its last QEMU ended. QEMU names the sender of
+// a signal, and libvirt writes its reason down before it forgets it.
+func (s system) lastEnd(id virt.VMID) (c clues) {
+	run := s.lastRun(id)
+	for _, m := range qemuSignaled.FindAllStringSubmatch(run, -1) {
 		// With SELinux QEMU cannot see the name of the sender, only its number.
-		if !daemons[filepath.Base(m[2])] && !daemons[s.read("/proc/"+m[1]+"/comm")] {
-			return true
+		if daemons[filepath.Base(m[2])] || daemons[s.read("/proc/"+m[1]+"/comm")] {
+			c.byDaemon = true
+		} else {
+			c.byHost = true
 		}
 	}
-	return false
+	if at := strings.LastIndex(run, qemuEnded); at >= 0 {
+		reason, _, _ := strings.Cut(run[at+len(qemuEnded):], "\n")
+		c.said = writtenReasons[strings.TrimSpace(reason)]
+	}
+	return c
 }
 
 // removeAppArmor deletes the two files that libvirt keeps for each domain that

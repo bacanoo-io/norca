@@ -12,6 +12,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"net"
 	"os"
 	"os/exec"
@@ -37,7 +39,7 @@ import (
 // daemon and start it again. hostImageVariable names an image of cirros.
 //
 // All that they make has a name with hostTestPrefix, and only what they made
-// goes away again. The logs of QEMU stay.
+// goes away again.
 const (
 	hostTestPrefix = "norca-t13-"
 
@@ -49,6 +51,8 @@ const (
 	// A directory with less space than the guest writes, and more than enoughSpace
 	// after the file "filler" in it is gone.
 	hostSmallVariable = "NORCA_VM_TEST_SMALL_DIR"
+	// "yes" allows a test to change the configuration of libvirt and to put it back.
+	hostConfigVariable = "NORCA_VM_TEST_CHANGE_CONFIG"
 )
 
 type realHost struct {
@@ -297,23 +301,63 @@ func TestConsoleSocket(t *testing.T) {
 	}()
 	must.ErrorIs(t, <-refused, unix.EACCES)
 
-	c, err := r.h.OpenConsole(t.Context(), s.ID)
-	must.NoError(t, err)
-	defer c.Close()
-	must.NoError(t, c.(net.Conn).SetDeadline(time.Now().Add(150*time.Second)))
-	seen := ""
-	until := func(text string) {
-		t.Helper()
-		for buf := make([]byte, 4096); !strings.Contains(seen, text); {
-			n, err := c.Read(buf)
-			must.NoError(t, err, must.Sprintf("%q did not come", text))
-			seen += string(buf[:n])
-		}
+	c := r.console(s.ID)
+	c.until("cirros login:")
+	c.say("cirros")
+	c.until("Password:")
+}
+
+type hostConsole struct {
+	t    testing.TB
+	c    io.ReadWriteCloser
+	seen string // since the last text that until found
+}
+
+func (r *realHost) console(id virt.VMID) *hostConsole {
+	c, err := r.h.OpenConsole(r.t.Context(), id)
+	must.NoError(r.t, err)
+	r.t.Cleanup(func() { c.Close() })
+	must.NoError(r.t, c.(net.Conn).SetDeadline(time.Now().Add(200*time.Second)))
+	return &hostConsole{t: r.t, c: c}
+}
+
+func (c *hostConsole) until(text string) {
+	c.t.Helper()
+	for buf := make([]byte, 4096); !strings.Contains(c.seen, text); {
+		n, err := c.c.Read(buf)
+		must.NoError(c.t, err, must.Sprintf("%q did not come", text))
+		c.seen += string(buf[:n])
 	}
-	until("cirros login:")
-	_, err = c.Write([]byte("cirros\n"))
-	must.NoError(t, err)
-	until("Password:")
+	_, c.seen, _ = strings.Cut(c.seen, text)
+}
+
+func (c *hostConsole) say(line string) {
+	c.t.Helper()
+	_, err := io.WriteString(c.c, line+"\n")
+	must.NoError(c.t, err)
+}
+
+// TestRealHost_ShutdownWithoutDaemon: a guest that shuts down by itself has done its
+// work, also if nobody saw it. Its QEMU waits for the daemon.
+func TestRealHost_ShutdownWithoutDaemon(t *testing.T) {
+	r := newRealHost(t)
+	s := r.start(r.dir)
+	c := r.console(s.ID)
+	c.until("cirros login:")
+	time.Sleep(time.Second) // it drops what comes too early
+	c.say("cirros")
+	c.until("Password:")
+	c.say("gocubsgo") // of each image of cirros
+	c.until("$ ")
+
+	back := r.lose(t)
+	c.say("sudo poweroff")
+	c.until("Power down")
+	state, err := r.h.State(t.Context(), s.ID)
+	must.Error(t, err)
+	must.Eq(t, virt.State{}, state)
+	back()
+	must.Eq(t, virt.ReasonShutdown, r.await(s.ID, isEnded).Reason)
 }
 
 // TestRealHost_VMWhileItRuns looks at what the host made of the definition.
@@ -456,25 +500,71 @@ func TestRealHost_BIOSImage(t *testing.T) {
 	r.again("the agent answers", func() error { return r.h.PingGuest(t.Context(), s.ID) })
 }
 
-// TestRealHost_AppArmor: Remove takes the two files of its own domain away.
-func TestRealHost_AppArmor(t *testing.T) {
-	const dir = "/etc/apparmor.d/libvirt"
-	if _, err := os.Stat(dir); err != nil {
-		t.Skip("this host has no AppArmor for its VMs")
-	}
+// TestRealHost_NothingLeft: Remove also takes away what libvirt keeps for ever: the
+// files of AppArmor and the log. The end of the log goes to that of the agent.
+func TestRealHost_NothingLeft(t *testing.T) {
 	list := func() (names []string) {
-		entries, err := os.ReadDir(dir)
-		must.NoError(t, err)
-		for _, e := range entries {
-			names = append(names, e.Name())
+		for _, dir := range []string{"/etc/apparmor.d/libvirt", "/var/log/libvirt/qemu", "/run/libvirt/qemu"} {
+			entries, err := os.ReadDir(dir)
+			if !errors.Is(err, fs.ErrNotExist) {
+				must.NoError(t, err)
+			}
+			for _, e := range entries {
+				names = append(names, filepath.Join(dir, e.Name()))
+			}
 		}
 		return names
 	}
-	before := list()
 	r := newRealHost(t)
+	var out bytes.Buffer
+	r.h.log = hclog.New(&hclog.LoggerOptions{Output: &out})
+	before := list()
 	s := r.start(r.dir)
-	must.Greater(t, len(before), len(list()))
-	must.NoError(t, r.h.PowerOff(t.Context(), s.ID))
+	must.Greater(t, len(before)+1, len(list()))
+	pid := hostQEMU(s.ID)
+	must.Positive(t, pid)
+	must.NoError(t, unix.Kill(pid, unix.SIGKILL))
+	must.Eq(t, virt.ReasonCrashed, r.await(s.ID, isEnded).Reason)
 	must.NoError(t, r.h.Remove(t.Context(), s.ID))
 	must.Eq(t, before, list())
+	t.Log(out.String())
+	must.StrContains(t, out.String(), "shutting down, reason=crashed")
+	must.StrNotContains(t, out.String(), "-name guest=")
+}
+
+// confined says if AppArmor or SELinux holds the QEMU of a VM.
+func (r *realHost) confined(id virt.VMID) bool {
+	r.t.Helper()
+	label, err := os.ReadFile(fmt.Sprintf("/proc/%d/attr/current", hostQEMU(id)))
+	must.NoError(r.t, err)
+	r.t.Logf("the label is %q", label)
+	return bytes.HasPrefix(label, []byte("libvirt-")) || bytes.Contains(label, []byte(":svirt_t:"))
+}
+
+// TestRealHost_Confined: libvirt can have the setting that a VM is not confined. Its
+// capabilities do not say it.
+func TestRealHost_Confined(t *testing.T) {
+	const config = "/etc/libvirt/qemu.conf"
+	r := newRealHost(t)
+	must.True(t, r.confined(r.start(r.dir).ID))
+	if os.Getenv(hostConfigVariable) != "yes" {
+		t.Skipf("%s does not allow a change of %s", hostConfigVariable, config)
+	}
+	before, err := os.ReadFile(config)
+	must.NoError(t, err)
+	_, service := daemonUnits(t)
+	set := func(text []byte) {
+		must.NoError(t, os.WriteFile(config, text, 0)) // it is there, so its rights stay
+		systemctl(t, "restart", service)
+		r.again("libvirt answers", func() error {
+			_, err := r.h.List(context.Background())
+			return err
+		})
+	}
+	t.Cleanup(func() { set(before) })
+	set(append(bytes.Clone(before), "\nsecurity_default_confined = 0\n"...))
+	c, err := r.h.Capabilities(t.Context())
+	must.NoError(t, err)
+	must.True(t, c.Healthy, must.Sprint(c.Problem))
+	must.True(t, r.confined(r.start(r.dir).ID))
 }

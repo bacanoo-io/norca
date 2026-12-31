@@ -94,14 +94,31 @@ func phaseOf(state golibvirt.DomainState, reason int32) virt.Phase {
 type clues struct {
 	forMemory bool // the kernel ended it for its memory
 	byHost    bool // a program of the host ended it, not the guest
+	byDaemon  bool // the daemon of libvirt ended it, also after a shutdown by the guest
+
+	said golibvirt.DomainShutoffReason // what libvirt wrote into the log of the VM
+}
+
+// writtenReasons are the words of libvirt in the log.
+var writtenReasons = map[string]golibvirt.DomainShutoffReason{
+	"shutdown":  golibvirt.DomainShutoffShutdown,
+	"destroyed": golibvirt.DomainShutoffDestroyed,
+	"crashed":   golibvirt.DomainShutoffCrashed,
+	"failed":    golibvirt.DomainShutoffFailed,
+	"daemon":    golibvirt.DomainShutoffDaemon,
 }
 
 // endReason says why a VM is off. libvirt does not name the memory. It also does
 // not say if a program of the host sent a signal to QEMU: it calls that a
 // shutdown, or a crash if its daemon was away.
 func endReason(reason golibvirt.DomainShutoffReason, c clues) virt.Reason {
+	if reason == golibvirt.DomainShutoffUnknown {
+		reason = c.said // libvirt forgets it when its daemon restarts
+	}
 	switch {
-	case reason == golibvirt.DomainShutoffDestroyed:
+	case reason == golibvirt.DomainShutoffDestroyed, reason == golibvirt.DomainShutoffDaemon:
+		// The second is a VM that was turned off just when a new daemon took it over, or
+		// one that the daemon could not take over.
 		return virt.ReasonPowerOff
 	case c.forMemory:
 		return virt.ReasonOutOfMemory

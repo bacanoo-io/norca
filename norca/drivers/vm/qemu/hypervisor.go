@@ -303,6 +303,7 @@ func (h *Hypervisor) Start(ctx context.Context, id virt.VMID) error {
 
 	refused := make(chan error, 1)
 	asked := make(chan struct{}, 1)
+	before := h.sys.lastRun(id)
 	err = h.pool.start(ctx, func(l *golibvirt.Libvirt) error {
 		dom, a, err := ask(l, id)
 		if err != nil {
@@ -342,6 +343,7 @@ func (h *Hypervisor) Start(ctx context.Context, id virt.VMID) error {
 	}
 	// After an answer the function has ended, and the VM does not run.
 	if isAnswer(err) && len(asked) > 0 {
+		err = withLog(err, before, h.sys.lastRun(id))
 		left := h.sys.waitGone(ctx, id, nil)
 		if left == nil {
 			left = h.change(id, func(p *proof) { p.Ended, p.Reason = true, virt.ReasonFailed })
@@ -418,7 +420,7 @@ const undefineAll = golibvirt.DomainUndefineManagedSave | golibvirt.DomainUndefi
 
 func (h *Hypervisor) Remove(ctx context.Context, id virt.VMID) error {
 	refused := make(chan error, 1)
-	uuids := make(chan string, 1)
+	answers := make(chan *answer, 1)
 	// This can turn a VM off, so it has the same limit.
 	err := h.pool.powerOff(ctx, func(l *golibvirt.Libvirt) error {
 		_, a, err := ask(l, id)
@@ -431,7 +433,7 @@ func (h *Hypervisor) Remove(ctx context.Context, id virt.VMID) error {
 			return nil
 		}
 		if err == nil {
-			uuids <- a.uuid
+			answers <- a
 		}
 		for err == nil {
 			// A start that was given up can run at any moment until the definition is
@@ -462,17 +464,22 @@ func (h *Hypervisor) Remove(ctx context.Context, id virt.VMID) error {
 	if err := h.sys.waitGone(ctx, id, p); err != nil {
 		return named("removing", id, err)
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
 	if p != nil {
 		err = h.sys.removeAppArmor(p.UUID)
 	}
+	var a *answer
 	select {
-	case uuid := <-uuids:
-		err = errors.Join(err, h.sys.removeAppArmor(uuid))
+	case a = <-answers:
+		err = errors.Join(err, h.sys.removeAppArmor(a.uuid))
 	default:
 	}
-	return named("removing", id, errors.Join(err, h.proofs.remove(id)))
+	// The reason of the end is partly in the log.
+	if state, same, wrong := h.find(id, a, p); same && wrong == nil {
+		h.tellEnd(id, state)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return named("removing", id, errors.Join(err, h.sys.removeLogs(id), h.proofs.remove(id)))
 }
 
 // isForeign says that a domain with the name of a VM does not belong to Norca. One
@@ -487,7 +494,11 @@ func (h *Hypervisor) isForeign(id virt.VMID, a *answer) bool {
 	return p == nil || p.UUID != a.uuid
 }
 
+// logPause is how long the last words of a QEMU can be on their way to its log.
+const logPause = 200 * time.Millisecond
+
 func (h *Hypervisor) State(ctx context.Context, id virt.VMID) (virt.State, error) {
+	waited := false
 	for range 3 {
 		h.mu.Lock()
 		before, _ := h.proofs.load(id)
@@ -518,6 +529,15 @@ func (h *Hypervisor) State(ctx context.Context, id virt.VMID) (virt.State, error
 			return virt.State{}, err
 		case state.Phase == virt.PhaseUnknown:
 			return state, named("reading the state of", id, err)
+		case err != nil && state.Phase == virt.PhaseEnded && state.Reason == virt.ReasonUnknown && !waited:
+			// The driver takes the first end for the last word. So this one is only for
+			// a VM whose end neither libvirt nor the log explains.
+			waited = true
+			select {
+			case <-time.After(logPause):
+			case <-ctx.Done():
+			}
+			continue
 		}
 		return state, nil
 	}
@@ -585,7 +605,13 @@ func (h *Hypervisor) find(id virt.VMID, a *answer, before *proof) (state virt.St
 		// Before that, it is the reason of an earlier run.
 		reason = golibvirt.DomainShutoffReason(a.reason)
 	}
-	state.Reason = h.reason(id, p, reason)
+	c := h.clues(id, p)
+	if a == nil && c.byDaemon && c.said == golibvirt.DomainShutoffUnknown {
+		// The daemon is there again and ends the QEMU of a guest that shut down or was
+		// turned off. It says which of them in a moment.
+		return virt.State{}, true, nil
+	}
+	state.Reason = endReason(reason, c)
 	if a != nil && p != nil && p.PID != 0 {
 		h.warn(id, h.changeLocked(id, func(p *proof) { p.Ended, p.Reason = true, state.Reason }))
 	}
@@ -605,12 +631,12 @@ func sameRun(a, b *proof) bool {
 	return a.UUID == b.UUID && a.Owner == b.Owner && a.Boot == b.Boot && a.Started == b.Started && a.PID == b.PID && a.PIDStart == b.PIDStart
 }
 
-func (h *Hypervisor) reason(id virt.VMID, p *proof, reason golibvirt.DomainShutoffReason) virt.Reason {
-	c := clues{byHost: h.sys.endedByHost(id)}
+func (h *Hypervisor) clues(id virt.VMID, p *proof) clues {
+	c := h.sys.lastEnd(id)
 	if p != nil && p.PID > 0 {
 		c.forMemory = killedForMemory(p.PID, h.kernelLog)
 	}
-	return endReason(reason, c)
+	return c
 }
 
 func (h *Hypervisor) List(ctx context.Context) ([]virt.Info, error) {
@@ -843,7 +869,7 @@ func (h *Hypervisor) stopped(id virt.VMID, uuid string, detail golibvirt.DomainE
 		return virt.State{}
 	}
 	if !p.Ended {
-		reason := h.reason(id, p, stoppedReasons[detail])
+		reason := endReason(stoppedReasons[detail], h.clues(id, p))
 		h.warn(id, h.changeLocked(id, func(p *proof) { p.Ended, p.Reason = true, reason }))
 		p.Reason = reason
 	}

@@ -81,6 +81,9 @@ func TestEndReason(t *testing.T) {
 		{golibvirt.DomainShutoffShutdown, clues{byHost: true}, virt.ReasonPowerOff},
 		{golibvirt.DomainShutoffDestroyed, clues{}, virt.ReasonPowerOff},
 		{golibvirt.DomainShutoffDestroyed, clues{byHost: true}, virt.ReasonPowerOff},
+		{golibvirt.DomainShutoffDaemon, clues{byDaemon: true}, virt.ReasonPowerOff},
+		{golibvirt.DomainShutoffUnknown, clues{byDaemon: true, said: golibvirt.DomainShutoffDaemon}, virt.ReasonPowerOff},
+		{golibvirt.DomainShutoffCrashed, clues{said: golibvirt.DomainShutoffShutdown}, virt.ReasonCrashed},
 		{golibvirt.DomainShutoffCrashed, clues{}, virt.ReasonCrashed},
 		{golibvirt.DomainShutoffCrashed, clues{forMemory: true}, virt.ReasonOutOfMemory},
 		// What libvirt says if QEMU ended while its daemon was away.

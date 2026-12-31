@@ -182,6 +182,58 @@ func TestState_OldAnswer(t *testing.T) {
 	mustEnd(t, h, s.ID, virt.ReasonShutdown)
 }
 
+// TestReason_EndWithoutDaemon: a guest that shuts down while the daemon is away keeps its
+// QEMU until the daemon is back. The daemon ends it before it answers anybody. The driver
+// must not take that for an end that nobody can explain.
+func TestReason_EndWithoutDaemon(t *testing.T) {
+	const signal = "qemu-kvm: terminating on signal 15 from pid 78 (/usr/sbin/libvirtd)\n"
+	for name, tc := range map[string]struct {
+		log string
+		exp virt.State
+	}{
+		"not said yet":  {signal, virt.State{}},
+		"shutdown":      {signal + "x: shutting down, reason=shutdown\n", virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonShutdown}},
+		"turned off":    {signal + "x: shutting down, reason=destroyed\n", virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonPowerOff}},
+		"crashed":       {"x: shutting down, reason=crashed\n", virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonCrashed}},
+		"taken over":    {signal + "x: shutting down, reason=daemon\n", virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonPowerOff}},
+		"another word":  {signal + "x: shutting down, reason=saved\n", virt.State{}},
+		"another run":   {signal + "x: shutting down, reason=shutdown\nx: starting up libvirt version: 9\n", virt.State{Phase: virt.PhaseEnded}},
+		"another cause": {"qemu-kvm: terminating on signal 15 from pid 1 (systemd)\n", virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonPowerOff}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, h, _ := testHypervisor(t)
+			s, id := startVM(t, h)
+			f.stop()
+			f.on(id, func(d *fakeDomain) { f.gone(d) })
+			f.appendLog(id, tc.log)
+			state, err := h.State(t.Context(), s.ID)
+			must.Eq(t, tc.exp, state)
+			must.Eq(t, state.Phase == virt.PhaseUnknown, err != nil)
+		})
+	}
+}
+
+// TestReason_LogIsLate: the last words of QEMU are on their way through a daemon.
+func TestReason_LogIsLate(t *testing.T) {
+	f, h, _ := testHypervisor(t)
+	s, id := startVM(t, h)
+	f.stop()
+	f.on(id, func(d *fakeDomain) { f.gone(d) })
+	time.AfterFunc(logPause/4, func() { f.appendLog(id, "x: shutting down, reason=shutdown\n") })
+	mustEnd(t, h, s.ID, virt.ReasonShutdown)
+}
+
+// TestReason_ForgottenIsInLog: the daemon restarted before anybody asked it.
+func TestReason_ForgottenIsInLog(t *testing.T) {
+	f, h, _ := testHypervisor(t)
+	s, id := startVM(t, h)
+	f.on(id, func(d *fakeDomain) {
+		f.appendLog(id, "x: shutting down, reason=shutdown\n")
+		f.end(d, golibvirt.DomainShutoffUnknown, 0)
+	})
+	mustEnd(t, h, s.ID, virt.ReasonShutdown)
+}
+
 // TestReason_LastRun: a signal in the run before says nothing about this one.
 func TestReason_LastRun(t *testing.T) {
 	f, h, _ := testHypervisor(t)
