@@ -314,7 +314,15 @@ type classAnswers struct {
 	// nodes seen of the class lacked something of their own that the group needs:
 	// a healthy driver, a network or enough healthy devices.
 	nodeShort map[string]map[string]bool
+
+	// policyRefusals has why the nodes of a class cannot enforce a required network
+	// policy that selects the task group. Of all that makes a class ineligible only
+	// this can end without a change of the nodes.
+	policyRefusals map[classOfGroup]string
 }
+
+// classOfGroup is a computed node class for a task group.
+type classOfGroup struct{ group, class string }
 
 func newClassAnswers() *classAnswers {
 	return &classAnswers{
@@ -322,6 +330,7 @@ func newClassAnswers() *classAnswers {
 		job:                  make(map[string]ComputedClassFeasibility),
 		taskGroups:           make(map[string]map[string]ComputedClassFeasibility),
 		nodeShort:            make(map[string]map[string]bool),
+		policyRefusals:       make(map[classOfGroup]string),
 	}
 }
 
@@ -575,6 +584,18 @@ func (e *EvalEligibility) SetTaskGroupEligibility(eligible bool, tg, class strin
 	} else {
 		e.taskGroups[tg] = map[string]ComputedClassFeasibility{class: eligibility}
 	}
+}
+
+// SetPolicyRefusal records that the class is ineligible for the task group because of a
+// network policy.
+func (e *EvalEligibility) SetPolicyRefusal(reason, tg, class string) {
+	e.policyRefusals[classOfGroup{tg, class}] = reason
+}
+
+// PolicyRefusal returns the reason of SetPolicyRefusal, or "" when the class is ineligible for
+// something else.
+func (e *EvalEligibility) PolicyRefusal(tg, class string) string {
+	return e.policyRefusals[classOfGroup{tg, class}]
 }
 
 // SetQuotaLimitReached marks that the quota limit has been reached for the

@@ -6,6 +6,7 @@ package structs
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/mitchellh/hashstructure"
@@ -16,6 +17,10 @@ const (
 	// attribute keys to mark them for exclusion in computed node class.
 	NodeUniqueNamespace = "unique."
 )
+
+// uniqueAttributes are attributes that are unique to a node outside the unique
+// namespace. With one of them in the hash each node would be of its own class.
+var uniqueAttributes = []string{NodeAttrAdvertiseAddress, NodeAttrAllocMigrateAddress}
 
 // UniqueNamespace takes a key and returns the key marked under the unique
 // namespace.
@@ -63,9 +68,7 @@ func (n Node) HashIncludeMap(field string, k, v interface{}) (bool, error) {
 
 	switch field {
 	case "Attributes":
-		// The address of the listener of the direct path is unique to
-		// the node, outside the unique namespace.
-		return !IsUniqueNamespace(key) && key != NodeAttrAllocMigrateAddress, nil
+		return !IsUniqueNamespace(key) && !slices.Contains(uniqueAttributes, key), nil
 	case "Meta":
 		return !IsUniqueNamespace(key), nil
 	default:
@@ -132,7 +135,7 @@ func constraintTargetEscapes(target string) bool {
 		return true
 	case strings.HasPrefix(target, "${attr.unique."):
 		return true
-	case target == "${attr."+NodeAttrAllocMigrateAddress+"}":
+	case slices.ContainsFunc(uniqueAttributes, func(name string) bool { return target == "${attr."+name+"}" }):
 		return true
 	case strings.HasPrefix(target, "${meta.unique."):
 		return true

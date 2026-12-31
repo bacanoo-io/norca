@@ -78,11 +78,6 @@ type SystemScheduler struct {
 	// filteredMetrics are the nodes that do not meet the constraints, by task group.
 	filteredMetrics map[string]*structs.AllocMetric
 
-	// refusedClasses are the node classes that a group waits for, although the class of a
-	// node has all that it needs (refusedForNow). The stack gives the reason for the first
-	// node of a class only.
-	refusedClasses map[classOfGroup]struct{}
-
 	// blocked is the evaluation that waits for what this one could not place.
 	blocked *structs.Evaluation
 
@@ -216,7 +211,6 @@ func (s *SystemScheduler) process() (bool, error) {
 	s.filteredMetrics = nil
 	s.waitsFor = nil
 	s.blocked = nil
-	s.refusedClasses = nil
 	s.updateWait = 0
 	s.followUpEvals = nil
 
@@ -579,9 +573,6 @@ func (sel *selection) changesNothing() bool {
 	return sel.waits || sel.option == nil && sel.Alloc.ServerTerminalStatus()
 }
 
-// classOfGroup is a computed node class for a task group.
-type classOfGroup struct{ group, class string }
-
 // computePlacements places the missing allocations, and replaces those of an older version
 // as far as the limits allow (Norca). It returns the answer for each allocation it tried,
 // and the updates that wait, for a later round or for room on their node. An allocation of
@@ -721,16 +712,7 @@ func (s *SystemScheduler) selectOn(node *structs.Node, missing allocTuple) selec
 	option := s.stack.Select(missing.TaskGroup, &SelectOptions{AllocName: missing.Name})
 	sel := selection{allocTuple: missing, option: option, metrics: s.ctx.Metrics()}
 	if option == nil {
-		class := classOfGroup{missing.TaskGroup.Name, node.ComputedClass}
 		sel.refusedForNow = refusedForNow(sel.metrics)
-		if sel.refusedForNow {
-			if s.refusedClasses == nil {
-				s.refusedClasses = make(map[classOfGroup]struct{})
-			}
-			s.refusedClasses[class] = struct{}{}
-		} else if sel.metrics.ConstraintFiltered[filteredByClass] > 0 {
-			_, sel.refusedForNow = s.refusedClasses[class]
-		}
 		sel.waits = sel.metrics.NodesFiltered == 0 || sel.refusedForNow
 		return sel
 	}
