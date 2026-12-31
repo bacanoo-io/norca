@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 
@@ -419,6 +420,14 @@ func TestState_GuestLifetimes(t *testing.T) {
 	must.SliceEqOp(t, []netip.Prefix{netip.MustParsePrefix("fd00::2/64")}, g.own6)
 	must.Eq(t, []string{"address fd01::2, which ends"}, g.lost)
 	must.Len(t, 2, g.ipv6()) // it can use both
+
+	// With only such addresses, a gateway is of no use.
+	s.Addresses = slices.Delete(s.Addresses, 1, 2)
+	s.Routes = append(s.Routes, testRoute{link: testLink, dest: "::/0", via: "fe80::1", table: tableMain}.message())
+	g, err = s.guest(netip.MustParseAddr("10.98.0.2"))
+	must.NoError(t, err)
+	must.SliceEmpty(t, g.own6)
+	must.False(t, g.gateway6.IsValid())
 }
 
 func TestLinkLocal(t *testing.T) {

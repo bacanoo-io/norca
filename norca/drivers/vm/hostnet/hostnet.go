@@ -411,11 +411,20 @@ func (n *Network) disconnectSteps(id virt.VMID, card, network string, rec *recor
 }
 
 // disconnect takes away what is there of a card. conn can be nil. It is only for a record
-// that nobody can read. If there is none, everything is as it was already.
+// that is damaged or gone.
 func (n *Network) disconnect(id virt.VMID, card, network string, conn *virt.Connection) error {
 	rec, err := n.records.read(id, card)
 	if errors.Is(err, errForeign) {
 		return err
+	}
+	if err == nil && rec == nil {
+		left, lookErr := n.isLeft(id, card, network)
+		if lookErr != nil {
+			return fmt.Errorf("failed to look for what is left of a card: %w", lookErr)
+		}
+		if left {
+			err = errNoRecord
+		}
 	}
 	if err != nil && conn != nil {
 		n.log.Warn("cannot read the record of a card, its connection can have a copy", "vm", id, "error", err)
@@ -424,7 +433,7 @@ func (n *Network) disconnect(id virt.VMID, card, network string, conn *virt.Conn
 	if err != nil {
 		// The names are known without it. Only what the card changed in the network of the
 		// allocation stays as it is.
-		n.log.Warn("cannot read how the network of a VM was before", "vm", id, "error", err)
+		n.log.Warn("the network of an allocation does not get back its address and its settings", "vm", id, "error", err)
 	}
 	var taken error
 	for _, s := range n.disconnectSteps(id, card, network, rec) {
@@ -438,6 +447,44 @@ func (n *Network) disconnect(id virt.VMID, card, network string, conn *virt.Conn
 		}
 	}
 	return taken
+}
+
+// isLeft says if there is something of a card, at the host or in the network of its
+// allocation. The record goes last, so without a record there is nothing, or somebody
+// removed the record.
+func (n *Network) isLeft(id virt.VMID, card, network string) (left bool, err error) {
+	tap, pair := deviceNames(id, card)
+	err = n.outside(func(h *netlink.Handle) error {
+		for _, name := range []string{tap, pair} {
+			_, err := h.LinkByName(name)
+			if err == nil {
+				left = true
+			} else if !isNotFound(err) {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil || left || network == "" {
+		return left, err
+	}
+	netNS, err := openNetwork(network)
+	if netNS == nil || err != nil {
+		return false, err
+	}
+	defer netNS.Close()
+	own := ownMAC(id, card)
+	err = inNetwork(netNS, func(h *netlink.Handle) error {
+		links, err := h.LinkList()
+		left = slices.ContainsFunc(links, func(link netlink.Link) bool {
+			return slices.Equal(link.Attrs().HardwareAddr, own[:])
+		})
+		if errors.Is(err, netlink.ErrDumpInterrupted) {
+			return nil // something else changed meanwhile, the list is there
+		}
+		return err
+	})
+	return left, err
 }
 
 // inPlace calls f in the network of a card that is gone. It does not call it if that

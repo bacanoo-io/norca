@@ -359,9 +359,9 @@ var routerKinds = []byte{
 	routerAdvertisement, 137, 138, // redirect, other addresses for all
 }
 
-// routerProtocols are those that only routers speak with each other: OSPF, PIM and VRRP.
-// By VRRP a guest could take the address of the gateway.
-var routerProtocols = []byte{89, unix.IPPROTO_PIM, 112}
+// routerProtocols are those that only routers speak with each other: EIGRP, OSPF, PIM
+// and VRRP. By VRRP a guest could take the address of the gateway.
+var routerProtocols = []byte{88, 89, unix.IPPROTO_PIM, 112}
 
 const (
 	dhcpv6Server = 547
