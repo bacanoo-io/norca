@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -243,8 +245,8 @@ func (h *Hypervisor) replaceProof(id virt.VMID, next *proof) (*proof, error) {
 	if err != nil {
 		h.log.Warn("what was written down about a VM cannot be read", "vm", id, "error", err)
 	}
-	if h.sys.alive(id, before) {
-		return nil, errQEMULeft
+	if err := h.sys.gone(id, before); err != nil {
+		return nil, err
 	}
 	return before, h.proofs.store(id, next)
 }
@@ -332,15 +334,19 @@ func (h *Hypervisor) Start(ctx context.Context, id virt.VMID) error {
 			return named("starting", id, err)
 		}
 		h.warn(id, h.change(id, func(p *proof) {
-			if p.PID, p.PIDStart = h.sys.qemu(id); p.PID == 0 {
+			if p.PID, p.PIDStart, _ = h.sys.qemu(id); p.PID == 0 {
 				p.PID = pidUnseen
 			}
 		}))
 		return nil // State looks for the number again
 	}
 	// After an answer the function has ended, and the VM does not run.
-	if isAnswer(err) && len(asked) > 0 && h.sys.waitGone(id, nil) {
-		err = errors.Join(err, h.change(id, func(p *proof) { p.Ended, p.Reason = true, virt.ReasonFailed }))
+	if isAnswer(err) && len(asked) > 0 {
+		left := h.sys.waitGone(ctx, id, nil)
+		if left == nil {
+			left = h.change(id, func(p *proof) { p.Ended, p.Reason = true, virt.ReasonFailed })
+		}
+		err = errors.Join(err, left)
 	}
 	return named("starting", id, err)
 }
@@ -391,8 +397,8 @@ func (h *Hypervisor) PowerOff(ctx context.Context, id virt.VMID) error {
 	h.mu.Lock()
 	p, _ := h.proofs.load(id)
 	h.mu.Unlock()
-	if !h.sys.waitGone(id, p) {
-		return named("turning off", id, errQEMULeft)
+	if err := h.sys.waitGone(ctx, id, p); err != nil {
+		return named("turning off", id, err)
 	}
 	if len(done) == 0 {
 		return nil // it had ended before, and State finds out why
@@ -453,8 +459,8 @@ func (h *Hypervisor) Remove(ctx context.Context, id virt.VMID) error {
 	h.mu.Lock()
 	p, _ := h.proofs.load(id)
 	h.mu.Unlock()
-	if !h.sys.waitGone(id, p) {
-		return named("removing", id, errQEMULeft)
+	if err := h.sys.waitGone(ctx, id, p); err != nil {
+		return named("removing", id, err)
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -504,10 +510,12 @@ func (h *Hypervisor) State(ctx context.Context, id virt.VMID) (virt.State, error
 			return virt.State{}, named("reading the state of", id, wrong)
 		case !same:
 			continue // it was started or defined meanwhile, so the answer is an old one
-		case golibvirt.IsNotFound(err) && h.living(id) == 0:
-			return virt.State{}, virt.ErrNotFound
 		case golibvirt.IsNotFound(err):
-			return virt.State{}, nil
+			pid, err := h.living(id)
+			if pid == 0 && err == nil {
+				err = virt.ErrNotFound
+			}
+			return virt.State{}, err
 		case state.Phase == virt.PhaseUnknown:
 			return state, named("reading the state of", id, err)
 		}
@@ -517,7 +525,7 @@ func (h *Hypervisor) State(ctx context.Context, id virt.VMID) (virt.State, error
 }
 
 // living returns the QEMU of a VM without a question to libvirt, or 0.
-func (h *Hypervisor) living(id virt.VMID) int {
+func (h *Hypervisor) living(id virt.VMID) (int, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	p, _ := h.proofs.load(id)
@@ -526,7 +534,8 @@ func (h *Hypervisor) living(id virt.VMID) int {
 
 // find puts together the answer of libvirt and what the host says, and writes
 // down what is new. same is false if the VM was started or defined again after
-// before was read, so that the answer can be older than that.
+// before was read, so that the answer can be older than that. With an error the
+// state is unknown.
 func (h *Hypervisor) find(id virt.VMID, a *answer, before *proof) (state virt.State, same bool, err error) {
 	boot, err := h.boot()
 	if err != nil {
@@ -542,21 +551,28 @@ func (h *Hypervisor) find(id virt.VMID, a *answer, before *proof) (state virt.St
 	if !sameRun(before, p) {
 		return virt.State{}, false, nil
 	}
-	pid := h.sys.living(id, p)
-	state, lost := judge(a, evidence{boot: boot, proof: p, alive: pid > 0, starting: h.starting[id] > 0})
+	pid, unread := h.sys.living(id, p)
+	state, lost := judge(a, evidence{boot: boot, proof: p, alive: pid > 0 || unread != nil, starting: h.starting[id] > 0})
 	switch state.Phase {
 	case virt.PhaseRunning, virt.PhasePaused, virt.PhaseNoSpace:
-		if p == nil || p.PID == pid && !p.Ended {
+		if p == nil || !p.Ended && (p.PID == pid || unread != nil) {
 			break
+		}
+		if unread != nil {
+			return virt.State{}, true, unread
 		}
 		if pid == 0 {
 			return virt.State{}, false, nil // it ended after this answer
 		}
 		// A start that was given up, or one that somebody else made.
 		h.warn(id, h.changeLocked(id, func(p *proof) {
-			pid, start := h.sys.qemu(id)
-			*p = proof{UUID: a.uuid, Owner: p.Owner, Boot: boot, Started: true, PID: pid, PIDStart: start}
+			pid, start, err := h.sys.qemu(id)
+			if err == nil {
+				*p = proof{UUID: a.uuid, Owner: p.Owner, Boot: boot, Started: true, PID: pid, PIDStart: start}
+			}
 		}))
+	case virt.PhaseUnknown:
+		return state, true, unread
 	}
 	if state.Phase == virt.PhaseNoSpace {
 		h.awaitSpace(id)
@@ -609,9 +625,9 @@ func (h *Hypervisor) List(ctx context.Context) ([]virt.Info, error) {
 		}
 		state, same, err := h.find(id, a, all.before[id])
 		if err != nil {
-			return nil, fmt.Errorf("listing the VMs: %w", err)
+			h.log.Warn("the state of a VM cannot be read", "vm", id, "error", err)
 		}
-		if !same {
+		if err != nil || !same {
 			state = virt.State{}
 		}
 		infos = append(infos, virt.Info{ID: id, Owner: a.meta.Owner, State: state})
@@ -639,8 +655,8 @@ func (h *Hypervisor) ListOthers(ctx context.Context) ([]virt.Info, error) {
 		if a.meta.Owner.NodeID == h.nodeID {
 			continue
 		}
-		pid, _ := h.sys.qemu(id)
-		state, _ := judge(a, evidence{boot: boot, alive: pid > 0})
+		pid, _, err := h.sys.qemu(id)
+		state, _ := judge(a, evidence{boot: boot, alive: pid > 0 || err != nil})
 		infos = append(infos, virt.Info{ID: id, Owner: a.meta.Owner, State: state})
 	}
 	for _, vm := range all.lost {
@@ -655,41 +671,58 @@ func (h *Hypervisor) ListOthers(ctx context.Context) ([]virt.Info, error) {
 type allVMs struct {
 	answers map[virt.VMID]*answer // each has its owner
 	before  map[virt.VMID]*proof  // what was written down before libvirt was asked
-	lost    []virt.Info           // libvirt does not know them any more, and their QEMU lives
+	lost    []virt.Info           // libvirt does not know them any more, and their QEMU lives or can live
 }
 
 // look finds all VMs or returns an error: the caller may remove what belongs to
 // a VM that is not there. The limits of the pool hold for it.
 func (h *Hypervisor) look(ctx context.Context) (*allVMs, error) {
 	all := &allVMs{before: map[virt.VMID]*proof{}}
-	unreadable := map[virt.VMID]error{}
 	h.mu.Lock()
 	ids, err := h.proofs.all()
 	for _, id := range ids {
-		all.before[id], unreadable[id] = h.proofs.load(id)
+		all.before[id], _ = h.proofs.load(id)
 	}
 	h.mu.Unlock()
 	if err != nil {
 		return nil, fmt.Errorf("listing the VMs: %w", err)
 	}
 
-	if all.answers, err = h.domains(ctx); err != nil {
+	answers, err := h.domains(ctx)
+	if err != nil {
 		return nil, err
 	}
-	for _, id := range ids {
-		if all.answers[id] != nil || h.living(id) == 0 {
+	// The directory of the agent can be lost too.
+	written, err := h.sys.written()
+	if err != nil {
+		return nil, fmt.Errorf("listing the VMs: %w", err)
+	}
+	for _, id := range slices.Compact(slices.Sorted(slices.Values(append(written, ids...)))) {
+		if answers[id] != nil {
 			continue
 		}
-		p := all.before[id]
+		h.mu.Lock()
+		// It can be a VM that started just now.
+		p, unread := h.proofs.load(id)
+		left := h.sys.gone(id, p)
+		h.mu.Unlock()
+		if left == nil {
+			continue
+		}
 		if p == nil {
-			return nil, fmt.Errorf("listing the VMs: it cannot be read to whom %s belongs: %w", id, unreadable[id])
+			p = all.before[id]
+		}
+		if p == nil {
+			return nil, fmt.Errorf("listing the VMs: it cannot be read to whom %s belongs: %w", id, errors.Join(unread, left))
 		}
 		all.lost = append(all.lost, virt.Info{ID: id, Owner: p.Owner})
 	}
+	maps.DeleteFunc(answers, func(_ virt.VMID, a *answer) bool { return !a.ours })
+	all.answers = answers
 	return all, nil
 }
 
-// domains returns all VMs that Norca made on this host.
+// domains returns all domains with a name of Norca.
 func (h *Hypervisor) domains(ctx context.Context) (map[virt.VMID]*answer, error) {
 	var answers map[virt.VMID]*answer
 	err := h.pool.call(ctx, func(l *golibvirt.Libvirt) error {
@@ -709,9 +742,7 @@ func (h *Hypervisor) domains(ctx context.Context) (map[virt.VMID]*answer, error)
 			if err != nil {
 				return err
 			}
-			if a.ours {
-				found[virt.VMID(dom.Name)] = a
-			}
+			found[virt.VMID(dom.Name)] = a
 		}
 		answers = found
 		return nil
@@ -721,7 +752,7 @@ func (h *Hypervisor) domains(ctx context.Context) (map[virt.VMID]*answer, error)
 	}
 
 	for id, a := range answers {
-		if a.meta == nil {
+		if a.ours && a.meta == nil {
 			return nil, fmt.Errorf("listing the VMs: it cannot be read to whom %s belongs", id)
 		}
 	}
@@ -808,7 +839,7 @@ func (h *Hypervisor) stopped(id virt.VMID, uuid string, detail golibvirt.DomainE
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	p, _ := h.proofs.load(id)
-	if p == nil || p.UUID != uuid || !p.Started || h.starting[id] > 0 || h.sys.alive(id, p) {
+	if p == nil || p.UUID != uuid || !p.Started || h.starting[id] > 0 || h.sys.gone(id, p) != nil {
 		return virt.State{}
 	}
 	if !p.Ended {

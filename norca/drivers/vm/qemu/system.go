@@ -4,6 +4,8 @@
 package qemu
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +15,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/drivers/vm/virt"
@@ -42,59 +45,144 @@ func (s system) bootID() (string, error) {
 	return id, nil
 }
 
-// process returns when a process started, in the ticks of the kernel. One that
-// ended and was not collected yet does nothing any more, so it is gone.
-func (s system) process(pid int) (start uint64, alive bool) {
-	text := s.read(fmt.Sprintf("/proc/%d/stat", pid))
-	// The name of the program is in brackets, and can have spaces and brackets.
-	fields := strings.Fields(text[strings.LastIndexByte(text, ')')+1:])
-	if len(fields) < 20 || fields[0] == "Z" || fields[0] == "X" {
-		return 0, false
+// process says if a process is there, and when it started, in the ticks of the
+// kernel. Only the answer "there is no such process" means that it is gone. After
+// each other error nobody knows it.
+func (s system) process(pid int) (start uint64, alive bool, err error) {
+	text, err := os.ReadFile(s.path(fmt.Sprintf("/proc/%d/stat", pid)))
+	if isGone(err) {
+		return 0, false, nil
 	}
-	start, err := strconv.ParseUint(fields[19], 10, 64)
-	return start, err == nil
+	if err != nil {
+		return 0, false, err
+	}
+	// The name of the program is in brackets, and can have spaces and brackets.
+	fields := strings.Fields(string(text[bytes.LastIndexByte(text, ')')+1:]))
+	if len(fields) < 20 {
+		return 0, false, fmt.Errorf("the state of the process %d cannot be read", pid)
+	}
+	// One that ended and was not collected yet does nothing any more. But the state
+	// is that of the first thread, and the others can still write.
+	if isZombie := fields[0] == "Z" || fields[0] == "X"; isZombie && fields[17] == "1" {
+		return 0, false, nil
+	}
+	start, err = strconv.ParseUint(fields[19], 10, 64)
+	return start, err == nil, err
 }
+
+// isGone is for the files of a process. One that ends during the read gives ESRCH.
+func isGone(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH)
+}
+
+const qemuDir = "/run/libvirt/qemu/"
 
 // qemu returns the QEMU of a VM, as libvirt wrote it down, or 0.
-func (s system) qemu(id virt.VMID) (pid int, start uint64) {
-	pid, err := strconv.Atoi(s.read("/run/libvirt/qemu/" + string(id) + ".pid"))
-	if err != nil || pid <= 0 {
-		return 0, 0
+func (s system) qemu(id virt.VMID) (pid int, start uint64, err error) {
+	text, err := os.ReadFile(s.path(qemuDir + string(id) + ".pid"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, 0, nil
 	}
-	start, alive := s.process(pid)
-	if !alive {
-		return 0, 0
+	if err != nil {
+		return 0, 0, err
+	}
+	pid, err = strconv.Atoi(strings.TrimSpace(string(text)))
+	if err != nil {
+		return 0, 0, err
+	}
+	start, alive, err := s.process(pid)
+	if err != nil || !alive {
+		return 0, 0, err
 	}
 	// The file can be an old one, and the number belong to another process now.
-	for arg := range strings.SplitSeq(s.read(fmt.Sprintf("/proc/%d/cmdline", pid)), "\x00") {
+	line, err := os.ReadFile(s.path(fmt.Sprintf("/proc/%d/cmdline", pid)))
+	if isGone(err) {
+		return 0, 0, nil
+	}
+	if err != nil {
+		return 0, 0, err
+	}
+	for arg := range strings.SplitSeq(string(line), "\x00") {
 		if name, _, _ := strings.Cut(arg, ","); name == "guest="+string(id) {
-			return pid, start
+			return pid, start, nil
 		}
 	}
-	return 0, 0
+	if len(line) == 0 {
+		return 0, 0, fmt.Errorf("the process %d has no command line", pid) // its first thread has ended
+	}
+	return 0, 0, nil
 }
 
-// living returns the number of the QEMU of this VM, or 0 if there is none.
-func (s system) living(id virt.VMID, p *proof) int {
+// living returns the number of the QEMU of this VM, or 0 if there is none. After
+// an error it can be there.
+func (s system) living(id virt.VMID, p *proof) (int, error) {
+	pid, err := s.search(id, p)
+	if err != nil {
+		return 0, fmt.Errorf("it cannot be read if its QEMU is gone: %w", err)
+	}
+	return pid, nil
+}
+
+func (s system) search(id virt.VMID, p *proof) (int, error) {
 	if p != nil && p.PID > 0 {
-		if start, alive := s.process(p.PID); alive && start == p.PIDStart {
-			return p.PID
+		start, alive, err := s.process(p.PID)
+		if err != nil {
+			return 0, err
+		}
+		if alive && start == p.PIDStart {
+			return p.PID, nil
 		}
 	}
-	pid, _ := s.qemu(id)
-	return pid
+	pid, _, err := s.qemu(id)
+	return pid, err
 }
 
-func (s system) alive(id virt.VMID, p *proof) bool { return s.living(id, p) > 0 }
+// goneLimit is how long a QEMU has to go away after libvirt ended it.
+const goneLimit = 5 * time.Second
+
+// gone returns an error if the QEMU of this VM is there, or can be there.
+func (s system) gone(id virt.VMID, p *proof) error {
+	pid, err := s.living(id, p)
+	if err == nil && pid > 0 {
+		// libvirt can have lost it, and then no call of libvirt ends it.
+		err = fmt.Errorf("%w: if it does not go away, end the process %d by hand", errQEMULeft, pid)
+	}
+	return err
+}
 
 // waitGone waits a short time until no QEMU of this VM is there.
-func (s system) waitGone(id virt.VMID, p *proof) bool {
-	for end := time.Now().Add(5 * time.Second); s.alive(id, p); time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(end) {
-			return false
+func (s system) waitGone(ctx context.Context, id virt.VMID, p *proof) error {
+	limit := time.NewTimer(goneLimit)
+	defer limit.Stop()
+	again := time.NewTicker(20 * time.Millisecond)
+	defer again.Stop()
+	for {
+		err := s.gone(id, p)
+		if err == nil {
+			return nil
+		}
+		select {
+		case <-again.C:
+		case <-limit.C:
+			return err
+		case <-ctx.Done():
+			return errors.Join(err, ctx.Err())
 		}
 	}
-	return true
+}
+
+// written returns the VMs that libvirt wrote a QEMU down for.
+func (s system) written() (ids []virt.VMID, err error) {
+	entries, err := os.ReadDir(s.path(qemuDir))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	for _, e := range entries {
+		if id, ok := strings.CutSuffix(e.Name(), ".pid"); ok && strings.HasPrefix(id, idPrefix) {
+			ids = append(ids, virt.VMID(id))
+		}
+	}
+	return ids, err
 }
 
 var (

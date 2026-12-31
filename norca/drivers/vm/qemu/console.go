@@ -32,8 +32,8 @@ func (h *Hypervisor) running(ctx context.Context, id virt.VMID) (pid int, err er
 	if err := h.pool.usable(ctx); err != nil {
 		return 0, err
 	}
-	if pid := h.living(id); pid > 0 {
-		return pid, nil
+	if pid, err := h.living(id); pid > 0 || err != nil {
+		return pid, err
 	}
 	if _, err := h.State(ctx, id); err != nil {
 		return 0, err

@@ -143,6 +143,22 @@ func (f *fakeHost) remove(path string) {
 	must.NoError(f.t, os.RemoveAll(filepath.Join(f.root, path)))
 }
 
+// unreadable makes each read of a file fail, until the returned function is called.
+func (f *fakeHost) unreadable(path string) (back func()) {
+	path = filepath.Join(f.root, path)
+	must.NoError(f.t, os.Rename(path, path+".away"))
+	must.NoError(f.t, os.Mkdir(path, 0o755))
+	return func() {
+		must.NoError(f.t, os.Remove(path))
+		must.NoError(f.t, os.Rename(path+".away", path))
+	}
+}
+
+func (f *fakeHost) pidOf(name string) (pid int) {
+	f.on(name, func(d *fakeDomain) { pid = d.pid })
+	return pid
+}
+
 func (f *fakeHost) appendLog(name, text string) {
 	path := "/var/log/libvirt/qemu/" + name + ".log"
 	old, _ := os.ReadFile(filepath.Join(f.root, path))
@@ -158,7 +174,11 @@ func (f *fakeHost) alive(name string) bool {
 }
 
 func stat(pid int, state string, start uint64) string {
-	return fmt.Sprintf("%d (qemu (x) y) %s 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 5 0 %d 0 0", pid, state, start)
+	threads := 5
+	if state == "Z" {
+		threads = 1
+	}
+	return fmt.Sprintf("%d (qemu (x) y) %s 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 %d 0 %d 0 0", pid, state, threads, start)
 }
 
 func (f *fakeHost) run(d *fakeDomain) {

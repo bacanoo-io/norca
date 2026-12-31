@@ -181,7 +181,7 @@ func (r *realHost) reboot(t testing.TB) {
 		}
 	}
 	for _, id := range r.vms {
-		must.True(t, r.h.sys.waitGone(id, nil))
+		must.NoError(t, r.h.sys.waitGone(t.Context(), id, nil))
 	}
 	must.NoError(t, os.RemoveAll(r.h.proofs.dir))
 	r.h.boot = func() (string, error) { return "another-boot", nil }
@@ -413,7 +413,7 @@ func TestRealHost_Reasons(t *testing.T) {
 	back := r.lose(t)
 	signal(unix.SIGTERM)(left.ID, hostQEMU(left.ID))
 	ends[left.ID] = virt.ReasonPowerOff
-	must.True(t, r.h.sys.waitGone(left.ID, nil))
+	must.NoError(t, r.h.sys.waitGone(t.Context(), left.ID, nil))
 	must.Eq(t, virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonPowerOff}, r.await(left.ID, isEnded))
 	back()
 	r.again("libvirt answers", func() error {
