@@ -10,7 +10,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
@@ -124,17 +126,17 @@ func TestHTTP_ConnLimit_TLSAnswer(t *testing.T) {
 
 const tooManyConnsTestResponse = "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
 
-func newTestTooManyConnsTLS(t *testing.T, timeout time.Duration, writers int) *tooManyConnsTLS {
+func newTestTooManyConns(t *testing.T, timeout time.Duration, writers int) *tooManyConns {
 	cert, err := tls.LoadX509KeyPair(tooManyConnsTestCert, tooManyConnsTestKey)
 	must.NoError(t, err)
-	return newTooManyConnsTLS(&tls.Config{
+	return newTooManyConns(&tls.Config{
 		Certificates: []tls.Certificate{cert},
 		NextProtos:   []string{"h2", "http/1.1"},
 	}, timeout, []byte(tooManyConnsTestResponse), writers)
 }
 
 // slotsFree waits until no answer of a is on its way.
-func slotsFree(t *testing.T, a *tooManyConnsTLS) {
+func slotsFree(t *testing.T, a *tooManyConns) {
 	t.Helper()
 	must.Wait(t, wait.InitialSuccess(
 		wait.BoolFunc(func() bool { return len(a.slots) == 0 }),
@@ -143,15 +145,57 @@ func slotsFree(t *testing.T, a *tooManyConnsTLS) {
 	))
 }
 
-// The answer comes after the handshake, as HTTP/1.1 also for a client that
-// offers HTTP/2, and then the connection is closed.
-func TestTooManyConnsTLS_Answer(t *testing.T) {
+// A client over http_max_conns_per_client gets the 429 as the answer to its
+// request, and not before it: an HTTP client takes what comes earlier for a
+// fault of the connection, and never tells its user of the 429. Then it gets
+// the end of the connection, and no reset that could take the answer away.
+func TestHTTP_ConnLimit_Answer(t *testing.T) {
 	ci.Parallel(t)
 
-	must.Nil(t, newTooManyConnsTLS(nil, time.Second, nil, 1))
-	must.Eq(t, tooManyConnsTimeout, newTestTooManyConnsTLS(t, 0, 1).timeout)
+	s := makeHTTPServer(t, func(c *Config) {
+		c.Limits.HTTPMaxConnsPerClient = pointer.Of(1)
+		c.LogLevel = "ERROR"
+	})
+	defer s.Shutdown()
 
-	a := newTestTooManyConnsTLS(t, 10*time.Second, 1)
+	first, err := net.DialTimeout("tcp", s.Server.Addr, 5*time.Second)
+	must.NoError(t, err)
+	defer first.Close()
+
+	client, err := net.DialTimeout("tcp", s.Server.Addr, 5*time.Second)
+	must.NoError(t, err)
+	defer client.Close()
+	dialed := time.Now()
+	must.NoError(t, client.SetReadDeadline(dialed.Add(200*time.Millisecond)))
+	n, err := client.Read(make([]byte, 1))
+	if time.Since(dialed) > tooManyConnsRequestWait/2 {
+		t.Skip("this machine is too slow now to tell what came before the request")
+	}
+	must.Eq(t, 0, n, must.Sprint("an answer before the request"))
+	must.ErrorIs(t, err, os.ErrDeadlineExceeded)
+
+	must.NoError(t, client.SetDeadline(time.Now().Add(10*time.Second)))
+	_, err = client.Write([]byte("GET /v1/agent/health HTTP/1.1\r\nHost: test\r\n\r\n"))
+	must.NoError(t, err)
+	resp, err := http.ReadResponse(bufio.NewReader(client), nil)
+	must.NoError(t, err)
+	must.Eq(t, http.StatusTooManyRequests, resp.StatusCode)
+	body, err := io.ReadAll(resp.Body)
+	must.NoError(t, err)
+	must.StrContains(t, string(body), "too many concurrent connections")
+	rest, err := io.ReadAll(client)
+	must.NoError(t, err)
+	must.Eq(t, "", string(rest))
+}
+
+// The answer comes after the handshake, as HTTP/1.1 also for a client that
+// offers HTTP/2, and then the connection is closed.
+func TestTooManyConns_Answer(t *testing.T) {
+	ci.Parallel(t)
+
+	must.Eq(t, tooManyConnsTimeout, newTestTooManyConns(t, 0, 1).timeout)
+
+	a := newTestTooManyConns(t, 10*time.Second, 1)
 	server, client := net.Pipe()
 	defer client.Close()
 	must.True(t, a.answer(server))
@@ -174,15 +218,100 @@ func TestTooManyConnsTLS_Answer(t *testing.T) {
 	slotsFree(t, a)
 }
 
+// The answer waits for the request, with TLS too, but not for long. A client
+// that does not take it is closed.
+func TestTooManyConns_Request(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, useTLS := range []bool{false, true} {
+		for _, tc := range []struct {
+			name     string
+			sendsAt  time.Duration // 0 is never
+			answerAt time.Duration // 0 is not taken
+			freeAt   time.Duration
+		}{
+			{"the request comes late", 900 * time.Millisecond, 900 * time.Millisecond, 1900 * time.Millisecond},
+			{"no request", 0, time.Second, 2 * time.Second},
+			{"the answer is not taken", 0, 0, 2 * time.Second},
+		} {
+			t.Run(fmt.Sprintf("%s, tls %v", tc.name, useTLS), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					a := newTestTooManyConns(t, 5*time.Second, 1)
+					if !useTLS {
+						a = newTooManyConns(nil, 5*time.Second, []byte(tooManyConnsTestResponse), 1)
+					}
+					start := time.Now()
+					server, client := net.Pipe()
+					defer client.Close()
+					must.True(t, a.answer(server))
+					if useTLS {
+						tlsClient := tls.Client(client, &tls.Config{InsecureSkipVerify: true})
+						must.NoError(t, tlsClient.Handshake())
+						client = tlsClient
+					}
+
+					if tc.sendsAt > 0 {
+						go func() {
+							time.Sleep(tc.sendsAt)
+							_, _ = io.WriteString(client, "GET / HTTP/1.1\r\n\r\n")
+						}()
+					}
+					if tc.answerAt > 0 {
+						buf := make([]byte, len(tooManyConnsTestResponse))
+						_, err := io.ReadFull(client, buf)
+						must.NoError(t, err)
+						must.Eq(t, tooManyConnsTestResponse, string(buf))
+						must.Eq(t, tc.answerAt, time.Since(start))
+						_, err = client.Read(buf)
+						must.ErrorIs(t, err, io.EOF)
+						if useTLS { // a pipe has no end of its writes only
+							must.Eq(t, tc.answerAt, time.Since(start))
+						}
+					}
+					a.slots <- struct{}{} // the answer has ended
+					must.Eq(t, tc.freeAt, time.Since(start))
+				})
+			})
+		}
+	}
+}
+
+// A client that is still sending its request gets the whole answer: the
+// connection is not reset because of what was not read.
+func TestTooManyConns_LongRequest(t *testing.T) {
+	ci.Parallel(t)
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	must.NoError(t, err)
+	defer listener.Close()
+	client, err := net.Dial("tcp", listener.Addr().String())
+	must.NoError(t, err)
+	defer client.Close()
+	server, err := listener.Accept()
+	must.NoError(t, err)
+
+	const size = 100 << 10
+	_, err = fmt.Fprintf(client, "PUT /v1/jobs HTTP/1.1\r\nHost: test\r\nContent-Length: %d\r\n\r\n%s", size, make([]byte, size))
+	must.NoError(t, err)
+
+	a := newTooManyConns(nil, 0, []byte(tooManyConnsTestResponse), 1)
+	must.True(t, a.answer(server))
+	slotsFree(t, a) // the connection is closed
+	must.NoError(t, client.SetDeadline(time.Now().Add(10*time.Second)))
+	all, err := io.ReadAll(client)
+	must.NoError(t, err)
+	must.Eq(t, tooManyConnsTestResponse, string(all))
+}
+
 // No more answers are on their way than there are slots: a connection
 // beyond them is closed at once, without an answer. A client that does not
 // do the handshake is closed when the timeout is over, and its slot is free
 // again.
-func TestTooManyConnsTLS_Slots(t *testing.T) {
+func TestTooManyConns_Slots(t *testing.T) {
 	ci.Parallel(t)
 
 	const timeout = 2 * time.Second
-	a := newTestTooManyConnsTLS(t, timeout, 2)
+	a := newTestTooManyConns(t, timeout, 2)
 
 	// closedWithoutAnswer reads the end of a connection the server closed.
 	closedWithoutAnswer := func(client net.Conn) {

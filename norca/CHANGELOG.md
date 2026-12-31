@@ -402,6 +402,10 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* cli: `norca job restart` has at most 16 connections to the agent with `-reschedule`, and at most 50 without it, whatever the batch size is. Before, a large batch could need more than the agent takes from one client address (`http_max_conns_per_client`), and the restart ended with the error 429 in the middle. A request that the agent refuses with 429 is now repeated. It fails when the agent has taken no request of the command for 5 minutes, and about 30 minutes after its first refusal in any case. While the agent refuses requests, the command sends them one after another, up to 2 seconds apart. So for a large batch it can take much longer than 5 minutes until the command gives up.
+
+* agent: A client that has more connections than `http_max_conns_per_client` now gets the error 429 as the answer to its request. Before, an agent without TLS wrote it as soon as the connection was open. Many HTTP clients take an answer that comes before the request for a broken connection, so they reported some other error, or a connection that was reset.
+
 * client: The network namespace of an allocation that ends soon after its start is removed. Before, the client still had a file of it open, so the namespace could stay on the host until the host restarted, with every driver and a `bridge` or `cni` network.
 
 * client: A node keeps its computed class when its agent restarts. The attribute `os.signals` had the names of the signals in another order after each start, and so could the devices of the node, so the class changed although nothing on the node had. Each restart of a node ran the blocked evaluations again, also those of jobs that this node cannot take. The names and the devices are sorted now. The class of each node changes once with the update.
