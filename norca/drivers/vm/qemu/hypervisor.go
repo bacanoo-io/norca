@@ -43,7 +43,7 @@ var (
 	errRuns     = errors.New("it runs")
 	errNoRun    = errors.New("it does not run")
 	errQEMULeft = errors.New("its QEMU is still there")
-	errForeign  = errors.New("somebody else has a domain of this name in libvirt: if nobody needs it, remove it with virsh undefine --nvram and this name")
+	errForeign  = errors.New("somebody else has a domain of this name in libvirt: if nobody needs it, turn it off and remove it with virsh undefine --nvram and this name")
 )
 
 // Config is what the driver has to say.
@@ -586,6 +586,11 @@ func (h *Hypervisor) find(id virt.VMID, a *answer, before *proof) (state virt.St
 			h.warn(id, h.changeLocked(id, func(now *proof) { now.Daemon = p.Daemon }))
 		}
 		if unread == nil && pid == 0 {
+			if pid, _, err = h.sys.byName(id); err != nil {
+				return virt.State{}, true, err
+			}
+		}
+		if unread == nil && pid == 0 {
 			// It ended after this answer, or while the daemon was away. Then a new daemon
 			// says once more that it runs before it looks.
 			return virt.State{}, false, nil
@@ -598,8 +603,8 @@ func (h *Hypervisor) find(id virt.VMID, a *answer, before *proof) (state virt.St
 		}
 		// A start that was given up, or one that somebody else made.
 		h.warn(id, h.changeLocked(id, func(p *proof) {
-			pid, start, err := h.sys.qemu(id)
-			if err == nil {
+			start, alive, err := h.sys.process(pid)
+			if err == nil && alive {
 				*p = proof{UUID: a.uuid, Owner: p.Owner, Boot: boot, Started: true, PID: pid, PIDStart: start, Daemon: p.Daemon}
 			}
 		}))
@@ -618,6 +623,10 @@ func (h *Hypervisor) find(id virt.VMID, a *answer, before *proof) (state virt.St
 		reason = golibvirt.DomainShutoffReason(a.reason)
 	}
 	c := h.clues(id, p)
+	if c.said == golibvirt.DomainShutoffShutdown && (p == nil || a != nil && a.uuid != p.UUID) {
+		// The log can be of an earlier VM, so it does not say alone that all went well.
+		c.said = golibvirt.DomainShutoffUnknown
+	}
 	if a == nil && c.byDaemon && c.said == golibvirt.DomainShutoffUnknown {
 		// The daemon is there again and ends the QEMU of a guest that shut down or was
 		// turned off. It says which of them in a moment.

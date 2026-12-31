@@ -228,6 +228,7 @@ func TestReason_EndWithoutDaemon(t *testing.T) {
 		"turned off":    {signal + said("destroyed"), virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonPowerOff}},
 		"crashed":       {said("crashed"), virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonCrashed}},
 		"taken over":    {signal + said("daemon"), virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonPowerOff}},
+		"cut signal":    {"qemu-kvm: terminating on signal 15 from pid 7", virt.State{Phase: virt.PhaseEnded}},
 		"another word":  {signal + said("saved"), virt.State{}},
 		"another run":   {signal + said("shutdown") + "2026-01-02 03:06:00.000+0000: starting up libvirt version: 9\n", virt.State{Phase: virt.PhaseEnded}},
 		"another cause": {"qemu-kvm: terminating on signal 15 from pid 1 (systemd)\n", virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonPowerOff}},
@@ -271,11 +272,13 @@ func TestReason_OnlyWholeLines(t *testing.T) {
 }
 
 // audited writes a line about a VM as libvirt has it in the audit of the host.
-func audited(pid int, op, part string) func(*fakeHost, *Hypervisor, *virt.Spec) {
-	return func(f *fakeHost, _ *Hypervisor, s *virt.Spec) {
+func audited(pid int, op, part string, changes ...string) func(*fakeHost, *Hypervisor, *virt.Spec) {
+	return func(f *fakeHost, h *Hypervisor, s *virt.Spec) {
+		p, err := h.proofs.load(s.ID)
+		must.NoError(f.t, err)
 		f.write("/var/log/audit/audit.log", "type=SERVICE_START msg=audit(1798691762.300:209): pid=1 uid=0\n")
-		f.write("/var/log/audit/audit.log"+part, fmt.Sprintf(`type=VIRT_CONTROL msg=audit(1798691762.371:210): pid=%d uid=0 auid=4294967295 `+
-			`msg='virt=kvm op=%s reason=shutdown vm="%s" uuid=0 vm-pid=0 exe="/usr/sbin/virtqemud" res=success'`, pid, op, s.ID)+"\n")
+		f.write("/var/log/audit/audit.log"+part, strings.NewReplacer(changes...).Replace(fmt.Sprintf(`type=VIRT_CONTROL msg=audit(1798691762.371:210): pid=%d uid=0 auid=4294967295 `+
+			`msg='virt=kvm op=%s reason=shutdown vm="%s" uuid=%s vm-pid=0 exe="/usr/sbin/virtqemud" res=success'`, pid, op, s.ID, p.UUID))+"\n")
 	}
 }
 
@@ -324,9 +327,21 @@ func TestReason_NoNameOfTheSender(t *testing.T) {
 		"a program that is there": {"77", func(f *fakeHost, _ *Hypervisor, _ *virt.Spec) {
 			f.write("/proc/77/comm", "bash\n")
 		}, second, virt.ReasonPowerOff},
-		"the audit before knows":   {"77", audited(77, "stop", ".1"), "", virt.ReasonShutdown},
-		"the audit of another one": {"7", audited(77, "stop", ""), second, virt.ReasonUnknown},
-		"the audit of the start":   {"77", audited(77, "start", ""), second, virt.ReasonUnknown},
+		"the audit before knows":     {"77", audited(77, "stop", ".1"), "", virt.ReasonShutdown},
+		"the audit of another one":   {"7", audited(77, "stop", ""), second, virt.ReasonUnknown},
+		"the audit of the start":     {"77", audited(77, "start", ""), second, virt.ReasonUnknown},
+		"the audit of an earlier VM": {"77", audited(77, "stop", "", "uuid=", "uuid=0"), second, virt.ReasonUnknown},
+		"the audit of another name":  {"77", audited(77, "stop", "", `vm="`, `vm="x`), second, virt.ReasonUnknown},
+		"the record is lost": {"77", func(f *fakeHost, h *Hypervisor, s *virt.Spec) {
+			audited(77, "stop", "")(f, h, s)
+			must.NoError(t, h.proofs.remove(s.ID))
+		}, second, virt.ReasonPowerOff},
+		"the audit of another end":     {"77", audited(77, "stop", "", "reason=shutdown", "reason=destroyed"), second, virt.ReasonUnknown},
+		"no sender":                    {"", nil, second, virt.ReasonUnknown},
+		"no sender, and no daemon now": {"", nil, "", virt.ReasonUnknown},
+		"the sender 0": {"0", func(_ *fakeHost, h *Hypervisor, s *virt.Spec) {
+			must.NoError(t, h.change(s.ID, func(p *proof) { p.Daemon = 0 }))
+		}, "", virt.ReasonUnknown},
 		"nobody ever saw a daemon": {"77", func(f *fakeHost, h *Hypervisor, s *virt.Spec) {
 			must.NoError(t, h.change(s.ID, func(p *proof) { p.Daemon = 0 }))
 		}, "", virt.ReasonUnknown},
@@ -339,17 +354,81 @@ func TestReason_NoNameOfTheSender(t *testing.T) {
 			if tc.before != nil {
 				tc.before(f, h, s)
 			}
-			if !strings.Contains(tc.sender, "(") {
-				tc.sender += " (<unknown process>)"
+			if tc.sender != "" {
+				tc.sender = " from pid " + tc.sender
+				if !strings.Contains(tc.sender, "(") {
+					tc.sender += " (<unknown process>)"
+				}
 			}
 			f.on(id, func(d *fakeDomain) {
-				f.appendLog(id, "qemu-kvm: terminating on signal 15 from pid "+tc.sender+"\n"+said("shutdown"))
+				f.appendLog(id, "qemu-kvm: terminating on signal 15"+tc.sender+"\n"+said("shutdown"))
 				f.end(d, golibvirt.DomainShutoffUnknown, 0)
 			})
 			if f.remove(daemonPID); tc.after != "" {
 				f.write(daemonPID, tc.after)
 			}
 			mustEnd(t, h, s.ID, tc.exp)
+		})
+	}
+}
+
+// TestReason_LogWithoutRecord: nobody knows then of which VM the log is. It can be left
+// of an earlier one, and this one never started.
+func TestReason_LogWithoutRecord(t *testing.T) {
+	for _, tc := range []struct {
+		said    string
+		libvirt golibvirt.DomainShutoffReason
+		exp     virt.Reason
+	}{
+		{"shutdown", golibvirt.DomainShutoffUnknown, virt.ReasonUnknown},
+		{"shutdown", golibvirt.DomainShutoffShutdown, virt.ReasonShutdown},
+		{"crashed", golibvirt.DomainShutoffUnknown, virt.ReasonCrashed},
+	} {
+		for _, change := range []func(h *Hypervisor, id virt.VMID) error{
+			func(h *Hypervisor, id virt.VMID) error { return h.proofs.remove(id) },
+			func(h *Hypervisor, id virt.VMID) error { return h.change(id, func(p *proof) { p.UUID = "another" }) },
+		} {
+			f, h, _ := testHypervisor(t)
+			s, id := startVM(t, h)
+			f.on(id, func(d *fakeDomain) {
+				f.appendLog(id, said(tc.said))
+				f.end(d, tc.libvirt, 0)
+			})
+			must.NoError(t, change(h, s.ID))
+			mustEnd(t, h, s.ID, tc.exp)
+		}
+	}
+}
+
+// TestReason_RotatedLog: the signal is in the older part of the log, and the end in the
+// new one.
+func TestReason_RotatedLog(t *testing.T) {
+	const signal = "qemu-kvm: terminating on signal 15 from pid 1 (systemd)\n"
+	start := strings.Replace(newRun, "03:04:05.678", "04:04:05.678", 1)
+	for name, tc := range map[string]struct {
+		older, log string
+		exp        virt.Reason
+	}{
+		"between the signal and the end": {start + signal, said("shutdown"), virt.ReasonPowerOff},
+		"after the end":                  {start + signal + said("shutdown"), "", virt.ReasonPowerOff},
+		"before the signal":              {start, signal + said("shutdown"), virt.ReasonPowerOff},
+		"no signal":                      {start, said("shutdown"), virt.ReasonShutdown},
+		"an older run":                   {start + signal + said("shutdown"), start + said("shutdown"), virt.ReasonShutdown},
+		"an older run without an end":    {start + signal, start + said("shutdown"), virt.ReasonShutdown},
+		"an older run, and no start":     {start + signal + said("destroyed"), "x\n" + said("shutdown"), virt.ReasonShutdown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, h, _ := testHypervisor(t)
+			s, id := startVM(t, h)
+			f.on(id, func(d *fakeDomain) { f.end(d, golibvirt.DomainShutoffUnknown, 0) })
+			f.write(logDir+id+".log.0", tc.older)
+			f.write(logDir+id+".log", tc.log)
+			mustEnd(t, h, s.ID, tc.exp)
+			if name == "between the signal and the end" {
+				must.Eq(t, tc.older+tc.log, h.sys.lastRun(s.ID))
+				f.remove(logDir + id + ".log")
+				must.StrContains(t, h.sys.lastRun(s.ID), signal, must.Sprint("the new part is not there yet"))
+			}
 		})
 	}
 }
@@ -1296,10 +1375,6 @@ func TestList_BadPIDFile(t *testing.T) {
 	const old = "/run/libvirt/qemu/norca-old-vm.pid"
 	for name, text := range map[string]string{"empty": "", "no number": "x", "thread of the kernel": "55"} {
 		t.Run(name, func(t *testing.T) {
-			own := virt.PhaseRunning // of a VM with such a file
-			if text == "55" {
-				own = virt.PhaseUnknown
-			}
 			f, h, _ := testHypervisor(t)
 			s, id := startVM(t, h)
 			f.write("/proc/55/stat", stat(55, "S", 5))
@@ -1307,10 +1382,10 @@ func TestList_BadPIDFile(t *testing.T) {
 			f.write("/proc/55/cmdline", "")
 			f.write("/proc/self/x", "")
 			f.write(old, text)
-			for _, exp := range []virt.Phase{virt.PhaseRunning, own} {
+			for range 2 {
 				infos, err := h.List(t.Context())
 				must.NoError(t, err)
-				must.Eq(t, []virt.Info{{ID: s.ID, Owner: s.Owner, State: virt.State{Phase: exp}}}, infos)
+				must.Eq(t, []virt.Info{{ID: s.ID, Owner: s.Owner, State: virt.State{Phase: virt.PhaseRunning}}}, infos)
 				others, err := h.ListOthers(t.Context())
 				must.NoError(t, err)
 				must.SliceEmpty(t, others)
@@ -1318,6 +1393,39 @@ func TestList_BadPIDFile(t *testing.T) {
 				f.write("/run/libvirt/qemu/"+id+".pid", text)
 				must.NoError(t, h.change(s.ID, func(p *proof) { p.PIDStart++ }))
 			}
+		})
+	}
+}
+
+// TestState_NoPIDFile: libvirt says that a VM runs, and there is nothing with the number
+// of its QEMU. It would be unknown for ever if nobody looked for it.
+func TestState_NoPIDFile(t *testing.T) {
+	for name, change := range map[string]func(*Hypervisor, virt.VMID) error{
+		"nothing written": func(h *Hypervisor, id virt.VMID) error { return h.proofs.remove(id) },
+		"another number":  func(h *Hypervisor, id virt.VMID) error { return h.change(id, func(p *proof) { p.PID += 5000 }) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, h, _ := testHypervisor(t)
+			s, id := startVM(t, h)
+			must.NoError(t, change(h, s.ID))
+			f.remove("/run/libvirt/qemu/" + id + ".pid")
+			for range 2 {
+				state, err := h.State(t.Context(), s.ID)
+				must.NoError(t, err)
+				must.Eq(t, virt.State{Phase: virt.PhaseRunning}, state)
+			}
+			p, err := h.proofs.load(s.ID)
+			must.NoError(t, err)
+			if p != nil {
+				must.Eq(t, f.pidOf(id), p.PID)
+				must.Eq(t, uint64(p.PID)*10, p.PIDStart)
+				return
+			}
+			back := f.unreadable(fmt.Sprintf("/proc/%d/cmdline", f.pidOf(id)))
+			state, err := h.State(t.Context(), s.ID)
+			must.ErrorContains(t, err, id)
+			must.Eq(t, virt.State{}, state)
+			back()
 		})
 	}
 }
@@ -1340,6 +1448,7 @@ func TestForeignDomain(t *testing.T) {
 		"Start":    func() error { return h.Start(t.Context(), s.ID) },
 	} {
 		must.ErrorIs(t, call(), errForeign, must.Sprint(name))
+		must.ErrorContains(t, call(), "turn it off and remove it", must.Sprint(name))
 	}
 	f.on(id, func(d *fakeDomain) {
 		must.Eq(t, "foreign", d.text)
