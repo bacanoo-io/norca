@@ -175,6 +175,35 @@ module('Integration | Utility | exec-socket-xterm-adapter', function (hooks) {
     mockSocket.onclose();
   });
 
+  test('the reason for the end of the session is shown', async function (assert) {
+    let terminal = new Terminal();
+    this.set('terminal', terminal);
+
+    await render(hbs`
+      <ExecTerminal @terminal={{this.terminal}} />
+    `);
+
+    let mockSocket = new Object({
+      send() {},
+    });
+
+    new ExecSocketXtermAdapter(terminal, mockSocket, '');
+
+    mockSocket.onclose({
+      code: 1008,
+      reason: 'the token\x1b[2J has expired',
+    });
+    await new Promise((resolve) => terminal.write('', resolve));
+
+    let lines = [1, 2].map((line) =>
+      terminal.buffer.active.getLine(line).translateToString().trim()
+    );
+    assert.deepEqual(lines, [
+      'The connection has closed.',
+      'the token [2J has expired',
+    ]);
+  });
+
   test('stderr frames are ignored', async function (assert) {
     let terminal = new Terminal();
     this.set('terminal', terminal);
