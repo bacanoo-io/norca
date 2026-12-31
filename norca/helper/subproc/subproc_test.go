@@ -6,6 +6,9 @@ package subproc
 import (
 	"errors"
 	"io"
+	"log"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -52,4 +55,22 @@ func TestLog_ReadError(t *testing.T) {
 	must.Len(t, 2, logged)
 	must.Eq(t, "a", logged[0].(string))
 	must.ErrorIs(t, logged[1].(error), broken)
+}
+
+func init() {
+	Do("standard-log", func() int {
+		log.Print("a line")
+		log.Print(`Unsolicited response received on idle HTTP channel starting with "s3cret"`)
+		return ExitSuccess
+	})
+}
+
+// The client writes all output of a subprocess into its own log.
+func TestDo_StandardLog(t *testing.T) {
+	ci.Parallel(t)
+	out, err := exec.CommandContext(t.Context(), os.Args[0], "standard-log").CombinedOutput()
+	must.NoError(t, err)
+	must.StrContains(t, string(out), "a line")
+	must.StrContains(t, string(out), "Unsolicited response received on idle HTTP channel")
+	must.StrNotContains(t, string(out), "s3cret")
 }

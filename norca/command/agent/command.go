@@ -38,6 +38,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/norca/structs/config"
 	"github.com/bacanoo-io/norca/norca/version"
+	"github.com/bacanoo-io/norca/rigger/httplog"
 	discover "github.com/hashicorp/go-discover"
 	hclog "github.com/hashicorp/go-hclog"
 	metrics "github.com/hashicorp/go-metrics"
@@ -732,6 +733,17 @@ func (c *Command) AutocompleteArgs() complete.Predictor {
 	return nil
 }
 
+// takeStandardLog makes the lines of the package log, which usually come from
+// external dependencies, lines of logger.
+func takeStandardLog(logger hclog.InterceptLogger) {
+	log.SetOutput(httplog.Writer(logger.StandardWriter(&hclog.StandardLoggerOptions{
+		InferLevels:              true,
+		InferLevelsWithTimestamp: true,
+	})))
+	log.SetPrefix("")
+	log.SetFlags(0)
+}
+
 func (c *Command) Run(args []string) int {
 	c.Ui = &cli.PrefixedUi{
 		OutputPrefix: "==> ",
@@ -773,14 +785,7 @@ func (c *Command) Run(args []string) int {
 		IncludeLocation: config.LogIncludeLocation,
 	})
 
-	// Wrap log messages emitted with the 'log' package.
-	// These usually come from external dependencies.
-	log.SetOutput(logger.StandardWriter(&hclog.StandardLoggerOptions{
-		InferLevels:              true,
-		InferLevelsWithTimestamp: true,
-	}))
-	log.SetPrefix("")
-	log.SetFlags(0)
+	takeStandardLog(logger)
 
 	// Swap out UI implementation if json logging is enabled
 	if config.LogJson {

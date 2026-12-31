@@ -9,6 +9,7 @@ package main
 
 import (
 	"context"
+	"log"
 	"os"
 	"os/signal"
 	"syscall"
@@ -16,9 +17,12 @@ import (
 	"github.com/bacanoo-io/norca/rigger/cli/command"
 	"github.com/bacanoo-io/norca/rigger/cli/internal/examplesgen"
 	"github.com/bacanoo-io/norca/rigger/cli/internal/operatorinit"
+	"github.com/bacanoo-io/norca/rigger/httplog"
 )
 
 func main() {
+	log.SetOutput(httplog.Writer(os.Stderr))
+
 	ctx, stop := signalContext()
 	// The generators are commands of this program only: "norca rigger" runs
 	// the same commands without them.

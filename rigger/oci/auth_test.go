@@ -15,6 +15,9 @@ import (
 
 const testRegistry = "registry.example.com"
 
+// errNoAnswer is the error of a request that a roundTrip has no answer for.
+var errNoAnswer = errors.New("no answer")
+
 type roundTrip func(*http.Request) *http.Response
 
 func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -23,6 +26,10 @@ func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 
 	resp := f(r)
+	if resp == nil {
+		return nil, errNoAnswer
+	}
+
 	resp.Request = r
 
 	return resp, nil

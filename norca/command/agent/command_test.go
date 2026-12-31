@@ -5,6 +5,8 @@
 package agent
 
 import (
+	"bytes"
+	"log"
 	"math"
 	"os"
 	"path/filepath"
@@ -17,6 +19,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/ci"
 	clientconfig "github.com/bacanoo-io/norca/norca/client/config"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
+	hclog "github.com/hashicorp/go-hclog"
 	metrics "github.com/hashicorp/go-metrics"
 	"github.com/mitchellh/cli"
 	"github.com/shoenig/test/must"
@@ -31,6 +34,22 @@ import (
 func TestCommand_Implements(t *testing.T) {
 	ci.Parallel(t)
 	var _ cli.Command = &Command{}
+}
+
+// What a server sends without a request can repeat the token of an earlier one. Not
+// parallel, because the standard log belongs to the whole program.
+func TestTakeStandardLog(t *testing.T) {
+	output, prefix, flags := log.Writer(), log.Prefix(), log.Flags()
+	t.Cleanup(func() { log.SetOutput(output); log.SetPrefix(prefix); log.SetFlags(flags) })
+
+	var out bytes.Buffer
+	takeStandardLog(hclog.NewInterceptLogger(&hclog.LoggerOptions{Name: "agent", Output: &out}))
+	log.SetFlags(log.LstdFlags | log.Lmicroseconds) // as the agent does
+	log.Print("[WARN] a line")
+	log.Print(`Unsolicited response received on idle HTTP channel starting with "s3cret"`)
+	must.StrContains(t, out.String(), "[WARN]  agent: a line")
+	must.StrContains(t, out.String(), "Unsolicited response received on idle HTTP channel")
+	must.StrNotContains(t, out.String(), "s3cret")
 }
 
 func TestCommand_Args(t *testing.T) {
