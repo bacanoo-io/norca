@@ -84,7 +84,7 @@ func newSpec(task string) *virt.Spec {
 	return &virt.Spec{
 		ID: virt.NewVMID(alloc, task),
 		Owner: virt.Owner{
-			NodeID: "node", Namespace: "default", JobID: "job", AllocID: alloc, Task: task, Start: alloc + "/" + task + "/1",
+			Cluster: "cluster", NodeID: "node", Namespace: "default", JobID: "job", AllocID: alloc, Task: task, Start: alloc + "/" + task + "/1",
 		},
 		VCPUs:       2,
 		CPU:         virt.CPU{Weight: 100, Shared: []int{0, 1}},
