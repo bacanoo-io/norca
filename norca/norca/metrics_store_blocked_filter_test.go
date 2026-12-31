@@ -390,6 +390,35 @@ func TestIneligibleNodeGroups_HostVolumes(t *testing.T) {
 	must.SliceEmpty(t, ineligibleNodeGroups(&structs.Evaluation{}, job, tg, groups))
 }
 
+// The nodes of a computed class can differ in their host volumes, so one of them does not speak for
+// the others.
+func TestNodeGroupNodes_HostVolumes(t *testing.T) {
+	ci.Parallel(t)
+	store := testStateStore(t)
+	for i, volumes := range []map[string]*structs.ClientHostVolumeConfig{
+		nil,
+		{"data": {Name: "data"}, "logs": {Name: "logs"}},
+		{"data": {Name: "data", ReadOnly: true}, "logs": {Name: "logs"}},
+		{"logs": {Name: "logs"}, "data": {Name: "data"}}, // as the second one
+	} {
+		node := mock.Node()
+		node.ID = fmt.Sprintf("0000000%d-0000-0000-0000-000000000000", i) // the state has them in this order
+		node.Meta[structs.NodeMetaNodeGroup] = "workers"
+		node.HostVolumes = volumes
+		must.NoError(t, node.ComputeClass())
+		must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, uint64(10+i), node))
+	}
+	snap, err := store.Snapshot()
+	must.NoError(t, err)
+	groups := nodeGroupNodes(snap)
+	must.Len(t, 3, groups["workers"])
+
+	job := mock.Job()
+	tg := job.TaskGroups[0]
+	tg.Volumes = map[string]*structs.VolumeRequest{"data": {Name: "data", Type: structs.VolumeTypeHost, Source: "data"}}
+	must.SliceEmpty(t, ineligibleNodeGroups(&structs.Evaluation{}, job, tg, groups))
+}
+
 // TestNoNewNodeHelps: what no new node brings, whatever it is made of.
 func TestNoNewNodeHelps(t *testing.T) {
 	ci.Parallel(t)

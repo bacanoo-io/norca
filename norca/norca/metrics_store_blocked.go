@@ -6,6 +6,7 @@ package norca
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -414,8 +415,8 @@ func namesNode(c *structs.Constraint) bool {
 }
 
 // nodeGroupNodes returns the nodes of each node group, by the name the nodes
-// carry in their meta: one for each computed class, number of devices and
-// networks.
+// carry in their meta: one for each computed class, number of devices, networks
+// and host volumes.
 func nodeGroupNodes(snap *state.StateSnapshot) map[string][]*structs.Node {
 	iter, err := snap.Nodes(nil)
 	if err != nil {
@@ -442,6 +443,9 @@ func nodeGroupNodes(snap *state.StateSnapshot) map[string][]*structs.Node {
 					kind += " " + address.Alias
 				}
 			}
+		}
+		for _, name := range slices.Sorted(maps.Keys(node.HostVolumes)) {
+			kind += fmt.Sprintf(" %q=%v", name, node.HostVolumes[name].ReadOnly)
 		}
 		if !seen[kind] {
 			seen[kind] = true
