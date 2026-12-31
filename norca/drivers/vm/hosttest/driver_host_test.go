@@ -6,6 +6,7 @@
 package hosttest
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"os/exec"
@@ -246,7 +247,9 @@ func TestHost_OneBase(t *testing.T) {
 func TestHost_CloudInit(t *testing.T) {
 	b := newBench(t, map[string]string{"cloud.qcow2": needs(t, agentImageVariable)})
 	p := b.process()
+	// Without the second line, cloud-init of the Red Hat family takes the name in meta-data.
 	v := b.cloud(`hostname: from-the-user
+prefer_fqdn_over_hostname: false
 write_files:
   - path: /etc/systemd/system/norca-env.service
     content: |
@@ -257,23 +260,43 @@ write_files:
 runcmd:
   - [sh, -c, "systemctl start norca-env.service >/run/norca-unit 2>&1; echo $? >>/run/norca-unit"]
 `)
-	v.setEnv(map[string][]byte{"WORD": []byte("two words, a 'quote' and a $dollar"), "LINES": []byte("one\ntwo"), "NOT_UTF8": []byte("a\xffb")})
+	v.setEnv(map[string][]byte{
+		"WORD": []byte("two words, a 'quote' and a $dollar"), "LINES": []byte("one\ntwo"), "CONTROL": []byte("a\x01\r\x7fb"),
+		"LONGEST": bytes.Repeat([]byte("x"), 128<<10-len("LONGEST=")-1),
+		// With one of these, systemd would start nothing.
+		"NOT_UTF8": []byte("a\xffb"), "NO_CHARACTER": []byte("\uffff"), "TOO_LONG": bytes.Repeat([]byte("x"), 128<<10),
+	})
 	v.write(t, "local/greeting", "hello from the job\n")
 	begin := time.Now()
 	p.start(v)
-	await(t, "the agent of the guest answers", 4*time.Minute, func() (bool, any) {
-		_, err := p.do(&order{Do: "ready", StartID: v.StartID})
-		return err == nil, err
-	})
-	t.Logf("ready after %v", time.Since(begin))
+	if strings.Contains(v.inCloud(t, "ls /usr/bin/qemu-ga /usr/sbin/qemu-ga /usr/libexec/qemu-ga 2>/dev/null || true"), "qemu-ga") {
+		await(t, "the agent of the guest answers", 4*time.Minute, func() (bool, any) {
+			_, err := p.do(&order{Do: "ready", StartID: v.StartID})
+			return err == nil, err
+		})
+		t.Logf("ready after %v", time.Since(begin))
+	} else {
+		t.Log("the image has no guest agent, so this does not show when the VM is ready")
+	}
 	v.inCloud(t, "cloud-init status --wait >/dev/null; true")
 	must.Eq(t, "from-the-user\n", v.inCloud(t, "hostname"))
 	must.Eq(t, "hello from the job\n", v.inCloud(t, "cat /etc/norca/local/greeting"))
 	must.StrContains(t, v.inCloud(t, ". /etc/norca/env; echo \"$WORD\"; echo \"$LINES\""), "two words, a 'quote' and a $dollar\none\ntwo\n")
 	t.Logf("SELinux and the files:\n%s", v.inCloud(t, "getenforce 2>/dev/null; ls -laZ /etc/norca; cloud-init status --long; ausearch -m avc 2>/dev/null | tail -5"))
-	unit := v.inCloud(t, "cat /run/norca-unit; tr \"\\\\0\" \"\\\\n\" </run/norca-env 2>&1; journalctl -u norca-env --no-pager | tail -5")
+	// Both come from meta-data.
+	id := strings.TrimSpace(v.inCloud(t, "cat /var/lib/cloud/data/instance-id"))
+	seed, err := os.ReadFile(filepath.Join("/run/norca/vm", v.AllocID, string(v.id())+".seed"))
+	must.NoError(t, err)
+	must.StrContains(t, string(seed), `"instance-id":"`+id+`"`)
+	must.StrContains(t, v.inCloud(t, "cloud-init query local_hostname"), "host-test-1")
+	unit := v.inCloud(t, "cat /run/norca-unit; tr \"\\\\0\" \"\\\\n\" </run/norca-env 2>&1 | cut -c1-200; journalctl -u norca-env --no-pager | tail -5")
 	t.Logf("the service with EnvironmentFile=:\n%q", unit)
 	must.StrContains(t, unit, "WORD=two words, a 'quote' and a $dollar")
+	must.StrContains(t, unit, "CONTROL=a\x01\r\x7fb")
+	must.StrContains(t, unit, "LONGEST=xxx")
+	for _, name := range []string{"NOT_UTF8", "NO_CHARACTER", "TOO_LONG"} {
+		must.StrNotContains(t, unit, name)
+	}
 }
 
 // All that QEMU takes itself stays below what the formula keeps for it.

@@ -204,6 +204,7 @@ func TestHost_NetworkOfACloudImage(t *testing.T) {
 		t.Logf("%s:\n%s", mode, out)
 		must.StrContains(t, out, address+"/")
 		must.StrContains(t, out, "default via "+via)
+		must.StrContains(t, v.inCloud(t, "hostname"), fmt.Sprintf("host-test-%d", b.allocs))
 		must.StrContains(t, v.inCloud(t, "ping -c 2 -W 2 "+benchGateway+" >/dev/null && echo reached"), "reached")
 		if mode != "bridge" {
 			must.StrContains(t, out, v.Addresses[1])

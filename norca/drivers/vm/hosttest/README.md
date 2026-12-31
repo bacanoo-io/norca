@@ -24,7 +24,7 @@ kill and restart the daemon of libvirt.
 | Variable | Value | Without it |
 | --- | --- | --- |
 | `NORCA_VM_TEST_IMAGE` | The file of a cirros image | Nothing runs |
-| `NORCA_VM_TEST_AGENT_IMAGE` | A cloud image (qcow2, UEFI) with cloud-init and `qemu-guest-agent` | Tests of cloud-init are skipped |
+| `NORCA_VM_TEST_AGENT_IMAGE` | A cloud image (qcow2, UEFI) with cloud-init. With `qemu-guest-agent` in it, the tests also show when a VM is ready | Tests of cloud-init are skipped |
 | `NORCA_VM_TEST_AGENT` | The program `norca`, built for the host | `TestAgent*` are skipped |
 | `NORCA_VM_TEST_CNI` | A directory with the CNI plugins | `TestAgent*` are skipped |
 | `NORCA_VM_TEST_LOGS` | A directory of the host that keeps the logs of the agent and of the driver | The logs go away with the test |
