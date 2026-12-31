@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -294,12 +295,24 @@ var envNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 // script that reads the file, and the variables after it are lost.
 var readOnlyNames = []string{"BASHOPTS", "BASH_VERSINFO", "EUID", "PPID", "SHELLOPTS", "UID"}
 
+// longestEnv is the longest "name=value" with which Linux starts a program, without the
+// zero byte at its end.
+const longestEnv = 128<<10 - 1
+
+// envFits says if the file can have a variable. One that does not fit would take the others
+// away: systemd refuses the whole file for a character that is none, and starts nothing with
+// a variable that is too long.
 func envFits(name, value string) bool {
-	return envNamePattern.MatchString(name) && !slices.Contains(readOnlyNames, name) && !strings.ContainsRune(value, 0)
+	return envNamePattern.MatchString(name) && !slices.Contains(readOnlyNames, name) &&
+		len(name)+len("=")+len(value) <= longestEnv && utf8.ValidString(value) && !strings.ContainsFunc(value, isNoCharacter)
 }
 
+// isNoCharacter is true for the zero byte, and for the numbers that Unicode never gives to a
+// character.
+func isNoCharacter(r rune) bool { return r == 0 || r&0xfffe == 0xfffe || r >= 0xfdd0 && r <= 0xfdef }
+
 // EnvLeftOut returns the sorted names of the variables that the file of the environment
-// cannot have: a shell does not take the name, or the value has a zero byte. The caller
+// cannot have, because a shell does not take the name, or systemd the value. The caller
 // tells the user about them. The names can have any characters, so they need quotes in
 // a message.
 func EnvLeftOut(env map[string]string) []string {
