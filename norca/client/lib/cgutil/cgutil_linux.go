@@ -42,12 +42,17 @@ func safelyDetectUnifiedMode() (result bool) {
 // GetCgroupParent returns the mount point under the root cgroup in which Nomad
 // will create cgroups. If parent is not set, an appropriate name for the version
 // of cgroups will be used.
+//
+// (Norca) On cgroups v1 the parent is a path from the top. A name without a slash at
+// its beginning, as systemd has them, is one below the top.
 func GetCgroupParent(parent string) string {
 	switch {
-	case parent != "":
+	case UseV2 && parent != "":
 		return parent
 	case UseV2:
 		return DefaultCgroupParentV2
+	case parent != "":
+		return filepath.Join("/", parent)
 	default:
 		return DefaultCgroupV1Parent
 	}

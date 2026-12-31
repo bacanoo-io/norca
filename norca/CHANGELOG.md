@@ -406,6 +406,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* client: `cgroup_parent` can be a name without a slash at its beginning on a node with cgroups v1 too, such as `norca.slice`. It is a cgroup below the top there, as on cgroups v2. Before, the client did not start with it (`client cannot run tasks without its cgroups`). So the nodes of the Docker node provider of `norca-provider` did not start on such a host.
+
 * client: An allocation with a `bridge` or `cni` network keeps its address when the client is killed soon after the allocation started. Before, the client saved the address only once a minute. If it was killed before that, a VM did not start again (`the allocation has no network of its own`), and a container started again without the name of the host in its hosts file and without the DNS servers of the CNI network.
 
 * cli: `norca job restart` has at most 16 connections to the agent with `-reschedule`, and at most 50 without it, whatever the batch size is. Before, a large batch could need more than the agent takes from one client address (`http_max_conns_per_client`), and the restart ended with the error 429 in the middle. A request that the agent refuses with 429 is now repeated. It fails when the agent has taken no request of the command for 5 minutes, and about 30 minutes after its first refusal in any case. While the agent refuses requests, the command sends them one after another, up to 2 seconds apart. So for a large batch it can take much longer than 5 minutes until the command gives up.
