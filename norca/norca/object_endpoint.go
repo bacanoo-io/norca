@@ -1161,7 +1161,7 @@ func (c *CustomObject) Apply(args *structs.CustomObjectApplyRequest, reply *stru
 				if err := checkVMStoreApply(snap, obj); err != nil {
 					return nil, "", err
 				}
-				if vmStoreWarnings, err = blockedVMImageWarnings(snap, obj.Name, existing, obj); err != nil {
+				if vmStoreWarnings, err = blockedVMImageWarnings(snap, obj.Name, existing, obj, false); err != nil {
 					return nil, "", err
 				}
 			}

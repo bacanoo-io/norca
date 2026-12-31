@@ -15,8 +15,9 @@ import (
 
 // blockedVMImageWarnings returns what whoever writes a source has to know about
 // blocked images. before is the source as it is stored, nil for a new one, and
-// after is the one that is written, nil if it is deleted.
-func blockedVMImageWarnings(snap *state.StateSnapshot, name string, before, after *structs.CustomObject) ([]string, error) {
+// after is the one that is written, nil if it is deleted. later is set if the
+// deletion only marks it: it blocks its images until it is gone.
+func blockedVMImageWarnings(snap *state.StateSnapshot, name string, before, after *structs.CustomObject, later bool) ([]string, error) {
 	stores, err := vmStores(snap)
 	if err != nil {
 		return nil, err
@@ -55,8 +56,11 @@ func blockedVMImageWarnings(snap *state.StateSnapshot, name string, before, afte
 		warnings = append(warnings, used...)
 	}
 	if len(removed) > 0 {
-		warnings = append(warnings, "nothing blocks these digests any more, so VMs start from them again: "+
-			firstOf(slices.Sorted(maps.Keys(removed))))
+		text := "nothing blocks these digests any more"
+		if later {
+			text = "as soon as the VMStore is gone, nothing blocks these digests"
+		}
+		warnings = append(warnings, text+", so VMs start from them again: "+firstOf(slices.Sorted(maps.Keys(removed))))
 	}
 	return warnings, nil
 }
