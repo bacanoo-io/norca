@@ -298,11 +298,15 @@ dd if=/dev/zero of=/fill bs=1M count=300 2>/dev/null; sync; dd if=/dev/vda of=/d
 				stat[fields[0]], _ = strconv.ParseInt(fields[1], 10, 64)
 			}
 		}
+		// libvirt sets the limit in a group of its own below that of systemd.
+		limit, err := strconv.ParseInt(strings.TrimSpace(command(t, "cat", filepath.Join(group, "libvirt", "memory.max"))), 10, 64)
+		must.NoError(t, err)
+		must.Eq(t, (reserved+256)*virt.MiB, limit) // the reservation is no limit that ends a VM
 		guest, err := virt.GuestBytes(reserved*virt.MiB, virt.GiB)
 		must.NoError(t, err)
 		used := stat["anon"] + stat["kernel"]
-		t.Logf("reserved %4d MiB, guest %4d, anon %4d, kernel %3d, file %4d, limit %s", reserved, guest/virt.MiB,
-			stat["anon"]/virt.MiB, stat["kernel"]/virt.MiB, stat["file"]/virt.MiB, strings.TrimSpace(command(t, "cat", filepath.Join(group, "memory.max"))))
+		t.Logf("reserved %4d MiB, guest %4d, anon %4d, kernel %3d, file %4d", reserved, guest/virt.MiB,
+			stat["anon"]/virt.MiB, stat["kernel"]/virt.MiB, stat["file"]/virt.MiB)
 		must.LessEq(t, reserved*virt.MiB, used)
 		must.Greater(t, guest/2, used, must.Sprint("the guest did not take its memory, so this shows nothing"))
 		p.end(v)

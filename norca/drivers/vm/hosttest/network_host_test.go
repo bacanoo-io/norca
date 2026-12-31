@@ -96,8 +96,14 @@ func TestHost_NetworkOfCirros(t *testing.T) {
 		stop := listen(t, "nt19v"+strconv.Itoa(b.allocs), foreignMAC, foreignAddress)
 		v.ssh(t, fmt.Sprintf(`cat >/tmp/try.sh <<'S'
 old=$(cat /sys/class/net/eth0/address)
+own=$(ip -4 -o addr show dev eth0 | sed 's/.*inet \([^ ]*\) .*/\1/')
+killall -9 dhcpcd # it takes the address away when the link is down
 try() { ping -c 3 -W 2 $2 %[1]s >/dev/null 2>&1 && echo $1=yes || echo $1=no; }
-as() { ip link set eth0 down; ip link set eth0 address $1; ip link set eth0 up; sleep 1; ip route add default via %[2]s; }
+as() {
+  ip link set eth0 down; ip link set eth0 address $1; ip link set eth0 up; sleep 1
+  ip addr flush dev eth0; ip addr add $own dev eth0; ip route replace default via %[2]s
+  ip route get %[1]s >/dev/null || echo "no way with $1"
+}
 try own
 ip addr add %[3]s/32 dev eth0
 try address "-I %[3]s"
@@ -110,7 +116,7 @@ echo end
 S
 sudo sh -c "nohup sh /tmp/try.sh >/tmp/try 2>&1 &"`, benchGateway, via, foreignAddress, foreignMAC))
 		await(t, "the guest has tried other senders", 2*time.Minute, func() (bool, any) {
-			out, _ = sh(v.address(22), "cirros", "gocubsgo", "cat /tmp/try")
+			out, _ = sh(v.address(22), "cirros", "gocubsgo", "sudo cat /tmp/try")
 			return strings.Contains(out, "end"), out
 		})
 		t.Logf("%s: %q", mode, out)
@@ -118,6 +124,15 @@ sudo sh -c "nohup sh /tmp/try.sh >/tmp/try 2>&1 &"`, benchGateway, via, foreignA
 		must.StrContains(t, out, "address=no")
 		must.StrContains(t, out, "mac=no")
 		must.StrContains(t, out, "back=yes")
+		must.StrNotContains(t, out, "no way")
+		// The guest did send such frames, and it was the filter that took them.
+		counters := command(t, "ip", "netns", "exec", filepath.Base(v.Namespace), "nft", "list", "ruleset")
+		var dropped int
+		_, after, found := strings.Cut(counters, "counter wrong_sender {")
+		must.True(t, found, must.Sprint(counters))
+		_, err := fmt.Sscanf(strings.TrimSpace(after), "packets %d", &dropped)
+		must.NoError(t, err)
+		must.Greater(t, 5, dropped)
 		must.Zero(t, stop(), must.Sprint("frames with a foreign sender on the host"))
 		p.end(v)
 	}
@@ -144,14 +159,16 @@ sudo sh -c "nohup sh /tmp/ask.sh >/dev/null 2>&1 &"`)
 		p = b.process()
 		begin := time.Now()
 		p.recover(v, state)
+		recovered := time.Since(begin)
 		// Without the driver nobody answers, but the frames pass, so ssh works all the time.
 		now, err := strconv.ParseFloat(strings.Fields(v.ssh(t, "cat /proc/uptime"))[0], 64)
 		must.NoError(t, err)
 		took := time.Since(begin).Seconds()
+		t.Logf("RecoverTask took %v", recovered)
 		time.Sleep(5 * time.Second)
 		served := -1.0
 		hadNone := false
-		for _, line := range strings.Split(strings.TrimSpace(v.ssh(t, "cat /tmp/asked")), "\n") {
+		for _, line := range strings.Split(strings.TrimSpace(v.ssh(t, "sudo cat /tmp/asked")), "\n") {
 			var at float64
 			var a string
 			_, err := fmt.Sscan(line, &at, &a)
@@ -163,7 +180,8 @@ sudo sh -c "nohup sh /tmp/ask.sh >/dev/null 2>&1 &"`)
 			}
 		}
 		must.Positive(t, served, must.Sprint("no answer in 5 seconds"))
-		t.Logf("answered %.1f s after RecoverTask", served-now+took)
+		t.Logf("answered %.2f s after the begin of RecoverTask, by the log of the guest (now is %.2f there, %.2f here): %q",
+			served-now+took, now, took, strings.Split(v.ssh(t, "sudo tail -n 26 /tmp/asked | head -n 8"), "\n"))
 		must.LessEq(t, 3.5, served-now+took) // 2 s of the driver, and a question without an answer takes 1 s
 	}
 }
