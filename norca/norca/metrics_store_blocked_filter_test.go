@@ -27,6 +27,7 @@ func TestFilteredForNewNodes(t *testing.T) {
 	job := mock.Job()
 	tg := job.TaskGroups[0]
 	tg.Constraints = append(tg.Constraints, &structs.Constraint{LTarget: "${node.class}", Operand: "=", RTarget: "gpu"})
+	_, noNftables := structs.NetworkPolicyNodeCanEnforce(&structs.Node{}, "bridge")
 
 	cases := []struct {
 		name   string
@@ -56,6 +57,16 @@ func TestFilteredForNewNodes(t *testing.T) {
 				structs.ConstraintDistinctHosts: 1, "missing drivers": 2,
 			},
 		}, "missing drivers"},
+		{"a network policy", structs.AllocMetric{
+			NodesEvaluated: 3, NodesFiltered: 3, ConstraintFiltered: map[string]int{noNftables: 3},
+		}, noNftables},
+		{"a network policy, and distinct_hosts on a node that can enforce it", structs.AllocMetric{
+			NodesEvaluated: 3, NodesFiltered: 3, ConstraintFiltered: map[string]int{noNftables: 2, structs.ConstraintDistinctHosts: 1},
+		}, ""},
+		{"a network policy, and distinct_property on a node that can enforce it", structs.AllocMetric{
+			NodesEvaluated: 3, NodesFiltered: 3, ConstraintFiltered: map[string]int{noNftables: 2,
+				"distinct_property: ${meta.rack}=r1 used by 1 allocs": 1},
+		}, ""},
 		{"missing devices", structs.AllocMetric{
 			NodesEvaluated: 1, NodesFiltered: 1, ConstraintFiltered: map[string]int{"missing devices": 1},
 		}, "missing devices"},
@@ -71,6 +82,9 @@ func TestFilteredForNewNodes(t *testing.T) {
 		})
 	}
 }
+
+// noPolicy is for a task group that no network policy selects.
+func noPolicy(*structs.Node) bool { return true }
 
 func TestIneligibleNodeGroups(t *testing.T) {
 	ci.Parallel(t)
@@ -92,12 +106,12 @@ func TestIneligibleNodeGroups(t *testing.T) {
 	tg := job.TaskGroups[0]
 	job.Constraints, tg.Constraints = nil, nil
 	eval := &structs.Evaluation{ClassEligibility: map[string]bool{"v1:1": false, "v1:2": true}}
-	must.Eq(t, []string{"gpu-pool"}, ineligibleNodeGroups(eval, job, tg, classes))
+	must.Eq(t, []string{"gpu-pool"}, ineligibleNodeGroups(eval, job, tg, classes, noPolicy))
 
 	escaped := eval.Copy()
 	escaped.EscapedComputedClass = true
-	must.SliceEmpty(t, ineligibleNodeGroups(escaped, job, tg, classes))
-	must.SliceEmpty(t, ineligibleNodeGroups(&structs.Evaluation{}, job, tg, classes))
+	must.SliceEmpty(t, ineligibleNodeGroups(escaped, job, tg, classes, noPolicy))
+	must.SliceEmpty(t, ineligibleNodeGroups(&structs.Evaluation{}, job, tg, classes, noPolicy))
 }
 
 // The class of the arm64 nodes is eligible for the job, because one of its task groups can
@@ -117,16 +131,16 @@ func TestIneligibleNodeGroups_TaskGroup(t *testing.T) {
 	job.Constraints = []*structs.Constraint{{LTarget: "${node.unique.name}", RTarget: "arm64", Operand: "="}}
 	tg := job.TaskGroups[0]
 	tg.Constraints = nil
-	must.SliceEmpty(t, ineligibleNodeGroups(eval, job, tg, groups))
+	must.SliceEmpty(t, ineligibleNodeGroups(eval, job, tg, groups, noPolicy))
 
 	tg.Constraints = []*structs.Constraint{amd64}
-	must.Eq(t, []string{"arm"}, ineligibleNodeGroups(eval, job, tg, groups))
+	must.Eq(t, []string{"arm"}, ineligibleNodeGroups(eval, job, tg, groups, noPolicy))
 
 	tg.Constraints, tg.Tasks[0].Constraints = nil, []*structs.Constraint{amd64}
-	must.Eq(t, []string{"arm"}, ineligibleNodeGroups(eval, job, tg, groups))
+	must.Eq(t, []string{"arm"}, ineligibleNodeGroups(eval, job, tg, groups, noPolicy))
 
 	tg.Tasks[0].Constraints, job.Constraints = nil, []*structs.Constraint{amd64}
-	must.Eq(t, []string{"arm"}, ineligibleNodeGroups(eval, job, tg, groups))
+	must.Eq(t, []string{"arm"}, ineligibleNodeGroups(eval, job, tg, groups, noPolicy))
 }
 
 // A node group whose nodes lack a network of the work does not grow for it, also when
@@ -155,9 +169,9 @@ func TestIneligibleNodeGroups_Networks(t *testing.T) {
 	job := mock.Job()
 	tg := job.TaskGroups[0]
 	tg.Networks = structs.Networks{{Mode: "cni/mesh"}}
-	must.Eq(t, []string{"plain", "public"}, ineligibleNodeGroups(eval, job, tg, groups))
+	must.Eq(t, []string{"plain", "public"}, ineligibleNodeGroups(eval, job, tg, groups, noPolicy))
 	tg.Networks = structs.Networks{{Mode: "host", DynamicPorts: []structs.Port{{Label: "http", HostNetwork: "public"}}}}
-	must.Eq(t, []string{"mesh", "plain"}, ineligibleNodeGroups(eval, job, tg, groups))
+	must.Eq(t, []string{"mesh", "plain"}, ineligibleNodeGroups(eval, job, tg, groups, noPolicy))
 
 	// Each of them is looked at, although they share a group and a class
 	s, cleanup := TestServer(t, nil)
@@ -370,13 +384,101 @@ func TestIneligibleNodeGroups_HostVolumes(t *testing.T) {
 	tg := job.TaskGroups[0]
 	request := &structs.VolumeRequest{Name: "data", Type: structs.VolumeTypeHost, Source: "data"}
 	tg.Volumes = map[string]*structs.VolumeRequest{"data": request}
-	must.Eq(t, []string{"none", "readonly"}, ineligibleNodeGroups(&structs.Evaluation{}, job, tg, groups))
+	must.Eq(t, []string{"none", "readonly"}, ineligibleNodeGroups(&structs.Evaluation{}, job, tg, groups, noPolicy))
 	request.ReadOnly = true
-	must.Eq(t, []string{"none"}, ineligibleNodeGroups(&structs.Evaluation{}, job, tg, groups))
+	must.Eq(t, []string{"none"}, ineligibleNodeGroups(&structs.Evaluation{}, job, tg, groups, noPolicy))
 	request.PerAlloc = true
-	must.SliceEmpty(t, ineligibleNodeGroups(&structs.Evaluation{}, job, tg, groups))
+	must.SliceEmpty(t, ineligibleNodeGroups(&structs.Evaluation{}, job, tg, groups, noPolicy))
 	request.PerAlloc, request.Type = false, structs.VolumeTypeCSI
-	must.SliceEmpty(t, ineligibleNodeGroups(&structs.Evaluation{}, job, tg, groups))
+	must.SliceEmpty(t, ineligibleNodeGroups(&structs.Evaluation{}, job, tg, groups, noPolicy))
+}
+
+// The nodes of a computed class can differ in their host volumes, so one of them does not speak for
+// the others.
+func TestNodeGroupNodes_HostVolumes(t *testing.T) {
+	ci.Parallel(t)
+	store := testStateStore(t)
+	for i, volumes := range []map[string]*structs.ClientHostVolumeConfig{
+		nil,
+		{"data": {Name: "data"}, "logs": {Name: "logs"}},
+		{"data": {Name: "data", ReadOnly: true}, "logs": {Name: "logs"}},
+		{"logs": {Name: "logs"}, "data": {Name: "data"}}, // as the second one
+	} {
+		node := mock.Node()
+		node.ID = fmt.Sprintf("0000000%d-0000-0000-0000-000000000000", i) // the state has them in this order
+		node.Meta[structs.NodeMetaNodeGroup] = "workers"
+		node.HostVolumes = volumes
+		must.NoError(t, node.ComputeClass())
+		must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, uint64(10+i), node))
+	}
+	snap, err := store.Snapshot()
+	must.NoError(t, err)
+	groups := nodeGroupNodes(snap)
+	must.Len(t, 3, groups["workers"])
+
+	job := mock.Job()
+	tg := job.TaskGroups[0]
+	tg.Volumes = map[string]*structs.VolumeRequest{"data": {Name: "data", Type: structs.VolumeTypeHost, Source: "data"}}
+	must.SliceEmpty(t, ineligibleNodeGroups(&structs.Evaluation{}, job, tg, groups, noPolicy))
+}
+
+// A node group that cannot enforce a required network policy gets no new node for the work, also
+// when the evaluation does not know its class as ineligible.
+func TestCollectBlocked_GroupCannotEnforcePolicy(t *testing.T) {
+	ci.Parallel(t)
+	for name, change := range map[string]func(job *structs.Job){
+		"the class is ineligible": func(*structs.Job) {},
+		"the constraints escape the class": func(job *structs.Job) {
+			tg := job.TaskGroups[0]
+			tg.Constraints = append(tg.Constraints, &structs.Constraint{LTarget: "${attr.unique.hostname}", Operand: "!=", RTarget: "gone"})
+		},
+		"the class is eligible for another task group": func(job *structs.Job) {
+			other := job.TaskGroups[0].Copy()
+			other.Name, other.Count, other.Meta = "other", 5, nil // one on each node
+			job.TaskGroups = append(job.TaskGroups, other)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ci.Parallel(t)
+			w := newWaitServer(t)
+			w.apply(structs.NodeUpdateEligibilityRequestType, &structs.NodeUpdateEligibilityRequest{NodeID: w.node.ID,
+				Eligibility: structs.NodeSchedulingIneligible})
+			for i := range 5 {
+				node := mock.Node()
+				node.Attributes["unique.hostname"] = fmt.Sprint("n", i)
+				node.Attributes[structs.NetworkPolicyNftablesAttr] = "true"
+				node.Meta[structs.NodeMetaNodeGroup] = "able"
+				if i > 0 {
+					node.Meta[structs.NodeMetaNodeGroup] = "unable"
+					delete(node.Attributes, structs.NetworkPolicyNftablesAttr)
+				}
+				must.NoError(t, node.ComputeClass())
+				w.apply(structs.NodeRegisterRequestType, &structs.NodeRegisterRequest{Node: node})
+			}
+			w.apply(structs.NetworkPolicyUpsertRequestType, &structs.NetworkPolicyUpsertRequest{NetworkPolicies: []*structs.NetworkPolicy{{
+				Name: "deny", Namespace: structs.DefaultNamespace, Selector: map[string]string{"tier": "web"},
+				DefaultDeny: []string{"ingress"}, Enforcement: structs.NetworkPolicyEnforcementRequired}}})
+			job := affJob("web")
+			tg := job.TaskGroups[0]
+			tg.Count, tg.Meta = 2, map[string]string{"tier": "web"}
+			tg.Networks = []*structs.NetworkResource{{Mode: "bridge"}}
+			tg.Constraints = append(tg.Constraints, &structs.Constraint{Operand: structs.ConstraintDistinctHosts})
+			change(job)
+			w.register(job)
+			w.blocked()
+
+			snap, err := w.s.State().Snapshot()
+			must.NoError(t, err)
+			demand := collectBlocked(snap, w.s.blockedEvals.Evals())
+			must.MapLen(t, 1, demand)
+			for _, d := range demand {
+				must.Len(t, 1, d.unplaced)
+				must.Eq(t, tg.Name, d.unplaced[0].Group)
+				must.Eq(t, "", d.unplaced[0].Unverifiable, must.Sprint("a node of the other group helps"))
+				must.Eq(t, []string{"unable"}, d.unplaced[0].IneligibleGroups)
+			}
+		})
+	}
 }
 
 // TestNoNewNodeHelps: what no new node brings, whatever it is made of.

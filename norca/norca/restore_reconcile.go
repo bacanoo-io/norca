@@ -43,6 +43,8 @@ import (
 // caller does, and they reconcile the clients with the restored state
 // (reconcileRestore).
 func (s *Server) restoreRaftArchive(restoreID string, archive io.Reader) error {
+	s.restoreLock.RLock()
+	defer s.restoreLock.RUnlock()
 	s.restoreInProgress.Add(1)
 	inProgress := true
 	done := func() {

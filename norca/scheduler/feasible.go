@@ -5,6 +5,7 @@
 package scheduler
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -1459,8 +1460,9 @@ OUTER:
 		}
 		switch status {
 		case EvalComputedClassIneligible:
-			// Fast path the ineligible case
-			metrics.FilterNode(option, filteredByClass)
+			// Fast path the ineligible case. The end of a network policy wakes only an
+			// evaluation that names it, so its reason is given for each node.
+			metrics.FilterNode(option, cmp.Or(evalElig.PolicyRefusal(w.tg, option.ComputedClass), filteredByClass))
 			continue
 		case EvalComputedClassEligible:
 			// Fast path the eligible case
@@ -1483,6 +1485,9 @@ OUTER:
 				// since it failed a check.
 				if !tgEscaped {
 					evalElig.SetTaskGroupEligibility(false, w.tg, option.ComputedClass)
+					if policy, ok := check.(*NetworkPolicyChecker); ok {
+						evalElig.SetPolicyRefusal(policy.reason, w.tg, option.ComputedClass)
+					}
 				}
 				continue OUTER
 			}

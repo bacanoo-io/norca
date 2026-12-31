@@ -105,6 +105,16 @@ type JobRestartCommand struct {
 	// its allocations.
 	jobStop <-chan struct{}
 
+	// waits and evals keep the connections few that wait for changes. ctx ends
+	// the request of evals with the command.
+	waits allocWaits
+	evals evaluationWatch
+	ctx   context.Context
+
+	// refusedPause is how long the command waits before it repeats a refused
+	// request, a second if it is zero.
+	refusedPause time.Duration
+
 	// Configuration values read and parsed from command flags and args.
 	allTasks         bool
 	autoYes          bool
@@ -185,7 +195,8 @@ Restart Options:
   -batch-size=<n|n%>
     Number of allocations to restart at once. It may be defined as a percentage
     value of the current number of running allocations. Percentage values are
-    rounded up to increase parallelism. Defaults to 1.
+    rounded up to increase parallelism. Defaults to 1. Without '-reschedule', at
+    most 50 restarts of a batch run at the same time.
 
   -batch-wait=<duration|'ask'>
     Time to wait between restart batches. If set to 'ask' the command halts
@@ -283,7 +294,7 @@ func (c *JobRestartCommand) Run(args []string) int {
 		return code
 	}
 
-	c.client, err = c.Meta.Client()
+	c.client, err = c.newClient()
 	if err != nil {
 		c.Ui.Error(fmt.Sprintf("Error initializing client: %v", err))
 		return 1
@@ -389,7 +400,14 @@ func (c *JobRestartCommand) Run(args []string) int {
 	if c.reschedule {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
+		c.ctx = ctx
 		c.jobStop = c.watchJobStop(ctx, c.jobID)
+
+		requests := min(c.batchSize, len(restartAllocs))
+		if restartJobType(job) == api.JobTypeSystem {
+			requests *= 2 // monitorSystemPlacement waits for the allocation as well
+		}
+		c.waits = newAllocWaits(requests)
 	}
 
 	// Restart allocations in batches.
@@ -1062,27 +1080,17 @@ func (c *JobRestartCommand) monitorPlacementFailures(
 	index uint64,
 	errCh chan<- error,
 ) {
-	q := &api.QueryOptions{WaitIndex: index}
-	for {
-		select {
-		case <-ctx.Done():
+	for waitIndex := index; ; {
+		evals, qm, err := c.evaluationsAfter(ctx, alloc.JobID, waitIndex)
+		if ctx.Err() != nil {
 			return
-		default:
 		}
-
-		evals, qm, err := c.client.Jobs().Evaluations(alloc.JobID, q)
 		if err != nil {
 			errCh <- fmt.Errorf("Failed to retrieve evaluations for job %q: %w", alloc.JobID, err)
 			return
 		}
 
 		for _, eval := range evals {
-			select {
-			case <-ctx.Done():
-				return
-			default:
-			}
-
 			// Skip evaluations created before the allocation was stopped or
 			// that are not blocked.
 			if eval.CreateIndex < index || eval.Status != api.EvalStatusBlocked {
@@ -1099,8 +1107,20 @@ func (c *JobRestartCommand) monitorPlacementFailures(
 				return
 			}
 		}
-		q.WaitIndex = qm.LastIndex
+		waitIndex = qm.LastIndex
 	}
+}
+
+// evaluationsAfter returns the evaluations of the job when they have changed after the
+// index, or as they are after a while. All allocations that wait share the request.
+func (c *JobRestartCommand) evaluationsAfter(ctx context.Context, jobID string, index uint64) ([]*api.Evaluation, *api.QueryMeta, error) {
+	return c.evals.after(ctx, index, func(index uint64) ([]*api.Evaluation, *api.QueryMeta, error) {
+		q := &api.QueryOptions{WaitIndex: index}
+		if c.ctx != nil {
+			q = q.WithContext(c.ctx)
+		}
+		return c.client.Jobs().Evaluations(jobID, q)
+	})
 }
 
 // monitorSystemPlacement searches for the reason why the allocation of a system job
@@ -1130,11 +1150,10 @@ func (c *JobRestartCommand) monitorSystemPlacement(
 	}
 
 	// Wait for the allocation to be replaced or to end on its client
-	var ended uint64
-	q := (&api.QueryOptions{}).WithContext(ctx)
+	var ended, waitIndex uint64
 	retrieve := fmt.Sprintf("retrieve allocation %q", limit(alloc.ID, c.length))
 	for ended == 0 {
-		stopped, qm, err := c.client.Allocations().Info(alloc.ID, q)
+		stopped, qm, err := c.waits.info(ctx, c.client, alloc.ID, waitIndex)
 		if err != nil {
 			fail(retrieve, err)
 			return
@@ -1146,7 +1165,7 @@ func (c *JobRestartCommand) monitorSystemPlacement(
 		case api.AllocClientStatusComplete, api.AllocClientStatusFailed, api.AllocClientStatusLost:
 			ended = stopped.ModifyIndex
 		}
-		q.WaitIndex = qm.LastIndex
+		waitIndex = qm.LastIndex
 	}
 
 	eval, err := c.systemEvaluationAfter(ctx, *alloc.Job.ID, ended)
@@ -1236,14 +1255,18 @@ func (c *JobRestartCommand) watchJobStop(ctx context.Context, jobID string) <-ch
 // after the index, and returns it. Such an evaluation looks at all nodes, so that of
 // another allocation will do.
 func (c *JobRestartCommand) systemEvaluationAfter(ctx context.Context, jobID string, index uint64) (*api.Evaluation, error) {
-	q := (&api.QueryOptions{}).WithContext(ctx)
-	for tries := 0; ; {
-		done, pending, qm, err := c.evaluationsAfter(jobID, index, q)
-		if done != nil || err != nil {
-			return done, err
+	tries := 0
+	evals, qm, err := c.client.Jobs().Evaluations(jobID, (&api.QueryOptions{}).WithContext(ctx))
+	for {
+		if err != nil {
+			return nil, err
+		}
+		done, pending := evaluationAfter(evals, index)
+		if done != nil {
+			return done, nil
 		}
 		if pending {
-			q.WaitIndex = qm.LastIndex
+			evals, qm, err = c.evaluationsAfter(ctx, jobID, qm.LastIndex)
 			continue
 		}
 		if tries++; tries > 1 {
@@ -1257,7 +1280,7 @@ func (c *JobRestartCommand) systemEvaluationAfter(ctx context.Context, jobID str
 		if err := c.evaluateSystemJob(ctx, jobID, index); err != nil {
 			return nil, err
 		}
-		q.WaitIndex = 0
+		evals, qm, err = c.client.Jobs().Evaluations(jobID, (&api.QueryOptions{}).WithContext(ctx))
 	}
 }
 
@@ -1266,23 +1289,21 @@ func (c *JobRestartCommand) systemEvaluationAfter(ctx context.Context, jobID str
 func (c *JobRestartCommand) evaluateSystemJob(ctx context.Context, jobID string, index uint64) error {
 	c.evalLock.Lock()
 	defer c.evalLock.Unlock()
-	done, pending, _, err := c.evaluationsAfter(jobID, index, (&api.QueryOptions{}).WithContext(ctx))
-	if done != nil || pending || err != nil {
+	evals, _, err := c.client.Jobs().Evaluations(jobID, (&api.QueryOptions{}).WithContext(ctx))
+	if err != nil {
 		return err
+	}
+	if done, pending := evaluationAfter(evals, index); done != nil || pending {
+		return nil
 	}
 	opts := api.EvalOptions{ForceReschedule: true}
 	_, _, err = c.client.Jobs().EvaluateWithOpts(jobID, opts, (&api.WriteOptions{}).WithContext(ctx))
 	return err
 }
 
-// evaluationsAfter returns the newest complete evaluation of the job that was created after
-// the index, and whether one is pending.
-func (c *JobRestartCommand) evaluationsAfter(jobID string, index uint64, q *api.QueryOptions) (
-	done *api.Evaluation, pending bool, qm *api.QueryMeta, err error) {
-	evals, qm, err := c.client.Jobs().Evaluations(jobID, q)
-	if err != nil {
-		return nil, false, nil, err
-	}
+// evaluationAfter returns the newest complete evaluation that was created after the index,
+// and whether one is pending.
+func evaluationAfter(evals []*api.Evaluation, index uint64) (done *api.Evaluation, pending bool) {
 	for _, eval := range evals {
 		if eval.CreateIndex <= index {
 			continue
@@ -1297,7 +1318,7 @@ func (c *JobRestartCommand) evaluationsAfter(jobID string, index uint64, q *api.
 			}
 		}
 	}
-	return done, pending, qm, nil
+	return done, pending
 }
 
 // monitorReplacementAlloc waits for the allocation to have a follow-up
@@ -1310,16 +1331,12 @@ func (c *JobRestartCommand) monitorReplacementAlloc(
 	allocStub AllocationListStubWithJob,
 	errCh chan<- error,
 ) {
-	currentAllocID := allocStub.ID
-	q := &api.QueryOptions{WaitIndex: 1}
+	currentAllocID, waitIndex := allocStub.ID, uint64(1)
 	for {
-		select {
-		case <-ctx.Done():
+		alloc, qm, err := c.waits.info(ctx, c.client, currentAllocID, waitIndex)
+		if ctx.Err() != nil {
 			return
-		default:
 		}
-
-		alloc, qm, err := c.client.Allocations().Info(currentAllocID, q)
 		if err != nil {
 			errCh <- fmt.Errorf("Failed to retrieve allocation %q: %w", limit(currentAllocID, c.length), err)
 			return
@@ -1339,7 +1356,7 @@ func (c *JobRestartCommand) monitorReplacementAlloc(
 
 			// Reset the blocking query so the Info() API call returns the new
 			// allocation immediately.
-			q.WaitIndex = 1
+			waitIndex = 1
 			continue
 		}
 
@@ -1359,7 +1376,8 @@ func (c *JobRestartCommand) monitorReplacementAlloc(
 			}
 
 		default:
-			if c.verbose {
+			// The wait can also be over without a change
+			if c.verbose && qm.LastIndex != waitIndex {
 				c.Ui.Output(c.Colorize().Color(fmt.Sprintf(
 					"[dark_gray]    %s: Allocation %q is %q[reset]",
 					formatTime(time.Now()),
@@ -1369,7 +1387,7 @@ func (c *JobRestartCommand) monitorReplacementAlloc(
 			}
 		}
 
-		q.WaitIndex = qm.LastIndex
+		waitIndex = qm.LastIndex
 	}
 }
 

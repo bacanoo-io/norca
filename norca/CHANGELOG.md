@@ -406,6 +406,28 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* cli: `norca job restart` has at most 16 connections to the agent with `-reschedule`, and at most 50 without it, whatever the batch size is. Before, a large batch could need more than the agent takes from one client address (`http_max_conns_per_client`), and the restart ended with the error 429 in the middle. A request that the agent refuses with 429 is now repeated. It fails when the agent has taken no request of the command for 5 minutes, and about 30 minutes after its first refusal in any case. While the agent refuses requests, the command sends them one after another, up to 2 seconds apart. So for a large batch it can take much longer than 5 minutes until the command gives up.
+
+* agent: A client that has more connections than `http_max_conns_per_client` now gets the error 429 as the answer to its request. Before, an agent without TLS wrote it as soon as the connection was open. Many HTTP clients take an answer that comes before the request for a broken connection, so they reported some other error, or a connection that was reset.
+
+* client: The network namespace of an allocation that ends soon after its start is removed. Before, the client still had a file of it open, so the namespace could stay on the host until the host restarted, with every driver and a `bridge` or `cni` network.
+
+* client: A node keeps its computed class when its agent restarts. The attribute `os.signals` had the names of the signals in another order after each start, and so could the devices of the node, so the class changed although nothing on the node had. Each restart of a node ran the blocked evaluations again, also those of jobs that this node cannot take. The names and the devices are sorted now. The class of each node changes once with the update.
+
+* scheduler: Equal nodes are of one computed class. The address in the attribute `nomad.advertise.address` was a part of the class, so every node had a class of its own: the scheduler checked the constraints of a job on each node, and each new node ran the blocked evaluations again, also when equal nodes could not take their work. The address does not count any more, and a constraint on it is checked on each node.
+
+* scheduler: A job that waits for the end of a network policy is placed when the policy is deleted, also when a part of its allocations was placed before. Until now it could wait until something else ran its evaluation again.
+
+* autoscaler: A node group is not left out any more because its first node lacks the host volume that a job asks for, when another node of the group has it.
+
+* autoscaler: A node group whose nodes cannot enforce a required network policy gets no new nodes for the work that the policy selects. Until now it could, when another task group of the job fits these nodes.
+
+* backup: Every server of a cluster that `norca operator backup restore-bootstrap` built can read its Consul KV. Before, only the server that the backup was restored into could: the values were encrypted with the root key of that server from before the restore, the other servers never got this key, and the Consul KV was lost with that server. The same is repaired after a full restore and after `norca operator snapshot restore` in a running region, when the root key was rotated since the backup and values of the Consul KV stay that were written after it. The leader writes the root keys that such values need into the restored state, as inactive keys: `norca operator root keyring list` shows them until nothing uses them any more, as after a rotation with `-full`.
+
+* bus: The Consul KV of a single server can be read by every server after others joined, also when a value was encrypted with a root key that the region does not have, as after a restore of its state. The server encrypts such a value with the active root key when it carries it over to the bus of the region. Before, it copied the value as it was, and only itself could read it.
+
+* backup: `norca operator backup restore-bootstrap`, also with `-copy-to`, and the preview of a full restore say what a backup without a keyring means for the Consul KV: its encrypted values cannot be decrypted. Before, they named the Variables only.
+
 * releases: A dry run of a release, as `norca rigger stack plan` and a GitOps binding that only plans send it, stores nothing in the cluster. Before, the first one of a cluster, and the first one after an update of the servers, registered the built-in object kinds of the releases, also with a token that may only read.
 
 * keyring: After two rotations of the root key in a short time, the old keys can be removed at once. The leader encrypts the private key of the certificate authority of the native mTLS with the new root key after each rotation. It missed a rotation that came while it did so for the one before, and `norca operator root keyring remove` refused the old key for up to one minute.

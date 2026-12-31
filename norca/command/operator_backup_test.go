@@ -4,6 +4,7 @@
 package command
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -18,6 +19,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/norca/backup"
 	"github.com/bacanoo-io/norca/norca/norca/backup/s3fake"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/testutil"
 	"github.com/bacanoo-io/norca/rigger/sign"
 	"github.com/mitchellh/cli"
@@ -332,6 +334,123 @@ func TestOperatorBackup_DirectoryRestoreBootstrap(t *testing.T) {
 		"-endpoint", "https://s3.example.com", "-force"})
 	must.One(t, code)
 	must.StrContains(t, ui.ErrorWriter.String(), `endpoint is not supported by type "directory"`)
+}
+
+// TestOperatorBackup_RestoreBootstrapConsulKV: the values of the Consul KV are
+// sealed with the root key of the empty server, so the restored state has to
+// name that key too: the servers that join get no others. Without the keyring of
+// the backup its values cannot be opened, and the command says so.
+func TestOperatorBackup_RestoreBootstrapConsulKV(t *testing.T) {
+	ci.Parallel(t)
+	for _, tc := range []struct {
+		name    string
+		keyring bool
+	}{{"with the keyring", true}, {"without the keyring", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ci.Parallel(t)
+			identity, err := age.GenerateX25519Identity()
+			must.NoError(t, err)
+			tmpDir := t.TempDir()
+			identityFile := filepath.Join(tmpDir, "key.txt")
+			must.NoError(t, os.WriteFile(identityFile, []byte(identity.String()+"\n"), 0o600))
+			backupDir := filepath.Join(tmpDir, "backups")
+
+			start := func(dir string, configure func(c *agent.Config)) (*agent.TestAgent, *api.Client, string) {
+				srv, client, url := testServer(t, false, func(c *agent.Config) {
+					c.DevMode = false
+					c.NodeName = dir
+					c.DataDir = filepath.Join(tmpDir, dir)
+					c.AdvertiseAddrs.HTTP = "127.0.0.1"
+					c.AdvertiseAddrs.RPC = "127.0.0.1"
+					c.AdvertiseAddrs.Serf = "127.0.0.1"
+					c.Server.Bus = &agent.BusConfig{Enabled: pointer.Of(true), MaxMemory: "32MiB", MaxStorage: "128MiB"}
+					configure(c)
+				})
+				testutil.WaitForLeader(t, srv.Agent.RPC)
+				return srv, client, url
+			}
+			within := func(fn func() error) {
+				t.Helper()
+				must.Wait(t, wait.InitialSuccess(wait.ErrorFunc(fn), wait.Timeout(30*time.Second), wait.Gap(100*time.Millisecond)))
+			}
+
+			oldSrv, oldClient, _ := start("old", func(c *agent.Config) {
+				c.Server.Backup = &agent.BackupConfig{
+					Destinations: []*agent.BackupDestinationConfig{{
+						Name: "local", Type: "directory", Path: backupDir,
+					}},
+					Encryption:     &agent.BackupEncryptionConfig{Recipients: []string{identity.Recipient().String()}},
+					IncludeKeyring: &tc.keyring,
+				}
+			})
+			within(func() error {
+				return oldSrv.Agent.RPC(structs.ConsulKVPutRPCMethod, &structs.ConsulKVPutRequest{
+					Key: "app/db", Value: []byte("s3cr3t"),
+					WriteRequest: structs.WriteRequest{Region: "global", Namespace: "default"},
+				}, &structs.ConsulKVWriteResponse{})
+			})
+			saved, _, err := oldClient.Backups().Save(nil, nil)
+			must.NoError(t, err)
+			must.NotNil(t, saved)
+
+			newSrv, newClient, newURL := start("new", func(*agent.Config) {})
+			readKV := func() (string, error) {
+				var resp structs.ConsulKVGetResponse
+				err := newSrv.Agent.RPC(structs.ConsulKVGetRPCMethod, &structs.ConsulKVGetRequest{
+					Key: "app/db", QueryOptions: structs.QueryOptions{Region: "global", Namespace: "default"}}, &resp)
+				if err != nil || len(resp.Entries) == 0 {
+					return "", err
+				}
+				return string(resp.Entries[0].Value), nil
+			}
+			// The bucket and the first root key of the empty server.
+			var emptyKey string
+			within(func() error {
+				keys, _, err := newClient.Keyring().List(nil)
+				if err != nil {
+					return err
+				}
+				if len(keys) != 1 {
+					return fmt.Errorf("the new server has %d root keys", len(keys))
+				}
+				emptyKey = keys[0].KeyID
+				_, err = readKV()
+				return err
+			})
+
+			from := filepath.ToSlash(filepath.Join(backupDir, "norca", "global"))
+			ui := cli.NewMockUi()
+			code := (&OperatorBackupRestoreBootstrapCommand{Meta: Meta{Ui: ui}}).Run([]string{"-address=" + newURL,
+				"-age-identity", identityFile, "-from", "file:///" + strings.TrimPrefix(from, "/") + "/"})
+			must.Zero(t, code, must.Sprint(ui.ErrorWriter.String()))
+			if !tc.keyring {
+				must.StrContains(t, ui.ErrorWriter.String(),
+					"The backup has no keyring: its Variables and the encrypted values of its Consul KV can't be decrypted")
+				must.StrContains(t, ui.ErrorWriter.String(), "The Consul KV was not restored")
+				return
+			}
+			must.StrContains(t, ui.OutputWriter.String(), "Restored 1 keys of the Consul KV")
+
+			value, err := readKV()
+			must.NoError(t, err)
+			must.Eq(t, "s3cr3t", value)
+			within(func() error {
+				keys, _, err := newClient.Keyring().List(nil)
+				if err != nil {
+					return err
+				}
+				states := map[bool]api.RootKeyState{}
+				for _, key := range keys {
+					states[key.KeyID == emptyKey] = key.State
+				}
+				if len(keys) != 2 || states[true] != api.RootKeyStateInactive || states[false] != api.RootKeyStateActive {
+					return fmt.Errorf("%d root keys, that of the empty server is %q, that of the backup %q",
+						len(keys), states[true], states[false])
+				}
+				return nil
+			})
+		})
+	}
 }
 
 func TestOperatorBackup_FullRestoreFlags(t *testing.T) {

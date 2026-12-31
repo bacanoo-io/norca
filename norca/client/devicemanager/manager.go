@@ -6,8 +6,10 @@
 package devicemanager
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -190,6 +192,11 @@ func (m *manager) fingerprint() {
 		for i, f := range fingerprinted {
 			out[i] = convertDeviceGroup(f)
 		}
+		// The order is a part of the computed class of the node, and that of the plugins
+		// changes from start to start.
+		slices.SortStableFunc(out, func(a, b *structs.NodeDeviceResource) int {
+			return cmp.Or(cmp.Compare(a.Vendor, b.Vendor), cmp.Compare(a.Type, b.Type), cmp.Compare(a.Name, b.Name))
+		})
 
 		// Call the updater
 		m.updater(out)

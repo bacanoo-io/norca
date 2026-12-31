@@ -118,7 +118,7 @@ func (c *OperatorBackupRestoreBootstrapCommand) copyBackup(from backup.Destinati
 			result.SignatureErr))
 	}
 	if !hasKeyring {
-		c.Ui.Warn("The backup has no keyring: after a restore its Variables can't be decrypted, " +
+		c.Ui.Warn("The backup has no keyring: after a restore its Variables and the encrypted values of its Consul KV can't be decrypted, " +
 			"and its secret store opens only with its old seal")
 	}
 

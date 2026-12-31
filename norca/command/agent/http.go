@@ -390,11 +390,11 @@ func makeConnState(isTLS bool, handshakeTimeout time.Duration, connLimit int, tl
 // The rate-limit prevents the TLS handshake necessary to write the HTTP response
 // from consuming too many server resources.
 //
-// Norca: a TLS connection (tlsConfig is not nil) is answered after its
-// handshake by tooManyConnsTLS, within handshakeTimeout, and not here: the
+// Norca: a connection is answered by tooManyConns, with TLS (tlsConfig is
+// not nil) after its handshake within handshakeTimeout, and not here: the
 // http.Server waits for this function before it accepts the next
-// connection, and the 10ms it has here were not enough for a handshake
-// with any client that is not next to an idle server.
+// connection, and there is no time here to wait for a handshake or for the
+// request.
 func connLimiter(connLimit int, handshakeTimeout time.Duration, tlsConfig *tls.Config, logger log.Logger) func(conn net.Conn, state http.ConnState) {
 	// Global rate-limit of 10 responses per second with a 100-response burst.
 	limiter := rate.NewLimiter(10, 100)
@@ -404,7 +404,7 @@ func connLimiter(connLimit int, handshakeTimeout time.Duration, tlsConfig *tls.C
 		"Content-Type: text/plain\r\n"+
 		"Content-Length: %d\r\n"+
 		"Connection: close\r\n\r\n%s", len(tooManyConnsMsg), tooManyConnsMsg))
-	tlsAnswer := newTooManyConnsTLS(tlsConfig, handshakeTimeout, tooManyRequestsResponse, tooManyConnsWriters)
+	answers := newTooManyConns(tlsConfig, handshakeTimeout, tooManyRequestsResponse, tooManyConnsWriters)
 	// Norca: an IPv6 client is counted by its /64.
 	return connprefix.HTTPConnState(connlimit.NewLimiter(connlimit.Config{
 		MaxConnsPerClientIP: connLimit,
@@ -414,19 +414,11 @@ func connLimiter(connLimit int, handshakeTimeout time.Duration, tlsConfig *tls.C
 			metrics.IncrCounter([]string{"agent", "http", "exceeded"}, 1)
 			if n := limiter.Reserve(); n.Delay() == 0 {
 				logger.Warn("too many concurrent connections", "address", conn.RemoteAddr().String(), "limit", connLimit)
-				// Norca: the answer to a TLS connection is written on its
-				// network connection, which the server no longer has
-				// then: what the server serves and closes after this is
-				// a closed connection.
-				var netConn net.Conn
-				if tlsAnswer != nil {
-					netConn = connprefix.Detach(conn)
-				}
-				if netConn != nil {
-					tlsAnswer.answer(netConn)
-				} else {
-					conn.SetDeadline(time.Now().Add(10 * time.Millisecond))
-					conn.Write(tooManyRequestsResponse)
+				// Norca: the answer is written on the network connection,
+				// which the server no longer has then: what the server
+				// serves and closes after this is a closed connection.
+				if netConn := connprefix.Detach(conn); netConn != nil {
+					answers.answer(netConn)
 				}
 			} else {
 				n.Cancel()
