@@ -35,7 +35,7 @@ type taskHandle struct {
 	procState   drivers.TaskState
 	startedAt   time.Time
 	completedAt time.Time
-	exitResult  *drivers.ExitResult
+	exitResult  drivers.ExitResult
 	doneCh      chan struct{}
 }
 
@@ -49,7 +49,7 @@ func (h *taskHandle) TaskStatus() *drivers.TaskStatus {
 		State:       h.procState,
 		StartedAt:   h.startedAt,
 		CompletedAt: h.completedAt,
-		ExitResult:  h.exitResult,
+		ExitResult:  h.exitResult.Copy(),
 		DriverAttributes: map[string]string{
 			"pid": strconv.Itoa(h.pid),
 		},
@@ -64,11 +64,6 @@ func (h *taskHandle) IsRunning() bool {
 
 func (h *taskHandle) run() {
 	defer close(h.doneCh)
-	h.stateLock.Lock()
-	if h.exitResult == nil {
-		h.exitResult = &drivers.ExitResult{}
-	}
-	h.stateLock.Unlock()
 
 	// Block until process exits
 	ps, err := h.exec.Wait(context.Background())

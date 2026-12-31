@@ -446,7 +446,6 @@ func (d *Driver) RecoverTask(handle *drivers.TaskHandle) error {
 		taskConfig:   taskState.TaskConfig,
 		procState:    drivers.TaskStateRunning,
 		startedAt:    taskState.StartedAt,
-		exitResult:   &drivers.ExitResult{},
 		logger:       d.logger,
 	}
 
