@@ -173,6 +173,27 @@ func (s system) search(id virt.VMID, p *proof) (int, error) {
 	return pid, err
 }
 
+// Running returns the VMs of this host whose QEMU runs, or can run, without a question to
+// libvirt. They are those of all node IDs. runDir is that of Config.
+func Running(runDir string) ([]virt.VMID, error) { return running(system{root: "/"}, proofs{runDir}) }
+
+func running(s system, all proofs) ([]virt.VMID, error) {
+	known, err := all.all()
+	if err != nil {
+		return nil, err
+	}
+	// The directory of the agent can be lost.
+	written, err := s.written()
+	if err != nil {
+		return nil, err
+	}
+	ids := slices.Compact(slices.Sorted(slices.Values(append(known, written...))))
+	return slices.DeleteFunc(ids, func(id virt.VMID) bool {
+		p, _ := all.load(id)
+		return s.gone(id, p) == nil
+	}), nil
+}
+
 // goneLimit is how long a QEMU has to go away after libvirt ended it.
 const goneLimit = 5 * time.Second
 

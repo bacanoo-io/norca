@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -1500,4 +1501,43 @@ func TestEvents_OtherNode(t *testing.T) {
 		return len(h.waiting) == 0
 	})
 	must.SliceEmpty(t, f.got(proc(callResume)))
+}
+
+// TestRunning: also without libvirt, and when the directory of the agent is lost.
+func TestRunning(t *testing.T) {
+	f, h, runDir := testHypervisor(t)
+	first, _ := startVM(t, h)
+	second, secondID := startVM(t, h)
+	defined := testSpec(t)
+	must.NoError(t, h.Define(t.Context(), defined))
+	f.stop()
+	both := []virt.VMID{first.ID, second.ID}
+	slices.Sort(both)
+	ids, err := running(h.sys, proofs{runDir})
+	must.NoError(t, err)
+	must.Eq(t, both, ids)
+	ids, err = running(h.sys, proofs{filepath.Join(runDir, "none")})
+	must.NoError(t, err)
+	must.Eq(t, both, ids)
+
+	f.on(secondID, func(d *fakeDomain) { f.gone(d) })
+	ids, err = running(h.sys, proofs{runDir})
+	must.NoError(t, err)
+	must.Eq(t, []virt.VMID{first.ID}, ids)
+
+	// Only the agent knows its QEMU.
+	f.remove("/run/libvirt/qemu/" + string(first.ID) + ".pid")
+	ids, err = running(h.sys, proofs{runDir})
+	must.NoError(t, err)
+	must.Eq(t, []virt.VMID{first.ID}, ids)
+
+	// It can still be there.
+	defer f.unreadable(fmt.Sprintf("/proc/%d/stat", f.pidOf(string(first.ID))))()
+	ids, err = running(h.sys, proofs{runDir})
+	must.NoError(t, err)
+	must.Eq(t, []virt.VMID{first.ID}, ids)
+
+	ids, err = running(system{root: t.TempDir()}, proofs{filepath.Join(t.TempDir(), "none")})
+	must.NoError(t, err)
+	must.SliceEmpty(t, ids)
 }

@@ -254,6 +254,7 @@ func TestDriver_Off(t *testing.T) {
 			t.Error("the host was opened")
 			return nil, errTest
 		})
+		d.runningVMs = func() ([]virt.VMID, error) { return nil, nil }
 		config := &base.Config{AgentConfig: &base.AgentConfig{Driver: &base.ClientDriverConfig{NodeID: "node", StateDir: "/state"}}}
 		must.NoError(t, base.MsgPackEncode(&config.PluginConfig, &Config{Pools: map[string]PoolConfig{"../": {}}}))
 		must.NoError(t, d.SetConfig(config))
@@ -287,6 +288,60 @@ func TestDriver_Off(t *testing.T) {
 		_, ok := <-events
 		must.False(t, ok)
 		synctest.Wait()
+	})
+}
+
+// The VMs of a driver that was turned off go on, and use what the servers give to others.
+func TestDriver_OffWithVMs(t *testing.T) {
+	ci.Parallel(t)
+	bubble(t, func(t *testing.T, h *host) {
+		var running atomic.Pointer[[]virt.VMID]
+		var unread atomic.Bool
+		running.Store(&[]virt.VMID{"norca-a", "norca-b", "norca-c", "norca-d"})
+		log := hclog.New(&hclog.LoggerOptions{Output: h.log})
+		d := New(t.Context(), log, func(*Config, hclog.Logger) (*Host, error) { return nil, errTest })
+		d.runningVMs = func() ([]virt.VMID, error) {
+			if unread.Load() {
+				return nil, errTest
+			}
+			return *running.Load(), nil
+		}
+		found, err := d.Fingerprint(t.Context())
+		must.NoError(t, err)
+		fp, attributes := next(t, found)
+		must.Eq(t, drivers.HealthStateUndetected, fp.Health)
+		must.MapEmpty(t, attributes)
+		for _, text := range []string{"disabled", "4 VMs", "norca-a, norca-b, norca-c and 1 more", "drain"} {
+			must.StrContains(t, fp.HealthDescription, text)
+		}
+		must.StrNotContains(t, fp.HealthDescription, "norca-d")
+		must.StrContains(t, h.log.String(), "norca-d")
+
+		quiet := func(d time.Duration) {
+			t.Helper()
+			select {
+			case fp := <-found:
+				t.Fatalf("it says something new: %s", fp.HealthDescription)
+			case <-time.After(d):
+			}
+		}
+		quiet(10 * time.Minute)
+		must.Eq(t, 1, strings.Count(h.log.String(), "norca-a"))
+
+		unread.Store(true)
+		fp, _ = next(t, found)
+		must.StrContains(t, fp.HealthDescription, errTest.Error())
+		unread.Store(false)
+		running.Store(&[]virt.VMID{"norca-b"})
+		fp, _ = next(t, found)
+		must.StrContains(t, fp.HealthDescription, "norca-b")
+		must.StrNotContains(t, fp.HealthDescription, "norca-a")
+
+		// They have ended.
+		running.Store(new([]virt.VMID))
+		fp, _ = next(t, found)
+		must.Eq(t, "disabled", fp.HealthDescription)
+		quiet(time.Hour)
 	})
 }
 

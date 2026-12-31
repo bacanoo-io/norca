@@ -36,17 +36,7 @@ func (d *Driver) Fingerprint(ctx context.Context) (<-chan *drivers.Fingerprint, 
 	go func() {
 		defer close(found)
 		if !d.isOn() {
-			off := &drivers.Fingerprint{Health: drivers.HealthStateUndetected, HealthDescription: "disabled"}
-			select {
-			case found <- off:
-				// The channel stays open, or the client would ask again.
-				select {
-				case <-ctx.Done():
-				case <-d.ctx.Done():
-				}
-			case <-ctx.Done():
-			case <-d.ctx.Done():
-			}
+			d.fingerprintOff(ctx, found)
 			return
 		}
 		sent := map[string]string{}

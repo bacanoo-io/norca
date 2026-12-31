@@ -14,6 +14,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/drivers/vm/hostnet"
 	"github.com/bacanoo-io/norca/norca/drivers/vm/qemu"
+	"github.com/bacanoo-io/norca/norca/drivers/vm/virt"
 )
 
 // makeRunDir makes the directory that has a directory for each allocation. The user of the
@@ -45,6 +46,9 @@ func giveToGroup(file *os.File, group int) error {
 
 // runDir is in the memory of the host, like the VMs.
 const runDir = "/run/norca/vm"
+
+// runningVMs is for a driver that is off. It only reads files of the host.
+func runningVMs() ([]virt.VMID, error) { return qemu.Running(filepath.Join(runDir, "qemu")) }
 
 // openHost does not wait for the daemon, see Host.
 func openHost(c *Config, log hclog.Logger) (*Host, error) {
