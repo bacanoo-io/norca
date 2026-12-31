@@ -92,90 +92,77 @@ func vmStoreImage(snap *state.StateSnapshot, namespace, name string) (store stri
 	if err != nil {
 		return "", "", nil, structs.NewErrRPCCodedf(http.StatusBadRequest, "%v", err)
 	}
-	var spec *structs.VMStoreSpec
+	var source *structs.CustomObject
 	if store != "" {
-		spec, err = namedVMStore(snap, namespace, store)
+		source, err = namedVMStore(snap, namespace, store)
 	} else {
-		store, spec, err = defaultVMStore(snap, namespace)
+		source, err = defaultVMStore(snap, namespace)
 	}
 	if err != nil {
 		return "", "", nil, err
 	}
-	stored := spec.Image[img]
-	if stored == nil {
-		return "", "", nil, structs.NewErrRPCCodedf(http.StatusNotFound, "the source %q has no image %q", store, img)
+	// Only this image is decoded: a source can have hundreds, and each start of a
+	// VM asks for one.
+	images, _ := source.Spec["image"].(map[string]any)
+	stored, _ := images[img].(map[string]any)
+	image := &structs.VMStoreImage{}
+	if stored == nil || structs.DecodeObjectPart(stored, image) != nil {
+		return "", "", nil, structs.NewErrRPCCodedf(http.StatusNotFound, "the source %q has no image %q", source.Name, img)
 	}
-	image := *stored
 	if image.Format == "" {
 		image.Format = structs.VMImageFormatQCOW2
 	}
-	return store, img, &image, nil
+	return source.Name, img, image, nil
 }
 
 // namedVMStore returns the source with the name if the namespace can use it.
-func namedVMStore(snap *state.StateSnapshot, namespace, name string) (*structs.VMStoreSpec, error) {
+func namedVMStore(snap *state.StateSnapshot, namespace, name string) (*structs.CustomObject, error) {
 	obj, err := snap.CustomObjectByName(nil, structs.VMGroup, structs.VMStoreKind, "", name)
 	if err != nil {
 		return nil, err
 	}
-	if spec := vmStoreFor(obj, namespace); spec != nil {
-		return spec, nil
+	if vmStoreAllows(obj, namespace) {
+		return obj, nil
 	}
 	return nil, structs.NewErrRPCCodedf(structs.VMImageNoSourceCode,
 		"the namespace %q can use no source of images with the name %q: an administrator makes a source as a VMStore and allows the namespace in it",
 		namespace, name)
 }
 
-// defaultVMStore returns the default source, with its name, if the namespace
-// can use it.
-func defaultVMStore(snap *state.StateSnapshot, namespace string) (string, *structs.VMStoreSpec, error) {
+// defaultVMStore returns the default source if the namespace can use it.
+func defaultVMStore(snap *state.StateSnapshot, namespace string) (*structs.CustomObject, error) {
 	iter, err := snap.CustomObjects(nil, structs.VMGroup, structs.VMStoreKind, "", state.SortDefault)
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
-	var name string
-	var found *structs.VMStoreSpec
+	var found *structs.CustomObject
 	for raw := iter.Next(); raw != nil; raw = iter.Next() {
 		obj := raw.(*structs.CustomObject)
-		if obj.Spec["default"] != true {
-			continue
-		}
-		spec := vmStoreFor(obj, namespace)
-		if spec == nil {
+		if obj.Spec["default"] != true || !vmStoreAllows(obj, namespace) {
 			continue
 		}
 		// checkVMStoreApply lets nobody write a second one. If there is one
 		// all the same, a guess could start another image than the one that
 		// was meant.
 		if found != nil {
-			return "", nil, structs.NewErrRPCCodedf(http.StatusConflict,
+			return nil, structs.NewErrRPCCodedf(http.StatusConflict,
 				`the namespace %q has more than one default source of images: name the source, as in "<source>/<image>"`, namespace)
 		}
-		name, found = obj.Name, spec
+		found = obj
 	}
 	if found == nil {
-		return "", nil, structs.NewErrRPCCodedf(http.StatusNotFound,
+		return nil, structs.NewErrRPCCodedf(http.StatusNotFound,
 			`the namespace %q has no default source of images: name the source, as in "<source>/<image>", `+
 				"or ask an administrator for a VMStore with default = true", namespace)
 	}
-	return name, found, nil
+	return found, nil
 }
 
-// vmStoreFor returns the spec of a source if the namespace can use it, or
-// nil. A spec that cannot be read allows nobody.
-//
-// The rest of the spec is read only for a namespace that is allowed: the time
-// that a thousand images take would tell the others that the source is there.
-func vmStoreFor(obj *structs.CustomObject, namespace string) *structs.VMStoreSpec {
+// vmStoreAllows returns whether the namespace can use the source. Nobody can use one
+// that is not there.
+func vmStoreAllows(obj *structs.CustomObject, namespace string) bool {
 	access := &structs.VMStoreSpec{Namespaces: vmStoreNamespaces(obj)}
-	if !access.AllowsNamespace(namespace) || obj == nil {
-		return nil
-	}
-	spec := &structs.VMStoreSpec{}
-	if err := structs.DecodeObjectPart(obj.Spec, spec); err != nil {
-		return nil
-	}
-	return spec
+	return obj != nil && access.AllowsNamespace(namespace)
 }
 
 // vmStoreNamespaces returns the namespaces of a source as VMStoreSpec has
