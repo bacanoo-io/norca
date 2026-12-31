@@ -21,9 +21,10 @@ type removal struct {
 	size  int64
 
 	// These need Store.mu.
-	runs bool
-	done chan struct{} // closed when it does not run any more
-	err  error         // of the last time
+	isMoved bool // until then the disk counts at its place
+	runs    bool
+	done    chan struct{} // closed when it does not run any more
+	err     error         // of the last time
 }
 
 // RemoveRootDisk deletes the root disk of a VM. It is no error if there is none.
@@ -139,7 +140,7 @@ func (s *Store) takeAway(d *disk) (*removal, error) {
 			return nil // also if somebody else deleted it
 		}
 		return d.pool.ifFull(err)
-	}, func() {})
+	}, func() { r.isMoved = true })
 	if err != nil && !isSilent(err) {
 		s.mu.Lock()
 		delete(s.removals, r)

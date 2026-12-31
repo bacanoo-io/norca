@@ -245,7 +245,7 @@ func (v *view) unpromised(p *pool) int64 {
 		}
 	}
 	for r := range v.s.removals {
-		if v.sameSpace(r.pool, p) {
+		if r.isMoved && v.sameSpace(r.pool, p) {
 			left -= r.size
 		}
 	}
@@ -325,8 +325,9 @@ func (s *Store) makeRoom(ctx context.Context, q *question) (int64, *view, error)
 			return 0, nil, err
 		}
 		for _, p := range s.sharesSpace(q.pool) {
-			if err := s.refresh(ctx, p); ctx.Err() != nil {
-				return 0, nil, err
+			_ = s.refresh(ctx, p) // then the view says that it is away
+			if ctx.Err() != nil {
+				return 0, nil, context.Cause(ctx)
 			}
 		}
 		left, v, oldest, err := s.answer(q)
@@ -340,8 +341,9 @@ func (s *Store) makeRoom(ctx context.Context, q *question) (int64, *view, error)
 		case q.isBlind(v, left):
 			q.isLast = true
 			for p := range v.gone {
-				if err := s.refresh(ctx, p); ctx.Err() != nil {
-					return 0, nil, err
+				_ = s.refresh(ctx, p)
+				if ctx.Err() != nil {
+					return 0, nil, context.Cause(ctx)
 				}
 			}
 		default:
