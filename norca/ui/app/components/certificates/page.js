@@ -8,10 +8,10 @@ import { tracked } from '@glimmer/tracking';
 import { inject as service } from '@ember/service';
 import { action } from '@ember/object';
 import { modifier } from 'ember-modifier';
-import { waitForPromise } from '@ember/test-waiters';
 import moment from 'moment';
 import { errorMessage } from 'nomad-ui/utils/norca-api';
 import { listObjects, objectHealth } from 'nomad-ui/utils/objects';
+import PacedReads from 'nomad-ui/utils/paced-reads';
 import {
   CERTIFICATE_GROUP,
   CERTIFICATE_KIND,
@@ -226,9 +226,12 @@ export default class CertificatesPage extends Component {
   }
 
   setup = modifier(() => {
-    waitForPromise(
-      Promise.resolve().then(() => Promise.all([this.load(), this.loadRoots()]))
+    // A revocation and a rotation change the CAs without an event of their
+    // own: the trust bundle is read again with the objects.
+    const reads = new PacedReads(() =>
+      Promise.all([this.load(), this.loadRoots()])
     );
+    reads.now();
     const unsubscribe = this.eventStream.subscribe({
       topics: [
         `CustomObject:${KIND(CERTIFICATE_KIND)}`,
@@ -236,12 +239,12 @@ export default class CertificatesPage extends Component {
         `CustomObject:${KIND(CERTIFICATE_ORDER_KIND)}`,
       ],
       namespace: '*',
-      // A revocation and a rotation change the CAs without an event of
-      // their own: the trust bundle is read again with the objects.
-      onEvents: () =>
-        waitForPromise(Promise.all([this.load(), this.loadRoots()])),
-      onResync: () => Promise.all([this.load(), this.loadRoots()]),
+      onEvents: () => reads.changed(),
+      onResync: () => reads.now(),
     });
-    return () => unsubscribe();
+    return () => {
+      unsubscribe();
+      reads.stop();
+    };
   });
 }

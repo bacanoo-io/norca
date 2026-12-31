@@ -32,6 +32,33 @@ export function lastRequest(method, fragment) {
     .pop();
 }
 
+// How many requests were sent for exactly this path, whatever the parameters.
+export function countRequests(path) {
+  return server.pretender.handledRequests.filter(
+    (r) => r.url.split('?')[0] === path
+  ).length;
+}
+
+// Gives events to the pages, as the event stream does: the tests have none.
+export function sendEvents(owner, namespace, events) {
+  owner
+    .lookup('service:event-stream')
+    .dispatch(namespace, { Index: 100, Events: events });
+}
+
+// The event of a change of an object, with the keys that the servers set.
+export function objectEvent(kindRef, name, namespace = 'default') {
+  return {
+    Topic: 'CustomObject',
+    Type: 'CustomObjectUpserted',
+    Key: `${kindRef}/${name}`,
+    FilterKeys: [kindRef],
+    Namespace: namespace,
+    Index: 100,
+    Payload: {},
+  };
+}
+
 export function lastBody(method, fragment) {
   const request = lastRequest(method, fragment);
   return request ? JSON.parse(request.requestBody) : undefined;

@@ -181,11 +181,15 @@ function connectionKey(namespace) {
   return namespace || '*';
 }
 
-// A subscription topic is "Topic" or "Topic:Key"; "*" matches everything.
+// A subscription topic is "Topic" or "Topic:Key"; "*" matches everything. The
+// key is that of the event or one of its filter keys, as the servers compare
+// it: an object has its kind there, an allocation its job.
 export function matchesTopics(event, topics) {
   return topics.some((spec) => {
     const [topic, key = '*'] = spec.split(':');
     if (topic !== '*' && topic !== event.Topic) return false;
-    return key === '*' || key === event.Key;
+    return (
+      key === '*' || key === event.Key || (event.FilterKeys || []).includes(key)
+    );
   });
 }

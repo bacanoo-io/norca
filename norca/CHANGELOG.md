@@ -408,6 +408,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* ui: The lists of objects, of certificates and of installed packages follow the changes in the region without a reload of the page. The tab "Events" of a job has the events of its deployments, evaluations and allocations too. Before, the UI got these events and dropped them, so a list stayed as it was when it was opened. When many events come at once, a list is read again about once a second.
+
 * client: `cgroup_parent` can be a name without a slash at its beginning on a node with cgroups v1 too, such as `norca.slice`. It is a cgroup below the top there, as on cgroups v2. Before, the client did not start with it (`client cannot run tasks without its cgroups`). So the nodes of the Docker node provider of `norca-provider` did not start on such a host.
 
 * acl: A server that has just started does not refuse a token or a workload identity that is newer than its last snapshot, when a client looks up the rights of a user. Before, a call that came while the server was not the leader yet waited, and then got `Permission denied`, although the token was good.

@@ -182,7 +182,11 @@ export default class JobsScaling extends Component {
       namespace: this.namespace,
       onEvents: (events) => {
         const decisions = events
-          .filter((e) => e.Topic === 'Scaling' && e.Payload)
+          // A group of another job may have the name of this job.
+          .filter(
+            (e) =>
+              e.Topic === 'Scaling' && e.Payload && e.Key === this.job.plainId
+          )
           .map((e) => ({
             ...(e.Payload.ScalingDecision || e.Payload),
             Type: e.Type,

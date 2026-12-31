@@ -20,6 +20,7 @@ import {
 } from 'nomad-ui/utils/objects';
 import { isReleaseKind } from 'nomad-ui/utils/releases';
 import LocalList from 'nomad-ui/utils/local-list';
+import PacedReads from 'nomad-ui/utils/paced-reads';
 import { allowsObject } from 'nomad-ui/utils/norca-acl';
 
 /**
@@ -177,7 +178,7 @@ export default class ObjectsList extends Component {
     }
   }
 
-  async loadObjects() {
+  async loadObjects(isCurrent) {
     const k = this.kind;
     if (!k) return 0;
     this.objectsLoading = true;
@@ -188,10 +189,12 @@ export default class ObjectsList extends Component {
         k.Kind,
         this.namespace
       );
+      if (!isCurrent()) return 0;
       this.objects = body || [];
       this.objectsError = null;
       return index;
     } catch (e) {
+      if (!isCurrent()) return 0;
       this.objects = [];
       this.objectsError =
         e.status === 403
@@ -199,7 +202,7 @@ export default class ObjectsList extends Component {
           : errorMessage(e);
       return 0;
     } finally {
-      this.objectsLoading = false;
+      if (isCurrent()) this.objectsLoading = false;
     }
   }
 
@@ -209,14 +212,18 @@ export default class ObjectsList extends Component {
 
   objectsLoader = modifier((element, [id, namespace]) => {
     if (!id) return;
-    waitForPromise(Promise.resolve().then(() => this.loadObjects()));
+    const reads = new PacedReads((isCurrent) => this.loadObjects(isCurrent));
+    reads.now();
     const unsubscribe = this.eventStream.subscribe({
       topics: [`CustomObject:${id}`],
       namespace,
-      onEvents: () => waitForPromise(this.loadObjects()),
-      onResync: () => this.loadObjects(),
+      onEvents: () => reads.changed(),
+      onResync: () => reads.now(),
     });
-    return () => unsubscribe();
+    return () => {
+      unsubscribe();
+      reads.stop();
+    };
   });
 
   @action

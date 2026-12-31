@@ -4,7 +4,15 @@
  */
 
 /* eslint-disable qunit/require-expect */
-import { click, currentURL, fillIn, select, visit } from '@ember/test-helpers';
+import {
+  click,
+  currentURL,
+  fillIn,
+  select,
+  settled,
+  visit,
+  waitFor,
+} from '@ember/test-helpers';
 import { module, test } from 'qunit';
 import { setupApplicationTest } from 'ember-qunit';
 import { setupMirage } from 'ember-cli-mirage/test-support';
@@ -13,7 +21,10 @@ import { seedObjects } from 'nomad-ui/mirage/norca/objects';
 import { seedReleases } from 'nomad-ui/mirage/norca/releases';
 import {
   useToken,
+  countRequests,
   lastRequest,
+  objectEvent,
+  sendEvents,
   lastBody,
   setEditorText,
   editorJSON,
@@ -74,6 +85,33 @@ module('Acceptance | objects and type definitions', function (hooks) {
     assert
       .dom('[data-test-object-list] [data-test-ui-table-empty]')
       .includesText('No object of this type');
+  });
+
+  test('the list follows the objects of its kind', async function (assert) {
+    const kind = 'db.example.com/PostgresCluster';
+    const reads = () => countRequests(`/v1/objects/${kind}`);
+    await visit('/objects');
+    assert.dom('[data-test-object-row="orders"]').doesNotExist();
+    const before = reads();
+
+    sendEvents(this.owner, '*', [
+      objectEvent('backup.example.com/Schedule', 'nightly', ''),
+    ]);
+    await settled();
+    assert.strictEqual(reads(), before, 'an object of another kind');
+
+    // eslint-disable-next-line no-unused-vars
+    const { id, ...billing } = server.db.norcaObjects.findBy({
+      Name: 'billing',
+    });
+    server.db.norcaObjects.insert({ ...billing, ID: 'obj-9', Name: 'orders' });
+    for (let i = 0; i < 30; i++)
+      sendEvents(this.owner, '*', [objectEvent(kind, 'orders')]);
+    await waitFor('[data-test-object-row="orders"]');
+    assert.ok(
+      reads() <= before + 2,
+      'many events are one read, and one more after the pause'
+    );
   });
 
   test('an object shows spec, status, conditions, owners and its event log', async function (assert) {

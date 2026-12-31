@@ -4,13 +4,27 @@
  */
 
 /* eslint-disable qunit/require-expect */
-import { click, currentURL, fillIn, select, visit } from '@ember/test-helpers';
+import {
+  click,
+  currentURL,
+  fillIn,
+  find,
+  select,
+  visit,
+  waitUntil,
+} from '@ember/test-helpers';
 import { module, test } from 'qunit';
 import { setupApplicationTest } from 'ember-qunit';
 import { setupMirage } from 'ember-cli-mirage/test-support';
 import a11yAudit, { STRICT } from 'nomad-ui/tests/helpers/a11y-audit';
 import { seedReleases } from 'nomad-ui/mirage/norca/releases';
-import { useToken, lastBody, lastRequest } from 'nomad-ui/tests/helpers/norca';
+import {
+  useToken,
+  lastBody,
+  lastRequest,
+  objectEvent,
+  sendEvents,
+} from 'nomad-ui/tests/helpers/norca';
 
 const RELEASE = '/packages/platform/postgres-operator';
 
@@ -60,6 +74,20 @@ module('Acceptance | packages', function (hooks) {
     assert
       .dom('[data-test-warnings]')
       .includesText('Release observability differs from its revision');
+  });
+
+  test('the list follows the releases', async function (assert) {
+    useToken(null, 'management');
+    await visit('/packages');
+    assert.dom('[data-test-release-row="observability"]').exists();
+
+    const releases = server.db.norcaReleases;
+    releases.remove(releases.findBy({ Name: 'observability' }).id);
+    sendEvents(this.owner, '*', [
+      objectEvent('rigger.norca.io/Release', 'observability', 'platform'),
+    ]);
+    await waitUntil(() => !find('[data-test-release-row="observability"]'));
+    assert.dom('[data-test-release-row="postgres-operator"]').exists();
   });
 
   test('a release: resources, revisions, comparison, hooks and events', async function (assert) {

@@ -8,7 +8,6 @@ import { tracked } from '@glimmer/tracking';
 import { action } from '@ember/object';
 import { inject as service } from '@ember/service';
 import { modifier } from 'ember-modifier';
-import { waitForPromise } from '@ember/test-waiters';
 import config from 'nomad-ui/config/environment';
 import { errorMessage } from 'nomad-ui/utils/norca-api';
 import {
@@ -19,6 +18,7 @@ import {
   RELEASE_KIND,
 } from 'nomad-ui/utils/releases';
 import LocalList from 'nomad-ui/utils/local-list';
+import PacedReads from 'nomad-ui/utils/paced-reads';
 
 const POLL_MS = 30000;
 
@@ -128,31 +128,32 @@ export default class PackagesList extends Component {
     }
   }
 
-  async load() {
+  async load(isCurrent) {
     const result = await this.fetch();
-    if (this.isDestroying || this.isDestroyed) return result;
+    if (!isCurrent()) return result;
     this.result = result;
     this.isLoading = false;
     return result;
   }
 
   setup = modifier((element, [namespace]) => {
-    waitForPromise(Promise.resolve().then(() => this.load()));
+    const reads = new PacedReads((isCurrent) => this.load(isCurrent));
+    reads.now();
     const unsubscribe = this.eventStream.subscribe({
       topics: [`CustomObject:${RELEASE_KIND}`],
       namespace,
-      onEvents: () => waitForPromise(this.load()),
-      onResync: async () => (await this.load())?.index || 0,
+      onEvents: () => reads.changed(),
+      onResync: async () => (await reads.now())?.index || 0,
     });
     let poll = null;
     if (config.environment !== 'test') {
       poll = setInterval(() => {
-        if (this.eventStream.stateFor(namespace) !== 'open')
-          waitForPromise(this.load());
+        if (this.eventStream.stateFor(namespace) !== 'open') reads.changed();
       }, POLL_MS);
     }
     return () => {
       unsubscribe();
+      reads.stop();
       clearInterval(poll);
     };
   });
