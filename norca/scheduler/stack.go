@@ -44,7 +44,8 @@ type SelectOptions struct {
 
 	// Update is the allocation that is updated in place on the node of the
 	// stack. As long as it uses no more than before, it is not asked whether
-	// the node has room for it: it runs there. The constraints are checked.
+	// the node has room for it: it runs there. The constraints are checked, but
+	// for those that metOnVMs returns.
 	Update *structs.Allocation
 
 	// NodeFilter, when set, is a hard filter on the nodes of the stack and
@@ -71,6 +72,22 @@ func (o *SelectOptions) holdsDevices() bool {
 // already, and no task starts there for it.
 func (o *SelectOptions) inPlace() bool {
 	return o != nil && o.Update != nil
+}
+
+// metOnVMs returns the constraints on what the driver of VMs says of the node that the
+// updated allocation met already: its own version of the job had them, for the job, the
+// group or a task. They are not checked again, as the node does not say it at all times,
+// see onVMAttribute. One that is new or changed since that version is checked.
+func (o *SelectOptions) metOnVMs() []*structs.Constraint {
+	if !o.inPlace() {
+		return nil
+	}
+	tg := o.Update.Job.LookupTaskGroup(o.Update.TaskGroup)
+	if tg == nil { // or the job is not known
+		return nil
+	}
+	had := slices.Concat(o.Update.Job.Constraints, taskGroupConstraints(tg).constraints)
+	return slices.DeleteFunc(had, func(c *structs.Constraint) bool { return !onVMAttribute(c) })
 }
 
 // GenericStack is the Stack used for the Generic scheduler. It is
@@ -210,7 +227,10 @@ func (s *GenericStack) Select(tg *structs.TaskGroup, options *SelectOptions) *Ra
 	s.taskGroupDevices.held = options.holdsDevices()
 	s.taskGroupNode.group = tg.Name
 	s.taskGroupNode.inPlace = options.inPlace()
-	s.wrappedChecks.held = options.holdsDevices() && s.taskGroupDevices.requiresDevices
+	met := options.metOnVMs()
+	s.jobConstraint.met, s.taskGroupConstraint.met = met, met
+	s.wrappedChecks.jobHeld = s.jobConstraint.leavesOut()
+	s.wrappedChecks.held = options.holdsDevices() && s.taskGroupDevices.requiresDevices || s.taskGroupConstraint.leavesOut()
 	s.taskGroupHostVolumes.SetVolumes(options.AllocName, tg.Volumes)
 	s.taskGroupCSIVolumes.SetVolumes(options.AllocName, tg.Volumes)
 	s.taskGroupCSIVolumes.update = options.Update
@@ -511,7 +531,10 @@ func (s *SystemStack) Select(tg *structs.TaskGroup, options *SelectOptions) *Ran
 	s.taskGroupDevices.held = options.holdsDevices()
 	s.taskGroupNode.group = tg.Name
 	s.taskGroupNode.inPlace = options.inPlace()
-	s.wrappedChecks.held = options.holdsDevices() && s.taskGroupDevices.requiresDevices
+	met := options.metOnVMs()
+	s.jobConstraint.met, s.taskGroupConstraint.met = met, met
+	s.wrappedChecks.jobHeld = s.jobConstraint.leavesOut()
+	s.wrappedChecks.held = options.holdsDevices() && s.taskGroupDevices.requiresDevices || s.taskGroupConstraint.leavesOut()
 	s.taskGroupHostVolumes.SetVolumes(options.AllocName, tg.Volumes)
 	s.taskGroupCSIVolumes.SetVolumes(options.AllocName, tg.Volumes)
 	s.taskGroupCSIVolumes.update = options.Update

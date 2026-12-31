@@ -172,6 +172,14 @@ type TaskRunner struct {
 	// driver is the driver for the task.
 	driver drivers.DriverPlugin
 
+	// readinessReporter is the driver, if it is one (Norca). It is set once, so an
+	// update of the job can read it while the task runner sets driver anew. That
+	// is only for an external plugin that died, and such a plugin is no reporter.
+	readinessReporter drivers.ReadinessReporter
+
+	// clusterLineage returns the history of the cluster, or is nil (Norca).
+	clusterLineage func() string
+
 	// driverCapabilities is the set capabilities the driver supports
 	driverCapabilities *drivers.Capabilities
 
@@ -219,6 +227,9 @@ type TaskRunner struct {
 
 	// starts is Config.Starts
 	starts func()
+
+	// networkPolicies is Config.NetworkPolicies
+	networkPolicies func() error
 
 	// rpcClient is used by hooks that talk to the servers
 	rpcClient config.RPCer
@@ -426,6 +437,16 @@ type Config struct {
 	// is nil; not when the client attaches to one that runs (Norca).
 	Starts func()
 
+	// NetworkPolicies makes sure that the network policies of the allocation hold.
+	// It is called before each start of the task, unless it is nil, and with an
+	// error the task does not start; not when the client attaches to one that runs
+	// (Norca).
+	NetworkPolicies func() error
+
+	// ClusterLineage returns the history of the cluster that the client is of, empty while it
+	// has none (structs.ClusterMetadata.Lineage). It can be nil (Norca).
+	ClusterLineage func() string
+
 	// SecretProviders and SecretAuditor override the secret providers and
 	// the audit recorder of the secret hook (Norca); by default they are
 	// built from the client configuration and RPCClient.
@@ -493,6 +514,8 @@ func NewTaskRunner(config *Config) (*TaskRunner, error) {
 		endedCh:                make(chan struct{}),
 		serversGoneCh:          config.ServersGoneCh,
 		starts:                 config.Starts,
+		clusterLineage:         config.ClusterLineage,
+		networkPolicies:        config.NetworkPolicies,
 		csiManager:             config.CSIManager,
 		cpusetCgroupPathGetter: config.CpusetCgroupPathGetter,
 		devicemanager:          config.DeviceManager,
@@ -539,6 +562,7 @@ func NewTaskRunner(config *Config) (*TaskRunner, error) {
 		tr.logger.Error("failed to create driver", "error", err)
 		return nil, err
 	}
+	tr.readinessReporter, _ = tr.driver.(drivers.ReadinessReporter)
 
 	// Use the client secret only as the initial value; the identity hook will
 	// update this with a workload identity if one is available
@@ -1416,6 +1440,11 @@ func (tr *TaskRunner) buildTaskConfig() *drivers.TaskConfig {
 		cpusetCpus[i] = fmt.Sprintf("%d", v)
 	}
 
+	var cluster string
+	if tr.clusterLineage != nil {
+		cluster = tr.clusterLineage()
+	}
+
 	return &drivers.TaskConfig{
 		ID:            fmt.Sprintf("%s/%s/%s", alloc.ID, task.Name, invocationid),
 		Name:          task.Name,
@@ -1447,6 +1476,7 @@ func (tr *TaskRunner) buildTaskConfig() *drivers.TaskConfig {
 		AllocID:          tr.allocID,
 		NetworkIsolation: tr.networkIsolationSpec,
 		DNS:              dns,
+		Cluster:          cluster,
 	}
 }
 
@@ -1642,9 +1672,19 @@ func (tr *TaskRunner) updateStateImpl(state string) error {
 // Events are persisted locally and sent to the server, but errors are simply
 // logged. Use AppendEvent to simply add a new event.
 func (tr *TaskRunner) EmitEvent(event *structs.TaskEvent) {
+	tr.replaceEvent(nil, event)
+}
+
+// replaceEvent is EmitEvent for the progress of one long step (Norca). The event takes the
+// place of old, unless another one came after old. The task keeps its last events only, and
+// the progress would push out why the task started again.
+func (tr *TaskRunner) replaceEvent(old, event *structs.TaskEvent) {
 	tr.stateLock.Lock()
 	defer tr.stateLock.Unlock()
 
+	if n := len(tr.state.Events); old != nil && n > 0 && tr.state.Events[n-1] == old {
+		tr.state.Events = tr.state.Events[:n-1]
+	}
 	tr.appendEvent(event)
 
 	if err := tr.stateDB.PutTaskState(tr.allocID, tr.taskName, tr.state); err != nil {
@@ -1951,6 +1991,22 @@ func (tr *TaskRunner) TaskExecHandler() drivermanager.TaskExecHandler {
 		return nil
 	}
 	return handle.ExecStreaming
+}
+
+// Console returns the call that opens the console of the VM that runs then. The
+// error is drivers.ErrNoConsole if the driver has no VMs.
+func (tr *TaskRunner) Console() (drivermanager.TaskConsoleOpener, error) {
+	opener, ok := tr.driver.(drivers.ConsoleOpener)
+	if !ok {
+		return nil, drivers.ErrNoConsole
+	}
+	return func(ctx context.Context, takeOver bool) (drivers.Console, error) {
+		handle := tr.getDriverHandle()
+		if handle == nil {
+			return nil, drivers.ErrTaskNotFound
+		}
+		return opener.OpenConsole(ctx, handle.ID(), takeOver)
+	}, nil
 }
 
 func (tr *TaskRunner) DriverCapabilities() (*drivers.Capabilities, error) {

@@ -92,6 +92,17 @@ func (a *allocHealthSetter) TaskStates() map[string]*structs.TaskState {
 	return states
 }
 
+// Readiness returns the tasks whose driver says when they are ready.
+func (a *allocHealthSetter) Readiness() map[string]func() (bool, error) {
+	readiness := make(map[string]func() (bool, error))
+	for name, tr := range a.ar.tasks {
+		if ready := tr.Readiness(); ready != nil {
+			readiness[name] = ready
+		}
+	}
+	return readiness
+}
+
 // initRunnerHooks initializes the runners hooks.
 func (ar *allocRunner) initRunnerHooks(config *clientconfig.Config) error {
 	hookLogger := ar.logger.Named("runner_hook")
@@ -133,6 +144,8 @@ func (ar *allocRunner) initRunnerHooks(config *clientconfig.Config) error {
 	netHook.allocDir = ar.allocDir.AllocDir
 	netHook.stateLost = ar.stateLost
 	ar.checks = newChecksHook(hookLogger, alloc, ar.checkStore, ar, newEnvBuilder)
+	ar.networkPolicies = newNetworkPolicyHook(ar.prerunCtx, hookLogger, alloc, ar.rpcClient, config, netHook, allocTaskEvents{ar},
+		ar.stateDB, func() bool { return ar.restored }, ar.hasReattachedTask)
 	ar.runnerHooks = []interfaces.RunnerHook{
 		newAllocDirHook(hookLogger, ar.allocDir),
 		newCgroupHook(ar.Alloc(), ar.cpusetManager),
@@ -141,8 +154,7 @@ func (ar *allocRunner) initRunnerHooks(config *clientconfig.Config) error {
 		&dynamicUsersHook{allocID: ar.id, allocDir: ar.allocDir.AllocDir, ids: config.DynamicIDs, tasks: ar.dynamicUserTasks},
 		newAllocHealthWatcherHook(hookLogger, alloc, newEnvBuilder, hs, ar.Listener(), ar.consulClient, ar.checkStore),
 		netHook,
-		newNetworkPolicyHook(ar.prerunCtx, hookLogger, alloc, ar.rpcClient, config, netHook, allocTaskEvents{ar},
-			ar.stateDB, func() bool { return ar.restored }, ar.hasReattachedTask),
+		ar.networkPolicies,
 		newGroupServiceHook(groupServiceHookConfig{
 			alloc:             alloc,
 			providerNamespace: alloc.ServiceProviderNamespace(),

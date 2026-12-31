@@ -215,7 +215,7 @@ logcheck: ## Check the hclog calls against the log convention (tools/logcheck)
 # one of them gets the line "//go:build !release". (go-cmp and testing/fstest are
 # in use outside of tests, and some libraries of others import testify.)
 TEST_PACKAGES := testing|net/http/httptest
-TEST_PACKAGES := $(TEST_PACKAGES)|$(GO_MODULE)/(ci|testutil|norca/mock|helper/testlog|drivers/mock|plugins/drivers/testutils)
+TEST_PACKAGES := $(TEST_PACKAGES)|$(GO_MODULE)/(ci|testutil|norca/mock|helper/testlog|drivers/mock|drivers/vm/virt/virttest|plugins/drivers/testutils)
 TEST_PACKAGES := $(TEST_PACKAGES)|github.com/(stretchr/testify|shoenig/test|kr/pretty|brianvoe/gofakeit|mitchellh/go-testing-interface)(/.*)?
 
 .PHONY: check-release-deps

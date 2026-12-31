@@ -26,21 +26,21 @@ func TestStateStore_SkipPeriodicLaunch(t *testing.T) {
 	hour := time.Now().Truncate(time.Hour)
 	must.NoError(t, s.UpsertPeriodicLaunch(11, &structs.PeriodicLaunch{ID: job.ID, Namespace: job.Namespace, Launch: hour}))
 
-	skip := func(index uint64, jobID string, launch time.Time) {
+	skip := func(index uint64, jobID string, launch time.Time, reason string) {
 		must.NoError(t, s.SkipPeriodicLaunch(structs.PeriodicLaunchSkipRequestType, index, &structs.PeriodicLaunchSkipRequest{
-			JobID: jobID, Launch: launch, WriteRequest: structs.WriteRequest{Namespace: job.Namespace}}))
+			JobID: jobID, Launch: launch, Reason: reason, WriteRequest: structs.WriteRequest{Namespace: job.Namespace}}))
 	}
 	last := func() *structs.PeriodicLaunch {
 		launch, err := s.PeriodicLaunchByID(nil, job.Namespace, job.ID)
 		must.NoError(t, err)
 		return launch
 	}
-	skip(12, job.ID, hour)
-	skip(13, job.ID, hour.Add(-time.Hour))
+	skip(12, job.ID, hour, "late")
+	skip(13, job.ID, hour.Add(-time.Hour), "late")
 	must.Eq(t, 11, last().ModifyIndex)
 	next := hour.Add(time.Hour)
-	skip(14, job.ID, next)
-	must.Eq(t, &structs.PeriodicLaunch{ID: job.ID, Namespace: job.Namespace, Launch: next, CreateIndex: 11, ModifyIndex: 14}, last())
+	skip(14, job.ID, next, "its image is blocked")
+	must.Eq(t, &structs.PeriodicLaunch{ID: job.ID, Namespace: job.Namespace, Launch: next, SkipReason: "its image is blocked", CreateIndex: 11, ModifyIndex: 14}, last())
 
 	events := WaitForEvents(t, s, 11, 1, time.Second)
 	must.Len(t, 1, events)
@@ -52,8 +52,13 @@ func TestStateStore_SkipPeriodicLaunch(t *testing.T) {
 	payload := events[0].Payload.(*structs.JobEvent)
 	must.Eq(t, job.ID, payload.Job.ID)
 	must.Eq(t, next, *payload.SkippedLaunch)
+	must.Eq(t, "its image is blocked", payload.SkipReason)
 
-	skip(15, "gone", next)
+	// The reason is that of the last launch alone.
+	skip(16, job.ID, next.Add(time.Hour), "")
+	must.Eq(t, "", last().SkipReason)
+
+	skip(17, "gone", next, "")
 	launch, err := s.PeriodicLaunchByID(nil, job.Namespace, "gone")
 	must.NoError(t, err)
 	must.Nil(t, launch)

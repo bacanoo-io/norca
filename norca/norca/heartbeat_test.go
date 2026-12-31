@@ -246,7 +246,9 @@ func TestHeartbeat_InvalidateHeartbeat_WriteFails(t *testing.T) {
 	must.Eq(t, structs.NodeStatusReady, status(back))
 	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool { return s1.activeHeartbeats() == 1 }),
 		wait.Timeout(10*time.Second), wait.Gap(10*time.Millisecond)))
-	must.Nil(t, s1.unheardNodes())
+	// The node leaves the list after its evaluations are made.
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool { return s1.unheardNodes() == nil }),
+		wait.Timeout(10*time.Second), wait.Gap(10*time.Millisecond)))
 }
 
 // The status can be written and what comes after it fail. The next try makes the evaluations, and

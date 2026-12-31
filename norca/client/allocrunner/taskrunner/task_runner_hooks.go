@@ -180,6 +180,21 @@ func (tr *TaskRunner) initHooks() {
 		}))
 	}
 
+	// If the driver loads images itself before the start, add the hook (Norca). It
+	// comes after the hooks that wait for something else, so that a task that never
+	// gets that far loads nothing.
+	if driver, ok := tr.driver.(drivers.ImagePreparer); ok {
+		tr.runnerHooks = append(tr.runnerHooks, &vmImageHook{
+			driver:     driver,
+			rpc:        tr.rpcClient,
+			region:     tr.clientConfig.Region,
+			nodeSecret: tr.clientConfig.Node.SecretID,
+			running:    tr.HasDriverHandle,
+			event:      tr.replaceEvent,
+			logger:     hookLogger.Named(vmImageHookName),
+		})
+	}
+
 	// Always add the service hook. A task with no services on initial registration
 	// may be updated to include services, which must be handled with this hook.
 	tr.runnerHooks = append(tr.runnerHooks, newServiceHook(serviceHookConfig{
@@ -250,6 +265,12 @@ func (tr *TaskRunner) initHooks() {
 	// hook.
 	if tr.driverCapabilities.RemoteTasks {
 		tr.runnerHooks = append(tr.runnerHooks, newRemoteTaskHook(tr, hookLogger))
+	}
+
+	// The last one, because the others can take long and the rules can change
+	// until the start (Norca).
+	if tr.networkPolicies != nil {
+		tr.runnerHooks = append(tr.runnerHooks, &networkPolicyHook{enforced: tr.networkPolicies, running: tr.HasDriverHandle})
 	}
 }
 

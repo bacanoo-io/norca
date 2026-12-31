@@ -41,6 +41,39 @@ func (d *Dir) openNode(name string, flag int, check checkFunc) (*os.File, error)
 	return f, nil
 }
 
+// readSingle checks the entry before and after. A task that makes and removes a hard
+// link at the right moments can get past this; only Linux has a check that holds.
+func (d *Dir) readSingle(name string, read func(*os.File) error) error {
+	f, err := d.Open(name)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if err := d.checkSingleEntry(f, name); err != nil {
+		return err
+	}
+	if err := read(f); err != nil {
+		return err
+	}
+	return d.checkSingleEntry(f, name)
+}
+
+// checkSingleEntry checks that the open file has the name, and no other one.
+func (d *Dir) checkSingleEntry(f *os.File, name string) error {
+	opened, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	named, err := d.Lstat(name)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(opened, named) {
+		return &wrongTypeError{path: d.Path(name), found: "exchanged meanwhile", want: "the same file"}
+	}
+	return isSingleRegular(f, d.Path(name), named)
+}
+
 // chown and chmod check the name first. The system calls take a name again: a
 // task that exchanges it in between can direct them to another entry of this
 // directory, not out of it.

@@ -487,6 +487,11 @@ type Server struct {
 	rebalancerSecret     string
 	rebalancerSecretLock sync.Mutex
 
+	// vmStoreLock is held while a source of VM images is written that becomes
+	// the default one: whether another source is the default one is read before
+	// the write, and two writes at the same time would not see each other.
+	vmStoreLock sync.Mutex
+
 	// clusterIDLock ensures the server does not try to concurrently establish
 	// a cluster ID, racing against itself in calls of ClusterID
 	clusterIDLock sync.Mutex
@@ -1446,6 +1451,7 @@ func (s *Server) setupDeploymentWatcher() error {
 		deploymentwatcher.CrossDeploymentUpdateBatchDuration,
 	)
 	s.deploymentWatcher.SetAutoRevertAnyStable(s.config.AutoRevertAnyStable)
+	s.deploymentWatcher.SetRevertRefusal(s.blockedRevert)
 
 	return nil
 }
@@ -1645,6 +1651,7 @@ func (s *Server) setupRpcServer(server *rpc.Server, ctx *RPCContext) {
 	_ = server.Register(NewStatusEndpoint(s, ctx))
 	_ = server.Register(NewSystemEndpoint(s, ctx))
 	_ = server.Register(NewVariablesEndpoint(s, ctx, s.encrypter))
+	_ = server.Register(NewVMEndpoint(s, ctx))
 
 	// Register non-streaming
 

@@ -233,6 +233,10 @@ type NetworkIsolationSpec struct {
 	Path        string
 	Labels      map[string]string
 	HostsConfig *HostsConfig
+
+	// NetworkStatus is nil if nothing gave the network an address. Only internal
+	// drivers get it; it is not part of the plugin protocol.
+	NetworkStatus *NetworkStatus
 }
 
 type HostsConfig struct {
@@ -314,6 +318,12 @@ type TaskConfig struct {
 	AllocID          string
 	NetworkIsolation *NetworkIsolationSpec
 	DNS              *DNSConfig
+
+	// Cluster names the history of the cluster that started the task
+	// (structs.ClusterMetadata.Lineage), so that what is left of it on a host can be told
+	// from that of another cluster (Norca). It is empty if the client does not know it.
+	// External driver plugins do not get it.
+	Cluster string
 }
 
 func (tc *TaskConfig) Copy() *TaskConfig {

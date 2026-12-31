@@ -194,7 +194,7 @@ func (f *Firewall) applyNode(alloc Alloc, ingress *Chain, counters []*Counter) e
 		// The allocation itself, through a host port that it publishes.
 		for _, addr := range alloc.Addrs {
 			conn.AddRule(&nftables.Rule{Table: nodeTable, Chain: chain, Exprs: append(
-				addrExprs(ingress.Direction, netip.PrefixFrom(addr, addr.BitLen())),
+				addrExprs(nodeTable.Family, ingress.Direction, netip.PrefixFrom(addr, addr.BitLen())),
 				&expr.Verdict{Kind: expr.VerdictAccept})})
 		}
 		if err := addLayers(conn, chain, prefix, ingress); err != nil {
@@ -266,17 +266,22 @@ func addNodeTable(conn *nftables.Conn) error {
 // table of the node: whoever loads the nftables rules of the node anew may
 // have removed them.
 func (f *Firewall) nodeApplied(alloc Alloc) (bool, error) {
-	conn, release, err := openNetNS(f.NodeNS)
+	return hasChain(f.NodeNS, nodeTable, nodePrefix(alloc.ID)+baseChainName(structs.NetworkPolicyDirectionIngress))
+}
+
+// hasChain reports whether the table in the network namespace at nsPath has the
+// chain.
+func hasChain(nsPath string, table *nftables.Table, name string) (bool, error) {
+	conn, release, err := openNetNS(nsPath)
 	if err != nil {
 		return false, err
 	}
 	defer release()
-	chains, err := conn.ListChainsOfTableFamily(nodeTable.Family)
+	chains, err := conn.ListChainsOfTableFamily(table.Family)
 	if err != nil {
 		return false, err
 	}
-	name := nodePrefix(alloc.ID) + baseChainName(structs.NetworkPolicyDirectionIngress)
 	return slices.ContainsFunc(chains, func(c *nftables.Chain) bool {
-		return c.Table.Name == nodeTable.Name && c.Name == name
+		return c.Table.Name == table.Name && c.Name == name
 	}), nil
 }

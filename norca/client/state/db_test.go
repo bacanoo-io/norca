@@ -6,6 +6,7 @@ package state
 
 import (
 	"fmt"
+	"net/netip"
 	"reflect"
 	"sync"
 	"testing"
@@ -171,7 +172,8 @@ func TestStateDB_NetworkPolicyRules(t *testing.T) {
 		}
 		must.Nil(t, get())
 
-		none := &arstate.NetworkPolicyRules{Rules: &structs.NetworkPolicyAllocRules{}, Index: 7}
+		none := &arstate.NetworkPolicyRules{Rules: &structs.NetworkPolicyAllocRules{}, Index: 7,
+			NodeAddrs: []netip.Addr{netip.MustParseAddr("10.20.0.1"), netip.MustParseAddr("fd00::1")}}
 		must.NoError(t, db.PutNetworkPolicyRules(alloc.ID, none))
 		must.Eq(t, none, get())
 

@@ -10,6 +10,7 @@ package structs
 
 import (
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/client/stats"
@@ -191,6 +192,52 @@ type AllocExecRequest struct {
 	Cmd []string
 
 	structs.QueryOptions
+}
+
+// AllocConsoleRequest is the first message of the streaming RPC
+// Allocations.Console, which opens the console of a VM. The messages after it
+// are those of an exec session.
+type AllocConsoleRequest struct {
+	// AllocID and Task name the VM.
+	AllocID string
+	Task    string
+
+	// TakeOver ends the session of another client that has the console now.
+	// Without it such a console is refused.
+	TakeOver bool
+
+	structs.QueryOptions
+}
+
+// The most bytes of the names in an AllocConsoleRequest. An allocation ID is a
+// UUID, and the name of a task is that of its directory.
+const (
+	maxConsoleAllocID = 36
+	maxConsoleTask    = 255
+)
+
+// CheckLengths returns an error if a name cannot be one. Who has no token yet
+// can send any text, and the names get into the audit log.
+func (r *AllocConsoleRequest) CheckLengths() error {
+	if n := len(r.AllocID); n > maxConsoleAllocID {
+		return fmt.Errorf("the allocation ID has %d bytes, and %d are allowed", n, maxConsoleAllocID)
+	}
+	if n := len(r.Task); n > maxConsoleTask {
+		return fmt.Errorf("the task has %d bytes, and %d are allowed", n, maxConsoleTask)
+	}
+	return nil
+}
+
+// AuditNames returns the allocation ID and the task for an audit record. One
+// that is too long is only its length.
+func (r *AllocConsoleRequest) AuditNames() (allocID, task string) {
+	short := func(name string, limit int) string {
+		if len(name) > limit {
+			return fmt.Sprintf("(%d bytes)", len(name))
+		}
+		return name
+	}
+	return short(r.AllocID, maxConsoleAllocID), short(r.Task, maxConsoleTask)
 }
 
 // AllocSnapshotRequest is the request of the AllocSnapshotRPCMethod streaming

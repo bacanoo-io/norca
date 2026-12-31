@@ -222,6 +222,10 @@ type Client struct {
 	allocs    map[string]interfaces.AllocRunner
 	allocLock sync.RWMutex
 
+	// leaving has the allocations that the servers removed and whose runner is
+	// not destroyed yet (Norca). allocLock guards it.
+	leaving map[string]struct{}
+
 	// allocrunnerFactory is the function called to create new allocrunners
 	allocrunnerFactory config.AllocRunnerFactory
 
@@ -272,6 +276,10 @@ type Client struct {
 	// the origin of before the resync reaches the leader after that
 	// registration and makes it commit a new mark.
 	originLock sync.Mutex
+
+	// history has what the leader confirmed last as the cluster history, for
+	// the VMs whose allocation is gone (Norca).
+	history historyReplies
 
 	// resyncReplies carries the resync replies of the leader to the
 	// resyncer, with the origin sent in the request; a reply that does not
@@ -433,6 +441,10 @@ type Client struct {
 	// cpusetManager configures cpusets on supported platforms
 	cpusetManager cgutil.CpusetManager
 
+	// sliceWeigher shares the CPU between the tasks and the VMs of the node (Norca). It
+	// learns of the allocations from the cpusetManager.
+	sliceWeigher *cgutil.SliceWeigher
+
 	// EnterpriseClient is used to set and check enterprise features for clients
 	EnterpriseClient *EnterpriseClient
 
@@ -482,6 +494,7 @@ func NewClient(cfg *config.Config, consulCatalog consul.CatalogAPI, consulProxie
 	if err != nil {
 		return nil, err
 	}
+	sliceWeigher := cgutil.NewSliceWeigher(cfg.CgroupParent, logger)
 
 	// Create the client
 	c := &Client{
@@ -513,7 +526,8 @@ func NewClient(cfg *config.Config, consulCatalog consul.CatalogAPI, consulProxie
 		serversContactedOnce: sync.Once{},
 		registeredCh:         make(chan struct{}),
 		registeredOnce:       sync.Once{},
-		cpusetManager:        cpusetManager,
+		cpusetManager:        cgutil.WithSliceWeigher(cpusetManager, sliceWeigher),
+		sliceWeigher:         sliceWeigher,
 		getter:               getter.New(cfg.Artifact, logger),
 		EnterpriseClient:     newEnterpriseClient(logger),
 		allocrunnerFactory:   cfg.AllocRunnerFactory,
@@ -721,6 +735,13 @@ func NewClient(cfg *config.Config, consulCatalog consul.CatalogAPI, consulProxie
 		logger.Error("corrupt state is often caused by a bug: please report it with as much information as possible")
 		return nil, fmt.Errorf("failed to restore state")
 	}
+
+	// Weigh the tasks and the VMs against each other (Norca). The restored
+	// allocations are counted by now.
+	c.shutdownGroup.Go(c.weighSlices)
+
+	// Stop the VMs that a client before this one left behind (Norca)
+	c.shutdownGroup.Go(c.stopStrays)
 
 	// Serve the data of the restored allocations to their replacements in
 	// the datacenter. Without the listener they pull through the servers.
@@ -1474,6 +1495,7 @@ func (c *Client) restoreState() error {
 			CheckStore:          c.checkStore,
 			RPCClient:           c,
 			Getter:              c.getter,
+			ClusterLineage:      c.lineageForTasks,
 		}
 
 		ar, err := c.allocrunnerFactory(arConf)
@@ -1524,6 +1546,7 @@ func (c *Client) restoreState() error {
 	// All allocs restored successfully, run them! The runners of a resumed
 	// resync run too: their destroy waits for Run.
 	c.allocLock.Lock()
+	c.weighRestored()
 	for _, ar := range c.allocs {
 		go ar.Run()
 	}
@@ -2666,6 +2689,7 @@ func (c *Client) handleOriginReply(resp structs.NodeUpdateResponse, sent structs
 	if resp.Lineage == "" {
 		return
 	}
+	c.history.add(resp.Lineage)
 
 	adopted, stored, err := c.adoptClusterLineage(resp.Lineage)
 	switch {
@@ -2726,6 +2750,16 @@ func (c *Client) clusterLineageLocked() (string, error) {
 	}
 	c.lineage, c.lineageLoaded = lineage, true
 	return lineage, nil
+}
+
+// lineageForTasks returns the cluster lineage for what the tasks leave on the
+// host, "" when it is not known.
+func (c *Client) lineageForTasks() string {
+	lineage, err := c.clusterLineage()
+	if err != nil {
+		c.logger.Error("failed to read the cluster history", "error", err)
+	}
+	return lineage
 }
 
 // setClusterLineage stores the cluster lineage and caches it.
@@ -3322,7 +3356,7 @@ func (c *Client) removeAlloc(allocID string) {
 	c.garbageCollector.MarkForCollection(allocID, ar)
 
 	// GC immediately since the server has GC'd it
-	go c.garbageCollector.Collect(allocID)
+	c.collectRemoved(allocID, ar)
 }
 
 // updateAlloc is invoked when we should update an allocation
@@ -3460,6 +3494,7 @@ func (c *Client) startAlloc(alloc *structs.Allocation, migrateToken string, dire
 		Getter:              c.getter,
 		StateLost:           lost,
 		EndedWithMachine:    endedWithMachine,
+		ClusterLineage:      c.lineageForTasks,
 	}
 
 	ar, err := c.allocrunnerFactory(arConf)

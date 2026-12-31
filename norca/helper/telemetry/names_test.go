@@ -28,7 +28,7 @@ import (
 // agent's OTLP export test.
 var metricFamilies = map[string][]string{
 	"server":     {"norca/", "helper/panics/", "lib/auth/jwt/", "secretstore/"},
-	"client":     {"client/", "command/agent/consul/"},
+	"client":     {"client/", "command/agent/consul/", "drivers/vm/"},
 	"raft":       {"norca/"},
 	"state":      {"norca/"},
 	"scheduler":  {"scheduler/"},

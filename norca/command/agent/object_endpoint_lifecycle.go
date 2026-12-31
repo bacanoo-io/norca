@@ -60,6 +60,7 @@ func (s *HTTPServer) objectFinalizersUpdate(resp http.ResponseWriter, req *http.
 		return nil, err
 	}
 	setIndex(resp, out.Index)
+	setWarnings(resp, out.Warnings)
 	return out.Object, nil
 }
 

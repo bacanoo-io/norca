@@ -54,12 +54,12 @@ func WriteAtomicWithPerms(path string, contents []byte, dirPerms, filePerms os.F
 	if err := os.Rename(tempPath, path); err != nil {
 		return err
 	}
-	return syncDir(filepath.Dir(path))
+	return SyncDir(filepath.Dir(path))
 }
 
-// syncDir makes a rename in a directory durable. Windows can't sync a directory,
+// SyncDir makes a rename in a directory durable. Windows can't sync a directory,
 // and neither can some file systems, where the rename is all there is.
-func syncDir(dir string) error {
+func SyncDir(dir string) error {
 	if runtime.GOOS == "windows" {
 		return nil
 	}

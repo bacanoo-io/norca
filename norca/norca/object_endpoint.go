@@ -1020,6 +1020,7 @@ func (c *CustomObject) Apply(args *structs.CustomObjectApplyRequest, reply *stru
 	}
 
 	namespace := args.RequestNamespace()
+	var vmStoreWarnings []string
 	w := &objectWrite{
 		args:         args,
 		group:        in.Group,
@@ -1155,10 +1156,30 @@ func (c *CustomObject) Apply(args *structs.CustomObjectApplyRequest, reply *stru
 			if isRiggerOperationKind(kind.Group, kind.Kind) {
 				return nil, "", checkRiggerOperationWrite()
 			}
+			// A source of VM images: its spec, and one default source.
+			if isVMStoreKind(kind.Group, kind.Kind) {
+				if err := checkVMStoreApply(snap, obj); err != nil {
+					return nil, "", err
+				}
+				if vmStoreWarnings, err = blockedVMImageWarnings(snap, obj.Name, existing, obj, false); err != nil {
+					return nil, "", err
+				}
+			}
 			return obj, operation, nil
 		},
 	}
-	return c.writeObject(w, reply)
+	if makesDefaultVMStore(args, spec) {
+		unlock, err := c.lockDefaultVMStore(args)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+	}
+	if err := c.writeObject(w, reply); err != nil {
+		return err
+	}
+	reply.Warnings = append(reply.Warnings, vmStoreWarnings...)
+	return nil
 }
 
 // UpdateStatus replaces the status of an object. The spec, the metadata and
@@ -1217,6 +1238,9 @@ func (c *CustomObject) UpdateStatus(args *structs.CustomObjectStatusRequest, rep
 			}
 			if isRiggerOperationKind(kind.Group, kind.Kind) {
 				return nil, "", checkRiggerOperationWrite()
+			}
+			if isVMStoreKind(kind.Group, kind.Kind) {
+				return nil, "", checkVMStoreStatusWrite()
 			}
 			obj := existing.Copy()
 			obj.ModifyTime = time.Now().UnixNano()

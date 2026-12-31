@@ -109,7 +109,8 @@ func versionOnlyJobEvents(changes Changes) []structs.Event {
 }
 
 // skippedLaunchEvents returns the event of a launch of a periodic job that was skipped. The
-// payload is the job, as in the other events of its topic, and the time of the launch.
+// payload is the job, as in the other events of its topic, the time of the launch and why it
+// was skipped.
 func skippedLaunchEvents(tx ReadTxn, changes Changes) []structs.Event {
 	var events []structs.Event
 	for _, change := range changes.Changes {
@@ -127,7 +128,7 @@ func skippedLaunchEvents(tx ReadTxn, changes Changes) []structs.Event {
 			Key:       launch.ID,
 			Namespace: launch.Namespace,
 			Index:     changes.Index,
-			Payload:   &structs.JobEvent{Job: raw.(*structs.Job), SkippedLaunch: &launch.Launch},
+			Payload:   &structs.JobEvent{Job: raw.(*structs.Job), SkippedLaunch: &launch.Launch, SkipReason: launch.SkipReason},
 		})
 	}
 	return events

@@ -234,6 +234,9 @@ type allocRunner struct {
 	// endedWithMachine is config.AllocRunnerConfig.EndedWithMachine
 	endedWithMachine string
 
+	// clusterLineage is config.AllocRunnerConfig.ClusterLineage
+	clusterLineage func() string
+
 	// namespaceCreated is set when the network hook created the network
 	// namespace of the alloc (Norca, network_namespace_restart.go).
 	namespaceCreated atomic.Bool
@@ -244,6 +247,9 @@ type allocRunner struct {
 
 	// checks is the hook that runs the checks (Norca)
 	checks *checksHook
+
+	// networkPolicies is the hook that enforces the network policies (Norca)
+	networkPolicies *networkPolicyHook
 
 	// checkStore contains check status information
 	checkStore checkstore.Shim
@@ -293,6 +299,7 @@ func NewAllocRunner(config *config.AllocRunnerConfig) (interfaces.AllocRunner, e
 		getter:                   config.Getter,
 		stateLost:                config.StateLost,
 		endedWithMachine:         config.EndedWithMachine,
+		clusterLineage:           config.ClusterLineage,
 		hookResources:            cstructs.NewAllocHookResources(),
 	}
 
@@ -376,7 +383,12 @@ func (ar *allocRunner) initTaskRunners(tasks []*structs.Task) error {
 			AllocHookResources:  ar.hookResources,
 			RPCClient:           ar.taskRPCClient,
 			ServersGoneCh:       ar.serversGone.gone,
+			ClusterLineage:      ar.clusterLineage,
 			Starts:              func() { ar.checks.taskStarts(task.Name) },
+		}
+
+		if task.Driver == vmDriver {
+			trConfig.NetworkPolicies = ar.networkPolicies.beforeVMStart
 		}
 
 		if ar.cpusetManager != nil {
@@ -1658,6 +1670,14 @@ func (ar *allocRunner) GetTaskExecHandler(taskName string) drivermanager.TaskExe
 	}
 
 	return tr.TaskExecHandler()
+}
+
+func (ar *allocRunner) GetTaskConsole(taskName string) (drivermanager.TaskConsoleOpener, error) {
+	tr, ok := ar.tasks[taskName]
+	if !ok {
+		return nil, fmt.Errorf("unknown task name %q", taskName)
+	}
+	return tr.Console()
 }
 
 func (ar *allocRunner) GetTaskDriverCapabilities(taskName string) (*drivers.Capabilities, error) {

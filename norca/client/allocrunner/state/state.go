@@ -5,6 +5,7 @@
 package state
 
 import (
+	"net/netip"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/client/pluginmanager/csimanager"
@@ -92,6 +93,11 @@ type NetworkPolicyRules struct {
 
 	// Index is the one that the servers sent the rules with.
 	Index uint64
+
+	// NodeAddrs are the addresses that connections of the node come from by the
+	// routes in the network namespace of an allocation with a VM, from before the
+	// VM had its card there: the card can take these routes away.
+	NodeAddrs []netip.Addr
 }
 
 type AllocVolumes struct {

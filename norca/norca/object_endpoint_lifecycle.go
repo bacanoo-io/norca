@@ -422,10 +422,11 @@ func (c *CustomObject) Delete(args *structs.CustomObjectDeleteRequest, reply *st
 		// Validating type-bound webhooks that review deletions. They
 		// review again after a conflict: the object they are asked about
 		// is the changed one.
+		var warnings []string
 		if len(kind.Webhooks) > 0 {
 			review := &objectReview{kind: kind, operation: objectOperationDelete, obj: existing,
 				existing: existing, args: args, dryRun: args.DryRun}
-			warnings, err := c.srv.runValidatingWebhooks(review)
+			warnings, err = c.srv.runValidatingWebhooks(review)
 			reply.Warnings = warnings
 			if err != nil {
 				return err
@@ -433,6 +434,14 @@ func (c *CustomObject) Delete(args *structs.CustomObjectDeleteRequest, reply *st
 		}
 
 		removeNow := len(existing.Finalizers) == 0 && propagation != structs.ObjectPropagationForeground
+		if isVMStoreKind(kind.Group, kind.Kind) {
+			images, err := blockedVMImageWarnings(snap, existing.Name, existing, nil, !removeNow)
+			if err != nil {
+				return err
+			}
+			warnings = append(warnings, images...)
+			reply.Warnings = warnings
+		}
 		var marked *structs.CustomObject
 		if !removeNow {
 			now := time.Now().UnixNano()
