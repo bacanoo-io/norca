@@ -38,6 +38,13 @@ async function decode(response) {
   }
 }
 
+// Whether the servers have answered that there is nothing to see: the token may
+// not read it, or it does not exist. A read that ends so has not failed, and
+// what the view showed before is not kept.
+export function isRefused(error) {
+  return error.status === 403 || error.status === 404;
+}
+
 // An error message for the UI: the agent's error text when it has one.
 export function errorMessage(error) {
   if (!error) return '';

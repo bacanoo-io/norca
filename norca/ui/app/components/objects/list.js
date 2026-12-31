@@ -9,7 +9,7 @@ import { inject as service } from '@ember/service';
 import { action } from '@ember/object';
 import { modifier } from 'ember-modifier';
 import { waitForPromise } from '@ember/test-waiters';
-import { errorMessage } from 'nomad-ui/utils/norca-api';
+import { errorMessage, isRefused } from 'nomad-ui/utils/norca-api';
 import {
   listKinds,
   listObjects,
@@ -178,10 +178,19 @@ export default class ObjectsList extends Component {
     }
   }
 
+  // The kind and the namespace of the objects shown.
+  shownScope = null;
+
   async loadObjects(isCurrent) {
     const k = this.kind;
     if (!k) return 0;
-    this.objectsLoading = true;
+    const scope = `${kindId(k)} ${this.namespace}`;
+    if (this.shownScope !== scope) {
+      this.shownScope = scope;
+      this.objects = [];
+      this.objectsError = null;
+      this.objectsLoading = true;
+    }
     try {
       const { body, index } = await listObjects(
         this.token,
@@ -195,11 +204,12 @@ export default class ObjectsList extends Component {
       return index;
     } catch (e) {
       if (!isCurrent()) return 0;
-      this.objects = [];
       this.objectsError =
         e.status === 403
           ? `Your token cannot read ${kindId(k)} objects in this namespace.`
           : errorMessage(e);
+      if (!isRefused(e)) throw e;
+      this.objects = [];
       return 0;
     } finally {
       if (isCurrent()) this.objectsLoading = false;

@@ -9,15 +9,20 @@ import {
   currentURL,
   fillIn,
   select,
+  find,
   settled,
   visit,
   waitFor,
+  waitUntil,
 } from '@ember/test-helpers';
 import { module, test } from 'qunit';
 import { setupApplicationTest } from 'ember-qunit';
 import { setupMirage } from 'ember-cli-mirage/test-support';
+import { Response } from 'miragejs';
 import a11yAudit, { STRICT } from 'nomad-ui/tests/helpers/a11y-audit';
-import { seedObjects } from 'nomad-ui/mirage/norca/objects';
+import registerObjectRoutes, {
+  seedObjects,
+} from 'nomad-ui/mirage/norca/objects';
 import { seedReleases } from 'nomad-ui/mirage/norca/releases';
 import {
   useToken,
@@ -112,6 +117,70 @@ module('Acceptance | objects and type definitions', function (hooks) {
       reads() <= before + 2,
       'many events are one read, and one more after the pause'
     );
+  });
+
+  // The next reads of the lists and of the objects end with the status.
+  const failReads = (status) => {
+    const answer = () => new Response(status, {}, 'No cluster leader');
+    server.get('/objects/:group/:kind', answer);
+    server.get('/object/:group/:kind/:name', answer);
+  };
+
+  test('a failed read keeps the list and is tried again', async function (assert) {
+    const kind = 'db.example.com/PostgresCluster';
+    await visit('/objects');
+    failReads(500);
+    sendEvents(this.owner, '*', [objectEvent(kind, 'billing')]);
+    await waitFor('[data-test-stale-notice]');
+    assert.dom('[data-test-stale-notice]').includesText('No cluster leader');
+    assert.dom('[data-test-object-row="billing"]').exists();
+    assert.dom('[data-test-objects-load-error]').doesNotExist();
+    await a11yAudit(assert, STRICT);
+
+    registerObjectRoutes(server);
+    await waitUntil(() => !find('[data-test-stale-notice]'));
+    assert.dom('[data-test-object-row="billing"]').exists('without an event');
+
+    failReads(403);
+    sendEvents(this.owner, '*', [objectEvent(kind, 'billing')]);
+    await waitFor('[data-test-objects-load-error]');
+    assert
+      .dom('[data-test-object-row="billing"]')
+      .doesNotExist('what the token may not read is not kept');
+  });
+
+  test('a list without anything to show has the error in its place', async function (assert) {
+    failReads(500);
+    await visit('/objects');
+    assert
+      .dom('[data-test-objects-load-error]')
+      .includesText('No cluster leader');
+    assert.dom('[data-test-stale-notice]').doesNotExist();
+    registerObjectRoutes(server);
+    await waitFor('[data-test-object-row="billing"]');
+    assert.dom('[data-test-objects-load-error]').doesNotExist();
+  });
+
+  test('a failed read keeps the page of an object, a deleted object does not', async function (assert) {
+    const change = () =>
+      sendEvents(this.owner, 'default', [
+        objectEvent('db.example.com/PostgresCluster', 'billing'),
+      ]);
+    await visit(
+      '/objects/db.example.com/PostgresCluster/billing?namespace=default'
+    );
+    failReads(500);
+    change();
+    await waitFor('[data-test-stale-notice]');
+    assert.dom('[data-test-object-spec]').exists();
+    registerObjectRoutes(server);
+    await waitUntil(() => !find('[data-test-stale-notice]'));
+
+    const { id } = server.db.norcaObjects.findBy({ Name: 'billing' });
+    server.db.norcaObjects.remove(id);
+    change();
+    await waitFor('[data-test-object-error]');
+    assert.dom('[data-test-object-spec]').doesNotExist();
   });
 
   test('an object shows spec, status, conditions, owners and its event log', async function (assert) {

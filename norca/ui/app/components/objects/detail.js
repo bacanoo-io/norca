@@ -10,7 +10,7 @@ import { action } from '@ember/object';
 import { allowsObject } from 'nomad-ui/utils/norca-acl';
 import { modifier } from 'ember-modifier';
 import moment from 'moment';
-import { errorMessage } from 'nomad-ui/utils/norca-api';
+import { errorMessage, isRefused } from 'nomad-ui/utils/norca-api';
 import { conditionTone, reasonHelp } from 'nomad-ui/utils/conditions';
 import {
   getObject,
@@ -59,6 +59,8 @@ export default class ObjectsDetail extends Component {
   @tracked ownedObjects = null;
   @tracked isLoading = true;
   @tracked loadError = null;
+  // The error of a read again: what was read before stays.
+  @tracked staleError = null;
   @tracked editing = false;
 
   @tracked deleting = false;
@@ -71,6 +73,7 @@ export default class ObjectsDetail extends Component {
   // The reads of the object and of what it owns, while the page shows it.
   reads = null;
   ownedReads = null;
+  shown = null;
 
   get canWrite() {
     return allowsObject(
@@ -295,6 +298,17 @@ export default class ObjectsDetail extends Component {
   }
 
   async load(isCurrent) {
+    // The page goes from one object to another without a new component.
+    const shown = `${this.kindId}/${this.args.name} ${this.args.namespace}`;
+    if (this.shown !== shown) {
+      this.shown = shown;
+      this.object = null;
+      this.ownedJobs = null;
+      this.ownedObjects = null;
+      this.loadError = null;
+      this.staleError = null;
+      this.isLoading = true;
+    }
     try {
       const [object, kind] = await Promise.all([
         getObject(this.token, this.ref),
@@ -319,13 +333,17 @@ export default class ObjectsDetail extends Component {
       this.events = events;
       this.scale = scale;
       this.loadError = null;
+      this.staleError = null;
       this.ownedReads.changed();
     } catch (e) {
       if (!isCurrent()) return;
-      this.loadError =
+      const error =
         e.status === 404
           ? 'The object does not exist. It may have been deleted, or it is in another namespace or region.'
           : errorMessage(e);
+      if (this.object && !isRefused(e)) this.staleError = error;
+      else this.loadError = error;
+      if (!isRefused(e)) throw e;
     } finally {
       if (isCurrent()) this.isLoading = false;
     }
@@ -336,6 +354,11 @@ export default class ObjectsDetail extends Component {
   // optional: without permission they are left out.
   async loadOwned(isCurrent) {
     const parent = this.object;
+    if (!parent) return;
+    const orElse = (value) => (e) => {
+      if (isRefused(e)) return value;
+      throw e;
+    };
     const ref = {
       group: parent.Group,
       kind: parent.Kind,
@@ -345,14 +368,14 @@ export default class ObjectsDetail extends Component {
     const [jobs, objects] = await Promise.all([
       listOwnedJobs(this.token, ref)
         .then((r) => r.body || [])
-        .catch(() => null),
+        .catch(orElse(null)),
       listKinds(this.token)
         .then(async ({ body }) => {
           const lists = await Promise.all(
             (body || []).map((k) =>
               listOwnedObjects(this.token, k.Group, k.Kind, parent)
                 .then((r) => r.body || [])
-                .catch(() => [])
+                .catch(orElse([]))
             )
           );
           return lists
@@ -361,7 +384,7 @@ export default class ObjectsDetail extends Component {
               (o.Owners || []).some((owner) => ownsObject(owner, o, parent))
             );
         })
-        .catch(() => null),
+        .catch(orElse(null)),
     ]);
     if (!isCurrent()) return;
     this.ownedJobs = jobs;

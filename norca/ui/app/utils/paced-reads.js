@@ -9,6 +9,9 @@ import config from 'nomad-ui/config/environment';
 // The pause between two reads (tests do not wait that long).
 export const PAUSE_MS = config.environment === 'test' ? 10 : 1000;
 
+// The longest pause after reads that failed one after the other.
+const RETRY_MAX_MS = 30 * PAUSE_MS;
+
 /**
  * Reads the data of a view again after events, one read at a time and with a
  * pause between two of them: many events in a short time become few reads.
@@ -18,6 +21,9 @@ export const PAUSE_MS = config.environment === 'test' ? 10 : 1000;
  *   reads.changed();  // an event came: reads at once, or after the pause
  *   reads.stop();     // the view is gone, or shows something else
  *
+ * A read that throws has failed: it is tried again without an event, after a
+ * pause that doubles each time. The read itself keeps the error for the view.
+ *
  * An answer that comes after stop() belongs to what the view showed before:
  * isCurrent() is false then, and the read must not store it.
  */
@@ -26,6 +32,7 @@ export default class PacedReads {
   timer = null;
   isWanted = false;
   isStopped = false;
+  failures = 0;
 
   constructor(read, { pause = PAUSE_MS } = {}) {
     this.read = read;
@@ -41,8 +48,9 @@ export default class PacedReads {
     this.start();
   }
 
-  // Resolves to what the read returns. The read begins after this call: one
-  // that runs already may have missed the last change.
+  // Resolves to what the read returns, or to undefined if it failed. The read
+  // begins after this call: one that runs already may have missed the last
+  // change.
   async now() {
     while (this.running) await this.running;
     return this.start();
@@ -59,20 +67,32 @@ export default class PacedReads {
     this.timer = null;
     this.isWanted = false;
     // Not at once: tracked state must not change while a modifier installs.
-    const reading = Promise.resolve().then(() =>
-      this.isStopped ? undefined : this.read(() => !this.isStopped)
-    );
-    const rest = () => this.rest();
-    this.running = reading.then(rest, rest);
+    let hasFailed = false;
+    const reading = Promise.resolve()
+      .then(() =>
+        this.isStopped ? undefined : this.read(() => !this.isStopped)
+      )
+      .catch(() => {
+        hasFailed = true;
+      });
+    this.running = reading.then(() => this.rest(hasFailed));
     return waitForPromise(reading);
   }
 
-  rest() {
+  rest(hasFailed) {
     this.running = null;
+    this.failures = hasFailed ? this.failures + 1 : 0;
     if (this.isStopped) return;
+    if (hasFailed) this.isWanted = true;
     this.timer = setTimeout(() => {
       this.timer = null;
       if (this.isWanted) this.start();
-    }, this.pause);
+    }, this.nextPause);
+  }
+
+  get nextPause() {
+    if (!this.failures) return this.pause;
+    const retry = PAUSE_MS * 2 ** (this.failures - 1);
+    return Math.max(this.pause, Math.min(retry, RETRY_MAX_MS));
   }
 }

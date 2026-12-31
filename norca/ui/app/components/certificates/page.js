@@ -9,7 +9,7 @@ import { inject as service } from '@ember/service';
 import { action } from '@ember/object';
 import { modifier } from 'ember-modifier';
 import moment from 'moment';
-import { errorMessage } from 'nomad-ui/utils/norca-api';
+import { errorMessage, isRefused } from 'nomad-ui/utils/norca-api';
 import { listObjects, objectHealth } from 'nomad-ui/utils/objects';
 import PacedReads from 'nomad-ui/utils/paced-reads';
 import {
@@ -34,7 +34,7 @@ function objectsOf(token, kind) {
   return listObjects(token, CERTIFICATE_GROUP, kind, '*')
     .then((r) => r.body || [])
     .catch((e) => {
-      if (e.status === 403 || e.status === 404) return [];
+      if (isRefused(e)) return [];
       throw e;
     });
 }
@@ -56,6 +56,7 @@ export default class CertificatesPage extends Component {
   @tracked roots = null;
   @tracked rootsError = null;
   @tracked isLoading = true;
+  @tracked isLoaded = false;
   @tracked error = null;
 
   // the revocation list shown: { authority, shortId, pem } or { error }
@@ -169,37 +170,47 @@ export default class CertificatesPage extends Component {
     return 'norca-certificate-roots.pem';
   }
 
-  async load() {
+  // The error of a read again: what was read before stays.
+  get staleError() {
+    return this.error || (this.roots && this.rootsError) || null;
+  }
+
+  async load(isCurrent) {
     try {
       const [certificates, issuers, orders] = await Promise.all([
         objectsOf(this.token, CERTIFICATE_KIND),
         objectsOf(this.token, CERTIFICATE_ISSUER_KIND),
         objectsOf(this.token, CERTIFICATE_ORDER_KIND),
       ]);
-      if (this.isDestroying || this.isDestroyed) return;
+      if (!isCurrent()) return;
       this.certificates = certificates;
       this.issuers = issuers;
       this.orders = orders;
+      this.isLoaded = true;
       this.error = null;
     } catch (e) {
+      if (!isCurrent()) return;
       this.error = errorMessage(e);
+      throw e;
     } finally {
-      this.isLoading = false;
+      if (isCurrent()) this.isLoading = false;
     }
   }
 
-  async loadRoots() {
+  async loadRoots(isCurrent) {
     try {
       const { body } = await certificateRoots(this.token);
-      if (this.isDestroying || this.isDestroyed) return;
+      if (!isCurrent()) return;
       this.roots = body;
       this.rootsError = null;
     } catch (e) {
-      this.roots = null;
+      if (!isCurrent()) return;
       this.rootsError =
         e.status === 403
           ? 'The servers did not accept the token: sign in again to see the issuing CAs.'
           : errorMessage(e);
+      if (!isRefused(e)) throw e;
+      this.roots = null;
     }
   }
 
@@ -228,9 +239,14 @@ export default class CertificatesPage extends Component {
   setup = modifier(() => {
     // A revocation and a rotation change the CAs without an event of their
     // own: the trust bundle is read again with the objects.
-    const reads = new PacedReads(() =>
-      Promise.all([this.load(), this.loadRoots()])
-    );
+    const reads = new PacedReads(async (isCurrent) => {
+      const results = await Promise.allSettled([
+        this.load(isCurrent),
+        this.loadRoots(isCurrent),
+      ]);
+      const failed = results.find((r) => r.status === 'rejected');
+      if (failed) throw failed.reason;
+    });
     reads.now();
     const unsubscribe = this.eventStream.subscribe({
       topics: [

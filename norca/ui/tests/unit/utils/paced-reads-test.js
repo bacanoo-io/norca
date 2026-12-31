@@ -5,7 +5,7 @@
 
 import { module, test } from 'qunit';
 import sinon from 'sinon';
-import PacedReads from 'nomad-ui/utils/paced-reads';
+import PacedReads, { PAUSE_MS } from 'nomad-ui/utils/paced-reads';
 
 // Lets what is resolved already run on, without a timer.
 async function flush() {
@@ -71,14 +71,55 @@ module('Unit | Utility | paced reads', function (hooks) {
     assert.strictEqual(this.answers.length, 3, 'after the pause at once again');
   });
 
-  test('a failed read does not end the reads', async function (assert) {
-    const first = this.reads.now();
+  test('a failed read is tried again without an event, after a pause that grows', async function (assert) {
+    const reads = new PacedReads(this.reads.read, { pause: PAUSE_MS });
+    const first = reads.now();
     await flush();
+    const pauses = [1, 2, 4, 8, 16, 30, 30].map((n) => n * PAUSE_MS);
+    for (const [i, pause] of pauses.entries()) {
+      this.answers[i].reject(new Error('no answer'));
+      await flush();
+      reads.changed();
+      this.clock.tick(pause - 1);
+      await flush();
+      assert.strictEqual(this.answers.length, i + 1, 'an event does not hurry');
+      this.clock.tick(1);
+      await flush();
+      assert.strictEqual(this.answers.length, i + 2, `after ${pause} ms`);
+    }
+    assert.strictEqual(await first, undefined);
+
+    this.answers.at(-1).resolve();
+    await flush();
+    this.clock.tick(60000);
+    await flush();
+    assert.strictEqual(this.answers.length, 8, 'a good read ends it');
+
+    reads.changed();
+    await flush();
+    this.answers.at(-1).reject(new Error('no answer'));
+    await flush();
+    this.clock.tick(PAUSE_MS);
+    await flush();
+    assert.strictEqual(this.answers.length, 10, 'the pause begins small again');
+
+    this.answers.at(-1).reject(new Error('no answer'));
+    await flush();
+    reads.stop();
+    this.clock.tick(60000);
+    await flush();
+    assert.strictEqual(this.answers.length, 10, 'not after stop()');
+  });
+
+  test('a failed read is not tried again before the pause between two reads', async function (assert) {
     this.reads.changed();
-    this.answers[0].reject(new Error('no answer'));
-    await assert.rejects(first, /no answer/);
     await flush();
-    this.clock.tick(1000);
+    this.answers[0].reject(new Error('no answer'));
+    await flush();
+    this.clock.tick(999);
+    await flush();
+    assert.strictEqual(this.answers.length, 1);
+    this.clock.tick(1);
     await flush();
     assert.strictEqual(this.answers.length, 2);
   });

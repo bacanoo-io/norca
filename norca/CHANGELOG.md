@@ -408,6 +408,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* ui: When a read after a change fails once, the lists of objects, of certificates and of installed packages and the page of an object keep what they show, with a line above it that says so. They try again by themselves, after one second at first and at most every 30 seconds. Before, the list was empty or an error stood in its place until the next change.
+
 * ui: A condition of an object that the UI does not know, such as one that your own controller sets, is shown neutral. Before, it was green when it was `True` and red when it was `False`, so a problem such as `DiskPressure` looked good.
 
 * ui: After a sign-out or a sign-in in one tab of the browser, the other tabs with the UI load their page again with the token of that tab, or show the sign-in page. Before, they went on with the old token until they were loaded again. A text that is not saved in another tab is lost.

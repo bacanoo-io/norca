@@ -11,13 +11,17 @@ import {
   find,
   select,
   visit,
+  waitFor,
   waitUntil,
 } from '@ember/test-helpers';
 import { module, test } from 'qunit';
 import { setupApplicationTest } from 'ember-qunit';
 import { setupMirage } from 'ember-cli-mirage/test-support';
+import { Response } from 'miragejs';
 import a11yAudit, { STRICT } from 'nomad-ui/tests/helpers/a11y-audit';
-import { seedReleases } from 'nomad-ui/mirage/norca/releases';
+import registerReleaseRoutes, {
+  seedReleases,
+} from 'nomad-ui/mirage/norca/releases';
 import {
   useToken,
   lastBody,
@@ -88,6 +92,21 @@ module('Acceptance | packages', function (hooks) {
     ]);
     await waitUntil(() => !find('[data-test-release-row="observability"]'));
     assert.dom('[data-test-release-row="postgres-operator"]').exists();
+  });
+
+  test('a failed read keeps the releases', async function (assert) {
+    useToken(null, 'management');
+    await visit('/packages');
+    server.get('/releases', () => new Response(500, {}, 'No cluster leader'));
+    sendEvents(this.owner, '*', [
+      objectEvent('rigger.norca.io/Release', 'observability', 'platform'),
+    ]);
+    await waitFor('[data-test-stale-notice]');
+    assert.dom('[data-test-release-row="observability"]').exists();
+
+    registerReleaseRoutes(server);
+    await waitUntil(() => !find('[data-test-stale-notice]'));
+    assert.dom('[data-test-release-row="observability"]').exists();
   });
 
   test('a release: resources, revisions, comparison, hooks and events', async function (assert) {

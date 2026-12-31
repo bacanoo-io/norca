@@ -35,6 +35,7 @@
         </Ui::EmptyState>
       </Ui::Card>
     {{else}}
+      {{#if this.staleError}}<Ui::StaleNotice @error={{this.staleError}} />{{/if}}
       {{#if this.deletion}}
         <Ui::Alert @tone="warning" @title="The object is being deleted ({{this.deletion.mode}})" class="mb-3" data-test-object-deletion>
           It was marked for deletion {{moment-from-now this.deletion.since}} and waits for {{this.deletion.waiting}}.

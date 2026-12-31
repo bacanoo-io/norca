@@ -4,12 +4,23 @@
  */
 
 /* eslint-disable qunit/require-expect */
-import { click, currentURL, visit, waitUntil } from '@ember/test-helpers';
+import {
+  click,
+  currentURL,
+  find,
+  visit,
+  waitFor,
+  waitUntil,
+} from '@ember/test-helpers';
 import { module, test } from 'qunit';
 import { setupApplicationTest } from 'ember-qunit';
 import { setupMirage } from 'ember-cli-mirage/test-support';
+import { Response } from 'miragejs';
 import a11yAudit, { STRICT } from 'nomad-ui/tests/helpers/a11y-audit';
-import { seedCertificates } from 'nomad-ui/mirage/norca/certificates';
+import registerCertificateRoutes, {
+  seedCertificates,
+} from 'nomad-ui/mirage/norca/certificates';
+import registerObjectRoutes from 'nomad-ui/mirage/norca/objects';
 import {
   useToken,
   countRequests,
@@ -135,6 +146,27 @@ module('Acceptance | certificates', function (hooks) {
       await waitUntil(() => shown() === before - 1);
       await waitUntil(() => countRequests('/v1/certificates/roots') > roots);
     }
+    assert.dom('[data-test-certificate-link="web-tls"]').exists();
+  });
+
+  test('a failed read keeps the certificates and the issuing CAs', async function (assert) {
+    await visit('/certificates');
+    const answer = () => new Response(500, {}, 'No cluster leader');
+    server.get('/objects/:group/:kind', answer);
+    server.get('/certificates/roots', answer);
+    sendEvents(this.owner, '*', [
+      objectEvent('norca.io/Certificate', 'web-tls'),
+    ]);
+    await waitFor('[data-test-stale-notice]');
+    assert.dom('[data-test-certificate-link="web-tls"]').exists();
+    assert
+      .dom('[data-test-authorities] [data-test-ui-table-row]')
+      .exists({ count: 2 });
+    assert.dom('[data-test-certificates-error]').doesNotExist();
+
+    registerObjectRoutes(server);
+    registerCertificateRoutes(server);
+    await waitUntil(() => !find('[data-test-stale-notice]'));
     assert.dom('[data-test-certificate-link="web-tls"]').exists();
   });
 
