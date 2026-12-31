@@ -12,6 +12,10 @@ export const PAUSE_MS = config.environment === 'test' ? 10 : 1000;
 // The longest pause after reads that failed one after the other.
 const RETRY_MAX_MS = 30 * PAUSE_MS;
 
+// The part of the pause after a failed read that is chance: all open pages see
+// a failure at the same time, and must not read again at the same time.
+const RETRY_CHANCE = 0.3;
+
 /**
  * Reads the data of a view again after events, one read at a time and with a
  * pause between two of them: many events in a short time become few reads.
@@ -101,6 +105,7 @@ export default class PacedReads {
   get nextPause() {
     if (!this.failures) return this.pause;
     const retry = PAUSE_MS * 2 ** (this.failures - 1);
-    return Math.max(this.pause, Math.min(retry, RETRY_MAX_MS));
+    const pause = Math.max(this.pause, Math.min(retry, RETRY_MAX_MS));
+    return Math.round(pause * (1 + RETRY_CHANCE * Math.random()));
   }
 }

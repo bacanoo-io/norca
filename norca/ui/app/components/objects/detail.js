@@ -57,6 +57,7 @@ export default class ObjectsDetail extends Component {
   @tracked scale = null;
   @tracked ownedJobs = null;
   @tracked ownedObjects = null;
+  @tracked ownedError = null;
   @tracked isLoading = true;
   @tracked loadError = null;
   // The error of a read again: what was read before stays.
@@ -305,6 +306,7 @@ export default class ObjectsDetail extends Component {
       this.object = null;
       this.ownedJobs = null;
       this.ownedObjects = null;
+      this.ownedError = null;
       this.loadError = null;
       this.staleError = null;
       this.isLoading = true;
@@ -351,14 +353,21 @@ export default class ObjectsDetail extends Component {
 
   // What the object owns: the jobs whose meta references it, and the
   // objects of any kind whose owner references point at it. Both are
-  // optional: without permission they are left out.
+  // optional: without permission they are left out. A list that fails keeps
+  // what the page shows of it, and the others are shown all the same.
   async loadOwned(isCurrent) {
     const parent = this.object;
     if (!parent) return;
-    const orElse = (value) => (e) => {
-      if (isRefused(e)) return value;
-      throw e;
+    let failure = null;
+    const orElse = (refused, kept) => (e) => {
+      if (isRefused(e)) return refused;
+      failure = e;
+      return kept();
     };
+    const shownOf = (k) =>
+      (this.ownedObjects || []).filter(
+        (o) => o.Group === k.Group && o.Kind === k.Kind
+      );
     const ref = {
       group: parent.Group,
       kind: parent.Kind,
@@ -368,14 +377,14 @@ export default class ObjectsDetail extends Component {
     const [jobs, objects] = await Promise.all([
       listOwnedJobs(this.token, ref)
         .then((r) => r.body || [])
-        .catch(orElse(null)),
+        .catch(orElse(null, () => this.ownedJobs)),
       listKinds(this.token)
         .then(async ({ body }) => {
           const lists = await Promise.all(
             (body || []).map((k) =>
               listOwnedObjects(this.token, k.Group, k.Kind, parent)
                 .then((r) => r.body || [])
-                .catch(orElse([]))
+                .catch(orElse([], () => shownOf(k)))
             )
           );
           return lists
@@ -384,11 +393,13 @@ export default class ObjectsDetail extends Component {
               (o.Owners || []).some((owner) => ownsObject(owner, o, parent))
             );
         })
-        .catch(orElse(null)),
+        .catch(orElse(null, () => this.ownedObjects)),
     ]);
     if (!isCurrent()) return;
     this.ownedJobs = jobs;
     this.ownedObjects = objects;
+    this.ownedError = failure && errorMessage(failure);
+    if (failure) throw failure;
   }
 
   @action

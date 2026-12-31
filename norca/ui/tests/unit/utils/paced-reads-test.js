@@ -31,7 +31,13 @@ module('Unit | Utility | paced reads', function (hooks) {
     );
   });
 
+  hooks.beforeEach(function () {
+    this.random = Math.random;
+    Math.random = () => 0;
+  });
+
   hooks.afterEach(function () {
+    Math.random = this.random;
     this.reads.stop();
     this.clock.restore();
   });
@@ -140,6 +146,27 @@ module('Unit | Utility | paced reads', function (hooks) {
     assert.strictEqual(this.answers.length, 2);
     this.answers[1].resolve('new');
     assert.strictEqual(await result, 'new');
+  });
+
+  test('the pause after a failed read is longer by chance, the one after a good read is not', async function (assert) {
+    Math.random = () => 0.5;
+    this.reads.changed();
+    await flush();
+    this.answers[0].reject(new Error('no answer'));
+    await flush();
+    this.clock.tick(1149);
+    await flush();
+    assert.strictEqual(this.answers.length, 1);
+    this.clock.tick(1);
+    await flush();
+    assert.strictEqual(this.answers.length, 2);
+
+    this.answers[1].resolve();
+    await flush();
+    this.reads.changed();
+    this.clock.tick(1000);
+    await flush();
+    assert.strictEqual(this.answers.length, 3);
   });
 
   test('all calls of now() during a read share the next one', async function (assert) {

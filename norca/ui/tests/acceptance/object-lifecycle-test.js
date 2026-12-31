@@ -8,6 +8,7 @@ import {
   click,
   currentURL,
   fillIn,
+  find,
   settled,
   visit,
   waitFor,
@@ -16,8 +17,11 @@ import {
 import { module, test } from 'qunit';
 import { setupApplicationTest } from 'ember-qunit';
 import { setupMirage } from 'ember-cli-mirage/test-support';
+import { Response } from 'miragejs';
 import a11yAudit, { STRICT } from 'nomad-ui/tests/helpers/a11y-audit';
-import { seedObjects } from 'nomad-ui/mirage/norca/objects';
+import registerObjectRoutes, {
+  seedObjects,
+} from 'nomad-ui/mirage/norca/objects';
 import { OWNED_PAUSE_MS } from 'nomad-ui/components/objects/detail';
 import { seedReleases } from 'nomad-ui/mirage/norca/releases';
 import {
@@ -186,6 +190,34 @@ module('Acceptance | object lifecycle and webhooks', function (hooks) {
       lists().length <= 3 * kinds,
       'and at most as many of what it owns'
     );
+  });
+
+  test('a list that fails does not hide what else the object owns', async function (assert) {
+    server.create('job', {
+      id: 'billing-db',
+      name: 'billing-db',
+      namespaceId: 'default',
+      meta: {
+        'norca.owner': 'default/crd/db-example-com/PostgresCluster/billing',
+      },
+      createAllocations: false,
+      shallow: true,
+    });
+    server.get(
+      '/objects/:group/:kind',
+      () => new Response(500, {}, 'No cluster leader')
+    );
+    await visit(BILLING);
+    await waitFor('[data-test-object-owns-error]');
+    assert
+      .dom('[data-test-object-owns-error]')
+      .includesText('No cluster leader');
+    assert.dom('[data-test-owned-job="billing-db"]').exists();
+    assert.dom('[data-test-object-owns-none]').doesNotExist();
+
+    registerObjectRoutes(server);
+    await waitUntil(() => !find('[data-test-object-owns-error]'));
+    assert.dom('[data-test-owned-job="billing-db"]').exists();
   });
 
   test('what the object owns is read at once after a change of the user, and after a pause for others', async function (assert) {
