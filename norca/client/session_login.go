@@ -25,7 +25,7 @@ const (
 	// maxOpenLoginChecks is how many checks of one session can wait for an answer. More begin only
 	// each loginCheckStuck then, as a call to a server that hangs cannot be taken back.
 	maxOpenLoginChecks = 3
-	loginCheckStuck    = 10 * time.Minute
+	loginCheckStuck    = 2 * time.Minute
 )
 
 // loginTimes are the times of the checks of the login of an open session.

@@ -358,7 +358,7 @@ func TestLoginWatch(t *testing.T) {
 			return nil
 		}
 		go w.run(ctx)
-		time.Sleep(loginCheckStuck / 2)
+		time.Sleep(100 * time.Second)
 		must.Eq(t, maxOpenLoginChecks, asked.Load())
 		time.Sleep(10 * loginCheckStuck)
 		must.Between(t, maxOpenLoginChecks+8, asked.Load(), maxOpenLoginChecks+10)
@@ -529,6 +529,21 @@ func TestEndExec_UserTakesNothing(t *testing.T) {
 	must.ErrorIs(t, context.Cause(ctx), errLoginExpired)
 	must.Eq(t, 0, <-waited, must.Sprint("the command waited for the user"))
 	must.Error(t, <-sent)
+}
+
+// The user gets the reason, not the exit code of the command that was ended because of it.
+func TestEndExec_ReasonBeforeExitCode(t *testing.T) {
+	ci.Parallel(t)
+	user, conn := net.Pipe()
+	defer user.Close()
+	stream := newExecStream(nil, codec.NewEncoder(conn, structs.MsgpackHandle), func() {})
+	exit := make(chan error, 1)
+	go endExec(conn, stream, func(error) { exit <- stream.Send(drivers.NewExecStreamingResponseExit(137)) }, errLoginExpired, 10*time.Second)
+	var got cstructs.StreamErrWrapper
+	must.NoError(t, codec.NewDecoder(user, structs.MsgpackHandle).Decode(&got))
+	must.NotNil(t, got.Error)
+	must.StrContains(t, got.Error.Message, errLoginExpired.Error())
+	must.ErrorIs(t, <-exit, errExecEnded)
 }
 
 // loginServers passes the calls of a client to a server, and answers none while it is off.

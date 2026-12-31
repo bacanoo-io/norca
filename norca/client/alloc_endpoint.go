@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/acl"
@@ -208,8 +209,10 @@ const execEndTimeout = 30 * time.Second
 // endExec ends an open exec session with a reason of Norca. The command ends
 // first, as when the user goes away: neither a user who takes nothing nor a
 // driver that does not end holds up the other. limit is how long the user may
-// take for the output that is on its way and the reason.
+// take for the output that is on its way and the reason. The exit code of the
+// ended command does not take the place of the reason.
 func endExec(conn io.Closer, stream *execStream, cancel context.CancelCauseFunc, why error, limit time.Duration) {
+	stream.ending.Store(true)
 	cancel(why)
 	cut := time.AfterFunc(limit, func() { conn.Close() })
 	defer cut.Stop()
@@ -428,6 +431,7 @@ func newExecStream(decoder *codec.Decoder, encoder *codec.Encoder, gone func()) 
 type execStream struct {
 	decoder *codec.Decoder
 	gone    func()
+	ending  atomic.Bool // Norca ends the session: the driver sends nothing more
 
 	mu         sync.Mutex // of what is below: the driver and the end of the session both send
 	encoder    *codec.Encoder
@@ -462,7 +466,7 @@ func (s *execStream) hasExited() bool {
 func (s *execStream) Send(m *drivers.ExecTaskStreamingResponseMsg) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.ended {
+	if s.ended || s.ending.Load() {
 		return errExecEnded
 	}
 	s.buf.Reset()
