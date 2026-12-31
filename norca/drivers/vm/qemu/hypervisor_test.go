@@ -1,0 +1,813 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package qemu
+
+import (
+	"context"
+	"encoding/binary"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	golibvirt "github.com/digitalocean/go-libvirt"
+	"github.com/shoenig/test/must"
+
+	"github.com/bacanoo-io/norca/norca/drivers/vm/virt"
+)
+
+func testHypervisor(t *testing.T) (*fakeHost, *Hypervisor, string) {
+	f, runDir := newFakeHost(t), testRunDir(t)
+	return f, f.hypervisor(runDir), runDir
+}
+
+func startVM(t *testing.T, h *Hypervisor) (*virt.Spec, string) {
+	t.Helper()
+	s := testSpec(t)
+	must.NoError(t, h.Define(t.Context(), s))
+	must.NoError(t, h.Start(t.Context(), s.ID))
+	return s, string(s.ID)
+}
+
+func mustEnd(t *testing.T, h *Hypervisor, id virt.VMID, exp virt.Reason) {
+	t.Helper()
+	state, err := h.State(t.Context(), id)
+	must.NoError(t, err)
+	must.Eq(t, virt.State{Phase: virt.PhaseEnded, Reason: exp}, state)
+}
+
+// forget is what libvirt does with the reasons when its daemon restarts.
+func (f *fakeHost) forget() {
+	f.stop()
+	f.lock.Lock()
+	for _, d := range f.domains {
+		d.reason = 0
+	}
+	f.lock.Unlock()
+	f.start()
+}
+
+func TestReason_KeptOverDaemonRestart(t *testing.T) {
+	for name, tc := range map[string]struct {
+		end func(f *fakeHost, d *fakeDomain)
+		exp virt.Reason
+	}{
+		"shutdown": {func(f *fakeHost, d *fakeDomain) {
+			f.end(d, golibvirt.DomainShutoffShutdown, golibvirt.DomainEventStoppedShutdown)
+		}, virt.ReasonShutdown},
+		"crash": {func(f *fakeHost, d *fakeDomain) {
+			f.end(d, golibvirt.DomainShutoffCrashed, golibvirt.DomainEventStoppedFailed)
+		}, virt.ReasonCrashed},
+		"signal of the host": {func(f *fakeHost, d *fakeDomain) {
+			f.appendLog(d.dom.Name, "x qemu-system-x86_64: terminating on signal 15 from pid 1 (/usr/lib/systemd/systemd)\n")
+			f.end(d, golibvirt.DomainShutoffShutdown, golibvirt.DomainEventStoppedShutdown)
+		}, virt.ReasonPowerOff},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, h, runDir := testHypervisor(t)
+			events, err := h.Events(t.Context())
+			must.NoError(t, err)
+			s, id := startVM(t, h)
+			f.on(id, func(d *fakeDomain) { tc.end(f, d) })
+			for event := range events {
+				if event.State.Phase == virt.PhaseEnded {
+					must.Eq(t, tc.exp, event.State.Reason)
+					break
+				}
+			}
+			f.forget()
+			// Also for an agent that starts now.
+			mustEnd(t, f.hypervisor(runDir), s.ID, tc.exp)
+			infos, err := h.List(t.Context())
+			must.NoError(t, err)
+			must.Eq(t, []virt.Info{{ID: s.ID, Owner: s.Owner, State: virt.State{Phase: virt.PhaseEnded, Reason: tc.exp}}}, infos)
+		})
+	}
+}
+
+func TestReason_OutOfMemory(t *testing.T) {
+	f, h, _ := testHypervisor(t)
+	s, id := startVM(t, h)
+	f.on(id, func(d *fakeDomain) {
+		f.kernel = append(f.kernel, fmt.Sprintf("6,1,123,-;Memory cgroup out of memory: Killed process %d (qemu-system-x86) total-vm:1kB", d.pid), "6,2,124,-;x")
+		f.end(d, golibvirt.DomainShutoffCrashed, golibvirt.DomainEventStoppedFailed)
+	})
+	mustEnd(t, h, s.ID, virt.ReasonOutOfMemory)
+	// Another process was killed.
+	other, otherID := startVM(t, h)
+	f.on(otherID, func(d *fakeDomain) {
+		f.kernel = []string{"6,1,123,-;Out of memory: Killed process 1 (qemu-kvm) total-vm:1kB"}
+		f.end(d, golibvirt.DomainShutoffCrashed, golibvirt.DomainEventStoppedFailed)
+	})
+	mustEnd(t, h, other.ID, virt.ReasonCrashed)
+}
+
+// TestState_NoDaemon: without libvirt only a QEMU that is gone is an end.
+func TestState_NoDaemon(t *testing.T) {
+	f, h, _ := testHypervisor(t)
+	s, id := startVM(t, h)
+	f.stop()
+	state, err := h.State(t.Context(), s.ID)
+	must.Error(t, err)
+	must.Eq(t, virt.State{}, state)
+
+	var pid int
+	f.on(id, func(d *fakeDomain) { pid = d.pid; f.gone(d) })
+	mustEnd(t, h, s.ID, virt.ReasonUnknown)
+
+	// Another process has the number now.
+	f.write(fmt.Sprintf("/proc/%d/stat", pid), stat(pid, "S", 999_999))
+	mustEnd(t, h, s.ID, virt.ReasonUnknown)
+	// One that ended and was not collected yet.
+	f.write(fmt.Sprintf("/proc/%d/stat", pid), stat(pid, "Z", uint64(pid)*10))
+	mustEnd(t, h, s.ID, virt.ReasonUnknown)
+	// It is the same one.
+	f.write(fmt.Sprintf("/proc/%d/stat", pid), stat(pid, "S", uint64(pid)*10))
+	_, err = h.State(t.Context(), s.ID)
+	must.Error(t, err)
+
+	// The better answer comes later.
+	f.remove(fmt.Sprintf("/proc/%d", pid))
+	f.on(id, func(d *fakeDomain) { f.end(d, golibvirt.DomainShutoffCrashed, 0) })
+	f.start()
+	waitFor(t, func() bool {
+		state, _ := h.State(t.Context(), s.ID)
+		return state.Reason == virt.ReasonCrashed
+	})
+}
+
+func waitFor(t *testing.T, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(20 * time.Second); !ok(); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("it does not come")
+		}
+	}
+}
+
+// TestState_LostDirectory: the agent lost what it wrote down. A VM that runs is
+// seen again, and the reason of an end is that of libvirt.
+func TestState_LostDirectory(t *testing.T) {
+	f, h, runDir := testHypervisor(t)
+	s, id := startVM(t, h)
+	must.NoError(t, os.RemoveAll(runDir))
+	state, err := h.State(t.Context(), s.ID)
+	must.NoError(t, err)
+	must.Eq(t, virt.PhaseRunning, state.Phase)
+	f.on(id, func(d *fakeDomain) {
+		f.end(d, golibvirt.DomainShutoffCrashed, golibvirt.DomainEventStoppedFailed)
+	})
+	mustEnd(t, h, s.ID, virt.ReasonCrashed)
+}
+
+// TestState_OldAnswer: libvirt said "running" just before the end, and the
+// answer comes after it. It must not take away what is known of the end.
+func TestState_OldAnswer(t *testing.T) {
+	f, h, _ := testHypervisor(t)
+	s, id := startVM(t, h)
+	must.NoError(t, h.Shutdown(t.Context(), s.ID))
+	mustEnd(t, h, s.ID, virt.ReasonShutdown)
+	f.on(id, func(d *fakeDomain) { d.state = golibvirt.DomainRunning })
+	state, err := h.State(t.Context(), s.ID)
+	must.NoError(t, err)
+	must.Eq(t, virt.State{}, state)
+	f.on(id, func(d *fakeDomain) { d.state, d.reason = golibvirt.DomainShutoff, 0 })
+	mustEnd(t, h, s.ID, virt.ReasonShutdown)
+}
+
+// TestReason_LastRun: a signal in the run before says nothing about this one.
+func TestReason_LastRun(t *testing.T) {
+	f, h, _ := testHypervisor(t)
+	s, id := startVM(t, h)
+	f.on(id, func(d *fakeDomain) {
+		f.appendLog(id, "qemu-kvm: terminating on signal 15 from pid 1 (systemd)\n")
+		f.end(d, golibvirt.DomainShutoffShutdown, golibvirt.DomainEventStoppedShutdown)
+	})
+	mustEnd(t, h, s.ID, virt.ReasonPowerOff)
+	must.NoError(t, h.Start(t.Context(), s.ID))
+	f.on(id, func(d *fakeDomain) {
+		// QEMU cannot see the name of the daemon with SELinux.
+		f.write("/proc/77/comm", "virtqemud\n")
+		f.appendLog(id, "qemu-kvm: terminating on signal 15 from pid 77 (<unknown process>)\n")
+		f.end(d, golibvirt.DomainShutoffShutdown, golibvirt.DomainEventStoppedShutdown)
+	})
+	mustEnd(t, h, s.ID, virt.ReasonShutdown)
+}
+
+// TestState_ContextEnded: also what the host itself knows is no answer then.
+func TestState_ContextEnded(t *testing.T) {
+	_, h, _ := testHypervisor(t)
+	s, _ := startVM(t, h)
+	must.NoError(t, h.PowerOff(t.Context(), s.ID))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	state, err := h.State(ctx, s.ID)
+	must.ErrorIs(t, err, context.Canceled)
+	must.Eq(t, virt.State{}, state)
+}
+
+// TestState_StartedMeanwhile: libvirt answered before the start, and the answer
+// comes after it.
+func TestState_StartedMeanwhile(t *testing.T) {
+	f, h, _ := testHypervisor(t)
+	s, id := startVM(t, h)
+	must.NoError(t, h.Shutdown(t.Context(), s.ID))
+	mustEnd(t, h, s.ID, virt.ReasonShutdown)
+
+	reached, goOn := make(chan struct{}), make(chan struct{})
+	var first atomic.Bool
+	real := f.daemon.host
+	f.daemon.host = func(proc uint32, args []byte) ([]byte, *golibvirt.Error) {
+		if proc == callMetadata && first.CompareAndSwap(false, true) {
+			close(reached)
+			<-goOn
+		}
+		return real(proc, args)
+	}
+	result := make(chan virt.State, 1)
+	go func() {
+		state, _ := h.State(t.Context(), s.ID)
+		result <- state
+	}()
+	<-reached
+	must.NoError(t, h.Start(t.Context(), s.ID))
+	f.on(id, func(d *fakeDomain) {
+		f.end(d, golibvirt.DomainShutoffCrashed, golibvirt.DomainEventStoppedFailed)
+	})
+	close(goOn)
+	must.Eq(t, virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonCrashed}, <-result)
+}
+
+// TestStart_EndsAtOnce: the VM is gone before its QEMU was found.
+func TestStart_EndsAtOnce(t *testing.T) {
+	f, h, _ := testHypervisor(t)
+	s := testSpec(t)
+	must.NoError(t, h.Define(t.Context(), s))
+	real := f.daemon.host
+	f.daemon.host = func(proc uint32, args []byte) ([]byte, *golibvirt.Error) {
+		out, e := real(proc, args)
+		if proc == callCreate {
+			f.on(string(s.ID), func(d *fakeDomain) {
+				f.end(d, golibvirt.DomainShutoffShutdown, golibvirt.DomainEventStoppedShutdown)
+			})
+		}
+		return out, e
+	}
+	must.NoError(t, h.Start(t.Context(), s.ID))
+	mustEnd(t, h, s.ID, virt.ReasonShutdown)
+}
+
+// TestStart_OldQEMU: libvirt lost the QEMU of a VM, and it still writes.
+func TestStart_OldQEMU(t *testing.T) {
+	f, h, _ := testHypervisor(t)
+	s, id := startVM(t, h)
+	f.on(id, func(d *fakeDomain) { d.state = golibvirt.DomainShutoff })
+	must.ErrorIs(t, h.Start(t.Context(), s.ID), errQEMULeft)
+	must.ErrorIs(t, h.Define(t.Context(), s), errQEMULeft)
+}
+
+// TestEvents_FailedStart: the event comes after the call has returned, and does
+// not make a crash of it.
+func TestEvents_FailedStart(t *testing.T) {
+	f, h, _ := testHypervisor(t)
+	s := testSpec(t)
+	s.Disks[0].Path += ".missing"
+	must.NoError(t, h.Define(t.Context(), s))
+	must.Error(t, h.Start(t.Context(), s.ID))
+	events, err := h.Events(t.Context())
+	must.NoError(t, err)
+	f.on(string(s.ID), func(d *fakeDomain) {
+		f.emitFor(d.dom, int32(golibvirt.DomainEventStopped), int32(golibvirt.DomainEventStoppedFailed))
+	})
+	must.Eq(t, virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonFailed}, (<-events).State)
+	mustEnd(t, h, s.ID, virt.ReasonFailed)
+}
+
+// TestSystem_OtherQEMU: the file with the number is an old one.
+func TestSystem_OtherQEMU(t *testing.T) {
+	f, h, _ := testHypervisor(t)
+	_, id := startVM(t, h)
+	var pid int
+	f.on(id, func(d *fakeDomain) { pid = d.pid })
+	f.write("/run/libvirt/qemu/norca-other.pid", fmt.Sprint(pid))
+	must.Zero(t, h.living("norca-other"))
+	must.Eq(t, pid, h.living(virt.VMID(id)))
+}
+
+// TestStart_GivenUp: the host carries out a start after the caller left. The
+// reason of the run before it must not become the reason of this one.
+func TestStart_GivenUp(t *testing.T) {
+	f, h, _ := testHypervisor(t)
+	s, id := startVM(t, h)
+	must.NoError(t, h.Shutdown(t.Context(), s.ID))
+	mustEnd(t, h, s.ID, virt.ReasonShutdown)
+
+	release := f.hang(proc(callCreate))
+	ctx, cancel := context.WithCancel(t.Context())
+	result := make(chan error, 1)
+	go func() { result <- h.Start(ctx, s.ID) }()
+	waitFor(t, func() bool { return len(f.got(proc(callCreate))) == 2 })
+	state, err := h.State(t.Context(), s.ID)
+	must.NoError(t, err)
+	must.Eq(t, virt.State{}, state, must.Sprint("nobody knows it while it starts"))
+	cancel()
+	must.ErrorIs(t, <-result, errMaybeDone)
+	mustEnd(t, h, s.ID, virt.ReasonUnknown)
+
+	release()
+	waitFor(t, func() bool { return f.alive(id) })
+	state, err = h.State(t.Context(), s.ID)
+	must.NoError(t, err)
+	must.Eq(t, virt.PhaseRunning, state.Phase)
+	f.on(id, func(d *fakeDomain) {
+		f.end(d, golibvirt.DomainShutoffCrashed, golibvirt.DomainEventStoppedFailed)
+	})
+	mustEnd(t, h, s.ID, virt.ReasonCrashed)
+}
+
+// TestEvents_EarlierRun: a late event about the run before is no end.
+func TestEvents_EarlierRun(t *testing.T) {
+	f, h, _ := testHypervisor(t)
+	events, err := h.Events(t.Context())
+	must.NoError(t, err)
+	s, id := startVM(t, h)
+	must.Eq(t, virt.PhaseRunning, (<-events).State.Phase)
+	f.on(id, func(d *fakeDomain) {
+		f.emitFor(d.dom, int32(golibvirt.DomainEventStopped), int32(golibvirt.DomainEventStoppedShutdown))
+		f.emitFor(d.dom, int32(golibvirt.DomainEventSuspended), int32(golibvirt.DomainEventSuspendedIoerror))
+		other := d.dom
+		other.Name = "somebody"
+		f.emitFor(other, int32(golibvirt.DomainEventStarted), 0)
+		f.emitFor(d.dom, int32(golibvirt.DomainEventResumed), 0)
+	})
+	for _, exp := range []virt.Phase{virt.PhaseUnknown, virt.PhaseNoSpace, virt.PhaseRunning} {
+		event := <-events
+		must.Eq(t, s.ID, event.ID)
+		must.Eq(t, virt.State{Phase: exp}, event.State)
+	}
+	state, err := h.State(t.Context(), s.ID)
+	must.NoError(t, err)
+	must.Eq(t, virt.PhaseRunning, state.Phase)
+}
+
+// TestEvents_SlowReader: the channel is closed, and the other reader gets all.
+func TestEvents_SlowReader(t *testing.T) {
+	f, h, _ := testHypervisor(t)
+	slow, err := h.Events(t.Context())
+	must.NoError(t, err)
+	quick, err := h.Events(t.Context())
+	must.NoError(t, err)
+	_, id := startVM(t, h)
+	<-quick
+	var dom golibvirt.Domain
+	f.on(id, func(d *fakeDomain) { dom = d.dom })
+	for range maxEvents + 1 {
+		f.emitFor(dom, int32(golibvirt.DomainEventResumed), 0)
+		must.Eq(t, virt.PhaseRunning, (<-quick).State.Phase)
+	}
+	n := 0
+	for range slow {
+		n++
+	}
+	must.Eq(t, maxEvents, n)
+}
+
+func TestPowerOff_NotRunningIsSuccess(t *testing.T) {
+	f, h, _ := testHypervisor(t)
+	must.NoError(t, h.PowerOff(t.Context(), "norca-x-web"))
+	s, id := startVM(t, h)
+	f.on(id, func(d *fakeDomain) {
+		f.end(d, golibvirt.DomainShutoffCrashed, golibvirt.DomainEventStoppedFailed)
+	})
+	must.NoError(t, h.PowerOff(t.Context(), s.ID))
+	mustEnd(t, h, s.ID, virt.ReasonCrashed)
+}
+
+// TestPowerOff_RealRefusal: libvirt says that it cannot do it, and the VM runs.
+func TestPowerOff_RealRefusal(t *testing.T) {
+	f, h, _ := testHypervisor(t)
+	s, _ := startVM(t, h)
+	f.set(func() {
+		f.refuse = func(r request) *golibvirt.Error {
+			if r.proc == callDestroy || r.proc == callShutdown {
+				return errOff
+			}
+			return nil
+		}
+	})
+	must.Error(t, h.PowerOff(t.Context(), s.ID))
+	must.Error(t, h.Shutdown(t.Context(), s.ID))
+}
+
+func TestRemove_AppArmorFiles(t *testing.T) {
+	f, h, runDir := testHypervisor(t)
+	dir := "/etc/apparmor.d/libvirt/"
+	s, id := startVM(t, h)
+	var uuid string
+	f.on(id, func(d *fakeDomain) { uuid = uuidOf(d.dom) })
+	other := "libvirt-" + strings.Repeat("a", 8) + uuid[8:]
+	f.write(dir+"TEMPLATE.qemu", "")
+	for _, name := range []string{"libvirt-" + uuid, other} {
+		f.write(dir+name, "")
+		f.write(dir+name+".files", "")
+	}
+	left := func() (names []string) {
+		entries, err := os.ReadDir(filepath.Join(f.root, dir))
+		must.NoError(t, err)
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		return names
+	}
+
+	must.NoError(t, writeFile(h.proofs.console(s.ID), ""))
+	must.Error(t, h.Remove(t.Context(), s.ID), must.Sprint("it runs"))
+	must.SliceLen(t, 5, left())
+	must.NoError(t, h.PowerOff(t.Context(), s.ID))
+	must.NoError(t, h.Remove(t.Context(), s.ID))
+	must.SliceContainsAll(t, []string{"TEMPLATE.qemu", other, other + ".files"}, left())
+
+	entries, err := os.ReadDir(runDir)
+	must.NoError(t, err)
+	must.SliceEmpty(t, entries, must.Sprint("the socket and what was written down"))
+
+	// Something that is no UUID never gets into a path.
+	f.write(dir+"libvirt-", "")
+	must.NoError(t, h.sys.removeAppArmor(""))
+	must.SliceLen(t, 4, left())
+	f.remove(dir + "libvirt-")
+
+	// The agent lost what it wrote down.
+	s, id = startVM(t, h)
+	f.on(id, func(d *fakeDomain) { uuid = uuidOf(d.dom) })
+	f.write(dir+"libvirt-"+uuid, "")
+	must.NoError(t, h.PowerOff(t.Context(), s.ID))
+	must.NoError(t, os.RemoveAll(runDir))
+	must.NoError(t, h.Remove(t.Context(), s.ID))
+	must.SliceLen(t, 3, left())
+
+	// Somebody removed the definition, and the files are still there.
+	s, id = startVM(t, h)
+	f.on(id, func(d *fakeDomain) {
+		uuid = uuidOf(d.dom)
+		f.end(d, 0, 0)
+		delete(f.domains, id)
+	})
+	f.write(dir+"libvirt-"+uuid, "")
+	must.NoError(t, h.Remove(t.Context(), s.ID))
+	must.SliceLen(t, 3, left())
+}
+
+// TestRemove_StartWasFaster: a start that was given up runs just when the
+// definition goes away.
+func TestRemove_StartWasFaster(t *testing.T) {
+	f, h, _ := testHypervisor(t)
+	s := testSpec(t)
+	must.NoError(t, h.Define(t.Context(), s))
+	real, first := f.daemon.host, true
+	f.daemon.host = func(proc uint32, args []byte) ([]byte, *golibvirt.Error) {
+		if proc == callUndefine && first {
+			first = false
+			f.lock.Lock()
+			defer f.lock.Unlock()
+			f.run(f.domains[string(s.ID)])
+			return nil, nil
+		}
+		return real(proc, args)
+	}
+	must.NoError(t, h.Remove(t.Context(), s.ID))
+	must.False(t, f.alive(string(s.ID)))
+	_, err := h.State(t.Context(), s.ID)
+	must.ErrorIs(t, err, virt.ErrNotFound)
+}
+
+func TestList_OnlyThisNode(t *testing.T) {
+	f, h, _ := testHypervisor(t)
+	mine, _ := startVM(t, h)
+	other := testSpec(t)
+	other.Owner.NodeID = "node-2"
+	must.NoError(t, h.Define(t.Context(), other))
+	foreign, foreignID := startVM(t, h)
+	f.on(foreignID, func(d *fakeDomain) { d.meta = "" }) // somebody else made it
+	must.NoError(t, h.proofs.remove(foreign.ID))
+
+	infos, err := h.List(t.Context())
+	must.NoError(t, err)
+	must.Len(t, 1, infos)
+	must.Eq(t, mine.ID, infos[0].ID)
+
+	others, err := h.ListOthers(t.Context())
+	must.NoError(t, err)
+	must.Len(t, 1, others)
+	must.Eq(t, other.ID, others[0].ID)
+	must.Eq(t, other.Owner, others[0].Owner)
+	must.NotEq(t, virt.PhaseRunning, others[0].State.Phase)
+
+	// One that is ours and cannot be read must not be left out in silence.
+	f.on(foreignID, func(d *fakeDomain) { d.meta = "<vm xmlns='" + metadataSpace + "'>x</vm>" })
+	_, err = h.List(t.Context())
+	must.ErrorContains(t, err, string(foreign.ID))
+}
+
+// TestList_LostDomain: libvirt has no such VM any more, and its QEMU lives.
+func TestList_LostDomain(t *testing.T) {
+	f, h, _ := testHypervisor(t)
+	s, id := startVM(t, h)
+	f.on(id, func(*fakeDomain) { delete(f.domains, id) })
+	infos, err := h.List(t.Context())
+	must.NoError(t, err)
+	must.Eq(t, []virt.Info{{ID: s.ID, Owner: s.Owner}}, infos)
+	state, err := h.State(t.Context(), s.ID)
+	must.NoError(t, err)
+	must.Eq(t, virt.State{}, state)
+}
+
+// TestList_IsWhole: who gets a list may remove what is not in it. So there is none
+// if a VM is missing.
+func TestList_IsWhole(t *testing.T) {
+	lists := map[string]func(*Hypervisor, context.Context) ([]virt.Info, error){
+		"mine": (*Hypervisor).List, "others": (*Hypervisor).ListOthers,
+	}
+	for name, list := range lists {
+		t.Run(name, func(t *testing.T) {
+			none := lists[map[string]string{"mine": "others", "others": "mine"}[name]]
+			f, h, _ := testHypervisor(t)
+			s, id := startVM(t, h)
+			if name == "others" {
+				h.nodeID = "node-2"
+			}
+			infos, err := list(h, t.Context())
+			must.NoError(t, err)
+			must.Len(t, 1, infos)
+			must.Eq(t, virt.PhaseRunning, infos[0].State.Phase)
+
+			f.on(id, func(d *fakeDomain) { d.meta = "<norca" })
+			_, err = list(h, t.Context())
+			must.ErrorContains(t, err, id)
+
+			// libvirt lost the VM, and its QEMU lives.
+			var lost *fakeDomain
+			f.on(id, func(d *fakeDomain) {
+				lost = d
+				delete(f.domains, id)
+			})
+			infos, err = list(h, t.Context())
+			must.NoError(t, err)
+			must.Eq(t, []virt.Info{{ID: s.ID, Owner: s.Owner}}, infos)
+			infos, err = none(h, t.Context())
+			must.NoError(t, err)
+			must.SliceEmpty(t, infos)
+			text, err := os.ReadFile(h.proofs.file(s.ID))
+			must.NoError(t, err)
+			must.NoError(t, os.WriteFile(h.proofs.file(s.ID), []byte("{"), 0o600))
+			_, err = list(h, t.Context())
+			must.ErrorContains(t, err, id)
+			must.ErrorContains(t, err, "JSON") // the reason
+
+			// A file that is left does not make a VM, whatever is in it.
+			f.lock.Lock()
+			f.gone(lost)
+			f.lock.Unlock()
+			for _, content := range [][]byte{[]byte("{"), text} {
+				must.NoError(t, os.WriteFile(h.proofs.file(s.ID), content, 0o600))
+				infos, err = list(h, t.Context())
+				must.NoError(t, err)
+				must.SliceEmpty(t, infos)
+			}
+
+			f.stop()
+			_, err = list(h, t.Context())
+			must.Error(t, err)
+		})
+	}
+}
+
+// TestNoSpace_GoesOn: the guest goes on by itself when there is space, and not
+// before. One that somebody else paused is left alone.
+func TestNoSpace_GoesOn(t *testing.T) {
+	f, h, _ := testHypervisor(t)
+	pause := func(reason golibvirt.DomainPausedReason) func(d *fakeDomain) {
+		return func(d *fakeDomain) { d.state, d.reason = golibvirt.DomainPaused, int32(reason) }
+	}
+	phase := func(id virt.VMID) virt.Phase {
+		state, err := h.State(t.Context(), id)
+		must.NoError(t, err)
+		return state.Phase
+	}
+	full, id := startVM(t, h)
+	paused, pausedID := startVM(t, h)
+	f.on(id, pause(golibvirt.DomainPausedIoerror))
+	f.on(pausedID, pause(golibvirt.DomainPausedUser))
+	must.Eq(t, virt.PhaseNoSpace, phase(full.ID))
+	must.Eq(t, virt.PhasePaused, phase(paused.ID))
+
+	waitFor(t, func() bool { return len(f.got(proc(callXML))) > 3 })
+	must.SliceEmpty(t, f.got(proc(callResume)))
+	f.on(id, func(*fakeDomain) { f.free = enoughSpace })
+	waitFor(t, func() bool { return phase(full.ID) == virt.PhaseRunning })
+	must.Eq(t, virt.PhasePaused, phase(paused.ID))
+
+	// The wait ends with the VM, and a new one begins with the next event.
+	waitFor(t, func() bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return len(h.waiting) == 0
+	})
+	events, err := h.Events(t.Context())
+	must.NoError(t, err)
+	f.on(id, func(d *fakeDomain) {
+		pause(golibvirt.DomainPausedIoerror)(d)
+		f.emitFor(d.dom, int32(golibvirt.DomainEventSuspended), int32(golibvirt.DomainEventSuspendedIoerror))
+	})
+	must.Eq(t, virt.PhaseNoSpace, (<-events).State.Phase)
+	must.Eq(t, virt.PhaseRunning, (<-events).State.Phase)
+
+	// It also ends if the VM was turned off.
+	f.on(id, func(d *fakeDomain) { f.free = 0; pause(golibvirt.DomainPausedIoerror)(d) })
+	must.Eq(t, virt.PhaseNoSpace, phase(full.ID))
+	must.NoError(t, h.PowerOff(t.Context(), full.ID))
+	waitFor(t, func() bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return len(h.waiting) == 0
+	})
+}
+
+// TestNoSpace_Again: the guest stands still again just when the wait for the last
+// time ends.
+func TestNoSpace_Again(t *testing.T) {
+	f, h, _ := testHypervisor(t)
+	s, id := startVM(t, h)
+	var first atomic.Bool
+	real := f.daemon.host
+	f.daemon.host = func(proc uint32, args []byte) ([]byte, *golibvirt.Error) {
+		out, e := real(proc, args)
+		if proc == callState && first.CompareAndSwap(false, true) {
+			f.on(id, func(d *fakeDomain) {
+				d.state, d.reason = golibvirt.DomainPaused, int32(golibvirt.DomainPausedIoerror)
+				f.free = enoughSpace
+			})
+			h.mu.Lock()
+			h.awaitSpace(s.ID)
+			h.mu.Unlock()
+		}
+		return out, e
+	}
+	h.mu.Lock()
+	h.awaitSpace(s.ID)
+	h.mu.Unlock()
+	waitFor(t, func() bool { return len(f.got(proc(callResume))) == 1 })
+}
+
+// TestNoSpace_WhichDisks: only those that the guest writes count.
+func TestNoSpace_WhichDisks(t *testing.T) {
+	_, h, _ := testHypervisor(t)
+	free := map[string]uint64{"/pool/disks/web/root.qcow2": enoughSpace, "/pool/disks/web/data.raw": enoughSpace}
+	h.free = func(path string) (uint64, error) { return free[path], nil }
+	must.True(t, h.haveSpace(mustXML(t, goldenSpec())))
+	free["/pool/disks/web/data.raw"]--
+	must.False(t, h.haveSpace(mustXML(t, goldenSpec())))
+	must.False(t, h.haveSpace("<domain"))
+}
+
+func TestDefine_ChecksTheBase(t *testing.T) {
+	_, h, _ := testHypervisor(t)
+	s := testSpec(t)
+	dir := t.TempDir()
+	disk, base := filepath.Join(dir, "disk.qcow2"), filepath.Join(dir, "base.qcow2")
+	write := func(names string) {
+		head := make([]byte, 600)
+		copy(head, qcow2Magic)
+		binary.BigEndian.PutUint32(head[4:], 3)
+		if names != "" {
+			binary.BigEndian.PutUint64(head[8:], 200)
+			binary.BigEndian.PutUint32(head[16:], uint32(len(names)))
+			copy(head[200:], names)
+		}
+		must.NoError(t, writeFile(disk, string(head)))
+	}
+	for _, tc := range []struct{ names, base, exp string }{
+		{"", "", ""},
+		{base, base, ""},
+		{"base.qcow2", base, ""},
+		{base, "", "another base"},
+		{"", base, "another base"},
+		{"/etc/shadow", base, "another base"},
+	} {
+		write(tc.names)
+		s.Disks[0] = virt.Disk{Name: "root", Path: disk, Format: formatQcow2, Base: tc.base}
+		if err := h.Define(t.Context(), s); tc.exp == "" {
+			must.NoError(t, err)
+		} else {
+			must.ErrorContains(t, err, tc.exp)
+		}
+	}
+}
+
+// TestDefine_KeepsTheOldOne: libvirt refuses the new definition, and the end of
+// the VM is still known.
+func TestDefine_KeepsTheOldOne(t *testing.T) {
+	f, h, _ := testHypervisor(t)
+	s, _ := startVM(t, h)
+	must.NoError(t, h.Shutdown(t.Context(), s.ID))
+	mustEnd(t, h, s.ID, virt.ReasonShutdown)
+	f.set(func() {
+		f.refuse = func(r request) *golibvirt.Error {
+			if r.proc == callDefine {
+				return errInternal
+			}
+			return nil
+		}
+	})
+	must.Error(t, h.Define(t.Context(), s))
+	mustEnd(t, h, s.ID, virt.ReasonShutdown)
+	unseen := testSpec(t)
+	must.Error(t, h.Define(t.Context(), unseen))
+	_, err := h.State(t.Context(), unseen.ID)
+	must.ErrorIs(t, err, virt.ErrNotFound)
+}
+
+func TestConsole(t *testing.T) {
+	f, h, _ := testHypervisor(t)
+	s, id := startVM(t, h)
+	_, err := h.OpenConsole(t.Context(), s.ID)
+	must.Error(t, err, must.Sprint("nobody listens"))
+	l, err := net.Listen("unix", h.proofs.console(s.ID))
+	must.NoError(t, err)
+	defer l.Close()
+	f.stop() // it works without libvirt too
+	c, err := h.OpenConsole(t.Context(), s.ID)
+	must.NoError(t, err)
+	must.NoError(t, c.Close())
+	f.start()
+
+	f.on(id, func(d *fakeDomain) { f.end(d, 0, 0) })
+	waitFor(t, func() bool {
+		_, err = h.OpenConsole(t.Context(), s.ID)
+		return strings.Contains(err.Error(), errNoRun.Error())
+	})
+}
+
+func TestUsage(t *testing.T) {
+	f, h, _ := testHypervisor(t)
+	s, _ := startVM(t, h)
+	u, err := h.Usage(t.Context(), s.ID)
+	must.NoError(t, err)
+	must.Eq(t, &virt.Usage{CPUTime: 1500 * time.Microsecond, HostBytes: 4096, GuestUsedBytes: 70 << 10, GuestTotalBytes: 100 << 10}, u)
+	f.stop()
+	u, err = h.Usage(t.Context(), s.ID)
+	must.NoError(t, err)
+	must.Eq(t, &virt.Usage{CPUTime: 1500 * time.Microsecond, HostBytes: 4096}, u)
+}
+
+func TestSetCPUs(t *testing.T) {
+	f, h, _ := testHypervisor(t)
+	s, id := startVM(t, h)
+	check := func(cpu virt.CPU, weight uint64, pins map[int][]byte) {
+		t.Helper()
+		must.NoError(t, h.SetCPUs(t.Context(), s.ID, cpu))
+		f.on(id, func(d *fakeDomain) {
+			must.Eq(t, weight, d.weight)
+			must.Eq(t, uint32(golibvirt.DomainAffectLive|golibvirt.DomainAffectConfig), d.flags)
+			must.Eq(t, pins, d.pins)
+		})
+	}
+	check(virt.CPU{Weight: 7, Dedicated: []int{9, 2}, Shared: []int{0, 1}}, 7, map[int][]byte{-1: {3, 0}, 0: {0, 2}, 1: {4, 0}})
+	check(virt.CPU{Weight: 10000}, 10000, map[int][]byte{-1: {15, 0}, 0: {15, 0}, 1: {15, 0}})
+	check(virt.CPU{Weight: 1}, 2, map[int][]byte{-1: {15, 0}, 0: {15, 0}, 1: {15, 0}})
+	must.ErrorContains(t, h.SetCPUs(t.Context(), s.ID, virt.CPU{Weight: 1, Dedicated: []int{1}}), "cores of its own")
+	must.ErrorContains(t, h.SetCPUs(t.Context(), s.ID, virt.CPU{Weight: 1, Shared: []int{400}}), "no core 400")
+}
+
+func TestAgent_Shutdown(t *testing.T) {
+	_, h, _ := testHypervisor(t)
+	s := testSpec(t)
+	s.GuestAgent = true
+	must.NoError(t, h.Define(t.Context(), s))
+	must.NoError(t, h.Start(t.Context(), s.ID))
+	must.NoError(t, h.ShutdownGuest(t.Context(), s.ID))
+	mustEnd(t, h, s.ID, virt.ReasonShutdown)
+
+	// Without an agent it is an error, so the caller takes another way.
+	silent, _ := startVM(t, h)
+	must.Error(t, h.PingGuest(t.Context(), silent.ID))
+	must.Error(t, h.ShutdownGuest(t.Context(), silent.ID))
+}
+
+func TestStart_MakesThePartition(t *testing.T) {
+	f, h, _ := testHypervisor(t)
+	group := filepath.Join(f.root, "/sys/fs/cgroup/norcavm.partition")
+	startVM(t, h)
+	_, err := os.Stat(group)
+	must.ErrorIs(t, err, os.ErrNotExist, must.Sprint("systemd makes it"))
+	f.remove("/run/systemd")
+	startVM(t, h)
+	startVM(t, h)
+	_, err = os.Stat(group)
+	must.NoError(t, err)
+}
