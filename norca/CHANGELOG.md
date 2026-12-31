@@ -410,6 +410,8 @@ BUG FIXES:
 
 * autoscaler: A node group is not left out any more because its first node lacks the host volume that a job asks for, when another node of the group has it.
 
+* autoscaler: A node group whose nodes cannot enforce a required network policy gets no new nodes for the work that the policy selects. Until now it could, when another task group of the job fits these nodes.
+
 * backup: Every server of a cluster that `norca operator backup restore-bootstrap` built can read its Consul KV. Before, only the server that the backup was restored into could: the values were encrypted with the root key of that server from before the restore, the other servers never got this key, and the Consul KV was lost with that server. The same is repaired after a full restore and after `norca operator snapshot restore` in a running region, when the root key was rotated since the backup and values of the Consul KV stay that were written after it. The leader writes the root keys that such values need into the restored state, as inactive keys: `norca operator root keyring list` shows them until nothing uses them any more, as after a rotation with `-full`.
 
 * bus: The Consul KV of a single server can be read by every server after others joined, also when a value was encrypted with a root key that the region does not have, as after a restore of its state. The server encrypts such a value with the active root key when it carries it over to the bus of the region. Before, it copied the value as it was, and only itself could read it.
