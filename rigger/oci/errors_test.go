@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"syscall"
 	"testing"
@@ -194,6 +195,7 @@ func (f failing) RoundTrip(r *http.Request) (*http.Response, error) {
 func TestClient_ReasonOfNoAnswer(t *testing.T) {
 	t.Parallel()
 
+	_, slow := (&net.Dialer{Deadline: time.Now().Add(-time.Hour)}).DialContext(t.Context(), "tcp", "127.0.0.1:1")
 	dial := func(err error) error { return &net.OpError{Op: "dial", Net: "tcp", Err: err} }
 	wrong := func(err error) error { return &tls.CertificateVerificationError{Err: err} }
 	names := &x509.Certificate{DNSNames: []string{secretToken}}
@@ -208,7 +210,10 @@ func TestClient_ReasonOfNoAnswer(t *testing.T) {
 		{name: "no answer for the name", err: dial(&net.DNSError{Name: secretToken, Err: secretToken}), expected: errNoName, dial: true},
 		{name: "nothing listens", err: dial(syscall.ECONNREFUSED), expected: syscall.ECONNREFUSED, dial: true},
 		{name: "behind a proxy", err: &net.OpError{Op: "proxyconnect", Err: dial(syscall.ECONNREFUSED)}, expected: syscall.ECONNREFUSED, dial: true},
-		{name: "a dial that is slow", err: dial(context.DeadlineExceeded), expected: context.DeadlineExceeded, dial: true},
+		{name: "a dial that is slow", err: slow, expected: context.DeadlineExceeded, dial: true},
+		{name: "a name server that is slow", err: dial(&net.DNSError{Name: secretToken, IsTimeout: true}), expected: slowError{}, dial: true},
+		{name: "a kernel that gives up", err: dial(syscall.ETIMEDOUT), expected: syscall.ETIMEDOUT, dial: true},
+		{name: "a slow answer", err: os.ErrDeadlineExceeded, expected: slowError{}},
 		{name: "an address nearer", err: dial(errNearer), expected: errNearer, dial: true},
 		{name: "a connection that ended", err: &net.OpError{Op: "read", Err: syscall.ECONNRESET}, expected: syscall.ECONNRESET},
 		{name: "an answer that ended", err: io.EOF, expected: io.ErrUnexpectedEOF},
@@ -237,6 +242,10 @@ func TestClient_ReasonOfNoAnswer(t *testing.T) {
 			err := errs["tags"]
 			if !errors.Is(err, tt.expected) || !errors.Is(err, ErrRegistry) || !strings.Contains(err.Error(), testRegistry) {
 				t.Errorf("Tags() = %v, want %v of the registry", err, tt.expected)
+			}
+
+			if ended := errors.Is(tt.err, context.DeadlineExceeded); errors.Is(err, context.DeadlineExceeded) != ended {
+				t.Errorf("Tags() = %#v: it is the end of a request: %v, want %v", err, !ended, ended)
 			}
 
 			op := (*net.OpError)(nil)

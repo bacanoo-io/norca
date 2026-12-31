@@ -48,13 +48,15 @@ func (e statusError) Error() string {
 	return strings.TrimSpace(strconv.Itoa(int(e)) + " " + http.StatusText(int(e)))
 }
 
-// slowError is the error of an exchange that took too long.
-type slowError struct{}
+// slowError is the error of an exchange that took too long. It is a
+// context.DeadlineExceeded only if the error of net/http was one: a name server
+// that does not answer is none, and tells the cache that there is no network.
+type slowError struct{ deadline bool }
 
-func (slowError) Error() string        { return "no answer in time" }
-func (slowError) Timeout() bool        { return true }
-func (slowError) Temporary() bool      { return true }
-func (slowError) Is(target error) bool { return target == context.DeadlineExceeded }
+func (slowError) Error() string          { return "no answer in time" }
+func (slowError) Timeout() bool          { return true }
+func (slowError) Temporary() bool        { return true }
+func (e slowError) Is(target error) bool { return e.deadline && target == context.DeadlineExceeded }
 
 // exchange sends a request to the registry host, or to where it leads. Each
 // request of the client goes through here: neither the error nor one of the
@@ -121,14 +123,14 @@ func kindOf(err error) error {
 	)
 
 	switch {
+	case errors.As(err, &errno):
+		return errno
 	case errors.As(err, &timeout) && timeout.Timeout():
-		return slowError{}
+		return slowError{deadline: errors.Is(err, context.DeadlineExceeded)}
 	case errors.As(err, &name) && name.IsNotFound:
 		return errNoHost
 	case name != nil:
 		return errNoName
-	case errors.As(err, &errno):
-		return errno
 	case errors.As(err, &op) && op.Op == "remote error":
 		return errTLS
 	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
