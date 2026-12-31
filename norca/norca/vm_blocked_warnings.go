@@ -68,12 +68,7 @@ func blockedVMImageWarnings(snap *state.StateSnapshot, name string, before, afte
 // vmDigestUse says how many allocations with one of the digests have not ended, and
 // how many jobs that wait for their next start have one.
 func vmDigestUse(snap *state.StateSnapshot, digests map[string]bool) ([]string, error) {
-	uses := func(tg *structs.TaskGroup) bool {
-		return slices.ContainsFunc(tg.Tasks, func(task *structs.Task) bool {
-			digest, _ := task.Config["image_digest"].(string)
-			return isVMTask(task) && digests[digest]
-		})
-	}
+	uses := func(tg *structs.TaskGroup) bool { return tg.HasVMImage(digests) }
 
 	allocs, err := snap.Allocs(nil, state.SortDefault)
 	if err != nil {
@@ -139,25 +134,9 @@ func vmStores(snap *state.StateSnapshot) ([]*structs.CustomObject, error) {
 	return stores, nil
 }
 
-// blockedVMDigests returns the digests that a source blocks. It reads them alone:
-// a source whose other parts cannot be read blocks them too.
-func blockedVMDigests(store *structs.CustomObject) []string {
-	if store == nil {
-		return nil
-	}
-	values, _ := store.Spec["blocked"].([]any)
-	digests := make([]string, 0, len(values))
-	for _, value := range values {
-		if digest, ok := value.(string); ok {
-			digests = append(digests, digest)
-		}
-	}
-	return digests
-}
-
 func blockedVMDigestSet(store *structs.CustomObject) map[string]bool {
 	set := make(map[string]bool)
-	for _, digest := range blockedVMDigests(store) {
+	for _, digest := range structs.BlockedVMImages(store) {
 		set[digest] = true
 	}
 	return set

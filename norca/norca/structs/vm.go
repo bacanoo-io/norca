@@ -207,6 +207,30 @@ func (s *VMStoreSpec) validateBlocked() error {
 	return nil
 }
 
+// BlockedVMImages returns the digests that a VMStore blocks. It reads them alone: a
+// source whose other parts cannot be read blocks them too.
+func BlockedVMImages(store *CustomObject) []string {
+	if store == nil {
+		return nil
+	}
+	values, _ := store.Spec["blocked"].([]any)
+	digests := make([]string, 0, len(values))
+	for _, value := range values {
+		if digest, ok := value.(string); ok {
+			digests = append(digests, digest)
+		}
+	}
+	return digests
+}
+
+// HasVMImage returns whether a VM of the group has an image with one of the digests.
+func (tg *TaskGroup) HasVMImage(digests map[string]bool) bool {
+	return slices.ContainsFunc(tg.Tasks, func(task *Task) bool {
+		digest, _ := task.Config["image_digest"].(string)
+		return task.Driver == VMDriver && digests[digest]
+	})
+}
+
 func (i *VMStoreImage) validate() error {
 	if i == nil {
 		return errors.New("url and checksum are required")

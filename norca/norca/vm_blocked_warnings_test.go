@@ -204,9 +204,9 @@ func TestBlockedVMImage_PublishesEvents(t *testing.T) {
 
 	c.blockVMImages(testVMImageDigest)
 	event := next(structs.TypeCustomObjectUpserted)
-	must.Eq(t, []string{testVMImageDigest}, blockedVMDigests(event.Payload.(*structs.CustomObjectEvent).Object))
+	must.Eq(t, []string{testVMImageDigest}, structs.BlockedVMImages(event.Payload.(*structs.CustomObjectEvent).Object))
 	c.blockVMImages(testVMImageDigest, testVMImageDigest2)
-	must.Len(t, 2, blockedVMDigests(next(structs.TypeCustomObjectUpserted).Payload.(*structs.CustomObjectEvent).Object))
+	must.Len(t, 2, structs.BlockedVMImages(next(structs.TypeCustomObjectUpserted).Payload.(*structs.CustomObjectEvent).Object))
 	c.deleteVMStore("security")
 	next(structs.TypeCustomObjectDeleted)
 }

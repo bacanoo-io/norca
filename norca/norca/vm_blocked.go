@@ -45,7 +45,7 @@ func checkBlockedVMImage(snap *state.StateSnapshot, namespace string, config *st
 	}
 	blocked := false
 	for _, store := range stores {
-		if !slices.Contains(blockedVMDigests(store), config.ImageDigest) {
+		if !slices.Contains(structs.BlockedVMImages(store), config.ImageDigest) {
 			continue
 		}
 		blocked = true
