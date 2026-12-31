@@ -45,6 +45,9 @@ const (
 	callDefine         = 350
 )
 
+// daemonPID is the file with the number of the daemon.
+const daemonPID = "/run/libvirt/qemu/driver.pid"
+
 // said is what libvirt writes into the log of a VM at the end of a run.
 func said(reason string) string {
 	return "2026-01-02 03:05:06.789+0000: shutting down, reason=" + reason + "\n"
@@ -96,6 +99,7 @@ func newFakeHost(t testing.TB) *fakeHost {
 	f.write("/sys/module/apparmor/parameters/enabled", "Y\n")
 	f.write("/proc/sys/fs/protected_hardlinks", "1\n")
 	f.write("/run/systemd/system/x", "")
+	f.write(daemonPID, "500\n")
 	return f
 }
 

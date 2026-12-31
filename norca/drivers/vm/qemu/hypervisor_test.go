@@ -270,6 +270,90 @@ func TestReason_OnlyWholeLines(t *testing.T) {
 	}
 }
 
+// audited writes a line about a VM as libvirt has it in the audit of the host.
+func audited(pid int, op, part string) func(*fakeHost, *Hypervisor, *virt.Spec) {
+	return func(f *fakeHost, _ *Hypervisor, s *virt.Spec) {
+		f.write("/var/log/audit/audit.log", "type=SERVICE_START msg=audit(1798691762.300:209): pid=1 uid=0\n")
+		f.write("/var/log/audit/audit.log"+part, fmt.Sprintf(`type=VIRT_CONTROL msg=audit(1798691762.371:210): pid=%d uid=0 auid=4294967295 `+
+			`msg='virt=kvm op=%s reason=shutdown vm="%s" uuid=0 vm-pid=0 exe="/usr/sbin/virtqemud" res=success'`, pid, op, s.ID)+"\n")
+	}
+}
+
+// TestReason_NoNameOfTheSender: with SELinux QEMU writes only the number of the
+// process that ended it. After a shutdown by the guest that is the daemon of libvirt,
+// and without work it is gone two minutes later. A shutdown that is not known as one
+// lets a batch job run again.
+func TestReason_NoNameOfTheSender(t *testing.T) {
+	const second = "501"
+	for name, tc := range map[string]struct {
+		sender string
+		before func(f *fakeHost, h *Hypervisor, s *virt.Spec) // while the VM runs
+		after  string                                         // the daemon when somebody asks
+		exp    virt.Reason
+	}{
+		"daemon of the start": {"500", nil, "", virt.ReasonShutdown},
+		"and another one now": {"500", nil, second, virt.ReasonShutdown},
+		"daemon was restarted": {second, func(f *fakeHost, h *Hypervisor, s *virt.Spec) {
+			f.write(daemonPID, second)
+			_, err := h.State(t.Context(), s.ID)
+			must.NoError(t, err)
+		}, "502", virt.ReasonShutdown},
+		"daemon was restarted, and a list": {second, func(f *fakeHost, h *Hypervisor, _ *virt.Spec) {
+			f.write(daemonPID, second)
+			_, err := h.List(t.Context())
+			must.NoError(t, err)
+		}, "502", virt.ReasonShutdown},
+		"daemon of a start that nobody saw end": {"500", func(f *fakeHost, h *Hypervisor, s *virt.Spec) {
+			must.NoError(t, h.change(s.ID, func(p *proof) { p.PID, p.Daemon = 0, 0 }))
+			_, err := h.State(t.Context(), s.ID)
+			must.NoError(t, err)
+		}, second, virt.ReasonShutdown},
+		"a look without its number": {"500", func(f *fakeHost, h *Hypervisor, s *virt.Spec) {
+			f.remove(daemonPID)
+			_, err := h.State(t.Context(), s.ID)
+			must.NoError(t, err)
+		}, second, virt.ReasonShutdown},
+		"the daemon of now": {second, nil, second, virt.ReasonShutdown},
+		"somebody else":     {"77", nil, "500", virt.ReasonPowerOff},
+		"nobody knows":      {"77", nil, second, virt.ReasonUnknown},
+		"the audit knows":   {"77", audited(77, "stop", ""), second, virt.ReasonShutdown},
+		"the audit knows, and the number is used again": {"77", func(f *fakeHost, h *Hypervisor, s *virt.Spec) {
+			f.write("/proc/77/comm", "bash\n")
+			audited(77, "stop", "")(f, h, s)
+		}, second, virt.ReasonShutdown},
+		"a program that is there": {"77", func(f *fakeHost, _ *Hypervisor, _ *virt.Spec) {
+			f.write("/proc/77/comm", "bash\n")
+		}, second, virt.ReasonPowerOff},
+		"the audit before knows":   {"77", audited(77, "stop", ".1"), "", virt.ReasonShutdown},
+		"the audit of another one": {"7", audited(77, "stop", ""), second, virt.ReasonUnknown},
+		"the audit of the start":   {"77", audited(77, "start", ""), second, virt.ReasonUnknown},
+		"nobody ever saw a daemon": {"77", func(f *fakeHost, h *Hypervisor, s *virt.Spec) {
+			must.NoError(t, h.change(s.ID, func(p *proof) { p.Daemon = 0 }))
+		}, "", virt.ReasonUnknown},
+		"a name after all":            {"77 (/usr/bin/x)", nil, second, virt.ReasonPowerOff},
+		"nobody knows, and no daemon": {"77", nil, "", virt.ReasonUnknown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, h, _ := testHypervisor(t)
+			s, id := startVM(t, h)
+			if tc.before != nil {
+				tc.before(f, h, s)
+			}
+			if !strings.Contains(tc.sender, "(") {
+				tc.sender += " (<unknown process>)"
+			}
+			f.on(id, func(d *fakeDomain) {
+				f.appendLog(id, "qemu-kvm: terminating on signal 15 from pid "+tc.sender+"\n"+said("shutdown"))
+				f.end(d, golibvirt.DomainShutoffUnknown, 0)
+			})
+			if f.remove(daemonPID); tc.after != "" {
+				f.write(daemonPID, tc.after)
+			}
+			mustEnd(t, h, s.ID, tc.exp)
+		})
+	}
+}
+
 // TestReason_LogIsLate: the last words of QEMU are on their way through a daemon.
 func TestReason_LogIsLate(t *testing.T) {
 	f, h, _ := testHypervisor(t)

@@ -383,6 +383,35 @@ func (c *hostConsole) login() {
 	c.until("$ ")
 }
 
+// TestRealHost_ShutdownUnseen: the daemon that ended the QEMU of a guest that shut down
+// is gone before the agent asks. A daemon without work goes by itself. A host with
+// SELinux needs its audit for a daemon that the agent never saw.
+func TestRealHost_ShutdownUnseen(t *testing.T) {
+	r := newRealHost(t)
+	r.shutdownUnseen(func(*proof) {})
+	r.shutdownUnseen(func(p *proof) { p.Daemon = 0 })
+}
+
+func (r *realHost) shutdownUnseen(change func(*proof)) {
+	t := r.t
+	t.Helper()
+	s := r.start(r.dir)
+	c := r.console(s.ID)
+	c.login()
+	c.say("sudo poweroff")
+	c.until("Power down")
+	must.NoError(t, r.h.sys.waitGone(t.Context(), s.ID, nil))
+	for end := time.Now().Add(20 * time.Second); r.h.sys.lastEnd(s.ID, nil).said == 0; time.Sleep(20 * time.Millisecond) {
+		must.True(t, time.Now().Before(end), must.Sprint("libvirt writes the end down"))
+	}
+	before := r.h.sys.daemon()
+	must.Positive(t, before)
+	must.NoError(t, r.h.change(s.ID, change))
+	r.lose(t)()
+	must.NotEq(t, before, r.h.sys.daemon())
+	must.Eq(t, virt.ReasonShutdown, r.await(s.ID, isEnded).Reason)
+}
+
 // TestRealHost_KilledWithoutDaemon: libvirt kept what it wrote about a QEMU that is gone.
 // Nobody may take it for one that runs, also if the agent starts with the daemon.
 func TestRealHost_KilledWithoutDaemon(t *testing.T) {

@@ -96,6 +96,9 @@ type clues struct {
 	byHost    bool // a program of the host ended it, not the guest
 	byDaemon  bool // the daemon of libvirt ended it, also after a shutdown by the guest
 
+	// bySomebody: it was the one or the other. Nothing on the host tells which.
+	bySomebody bool
+
 	said golibvirt.DomainShutoffReason // what libvirt wrote into the log of the VM
 }
 
@@ -122,7 +125,9 @@ func endReason(reason golibvirt.DomainShutoffReason, c clues) virt.Reason {
 		return virt.ReasonPowerOff
 	case c.forMemory:
 		return virt.ReasonOutOfMemory
-	case c.byHost:
+	case c.bySomebody && reason == golibvirt.DomainShutoffShutdown:
+		return virt.ReasonUnknown
+	case c.byHost, c.bySomebody:
 		return virt.ReasonPowerOff
 	case reason == golibvirt.DomainShutoffShutdown:
 		return virt.ReasonShutdown

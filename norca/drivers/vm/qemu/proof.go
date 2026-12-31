@@ -32,6 +32,7 @@ type proof struct {
 	PIDStart uint64 `json:",omitempty"` // another process can get the same number later
 
 	LogBefore string `json:",omitempty"` // the mark of the last run in the log when this one was asked for
+	Daemon    int    `json:",omitempty"` // the last daemon of libvirt that was seen while the VM ran
 
 	Ended  bool        `json:",omitempty"`
 	Reason virt.Reason `json:",omitempty"`

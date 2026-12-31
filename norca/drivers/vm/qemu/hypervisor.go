@@ -4,6 +4,7 @@
 package qemu
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -338,6 +339,7 @@ func (h *Hypervisor) Start(ctx context.Context, id virt.VMID) error {
 			if p.PID, p.PIDStart, _ = h.sys.qemu(id); p.PID == 0 {
 				p.PID = pidUnseen
 			}
+			p.Daemon = h.sys.daemon()
 		}))
 		return nil // State looks for the number again
 	}
@@ -578,6 +580,11 @@ func (h *Hypervisor) find(id virt.VMID, a *answer, before *proof) (state virt.St
 	state, lost := judge(a, evidence{boot: boot, proof: p, alive: pid > 0 || unread != nil, starting: h.starting[id] > 0})
 	switch state.Phase {
 	case virt.PhaseRunning, virt.PhasePaused, virt.PhaseNoSpace:
+		if p != nil {
+			// It ends the VM when the guest shuts down, and can be gone before anybody asks.
+			p.Daemon = cmp.Or(h.sys.daemon(), p.Daemon)
+			h.warn(id, h.changeLocked(id, func(now *proof) { now.Daemon = p.Daemon }))
+		}
 		if unread == nil && pid == 0 {
 			// It ended after this answer, or while the daemon was away. Then a new daemon
 			// says once more that it runs before it looks.
@@ -593,7 +600,7 @@ func (h *Hypervisor) find(id virt.VMID, a *answer, before *proof) (state virt.St
 		h.warn(id, h.changeLocked(id, func(p *proof) {
 			pid, start, err := h.sys.qemu(id)
 			if err == nil {
-				*p = proof{UUID: a.uuid, Owner: p.Owner, Boot: boot, Started: true, PID: pid, PIDStart: start}
+				*p = proof{UUID: a.uuid, Owner: p.Owner, Boot: boot, Started: true, PID: pid, PIDStart: start, Daemon: p.Daemon}
 			}
 		}))
 	case virt.PhaseUnknown:

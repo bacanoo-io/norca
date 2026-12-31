@@ -4,6 +4,7 @@
 package qemu
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -228,16 +229,56 @@ var (
 // daemons are the programs of libvirt that run QEMU.
 var daemons = map[string]bool{"libvirtd": true, "virtqemud": true}
 
+// daemon returns the number of the daemon that has the VMs now, or 0.
+func (s system) daemon() int {
+	pid, _ := strconv.Atoi(s.read(qemuDir + "driver.pid"))
+	return pid
+}
+
+// auditNames says if the audit of the host has a process as the daemon that ended this
+// VM. It is only for what nobody saw, because the file can be long.
+func (s system) auditNames(id virt.VMID, pid string) bool {
+	for _, name := range []string{"audit.log", "audit.log.1"} {
+		file, err := os.Open(s.path("/var/log/audit/" + name))
+		if err != nil {
+			continue
+		}
+		defer file.Close()
+		for lines := bufio.NewScanner(file); lines.Scan(); {
+			line := lines.Text()
+			if strings.HasPrefix(line, "type=VIRT_CONTROL ") && strings.Contains(line, " pid="+pid+" ") &&
+				strings.Contains(line, " op=stop ") && strings.Contains(line, ` vm="`+string(id)+`" `) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // lastEnd reads in the log of a VM how its QEMU ended. QEMU names the sender of a
 // signal, and libvirt writes its reason down before it forgets it.
 func (s system) lastEnd(id virt.VMID, p *proof) (c clues) {
 	run := s.runOf(id, p)
+	before, now := 0, s.daemon()
+	if p != nil {
+		before = p.Daemon
+	}
 	for _, m := range qemuSignaled.FindAllStringSubmatch(run, -1) {
-		// With SELinux QEMU cannot see the name of the sender, only its number.
-		if daemons[filepath.Base(m[2])] || daemons[s.read("/proc/"+m[1]+"/comm")] {
+		// With SELinux QEMU cannot see the name of the sender, only its number. A
+		// daemon without work ends by itself, so its number has to be known.
+		sender, _ := strconv.Atoi(m[1])
+		name := s.read("/proc/" + m[1] + "/comm")
+		switch {
+		case daemons[filepath.Base(m[2])], sender == before, sender == now, daemons[name]:
 			c.byDaemon = true
-		} else {
+		case m[2] != "<unknown process>", before > 0 && before == now:
 			c.byHost = true
+		case s.auditNames(id, m[1]):
+			c.byDaemon = true
+		case name != "":
+			c.byHost = true
+		default:
+			c.bySomebody = true
 		}
 	}
 	if ends := runEnded.FindAllStringSubmatch(run, -1); len(ends) > 0 {
