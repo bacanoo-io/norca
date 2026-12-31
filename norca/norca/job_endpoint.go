@@ -800,6 +800,13 @@ func (j *Job) Validate(args *structs.JobValidateRequest, reply *structs.JobValid
 	if kindErr := checkScalingObjectKinds(j.srv.State(), args.Job); kindErr != nil {
 		err = multierror.Append(err, kindErr)
 	}
+	switch blockedErr := j.srv.validateBlockedVMImages(args.Job, err == nil); blockedErr.(type) {
+	case nil:
+	case *blockedVMImageError:
+		err = multierror.Append(err, blockedErr)
+	default:
+		return blockedErr
+	}
 	if err != nil {
 		if merr, ok := err.(*multierror.Error); ok {
 			for _, err := range merr.Errors {
