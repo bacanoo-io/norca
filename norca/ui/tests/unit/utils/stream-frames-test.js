@@ -56,4 +56,34 @@ module('Unit | Util | stream-frames', function () {
       assert.deepEqual(decode(testCase.in), testCase.out);
     });
   });
+
+  // The frames of the text, cut after each byte.
+  const cut = (text) =>
+    [...Encoder.encode(text)].map((byte, i) =>
+      JSON.stringify({
+        Offset: i + 1,
+        Data: base64js.fromByteArray(new Uint8Array([byte])),
+      })
+    );
+
+  test('decode: a character that several frames share', function (assert) {
+    assert.deepEqual(decode(cut('ő🐶').join('')), {
+      offset: 6,
+      message: 'ő🐶',
+    });
+  });
+
+  test('decode: a character that several chunks share', function (assert) {
+    const decoder = new TextDecoder();
+    const results = cut('ő🐶').map((chunk) => decode(chunk, decoder));
+    assert.deepEqual(
+      results.map(({ message }) => message),
+      ['', 'ő', '', '', '', '🐶']
+    );
+    assert.strictEqual(results[0].offset, 1, 'the offset goes on');
+  });
+
+  test('decode: the end of a character that never comes is shown as such', function (assert) {
+    assert.strictEqual(decode(cut('ő')[0]).message, '\ufffd');
+  });
 });

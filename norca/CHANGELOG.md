@@ -416,7 +416,7 @@ BUG FIXES:
 
 * ui: A dialog that asks for a confirmation stays open while its request runs. Before, the Escape key, the cross and a click beside the dialog closed it, and an error of the request was not seen. The first focus is on Cancel, or on the field to type in, and no longer on the cross. It goes there again after a request that failed, so that the keyboard goes on to work. The dialogs that start a backup, restore a version of a job, upgrade a package, and save a secret, a registry, an endpoint or an object in the editor stay open in the same way.
 
-* ui: The terminal of exec shows a character that comes in two parts, such as an accented letter or a line of a frame in a large output. Before, it showed two or more replacement characters instead.
+* ui: The terminal of exec shows a character that comes in two parts, such as an accented letter or a line of a frame in a large output. Before, it showed two or more replacement characters instead. The same is true for a log or a file that is followed.
 
 * ui: The page of an object asks the servers only for the objects that the object owns: at once after a change that you make on the page, and at most every ten seconds for the changes of others. Before, it read all objects of all kinds in all namespaces after each event of the object, which was slow in a region with many objects.
 
