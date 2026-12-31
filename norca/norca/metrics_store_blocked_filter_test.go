@@ -482,6 +482,7 @@ func TestCollectBlocked_NamesNode(t *testing.T) {
 		"the instance":     {&structs.Constraint{LTarget: "${meta.norca.instance}", RTarget: "workers-1", Operand: "="}, false},
 		"one of instances": {&structs.Constraint{LTarget: "workers-1,workers-2", RTarget: "${meta.norca.instance}", Operand: structs.ConstraintSetContains}, false},
 		"the name":         {&structs.Constraint{LTarget: "${node.unique.name}", RTarget: "workers-1", Operand: "="}, false},
+		"the cgroups":      {&structs.Constraint{LTarget: "${attr.unique.cgroup.version}", RTarget: "v2", Operand: "="}, true},
 		"another instance": {&structs.Constraint{LTarget: "${meta.norca.instance}", RTarget: "workers-2", Operand: "!="}, true},
 		"the memory":       {&structs.Constraint{LTarget: "${attr.memory.totalbytes}", RTarget: "8000", Operand: ">="}, true},
 	} {
@@ -495,6 +496,7 @@ func TestCollectBlocked_NamesNode(t *testing.T) {
 				node.Name = fmt.Sprint("workers-", 1+i)
 				node.Meta[structs.NodeMetaNodeGroup], node.Meta[structs.NodeMetaInstance] = "workers", node.Name
 				node.Attributes["memory.totalbytes"] = fmt.Sprint(8000 - i)
+				node.Attributes["unique.cgroup.version"] = "v2"
 				must.NoError(t, node.ComputeClass())
 				w.apply(structs.NodeRegisterRequestType, &structs.NodeRegisterRequest{Node: node})
 			}
@@ -638,7 +640,16 @@ func TestNoNewNodeHelps(t *testing.T) {
 		{"colocate", func(tg *structs.TaskGroup) { tg.Colocate = []*structs.AllocAffinity{{Required: true}} }, true},
 		{"missing devices", constraint("${node.unique.id}", "=", "x"), true},
 		{"missing devices", constraint("x", "is", "${attr.unique.hostname}"), true},
+		{"missing devices", constraint("${attr.unique.network.ip-address}", "=", "10.0.0.1"), true},
+		{"missing devices", constraint("${attr.unique.platform.aws.instance-id}", "=", "i-1"), true},
+		{"missing devices", constraint("${attr.nomad.advertise.address}", "=", "10.0.0.1:4646"), true},
 		{"missing devices", constraint("${meta.norca.instance}", "=", "x"), true},
+		// Many nodes can have the same one, whatever its key says
+		{"missing devices", constraint("${attr.unique.cgroup.version}", "=", "v2"), false},
+		{"missing devices", constraint("${attr.unique.storage.volume}", "=", "/dev/sda1"), false},
+		{"missing devices", constraint("${attr.unique.platform.gce.tag.web}", "=", "true"), false},
+		{"missing devices", constraint("${attr.unique.platform.gce.attr.role}", "=", "web"), false},
+		{"missing devices", constraint("${meta.unique.rack}", "=", "r1"), false},
 		{"missing devices", constraint("${meta.norca.instance}", "!=", "x"), false},
 		{"missing devices", constraint("${attr.unique.hostname}", "=", "${meta.norca.instance}"), false},
 		{"missing devices", constraint("${attr.memory.totalbytes}", "=", "8000"), false},

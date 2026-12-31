@@ -341,3 +341,35 @@ func TestNode_ComputedClass_OutsideClass(t *testing.T) {
 		})
 	}
 }
+
+func TestTargetScope(t *testing.T) {
+	ci.Parallel(t)
+	for target, want := range map[string]NodeValueScope{
+		"linux":                                          NodeValueOfClass,
+		"${attr.kernel.name}":                            NodeValueOfClass,
+		"${node.class}":                                  NodeValueOfClass,
+		"${attr.memory.totalbytes}":                      NodeValueMeasured,
+		"${meta.norca.instance}":                         NodeValueOfMachine,
+		"${attr.unique.cgroup.version}":                  NodeValueUnique,
+		"${attr.unique.cgroup.mountpoint}":               NodeValueUnique,
+		"${attr.unique.storage.volume}":                  NodeValueUnique,
+		"${attr.unique.driver.vm.pool.x}":                NodeValueUnique,
+		"${meta.unique.rack}":                            NodeValueUnique,
+		"${meta.unique.hostname}":                        NodeValueUnique,
+		"${attr.unique.platform.gce.tag.a}":              NodeValueUnique,
+		"${attr.unique.platform.gce.attr.a}":             NodeValueUnique,
+		"${attr.unique.platform.azure.tag.a}":            NodeValueUnique,
+		"${node.unique.id}":                              NodeValueName,
+		"${node.unique.name}":                            NodeValueName,
+		"${attr.unique.hostname}":                        NodeValueName,
+		"${attr.unique.network.ip-address}":              NodeValueName,
+		"${attr.unique.consul.name}":                     NodeValueName,
+		"${attr.unique.platform.aws.instance-id}":        NodeValueName,
+		"${attr.unique.platform.gce.network.default.ip}": NodeValueName,
+		"${attr.nomad.advertise.address}":                NodeValueName,
+		"${attr.norca.alloc_migrate.address}":            NodeValueName,
+		"${node.class}-${attr.unique.hostname}-${attr.unique.cgroup.version}": NodeValueName,
+	} {
+		must.Eq(t, want, TargetScope(target), must.Sprint(target))
+	}
+}

@@ -62,7 +62,7 @@ func constraintsOfNewNode(job *structs.Job, tg *structs.TaskGroup) (constraints 
 	isPossible, isKnown = true, true
 	for _, c := range slices.Concat(job.Constraints, taskGroupConstraints(tg).constraints) {
 		switch max(structs.TargetScope(c.LTarget), structs.TargetScope(c.RTarget)) {
-		case structs.NodeValueUnique:
+		case structs.NodeValueUnique, structs.NodeValueName:
 			isKnown = false
 			continue
 		case structs.NodeValueOfMachine:
@@ -83,7 +83,8 @@ func constraintsOfNewNode(job *structs.Job, tg *structs.TaskGroup) (constraints 
 }
 
 // NamesNode returns whether the constraint asks for one of the nodes that it names, by a
-// value that no new node has.
+// value that no new node has. A key of the unique namespace alone does not say so: many nodes
+// can have the same value there, and a new one too.
 func NamesNode(c *structs.Constraint) bool {
 	switch c.Operand {
 	case "=", "==", "is", structs.ConstraintSetContains, structs.ConstraintSetContainsAll, structs.ConstraintSetContainsAny:
@@ -92,11 +93,15 @@ func NamesNode(c *structs.Constraint) bool {
 	return false
 }
 
-// asksForOwnValue returns whether the constraint compares a value that is unique to a node or
-// a machine with a literal, and not with another value of the same node.
+// asksForOwnValue returns whether the constraint compares a name of a node, or a value that
+// node scaling gave to one machine, with a literal, and not with another value of the same node.
 func asksForOwnValue(c *structs.Constraint) bool {
 	isOwn := func(target, other string) bool {
-		return structs.TargetScope(target) >= structs.NodeValueOfMachine && !strings.Contains(other, "${")
+		if strings.Contains(other, "${") {
+			return false
+		}
+		scope := structs.TargetScope(target)
+		return scope == structs.NodeValueOfMachine || scope == structs.NodeValueName
 	}
 	return isOwn(c.LTarget, c.RTarget) || isOwn(c.RTarget, c.LTarget)
 }

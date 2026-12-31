@@ -31,8 +31,13 @@ const (
 	// NodeValueOfMachine is given by node scaling to each machine that it makes.
 	NodeValueOfMachine
 
-	// NodeValueUnique is unique to a node.
+	// NodeValueUnique has a key of the unique namespace, or is a name of a node. The key says
+	// that nodes of one class can differ in it, not that each node has another value: the
+	// version of the cgroups is there too.
 	NodeValueUnique
+
+	// NodeValueName is a name, an ID or an address of a node, which no other node has.
+	NodeValueName
 )
 
 // outsideClass has the attributes and the meta keys that are not part of the computed class,
@@ -41,8 +46,8 @@ const (
 // list, with scopeOfKey: a value that is not in the hash and does not escape gives the
 // answer of one node for others that differ in it.
 var outsideClass = map[string]NodeValueScope{
-	"attr." + NodeAttrAdvertiseAddress:    NodeValueUnique,
-	"attr." + NodeAttrAllocMigrateAddress: NodeValueUnique,
+	"attr." + NodeAttrAdvertiseAddress:    NodeValueName,
+	"attr." + NodeAttrAllocMigrateAddress: NodeValueName,
 
 	"attr.memory.totalbytes":        NodeValueMeasured,
 	"attr.cpu.totalcompute":         NodeValueMeasured,
@@ -61,10 +66,26 @@ var outsideClass = map[string]NodeValueScope{
 func scopeOfKey(key string) NodeValueScope {
 	for _, prefix := range []string{"node.", "attr.", "meta."} {
 		if name, ok := strings.CutPrefix(key, prefix); ok && IsUniqueNamespace(name) {
+			if isNameOfNode(key) {
+				return NodeValueName
+			}
 			return NodeValueUnique
 		}
 	}
 	return outsideClass[key]
+}
+
+// isNameOfNode returns whether the value with this key of the unique namespace is a name, an ID or
+// an address of a node.
+func isNameOfNode(key string) bool {
+	switch key {
+	case "node.unique.id", "node.unique.name", "attr.unique.hostname", "attr.unique.network.ip-address", "attr.unique.consul.name":
+		return true
+	}
+	// A cloud gives names, IDs and addresses there, but the tags and the metadata are those that
+	// the user gave to the machine, or to many of them.
+	name, ok := strings.CutPrefix(key, "attr.unique.platform.")
+	return ok && !strings.Contains(name, ".tag.") && !strings.Contains(name, ".attr.")
 }
 
 // TargetScope returns the scope of the value of a node that the target of a constraint
