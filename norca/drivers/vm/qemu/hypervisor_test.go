@@ -774,6 +774,7 @@ func TestPowerOff_AgainLeavesAPlace(t *testing.T) {
 			time.Sleep(3 * time.Second)
 		}
 		time.Sleep(3 * time.Minute)
+		synctest.Wait()
 		must.MapLen(t, 8, h.pool.hanging)
 		for _, id := range ids {
 			f.on(string(id), func(d *fakeDomain) {
@@ -1964,6 +1965,7 @@ func TestStart_LogHangs(t *testing.T) {
 		start := time.Now()
 		must.ErrorIs(t, h.Start(ctx, s.ID), context.DeadlineExceeded)
 		must.Eq(t, time.Second, time.Since(start))
+		synctest.Wait()
 		must.Eq(t, 1, looks)
 		must.Len(t, creates, f.got(proc(callCreate)))
 		after, err := h.proofs.load(s.ID)
