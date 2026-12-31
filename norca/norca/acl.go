@@ -139,6 +139,29 @@ func (s *Server) Authenticate(ctx *RPCContext, args structs.RequestWithIdentity)
 	return nil
 }
 
+// authenticateAndForward is Authenticate and then forward, for the reads with which a client looks
+// up the rights of a user: a refusal ends the rights that the user has there. done is true if
+// forward has answered the call, with err. If not, authErr says who the caller is not.
+//
+// Authenticate looks into the state of this server before forward waits until the server is the
+// leader and has caught up. What it has found until then can be old, as after the start of the
+// server: it is asked again, and only the second answer counts, a refusal too.
+func (s *Server) authenticateAndForward(ctx *RPCContext, method string, args interface {
+	structs.RPCInfo
+	structs.RequestWithIdentity
+}, reply any) (done bool, authErr, err error) {
+
+	caughtUp := s.isReadyForConsistentReads()
+	authErr = s.Authenticate(ctx, args)
+	if done, err = s.forward(method, args, args, reply); done {
+		return true, nil, err
+	}
+	if !caughtUp && !args.AllowStaleRead() {
+		authErr = s.Authenticate(ctx, args)
+	}
+	return false, authErr, nil
+}
+
 func (s *Server) remoteIPFromRPCContext(ctx *RPCContext) (net.IP, error) {
 	var remoteAddr *net.TCPAddr
 	var ok bool
