@@ -341,13 +341,48 @@ func shouldCreateNodeEval(original, updated *structs.Node) bool {
 		original.Name == updated.Name &&
 		original.NodeClass == updated.NodeClass &&
 		original.NodePool == updated.NodePool &&
-		reflect.DeepEqual(original.Attributes, updated.Attributes) &&
+		equalNodeAttributes(original.Attributes, updated.Attributes) &&
 		reflect.DeepEqual(original.Meta, updated.Meta) &&
-		reflect.DeepEqual(original.Drivers, updated.Drivers) &&
+		equalDrivers(original.Drivers, updated.Drivers) &&
 		reflect.DeepEqual(original.HostVolumes, updated.HostVolumes) &&
 		equalCSINodePlugins(original.CSINodePlugins, updated.CSINodePlugins) &&
 		maps.Equal(networkNames(original), networkNames(updated)) &&
 		equalDevices(original, updated))
+}
+
+// equalNodeAttributes returns whether the attributes are the same, but for the space of
+// the pools for VMs. That one changes all day, and tells the scheduler nothing about the
+// allocations of the node. A pool that comes or goes has an attribute of its own,
+// driver.vm.pool.<name>.
+func equalNodeAttributes(a, b map[string]string) bool {
+	matters := func(name string) bool { return !strings.HasPrefix(name, "unique.driver.vm.pool.") }
+	count := 0
+	for name, value := range a {
+		if !matters(name) {
+			continue
+		}
+		if other, ok := b[name]; !ok || other != value {
+			return false
+		}
+		count++
+	}
+	for name := range b {
+		if matters(name) {
+			count--
+		}
+	}
+	return count == 0
+}
+
+// equalDrivers returns whether the drivers say the same about which tasks can start on
+// the node. The time and the text of the last look at the health do not matter.
+func equalDrivers(a, b map[string]*structs.DriverInfo) bool {
+	return maps.EqualFunc(a, b, func(a, b *structs.DriverInfo) bool {
+		if a == nil || b == nil {
+			return a == b
+		}
+		return a.Detected == b.Detected && a.Healthy == b.Healthy && equalNodeAttributes(a.Attributes, b.Attributes)
+	})
 }
 
 // equalCSINodePlugins returns whether the node plugins say the same about which volumes the

@@ -14,6 +14,7 @@ import (
 	"net"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"unicode"
@@ -343,24 +344,48 @@ func envFits(name, value string) bool {
 // character.
 func isNoCharacter(r rune) bool { return r == 0 || r&0xfffe == 0xfffe || r >= 0xfdd0 && r <= 0xfdef }
 
-// EnvLeftOut returns the sorted names of the variables that the file of the environment
-// cannot have, because a shell does not take the name, or systemd the value. The caller
-// tells the user about them. The names can have any characters, so they need quotes in
-// a message.
-func EnvLeftOut(env map[string]string) []string {
+// The user is told so many names of variables, and so many bytes of each. A task can have
+// very many, and very long ones.
+const (
+	mostNames   = 10
+	longestName = 64
+)
+
+// LeftOut names the variables that the file of the environment cannot have, because a shell
+// does not take the name, or systemd the value. It is empty if there is none. A name can
+// have any characters, so each one is in quotes, and all of it is one short line of ASCII.
+// If there are more than mostNames, the end says how many more.
+func LeftOut(env map[string]string) string {
 	var names []string
+	more := 0
 	for _, name := range slices.Sorted(maps.Keys(env)) {
-		if !envFits(name, env[name]) {
-			names = append(names, name)
+		if envFits(name, env[name]) {
+			continue
 		}
+		if len(names) == mostNames {
+			more++
+			continue
+		}
+		if len(name) > longestName {
+			name = name[:longestName] + "..."
+		}
+		names = append(names, strconv.QuoteToASCII(name))
 	}
-	return names
+	text := strings.Join(names, ", ")
+	if more > 0 {
+		text += fmt.Sprintf(" and %d more", more)
+	}
+	return text
 }
 
 // envFile returns the environment as a file that a shell can read with ".", and systemd
-// with EnvironmentFile=.
+// with EnvironmentFile=. Its first line is a comment if something was left out. No name
+// goes on in the next line, because all of them are in quotes, see LeftOut.
 func envFile(env map[string]string) []byte {
 	var buf bytes.Buffer
+	if left := LeftOut(env); left != "" {
+		buf.WriteString("# Norca left out: " + left + "\n")
+	}
 	for _, name := range slices.Sorted(maps.Keys(env)) {
 		if !envFits(name, env[name]) {
 			continue

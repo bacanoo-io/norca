@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/rpc"
 	"reflect"
@@ -5015,6 +5016,26 @@ func TestClientEndpoint_ShouldCreateNodeEval(t *testing.T) {
 		require.False(t, shouldCreateNodeEval(n1, n2))
 	})
 
+	t.Run("text of a driver doesn't require eval", func(t *testing.T) {
+		n1 := mock.Node()
+		n2 := n1.Copy()
+		n2.Drivers["exec"].UpdateTime = time.Now()
+		n2.Drivers["exec"].HealthDescription = "Healthy. The pool \"fast\" cannot be used"
+		n2.Drivers["exec"].Attributes = map[string]string{}
+
+		require.False(t, shouldCreateNodeEval(n1, n2))
+	})
+
+	t.Run("space of a pool for VMs doesn't require eval", func(t *testing.T) {
+		n1 := vmPoolNode()
+		n2 := n1.Copy()
+		for _, attributes := range []map[string]string{n2.Attributes, n2.Drivers[structs.VMDriver].Attributes} {
+			attributes["unique.driver.vm.pool.local.free_bytes"] = "840"
+			attributes["unique.driver.vm.pool.local.total_bytes"] = "1100"
+		}
+		require.False(t, shouldCreateNodeEval(n1, n2))
+	})
+
 	t.Run("health check of a CSI plugin doesn't require eval", func(t *testing.T) {
 		n1 := mock.Node()
 		n1.CSINodePlugins = map[string]*structs.CSIInfo{"ebs": {PluginID: "ebs", Healthy: true,
@@ -5049,6 +5070,36 @@ func TestClientEndpoint_ShouldCreateNodeEval(t *testing.T) {
 		{
 			"drivers health changed",
 			func(n *structs.Node) { n.Drivers["exec"].Detected = false },
+		},
+		{
+			"driver is not healthy any more",
+			func(n *structs.Node) { n.Drivers["exec"].Healthy = false },
+		},
+		{
+			"driver is gone",
+			func(n *structs.Node) { delete(n.Drivers, "exec") },
+		},
+		{
+			"attribute has another value",
+			func(n *structs.Node) { n.Attributes["kernel.name"] = "other" },
+		},
+		{
+			"attribute is gone",
+			func(n *structs.Node) { delete(n.Attributes, "kernel.name") },
+		},
+		{
+			"another attribute instead",
+			func(n *structs.Node) { delete(n.Attributes, "kernel.name"); n.Attributes["kernel.other"] = "linux" },
+		},
+		{
+			"attribute of a driver",
+			func(n *structs.Node) { n.Drivers["exec"].Attributes = map[string]string{"driver.exec.new": "1"} },
+		},
+		{
+			"new pool for VMs",
+			func(n *structs.Node) {
+				n.Attributes["driver.vm.pool.fast"], n.Attributes["unique.driver.vm.pool.fast.total_bytes"] = "1", "1000"
+			},
 		},
 		{
 			"new drivers",
@@ -5089,6 +5140,55 @@ func TestClientEndpoint_ShouldCreateNodeEval(t *testing.T) {
 			require.Truef(t, shouldCreateNodeEval(n1, n2), "node changed but without node eval: %v", pretty.Diff(n1, n2))
 		})
 	}
+}
+
+// vmPoolNode returns a node with a pool for VMs, as a client registers it.
+func vmPoolNode() *structs.Node {
+	node := mock.Node()
+	attributes := map[string]string{"driver.vm.pool.local": "1",
+		"unique.driver.vm.pool.local.total_bytes": "1000", "unique.driver.vm.pool.local.free_bytes": "900"}
+	maps.Copy(node.Attributes, attributes)
+	node.Drivers[structs.VMDriver] = &structs.DriverInfo{Detected: true, Healthy: true, Attributes: attributes}
+	return node
+}
+
+// The free space of a pool changes all day. That gives no work to the scheduler. A pool that
+// goes or comes back does, and its health too.
+func TestClientEndpoint_Register_PoolsForVMs(t *testing.T) {
+	ci.Parallel(t)
+	s, cleanup := TestServer(t, func(c *Config) { c.NumSchedulers = 0 })
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+
+	node, secret := vmPoolNode(), ""
+	register := func(change func(attributes map[string]string)) int {
+		t.Helper()
+		if change != nil {
+			node = node.Copy()
+			change(node.Attributes)
+			change(node.Drivers[structs.VMDriver].Attributes)
+		}
+		var resp structs.NodeUpdateResponse
+		must.NoError(t, s.RPC("Node.Register", &structs.NodeRegisterRequest{Node: node.Copy(),
+			WriteRequest: structs.WriteRequest{Region: "global", AuthToken: secret}}, &resp))
+		secret = node.SecretID
+		return len(resp.EvalIDs)
+	}
+	register(nil)
+	job := mock.SystemJob()
+	must.NoError(t, s.State().UpsertJob(structs.MsgTypeTestSetup, 1000, nil, job))
+	alloc := mock.Alloc()
+	alloc.NodeID = node.ID
+	must.NoError(t, s.State().UpsertJob(structs.MsgTypeTestSetup, 1001, nil, alloc.Job))
+	must.NoError(t, s.State().UpsertAllocs(structs.MsgTypeTestSetup, 1002, []*structs.Allocation{alloc}))
+
+	must.Zero(t, register(nil))
+	must.Zero(t, register(func(a map[string]string) { a["unique.driver.vm.pool.local.free_bytes"] = "840" }))
+	stored, err := s.State().NodeByID(nil, node.ID)
+	must.NoError(t, err)
+	must.Eq(t, "840", stored.Attributes["unique.driver.vm.pool.local.free_bytes"])
+	must.Eq(t, 2, register(func(a map[string]string) { delete(a, "driver.vm.pool.local") }))
+	must.Eq(t, 2, register(func(a map[string]string) { a["driver.vm.pool.local"] = "1" }))
 }
 
 func TestClientEndpoint_UpdateAlloc_Evals_ByTrigger(t *testing.T) {

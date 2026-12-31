@@ -21,7 +21,9 @@ import (
 )
 
 const (
-	maxLogTail = 64 << 10 // is read
+	// So much of each part is read. virtlogd begins a new part after 2 MiB. With less, the
+	// line with the signal that ended QEMU could be missed.
+	maxLogTail = 2 << 20
 	// What goes on to the log of the agent, with an end for each line.
 	maxLogLines = 20
 	maxLogText  = 4 << 10

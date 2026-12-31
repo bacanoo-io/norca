@@ -44,7 +44,8 @@ type SelectOptions struct {
 
 	// Update is the allocation that is updated in place on the node of the
 	// stack. As long as it uses no more than before, it is not asked whether
-	// the node has room for it: it runs there. The constraints are checked.
+	// the node has room for it: it runs there. The constraints are checked, but
+	// for those on what the driver of VMs says of the node.
 	Update *structs.Allocation
 
 	// NodeFilter, when set, is a hard filter on the nodes of the stack and
@@ -210,7 +211,9 @@ func (s *GenericStack) Select(tg *structs.TaskGroup, options *SelectOptions) *Ra
 	s.taskGroupDevices.held = options.holdsDevices()
 	s.taskGroupNode.group = tg.Name
 	s.taskGroupNode.inPlace = options.inPlace()
-	s.wrappedChecks.held = options.holdsDevices() && s.taskGroupDevices.requiresDevices
+	s.jobConstraint.inPlace, s.taskGroupConstraint.inPlace = options.inPlace(), options.inPlace()
+	s.wrappedChecks.jobHeld = s.jobConstraint.leavesOut()
+	s.wrappedChecks.held = options.holdsDevices() && s.taskGroupDevices.requiresDevices || s.taskGroupConstraint.leavesOut()
 	s.taskGroupHostVolumes.SetVolumes(options.AllocName, tg.Volumes)
 	s.taskGroupCSIVolumes.SetVolumes(options.AllocName, tg.Volumes)
 	s.taskGroupCSIVolumes.update = options.Update
@@ -511,7 +514,9 @@ func (s *SystemStack) Select(tg *structs.TaskGroup, options *SelectOptions) *Ran
 	s.taskGroupDevices.held = options.holdsDevices()
 	s.taskGroupNode.group = tg.Name
 	s.taskGroupNode.inPlace = options.inPlace()
-	s.wrappedChecks.held = options.holdsDevices() && s.taskGroupDevices.requiresDevices
+	s.jobConstraint.inPlace, s.taskGroupConstraint.inPlace = options.inPlace(), options.inPlace()
+	s.wrappedChecks.jobHeld = s.jobConstraint.leavesOut()
+	s.wrappedChecks.held = options.holdsDevices() && s.taskGroupDevices.requiresDevices || s.taskGroupConstraint.leavesOut()
 	s.taskGroupHostVolumes.SetVolumes(options.AllocName, tg.Volumes)
 	s.taskGroupCSIVolumes.SetVolumes(options.AllocName, tg.Volumes)
 	s.taskGroupCSIVolumes.update = options.Update

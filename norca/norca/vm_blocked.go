@@ -95,6 +95,29 @@ func checkBlockedVMImages(snap *state.StateSnapshot, stored, job *structs.Job, r
 	return &blockedVMImageError{strings.Join(texts, "; ")}
 }
 
+// validateBlockedVMImages is checkBlockedVMImages for a job that is only looked at, with the
+// counts that Job.Register would give it. A job that is wrong otherwise can miss what the
+// comparison with the stored job needs, so it is only checked if it is new.
+func (s *Server) validateBlockedVMImages(job *structs.Job, valid bool) error {
+	if !jobHasVM(job) {
+		return nil
+	}
+	snap, err := s.State().Snapshot()
+	if err != nil {
+		return err
+	}
+	stored, err := snap.JobByID(nil, job.Namespace, job.ID)
+	if err != nil {
+		return err
+	}
+	if stored != nil && !valid {
+		return nil
+	}
+	job = job.Copy()
+	keepScaledCounts(stored, job, false, false)
+	return checkBlockedVMImages(snap, stored, job, false)
+}
+
 // blockedRevert says why an automatic revert from the current version of a job to
 // another one would start a VM from a blocked image, "" if it does not.
 func (s *Server) blockedRevert(current, target *structs.Job) string {

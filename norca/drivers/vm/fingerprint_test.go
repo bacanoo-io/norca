@@ -52,6 +52,7 @@ func TestFingerprint(t *testing.T) {
 			"driver.vm.network.bridge":                "1",
 			"driver.vm.network.cni":                   "1",
 			"unique.driver.vm.migration_address":      "10.9.0.4",
+			"driver.vm.pool.local":                    "1",
 			"unique.driver.vm.pool.local.total_bytes": "1000",
 			"unique.driver.vm.pool.local.free_bytes":  "500",
 		}
@@ -152,6 +153,14 @@ func TestFingerprint_Pools(t *testing.T) {
 		must.Eq(t, drivers.HealthStateHealthy, fp.Health)
 		must.StrContains(t, fp.HealthDescription, `"fast" cannot be used: it is not mounted`)
 		must.MapNotContainsKey(t, sent, "unique.driver.vm.pool.fast.free_bytes")
+		must.MapNotContainsKey(t, sent, "driver.vm.pool.fast")
+		must.Eq(t, "1", sent["driver.vm.pool.local"])
+
+		// Jobs can name a pool as long as it can be used.
+		h.disks.setSpace(store.PoolSpace{Name: "fast", TotalBytes: 1000}, store.PoolSpace{Name: "local", Problem: "it is not mounted"})
+		a.fingerprint(t.Context(), sent)
+		must.Eq(t, "1", sent["driver.vm.pool.fast"])
+		must.Eq(t, "", sent["driver.vm.pool.local"]) // the client deletes it
 
 		h.disks.setSpace(away)
 		fp = a.fingerprint(t.Context(), sent)

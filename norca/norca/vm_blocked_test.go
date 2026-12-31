@@ -102,6 +102,44 @@ func TestBlockedVMImage_EverySubmission(t *testing.T) {
 	}
 }
 
+// A job that Job.Register would refuse because of a blocked image is not valid, with the
+// same text. One that starts no VM is.
+func TestBlockedVMImage_Validate(t *testing.T) {
+	ci.Parallel(t)
+	c, cleanup := vmJobServer(t)
+	defer cleanup()
+
+	running := vmJob(func(tg *structs.TaskGroup, _ *structs.Task) {
+		tg.Count = 2
+		tg.Scaling = &structs.ScalingPolicy{Type: structs.ScalingPolicyTypeHorizontal, Min: 1, Max: 9, Enabled: true}
+	})
+	_, err := c.registerVMJob(running)
+	must.NoError(t, err)
+	must.NoError(t, c.scaleVMJob(running, 1))
+	c.blockVMImages(testVMImageDigest)
+
+	resp := c.validateJob(vmJob(nil))
+	must.Eq(t, []string{`group "vm", task "vm": ` + blockedBySomeone}, resp.ValidationErrors)
+	must.StrContains(t, resp.Error, blockedBySomeone)
+
+	// Together with what else is wrong.
+	resp = c.validateJob(vmJob(func(_ *structs.TaskGroup, task *structs.Task) { task.User = "x" }))
+	must.Len(t, 2, resp.ValidationErrors)
+	must.StrContains(t, resp.Error, blockedBySomeone)
+
+	// A job that is wrong cannot be compared with the stored one.
+	wrong := vmJob(func(_ *structs.TaskGroup, task *structs.Task) { task.LogConfig = nil })
+	wrong.ID = running.ID
+	resp = c.validateJob(wrong)
+	must.StrContains(t, resp.Error, "Missing Log Config")
+	must.StrNotContains(t, resp.Error, "blocked")
+
+	// It keeps the count that the scaling policy has set, which is less than that of the file.
+	must.Eq(t, "", c.validateJob(running).Error)
+	running.TaskGroups[0].Scaling = nil
+	must.StrContains(t, c.validateJob(running).Error, blockedBySomeone)
+}
+
 // What starts no VM passes: a VM that runs goes on, and its job can get smaller.
 func TestBlockedVMImage_OnlyWhatStartsVMs(t *testing.T) {
 	ci.Parallel(t)

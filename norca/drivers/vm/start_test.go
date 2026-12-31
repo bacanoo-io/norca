@@ -10,11 +10,9 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	"github.com/hashicorp/go-hclog"
 	"github.com/shoenig/test/must"
@@ -268,27 +266,6 @@ func instanceID(t *testing.T, seed []byte) string {
 	return rest[:36]
 }
 
-// The event goes into the state of the servers, so it does not grow with the environment.
-func TestStart_ManyVariablesLeftOut(t *testing.T) {
-	ci.Parallel(t)
-	bubble(t, func(t *testing.T, h *host) {
-		a := newAgent(t, h)
-		a.start(newConfig(t, h, func(cfg *drivers.TaskConfig, _ *TaskConfig) {
-			cfg.Env["A-"+strings.Repeat("\u00e9", 1000)] = "a"
-			for i := range 100 {
-				cfg.Env[fmt.Sprintf("B-%d", i)] = "b"
-			}
-		}))
-		told := a.told()
-		at := slices.IndexFunc(told, func(text string) bool { return strings.Contains(text, "variables") })
-		must.NonNegative(t, at)
-		must.StrContains(t, told[at], `"B-0"`)
-		must.StrContains(t, told[at], "and 91 more")
-		must.Less(t, 1000, len(told[at]))
-		must.True(t, utf8.ValidString(told[at]))
-	})
-}
-
 func TestStart_DoesNotLogContent(t *testing.T) {
 	ci.Parallel(t)
 	bubble(t, func(t *testing.T, h *host) {
@@ -528,4 +505,26 @@ func TestCreateIn_WhileTheDirectoryGoes(t *testing.T) {
 		must.NoError(t, file.Close())
 		must.NoError(t, os.Remove(file.Name()))
 	}
+}
+
+// The user is told which variables the guest does not get, and never what is in them.
+// The event goes into the state of the servers, so it does not grow with the environment.
+func TestStart_TellsWhatIsLeftOut(t *testing.T) {
+	bubble(t, func(t *testing.T, h *host) {
+		a := newAgent(t, h)
+		a.start(newConfig(t, h, func(c *drivers.TaskConfig, _ *TaskConfig) {
+			c.Env["KEYSTORE"] = "s3cret\xff"
+			c.Env["a.b\nx"] = "s3cret"
+			c.Env["BIG"] = strings.Repeat("s3cret", 128<<10)
+			for i := range 100 {
+				c.Env[fmt.Sprintf("z-%03d", i)] = "s3cret"
+			}
+		}))
+		told := strings.Join(a.told(), "\n")
+		must.StrContains(t, told, `systemd cannot take them: "BIG", "KEYSTORE", "a.b\nx", "z-000"`)
+		must.StrContains(t, told, `"z-006" and 93 more`)
+		must.StrNotContains(t, told, "z-007")
+		must.StrNotContains(t, told, "RUNNER_POOL")
+		must.StrNotContains(t, told+h.log.String(), "s3cret")
+	})
 }

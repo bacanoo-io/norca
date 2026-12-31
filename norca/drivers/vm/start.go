@@ -475,28 +475,10 @@ func (s *start) seedContent() (*seed.Content, error) {
 	if err := errors.Join(seed.CheckUserData(c.UserData), seed.CheckEnv(c.Env)); err != nil {
 		return nil, err
 	}
-	if left := seed.EnvLeftOut(c.Env); len(left) > 0 {
-		s.d.tell(s.cfg, "The guest does not get these variables, because a shell or systemd cannot take them: "+firstNames(left))
+	if left := seed.LeftOut(c.Env); left != "" {
+		s.d.tell(s.cfg, "The guest does not get these variables, because a shell or systemd cannot take them: "+left)
 	}
 	return c, nil
-}
-
-// firstNames returns some of the names with quotes, for an event that stays small. A name can
-// have any characters.
-func firstNames(names []string) string {
-	const most, longest = 10, 64
-	var quoted []string
-	for _, name := range names[:min(len(names), most)] {
-		if len(name) > longest {
-			name = name[:longest] + "..."
-		}
-		quoted = append(quoted, strconv.QuoteToASCII(name))
-	}
-	text := strings.Join(quoted, ", ")
-	if more := len(names) - most; more > 0 {
-		text += fmt.Sprintf(" and %d more", more)
-	}
-	return text
 }
 
 // guestEnv returns the environment of the task with the directories as they are in the

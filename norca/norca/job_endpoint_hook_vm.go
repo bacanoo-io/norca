@@ -144,6 +144,9 @@ func vmConstraints(tg *structs.TaskGroup, config *structs.VMTaskConfig) []*struc
 	if config.QEMUMachine != "" {
 		attributes = append(attributes, "qemu.machine."+config.QEMUMachine)
 	}
+	if config.Pool != "" {
+		attributes = append(attributes, "pool."+config.Pool)
+	}
 	if len(tg.Networks) > 0 && isCNIMode(tg.Networks[0].Mode) {
 		attributes = append(attributes, "network.cni")
 	}
@@ -206,6 +209,7 @@ func (h jobVMHook) Validate(job *structs.Job) ([]error, error) {
 					"because all ports of the group go to the VM: put each VM into a group of its own", vm.Name, task.Name))
 			}
 			fail(task.Name, checkVMTask(task)...)
+			fail(task.Name, checkVMFiles(tg, task)...)
 
 			config, configErr := structs.ParseVMTaskConfig(task.Config)
 			if configErr != nil {
@@ -243,6 +247,11 @@ func vmError(group, task string, err error) error {
 // source has it now.
 var errNoVMImageDigest = errors.New("config.image: the source has this image only since a moment ago: submit the job again")
 
+// errOldVMImageDigest says that the source has the image with another digest, and that no
+// stored version of the job has this one.
+var errOldVMImageDigest = errors.New("config.image_digest is not the digest that the source has for this image: " +
+	"leave it out, and the servers fill it in")
+
 // checkVMImage checks that the source has the image of a task with the digest
 // of the job.
 //
@@ -279,8 +288,7 @@ func checkVMImage(snap *state.StateSnapshot, job *structs.Job, config *structs.V
 	if err != nil {
 		return nil, fmt.Errorf("config.image: %s", text)
 	}
-	return nil, errors.New("config.image_digest is not the digest that the source has for this image: " +
-		"leave it out, and the servers fill it in")
+	return nil, errOldVMImageDigest
 }
 
 // storedVMImages returns a function that reports whether a stored version of the job
@@ -333,7 +341,17 @@ func checkVMGroup(tg *structs.TaskGroup, vm *structs.Task) (errs []error) {
 		if service.MTLS != nil {
 			fail("service %q: mtls is not possible beside a VM: use certificates in the guest", service.Name)
 		}
+		// The services of the other tasks name their task.
+		usesVM := func(task string) bool { return task == vm.Name || task == "" }
+		const noDriverAddress = `address_mode = "driver" is not possible with a VM, because its driver has no address: ` +
+			`leave address_mode out, or use "host"`
+		if service.AddressMode == structs.AddressModeDriver && usesVM(service.TaskName) {
+			fail("service %q: "+noDriverAddress, service.Name)
+		}
 		for _, check := range service.Checks {
+			if check.AddressMode == structs.AddressModeDriver && usesVM(check.TaskName) {
+				fail("check %q of the service %q: "+noDriverAddress, check.Name, service.Name)
+			}
 			if check.Type == structs.ServiceCheckScript && check.TaskName == vm.Name {
 				fail(`check %q of the service %q: the type "script" is not possible with a VM: use "tcp", "http" or "grpc"`, check.Name, service.Name)
 			}
@@ -359,6 +377,13 @@ func checkVMTask(task *structs.Task) (errs []error) {
 
 	if task.User != "" {
 		fail("user is not possible with a VM: the users are those of the guest")
+	}
+	if task.KillSignal != "" {
+		fail("kill_signal is not possible with a VM: the guest gets no signal. It is asked to shut down, and turned off after kill_timeout")
+	}
+	if task.KillExitDone {
+		fail("kill_exit_done is not possible with a VM: a guest that shuts down because Norca asks has the exit code 0 too, " +
+			"so work that was interrupted would count as done")
 	}
 	if len(task.VolumeMounts) > 0 {
 		fail("volume_mount is not possible with a VM: files come into the guest by a template or an artifact")
