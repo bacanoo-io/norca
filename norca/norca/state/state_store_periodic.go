@@ -25,7 +25,7 @@ func (s *StateStore) SkipPeriodicLaunch(msgType structs.MessageType, index uint6
 		return nil
 	}
 	skipped := *last
-	skipped.Launch, skipped.ModifyIndex = req.Launch, index
+	skipped.Launch, skipped.SkipReason, skipped.ModifyIndex = req.Launch, req.Reason, index
 	if err := txn.Insert("periodic_launch", &skipped); err != nil {
 		return fmt.Errorf("launch insert failed: %w", err)
 	}

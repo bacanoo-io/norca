@@ -1446,6 +1446,7 @@ func (s *Server) setupDeploymentWatcher() error {
 		deploymentwatcher.CrossDeploymentUpdateBatchDuration,
 	)
 	s.deploymentWatcher.SetAutoRevertAnyStable(s.config.AutoRevertAnyStable)
+	s.deploymentWatcher.SetRevertRefusal(s.blockedRevert)
 
 	return nil
 }
