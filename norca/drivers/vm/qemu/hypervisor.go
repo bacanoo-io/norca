@@ -69,6 +69,7 @@ type Hypervisor struct {
 	sys       system
 	boot      func() (string, error)
 	kernelLog func(func(message string)) error
+	lastRun   func(virt.VMID) (string, error)
 	free      func(path string) (uint64, error)
 
 	spacePause time.Duration
@@ -78,6 +79,7 @@ type Hypervisor struct {
 	starting map[virt.VMID]int
 	waiting  map[virt.VMID]bool // for space, true if somebody asked since the last look
 	readings map[virt.VMID]*reading
+	logLooks map[virt.VMID]chan struct{} // closed when the look at the log ends
 	warned   bool
 }
 
@@ -99,12 +101,13 @@ func New(cfg Config, log hclog.Logger) (*Hypervisor, error) {
 	sys := system{root: "/"}
 	return &Hypervisor{
 		nodeID: cfg.NodeID, partition: partition, log: log, pool: p, proofs: proofs{cfg.RunDir},
-		sys: sys, boot: sys.bootID, kernelLog: kernelLog, free: freeBytes,
+		sys: sys, boot: sys.bootID, kernelLog: kernelLog, lastRun: sys.lastRun, free: freeBytes,
 		spacePause: spacePause,
 		cluesLimit: cluesLimit,
 		starting:   map[virt.VMID]int{},
 		waiting:    map[virt.VMID]bool{},
 		readings:   map[virt.VMID]*reading{},
+		logLooks:   map[virt.VMID]chan struct{}{},
 	}, nil
 }
 
@@ -340,7 +343,13 @@ func (h *Hypervisor) Start(ctx context.Context, id virt.VMID) error {
 
 	refused := make(chan error, 1)
 	asked := make(chan struct{}, 1)
-	logBefore := runMark(h.sys.lastRun(id))
+	// Without it, what the log says about an earlier run could be taken for the end of this
+	// one. So the VM does not start then.
+	earlier, err := h.logOf(ctx, id)
+	if err != nil {
+		return named("starting", id, err)
+	}
+	logBefore := runMark(earlier)
 	err = h.pool.start(ctx, func(l *golibvirt.Libvirt) error {
 		dom, a, err := ask(l, id)
 		if err != nil {
@@ -381,7 +390,9 @@ func (h *Hypervisor) Start(ctx context.Context, id virt.VMID) error {
 	}
 	// After an answer the function has ended, and the VM does not run.
 	if isAnswer(err) && len(asked) > 0 {
-		err = withLog(err, h.sys.runOf(id, &proof{LogBefore: logBefore}))
+		if run, unread := h.logOf(ctx, id); unread == nil && runMark(run) != logBefore {
+			err = withLog(err, run)
+		}
 		left := h.sys.waitGone(ctx, id, nil)
 		if left == nil {
 			left = h.change(id, func(p *proof) { p.Ended, p.Reason = true, virt.ReasonFailed })

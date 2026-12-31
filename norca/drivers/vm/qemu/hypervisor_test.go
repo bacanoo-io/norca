@@ -439,9 +439,13 @@ func TestReason_RotatedLog(t *testing.T) {
 			f.write(logDir+id+".log", tc.log)
 			mustEnd(t, h, s.ID, tc.exp)
 			if name == "between the signal and the end" {
-				must.Eq(t, tc.older+tc.log, h.sys.lastRun(s.ID))
+				run, err := h.sys.lastRun(s.ID)
+				must.NoError(t, err)
+				must.Eq(t, tc.older+tc.log, run)
 				f.remove(logDir + id + ".log")
-				must.StrContains(t, h.sys.lastRun(s.ID), signal, must.Sprint("the new part is not there yet"))
+				run, err = h.sys.lastRun(s.ID)
+				must.NoError(t, err)
+				must.StrContains(t, run, signal, must.Sprint("the new part is not there yet"))
 			}
 		})
 	}
@@ -1927,6 +1931,88 @@ func TestEvents_LogsHangAndReaderLeaves(t *testing.T) {
 		for range events {
 		}
 		must.Zero(t, time.Since(start))
+	})
+}
+
+// Without its place in the log a start could take the end of an earlier run for its own.
+func TestStart_LogHangs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, h, _ := testHypervisor(t)
+		s, id := startVM(t, h)
+		crash(f, id)
+		mustEnd(t, h, s.ID, virt.ReasonCrashed)
+		before, err := h.proofs.load(s.ID)
+		must.NoError(t, err)
+
+		goOn := make(chan struct{})
+		looks := 0
+		h.lastRun = func(id virt.VMID) (string, error) {
+			if id == s.ID {
+				looks++
+				<-goOn
+			}
+			return h.sys.lastRun(id)
+		}
+		creates := len(f.got(proc(callCreate)))
+		for range 2 {
+			start := time.Now()
+			must.ErrorIs(t, h.Start(t.Context(), s.ID), errSlowLog)
+			must.Eq(t, cluesLimit, time.Since(start))
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		start := time.Now()
+		must.ErrorIs(t, h.Start(ctx, s.ID), context.DeadlineExceeded)
+		must.Eq(t, time.Second, time.Since(start))
+		must.Eq(t, 1, looks)
+		must.Len(t, creates, f.got(proc(callCreate)))
+		after, err := h.proofs.load(s.ID)
+		must.NoError(t, err)
+		must.Eq(t, before, after)
+		mustEnd(t, h, s.ID, virt.ReasonCrashed)
+		_, other := startVM(t, h)
+		must.True(t, f.alive(other))
+
+		// The first look began before the last start, so it is not used.
+		close(goOn)
+		must.NoError(t, h.Start(t.Context(), s.ID))
+		must.Eq(t, 2, looks)
+		must.True(t, f.alive(id))
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		must.MapEmpty(t, h.logLooks)
+	})
+}
+
+func TestStart_LogUnread(t *testing.T) {
+	f, h, _ := testHypervisor(t)
+	s := testSpec(t)
+	must.NoError(t, h.Define(t.Context(), s))
+	h.lastRun = func(virt.VMID) (string, error) { return "", os.ErrPermission }
+	must.ErrorIs(t, h.Start(t.Context(), s.ID), os.ErrPermission)
+	must.SliceEmpty(t, f.got(proc(callCreate)))
+}
+
+// libvirt refused the start, and the log hangs when it could say more.
+func TestStart_FailsAndLogHangs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, h, _ := testHypervisor(t)
+		s := testSpec(t)
+		must.NoError(t, h.Define(t.Context(), s))
+		must.NoError(t, os.Remove(s.Disks[0].Path))
+		goOn := make(chan struct{})
+		defer close(goOn)
+		h.lastRun = func(virt.VMID) (string, error) {
+			if len(f.got(proc(callCreate))) > 0 {
+				<-goOn
+			}
+			return "", nil
+		}
+		start := time.Now()
+		err := h.Start(t.Context(), s.ID)
+		must.ErrorContains(t, err, errInternal.Message)
+		must.Eq(t, cluesLimit, time.Since(start))
+		mustEnd(t, h, s.ID, virt.ReasonFailed)
 	})
 }
 

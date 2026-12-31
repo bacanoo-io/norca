@@ -118,6 +118,7 @@ func (f *fakeHost) hypervisor(runDir string) *Hypervisor {
 	must.NoError(f.t, err)
 	h.pool.dial = f.dial
 	h.sys = system{root: f.root}
+	h.lastRun = h.sys.lastRun
 	h.boot = func() (string, error) {
 		f.lock.Lock()
 		defer f.lock.Unlock()
