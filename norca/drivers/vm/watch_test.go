@@ -467,6 +467,7 @@ func TestReady(t *testing.T) {
 		must.StrNotContains(t, strings.Join(h.History(), " "), "OpenConsole")
 
 		// It says what it knows, also while a ping hangs.
+		synctest.Wait() // a ping of this second is not on its way any more
 		h.Fail("PingGuest", nil)
 		release := h.Hang("PingGuest")
 		time.Sleep(1500 * time.Millisecond)
@@ -657,7 +658,8 @@ func TestStop_Once(t *testing.T) {
 		for range 3 {
 			must.ErrorIs(t, <-results, errTest)
 		}
-		must.Eq(t, calls+1, h.Calls("PowerOff"))
+		// Who asked after the first try had begun got the answer of the second one.
+		must.Between(t, calls+1, h.Calls("PowerOff"), calls+2)
 		begin := time.Now()
 		h.Fail("PowerOff", nil)
 		must.NoError(t, a.StopTask(cfg.ID, 20*time.Second, ""))
@@ -882,10 +884,7 @@ func TestFollow_CallOutlivesTheVM(t *testing.T) {
 		must.Eq(t, "", old.saw(virt.State{Phase: virt.PhaseRunning}, nil))
 		must.Eq(t, virt.PhaseEnded, old.lastState().Phase)
 
-		// The connection of the old card has another MAC.
-		calls := h.net.Calls("Resume")
-		must.False(t, a.serveCard(a.opened(), old))
-		must.Eq(t, calls, h.net.Calls("Resume"))
+		must.False(t, old.isReady())
 		must.False(t, a.ifCurrentNow(old, func() { t.Error("called for an old task") }))
 
 		// While somebody else works with the VM, the task waits for its next turn.
@@ -972,5 +971,88 @@ func TestAskToEnd_FirstQuestion(t *testing.T) {
 			must.Eq(t, tc.want, h.Calls("ShutdownGuest")-agent)
 			must.Eq(t, tc.want, h.Calls("Shutdown")-button)
 		}
+	})
+}
+
+// A try to stop hangs, and the client asks again meanwhile. The old try says nothing about now.
+func TestStop_AnswerIsNotOlder(t *testing.T) {
+	ci.Parallel(t)
+	bubble(t, func(t *testing.T, h *host) {
+		a := newAgent(t, h)
+		cfg := newConfig(t, h)
+		a.start(cfg)
+		h.Lose()
+		must.Error(t, a.StopTask(cfg.ID, 10*time.Second, ""))
+		h.Return()
+		release := h.Hang("State")
+		time.Sleep(a.times.again + time.Second) // the next try hangs now
+		stopped := make(chan error, 1)
+		go func() { stopped <- a.StopTask(cfg.ID, 10*time.Second, "") }()
+		time.Sleep(a.times.call)
+		must.SliceEmpty(t, a.failures(stopped), must.Sprint("the answer is that of an older try"))
+		release()
+		must.NoError(t, <-stopped)
+	})
+}
+
+func (a *agent) failures(result <-chan error) (errs []error) {
+	synctest.Wait()
+	select {
+	case err := <-result:
+		errs = append(errs, err)
+	default:
+	}
+	return errs
+}
+
+// The guest answers while a stop has the lock of its VM, and never again.
+func TestReady_WhileTheLockIsTaken(t *testing.T) {
+	ci.Parallel(t)
+	bubble(t, func(t *testing.T, h *host) {
+		a := newAgent(t, h)
+		cfg := newConfig(t, h)
+		h.Fail("PingGuest", errTest)
+		handle := a.start(cfg)
+		unlock, err := a.lock(t.Context(), vmOf(cfg))
+		must.NoError(t, err)
+		h.Fail("PingGuest", nil)
+		time.Sleep(1500 * time.Millisecond)
+		h.Fail("PingGuest", errTest)
+		ready, err := a.TaskReady(cfg.ID)
+		must.NoError(t, err)
+		must.True(t, ready)
+		file := readyPath(a.opened(), &task{cfg: cfg, vm: handleState{VMID: vmOf(cfg)}})
+		must.FileNotExists(t, file)
+		unlock()
+		time.Sleep(1500 * time.Millisecond)
+		must.FileExists(t, file)
+		a.stop()
+
+		next := newAgent(t, h)
+		must.NoError(t, next.RecoverTask(handle))
+		synctest.Wait()
+		ready, err = next.TaskReady(cfg.ID)
+		must.NoError(t, err)
+		must.True(t, ready)
+	})
+}
+
+// The turn of the network card is not lost when somebody has the lock for a moment.
+func TestFollow_CardAfterTheLock(t *testing.T) {
+	ci.Parallel(t)
+	bubble(t, func(t *testing.T, h *host) {
+		first := newAgent(t, h)
+		cfg := newConfig(t, h)
+		handle := first.start(cfg)
+		first.stop()
+		a := newAgent(t, h)
+		unlock, err := a.lock(t.Context(), vmOf(cfg))
+		must.NoError(t, err)
+		must.NoError(t, a.RecoverTask(handle))
+		time.Sleep(1500 * time.Millisecond)
+		must.Zero(t, h.net.Calls("Resume"))
+		unlock()
+		time.Sleep(time.Second)
+		must.Eq(t, 1, h.net.Calls("Resume"))
 	})
 }
