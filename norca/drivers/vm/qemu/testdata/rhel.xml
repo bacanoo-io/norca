@@ -95,4 +95,5 @@
     </rng>
     <panic model="isa"></panic>
   </devices>
+  <seclabel type="dynamic" model="apparmor" relabel="yes"></seclabel>
 </domain>

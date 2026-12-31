@@ -78,7 +78,13 @@ type (
 		SuspendToMem  enabledDoc `xml:"pm>suspend-to-mem"`
 		SuspendToDisk enabledDoc `xml:"pm>suspend-to-disk"`
 
-		Devices devicesDoc `xml:"devices"`
+		Devices devicesDoc  `xml:"devices"`
+		Confine *confineDoc `xml:"seclabel"`
+	}
+	confineDoc struct {
+		Type    string `xml:"type,attr"`
+		Model   string `xml:"model,attr"`
+		Relabel string `xml:"relabel,attr"`
 	}
 	metaDoc struct {
 		VM struct {
@@ -293,6 +299,12 @@ func domainXML(s *virt.Spec, h *hostFacts, def *definition) ([]byte, error) {
 	}
 	d.Metadata.VM.XMLName = xml.Name{Space: metadataSpace, Local: "vm"}
 	d.Metadata.VM.Text = string(owner)
+	if h.confine != "" {
+		// It is the default of libvirt. But with security_default_confined = 0 in its
+		// configuration a VM without this element is not confined, and libvirt does not
+		// say that anywhere.
+		d.Confine = &confineDoc{Type: "dynamic", Model: h.confine, Relabel: "yes"}
+	}
 
 	switch s.Firmware {
 	case virt.FirmwareBIOS:

@@ -36,7 +36,7 @@ func goldenSpec() *virt.Spec {
 }
 
 func goldenFacts() *hostFacts {
-	return &hostFacts{machines: []string{"pc-q35-9.0", "pc-q35-rhel9.8.0", "pc-q35-7.2"}, uefi: true}
+	return &hostFacts{machines: []string{"pc-q35-9.0", "pc-q35-rhel9.8.0", "pc-q35-7.2"}, uefi: true, confine: "apparmor"}
 }
 
 func goldenDefinition() *definition {
@@ -100,6 +100,7 @@ func TestDomainXML_Always(t *testing.T) {
 		`<emulatorpin cpuset="0,1">`,
 		`<vcpupin vcpu="1" cpuset="5">`,
 		`<shares>250</shares>`,
+		`<seclabel type="dynamic" model="apparmor" relabel="yes">`,
 	} {
 		must.StrContains(t, got, exp)
 	}

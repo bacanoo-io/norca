@@ -22,6 +22,9 @@ func TestHost_Refuses(t *testing.T) {
 		"QEMU as root": {func(f *fakeHost) {
 			f.capabilities = strings.ReplaceAll(f.capabilities, "+64055:+64055", "+0:+0")
 		}, []string{"runs as root", "set user and group"}},
+		"QEMU with the group of root": {func(f *fakeHost) {
+			f.capabilities = strings.ReplaceAll(f.capabilities, "+64055:+64055", "+64055:+0")
+		}, []string{"the group root", "set user and group"}},
 		"no user": {func(f *fakeHost) {
 			f.capabilities = strings.ReplaceAll(f.capabilities, "<model>dac</model>", "<model>x</model>")
 		}, []string{"which user", "remove security_default_confined"}},
@@ -72,6 +75,23 @@ func TestHost_Capabilities(t *testing.T) {
 	group, err := h.Group(t.Context())
 	must.NoError(t, err)
 	must.Eq(t, 64055, group)
+	must.StrContains(t, defined(t, f, h), `<seclabel type="dynamic" model="apparmor" relabel="yes">`)
+}
+
+// defined returns what libvirt gets as the definition of a VM.
+func defined(t *testing.T, f *fakeHost, h *Hypervisor) (text string) {
+	s := testSpec(t)
+	must.NoError(t, h.Define(t.Context(), s))
+	f.on(string(s.ID), func(d *fakeDomain) { text = d.text })
+	return text
+}
+
+// TestHost_NoConfinement: this host has neither AppArmor nor SELinux.
+func TestHost_NoConfinement(t *testing.T) {
+	f, h, _ := testHypervisor(t)
+	f.capabilities = strings.ReplaceAll(f.capabilities, "<model>apparmor</model>", "<model>none</model>")
+	f.write("/sys/module/apparmor/parameters/enabled", "N")
+	must.StrNotContains(t, defined(t, f, h), `<seclabel type=`)
 }
 
 // TestHost_CapabilitiesOfRocky has SELinux in place of AppArmor, and the types
@@ -89,6 +109,7 @@ func TestHost_CapabilitiesOfRocky(t *testing.T) {
 	group, err := h.Group(t.Context())
 	must.NoError(t, err)
 	must.Eq(t, 107, group)
+	must.StrContains(t, defined(t, f, h), `<seclabel type="dynamic" model="selinux" relabel="yes">`)
 }
 
 func TestHost_NumberedTypes(t *testing.T) {
