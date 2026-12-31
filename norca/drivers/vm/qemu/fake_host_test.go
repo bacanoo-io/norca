@@ -45,6 +45,11 @@ const (
 	callDefine         = 350
 )
 
+// said is what libvirt writes into the log of a VM at the end of a run.
+func said(reason string) string {
+	return "2026-01-02 03:05:06.789+0000: shutting down, reason=" + reason + "\n"
+}
+
 // fakeHost is a libvirt with its domains, and the files that such a host has.
 // Its guests boot at once, and shut down when they are asked.
 type fakeHost struct {
@@ -191,7 +196,7 @@ func (f *fakeHost) run(d *fakeDomain) {
 	f.write("/sys/fs/cgroup/norcavm.slice/"+d.dom.Name+"/libvirt/memory.current", "4096\n")
 	f.write("/sys/fs/cgroup/norcavm.slice/"+d.dom.Name+"/libvirt/cpu.stat", "usage_usec 1500\nuser_usec 1000\n")
 	f.write("/run/libvirt/qemu/"+d.dom.Name+".pid", strconv.Itoa(d.pid))
-	f.appendLog(d.dom.Name, "2026-01-02 03:04:05.678+0000: starting up libvirt version: 9.0.0\n")
+	f.appendLog(d.dom.Name, fmt.Sprintf("2026-01-02 03:04:05.%03d+0000: starting up libvirt version: 9.0.0\n", d.pid%1000))
 }
 
 // gone takes the process away. libvirt does not see it yet.

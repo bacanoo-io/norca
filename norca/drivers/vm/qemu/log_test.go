@@ -5,12 +5,14 @@ package qemu
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	golibvirt "github.com/digitalocean/go-libvirt"
 	"github.com/hashicorp/go-hclog"
@@ -46,11 +48,13 @@ func TestLastLines(t *testing.T) {
 		"only the command":     {newRun, nil},
 		"after the command":    {newRun + "one\n\n  two \n", []string{"one", "two"}},
 		"the last run":         {newRun + "old\n" + newRun + "new\n", []string{"new"}},
-		"no command":           {"x: starting up libvirt version: 9\none\n", []string{"one"}},
+		"no command":           {"2026-01-02 03:04:05.678+0000: starting up libvirt version: 9\none\n", []string{"one"}},
 		"not ended yet":        {newRun + "one\ntwo", []string{"one", "two"}},
 		"many lines":           {newRun + text(many(30, 3)), many(30, 3)[10:]},
 		"many bytes":           {newRun + text(many(10, 1000)), many(10, 1000)[6:]},
 		"a run that is longer": {newRun + text(many(maxLogTail/10, 10)), many(maxLogTail/10, 10)[maxLogTail/10-20:]},
+		"cut in the command":   {newRun[strings.Index(newRun, "/usr/bin"):] + "one\n", []string{"one"}},
+		"words in a line":      {newRun + "one\nx" + newRun[:30] + "libvirt version: 9\n", []string{"one", "x" + newRun[:30] + "libvirt version: 9"}},
 		"one long line":        {newRun + "short\n" + strings.Repeat("x", 9000) + "\n", []string{strings.Repeat("x", maxLogText-1)}},
 		"control characters": {
 			newRun + "a\x1b[31mb\tc\rd\x00\xffe\u202eé\n",
@@ -154,10 +158,38 @@ func TestRemove_LogOfNoRun(t *testing.T) {
 	h.log = hclog.New(&hclog.LoggerOptions{Output: &out})
 	s := testSpec(t)
 	must.NoError(t, h.Define(t.Context(), s))
-	f.appendLog(string(s.ID), "x: starting up libvirt version: 9\nold\n")
+	f.appendLog(string(s.ID), "2026-01-02 03:04:05.678+0000: starting up libvirt version: 9\nold\n")
 	must.NoError(t, h.Remove(t.Context(), s.ID))
 	must.Eq(t, "", out.String())
 	must.False(t, h.sys.has(logDir+string(s.ID)+".log"))
+}
+
+// TestRemove_LogStays: a log that cannot be deleted does not keep the VM, and the next
+// one with this name does not take its reason.
+func TestRemove_LogStays(t *testing.T) {
+	f, h, _ := testHypervisor(t)
+	var out bytes.Buffer
+	h.log = hclog.New(&hclog.LoggerOptions{Output: &out})
+	s, id := startVM(t, h)
+	f.write(logDir+id+".log.0/x", "")
+	f.appendLog(id, "qemu: the first run\n"+said("shutdown"))
+	keep, err := os.ReadFile(h.sys.logPath(s.ID, ".log"))
+	must.NoError(t, err)
+	f.on(id, func(d *fakeDomain) { f.end(d, golibvirt.DomainShutoffShutdown, 0) })
+	must.NoError(t, h.Remove(t.Context(), s.ID))
+	must.StrContains(t, out.String(), id+".log.0")
+	f.write(logDir+id+".log", string(keep))
+	out.Reset()
+
+	must.NoError(t, h.Define(t.Context(), s))
+	release := f.hang(proc(callCreate))
+	defer release()
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	must.ErrorIs(t, h.Start(ctx, s.ID), errMaybeDone)
+	mustEnd(t, h, s.ID, virt.ReasonUnknown)
+	must.NoError(t, h.Remove(t.Context(), s.ID))
+	must.StrNotContains(t, out.String(), "the first run")
 }
 
 // TestRemoveLogs_OnlyNorca: an ID that is no name of a file never gets into a path.

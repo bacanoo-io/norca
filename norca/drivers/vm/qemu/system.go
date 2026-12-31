@@ -193,10 +193,10 @@ var (
 // daemons are the programs of libvirt that run QEMU.
 var daemons = map[string]bool{"libvirtd": true, "virtqemud": true}
 
-// lastEnd reads in the log of a VM how its last QEMU ended. QEMU names the sender of
-// a signal, and libvirt writes its reason down before it forgets it.
-func (s system) lastEnd(id virt.VMID) (c clues) {
-	run := s.lastRun(id)
+// lastEnd reads in the log of a VM how its QEMU ended. QEMU names the sender of a
+// signal, and libvirt writes its reason down before it forgets it.
+func (s system) lastEnd(id virt.VMID, p *proof) (c clues) {
+	run := s.runOf(id, p)
 	for _, m := range qemuSignaled.FindAllStringSubmatch(run, -1) {
 		// With SELinux QEMU cannot see the name of the sender, only its number.
 		if daemons[filepath.Base(m[2])] || daemons[s.read("/proc/"+m[1]+"/comm")] {
@@ -205,9 +205,8 @@ func (s system) lastEnd(id virt.VMID) (c clues) {
 			c.byHost = true
 		}
 	}
-	if at := strings.LastIndex(run, qemuEnded); at >= 0 {
-		reason, _, _ := strings.Cut(run[at+len(qemuEnded):], "\n")
-		c.said = writtenReasons[strings.TrimSpace(reason)]
+	if ends := runEnded.FindAllStringSubmatch(run, -1); len(ends) > 0 {
+		c.said = writtenReasons[ends[len(ends)-1][1]]
 	}
 	return c
 }

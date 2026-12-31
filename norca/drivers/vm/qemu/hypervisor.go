@@ -42,7 +42,7 @@ var (
 	errRuns     = errors.New("it runs")
 	errNoRun    = errors.New("it does not run")
 	errQEMULeft = errors.New("its QEMU is still there")
-	errForeign  = errors.New("somebody else has a domain of this name in libvirt")
+	errForeign  = errors.New("somebody else has a domain of this name in libvirt: if nobody needs it, remove it with virsh undefine --nvram and this name")
 )
 
 // Config is what the driver has to say.
@@ -303,7 +303,7 @@ func (h *Hypervisor) Start(ctx context.Context, id virt.VMID) error {
 
 	refused := make(chan error, 1)
 	asked := make(chan struct{}, 1)
-	before := h.sys.lastRun(id)
+	logBefore := runMark(h.sys.lastRun(id))
 	err = h.pool.start(ctx, func(l *golibvirt.Libvirt) error {
 		dom, a, err := ask(l, id)
 		if err != nil {
@@ -317,7 +317,7 @@ func (h *Hypervisor) Start(ctx context.Context, id virt.VMID) error {
 			refused <- errRuns
 			return nil
 		}
-		next := &proof{UUID: a.uuid, Boot: boot, Started: true}
+		next := &proof{UUID: a.uuid, Boot: boot, Started: true, LogBefore: logBefore}
 		if a.meta != nil {
 			next.Owner = a.meta.Owner
 		}
@@ -343,7 +343,7 @@ func (h *Hypervisor) Start(ctx context.Context, id virt.VMID) error {
 	}
 	// After an answer the function has ended, and the VM does not run.
 	if isAnswer(err) && len(asked) > 0 {
-		err = withLog(err, before, h.sys.lastRun(id))
+		err = withLog(err, h.sys.runOf(id, &proof{LogBefore: logBefore}))
 		left := h.sys.waitGone(ctx, id, nil)
 		if left == nil {
 			left = h.change(id, func(p *proof) { p.Ended, p.Reason = true, virt.ReasonFailed })
@@ -475,11 +475,14 @@ func (h *Hypervisor) Remove(ctx context.Context, id virt.VMID) error {
 	}
 	// The reason of the end is partly in the log.
 	if state, same, wrong := h.find(id, a, p); same && wrong == nil {
-		h.tellEnd(id, state)
+		h.tellEnd(id, p, state)
+	}
+	if err := h.sys.removeLogs(id); err != nil {
+		h.log.Warn("the log of a VM that is gone is left", "vm", id, "error", err)
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return named("removing", id, errors.Join(err, h.sys.removeLogs(id), h.proofs.remove(id)))
+	return named("removing", id, errors.Join(err, h.proofs.remove(id)))
 }
 
 // isForeign says that a domain with the name of a VM does not belong to Norca. One
@@ -634,7 +637,7 @@ func sameRun(a, b *proof) bool {
 }
 
 func (h *Hypervisor) clues(id virt.VMID, p *proof) clues {
-	c := h.sys.lastEnd(id)
+	c := h.sys.lastEnd(id, p)
 	if p != nil && p.PID > 0 {
 		c.forMemory = killedForMemory(p.PID, h.kernelLog)
 	}

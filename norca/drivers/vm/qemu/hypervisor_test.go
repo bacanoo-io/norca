@@ -224,12 +224,12 @@ func TestReason_EndWithoutDaemon(t *testing.T) {
 		exp virt.State
 	}{
 		"not said yet":  {signal, virt.State{}},
-		"shutdown":      {signal + "x: shutting down, reason=shutdown\n", virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonShutdown}},
-		"turned off":    {signal + "x: shutting down, reason=destroyed\n", virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonPowerOff}},
-		"crashed":       {"x: shutting down, reason=crashed\n", virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonCrashed}},
-		"taken over":    {signal + "x: shutting down, reason=daemon\n", virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonPowerOff}},
-		"another word":  {signal + "x: shutting down, reason=saved\n", virt.State{}},
-		"another run":   {signal + "x: shutting down, reason=shutdown\nx: starting up libvirt version: 9\n", virt.State{Phase: virt.PhaseEnded}},
+		"shutdown":      {signal + said("shutdown"), virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonShutdown}},
+		"turned off":    {signal + said("destroyed"), virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonPowerOff}},
+		"crashed":       {said("crashed"), virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonCrashed}},
+		"taken over":    {signal + said("daemon"), virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonPowerOff}},
+		"another word":  {signal + said("saved"), virt.State{}},
+		"another run":   {signal + said("shutdown") + "2026-01-02 03:06:00.000+0000: starting up libvirt version: 9\n", virt.State{Phase: virt.PhaseEnded}},
 		"another cause": {"qemu-kvm: terminating on signal 15 from pid 1 (systemd)\n", virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonPowerOff}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -245,13 +245,38 @@ func TestReason_EndWithoutDaemon(t *testing.T) {
 	}
 }
 
+// TestReason_OnlyWholeLines: the same words in a line of QEMU are no reason.
+func TestReason_OnlyWholeLines(t *testing.T) {
+	for _, tc := range []struct {
+		log string
+		exp virt.Reason
+	}{
+		{"qemu: guest: shutting down, reason=shutdown\n", virt.ReasonUnknown},
+		{"x " + said("shutdown"), virt.ReasonUnknown},
+		{strings.TrimSpace(said("shutdown")) + "x\n", virt.ReasonUnknown},
+		{strings.TrimSpace(said("shutdown")) + " x\n", virt.ReasonUnknown},
+		{said("crashed") + "qemu: guest: shutting down, reason=shutdown\n", virt.ReasonCrashed},
+		{said("crashed") + said("shutdown"), virt.ReasonShutdown}, // the start is in an older part
+		{said("crashed") + "x: starting up libvirt version: 9\n", virt.ReasonCrashed},
+	} {
+		f, h, _ := testHypervisor(t)
+		s, id := startVM(t, h)
+		f.stop()
+		f.on(id, func(d *fakeDomain) { f.gone(d) })
+		f.appendLog(id, tc.log)
+		state, err := h.State(t.Context(), s.ID)
+		must.NoError(t, err)
+		must.Eq(t, virt.State{Phase: virt.PhaseEnded, Reason: tc.exp}, state, must.Sprint(tc.log))
+	}
+}
+
 // TestReason_LogIsLate: the last words of QEMU are on their way through a daemon.
 func TestReason_LogIsLate(t *testing.T) {
 	f, h, _ := testHypervisor(t)
 	s, id := startVM(t, h)
 	f.stop()
 	f.on(id, func(d *fakeDomain) { f.gone(d) })
-	time.AfterFunc(logPause/4, func() { f.appendLog(id, "x: shutting down, reason=shutdown\n") })
+	time.AfterFunc(logPause/4, func() { f.appendLog(id, said("shutdown")) })
 	mustEnd(t, h, s.ID, virt.ReasonShutdown)
 }
 
@@ -260,7 +285,7 @@ func TestReason_ForgottenIsInLog(t *testing.T) {
 	f, h, _ := testHypervisor(t)
 	s, id := startVM(t, h)
 	f.on(id, func(d *fakeDomain) {
-		f.appendLog(id, "x: shutting down, reason=shutdown\n")
+		f.appendLog(id, said("shutdown"))
 		f.end(d, golibvirt.DomainShutoffUnknown, 0)
 	})
 	mustEnd(t, h, s.ID, virt.ReasonShutdown)
