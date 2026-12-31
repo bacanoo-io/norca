@@ -1064,3 +1064,23 @@ func TestFollow_TurnAfterTheLock(t *testing.T) {
 		must.Eq(t, 1, h.Calls("SetCPUs"))
 	})
 }
+
+// Opening the console and asking the guest hang, and the time of one round is the same for both.
+func TestFollow_TurnWhileTheGuestHangs(t *testing.T) {
+	ci.Parallel(t)
+	bubble(t, func(t *testing.T, h *host) {
+		first := newAgent(t, h)
+		cfg := newConfig(t, h)
+		handle := first.start(cfg)
+		first.stop()
+		h.Hang("OpenConsole")
+		h.Hang("PingGuest")
+		a := newAgent(t, h)
+		must.Eq(t, a.times.agent, a.times.console+a.times.look)
+		must.NoError(t, a.RecoverTask(handle))
+		pass(a.times.console)
+		must.Eq(t, 1, h.net.Calls("Resume"))
+		pass(time.Minute)
+		must.Greater(t, 10, h.Calls("PingGuest"))
+	})
+}
