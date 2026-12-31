@@ -247,6 +247,26 @@ func TestOpen_ForeignImage(t *testing.T) {
 	must.StrContains(t, setup.log.String(), "belonged to another user")
 }
 
+// It has its mark already, and somebody gave it away once more.
+func TestOpen_ForeignImageAgain(t *testing.T) {
+	parallel(t)
+	setup := newSetup(t)
+	s := setup.open(t)
+	src := setup.web.file("/a", []byte("good"))
+	cacheImage(t, s, src)
+	_, err := s.NewRootDisk(t.Context(), "old", src.Digest, "", GiB)
+	must.NoError(t, err)
+	setup.sys.owner = func(os.FileInfo) int { return 107 }
+	setup.log.reset()
+	for range 2 {
+		must.NoError(t, s.Close())
+		s = setup.open(t)
+		must.FileExists(t, markOf(setup, src))
+	}
+	must.StrContains(t, setup.log.String(), "belonged to another user")
+	must.StrNotContains(t, setup.log.String(), "cannot write the mark")
+}
+
 // The mark of such an image cannot be written, for example in a full pool. The pool is
 // opened all the same.
 func TestOpen_ForeignImageWithoutMark(t *testing.T) {
@@ -260,7 +280,7 @@ func TestOpen_ForeignImageWithoutMark(t *testing.T) {
 	must.NoError(t, s.Close())
 
 	path := imagePath(setup.dir, src)
-	mark := filepath.Join(filepath.Dir(path), src.Digest[len(digestPrefix):]+foreignSuffix)
+	mark := markOf(setup, src)
 	setup.sys.owner = func(info os.FileInfo) int {
 		if info.Name() == filepath.Base(path) {
 			_ = os.Mkdir(mark, 0o700) // in its way
@@ -270,7 +290,7 @@ func TestOpen_ForeignImageWithoutMark(t *testing.T) {
 	}
 	setup.log.reset()
 	s = setup.open(t)
-	must.StrContains(t, setup.log.String(), "cannot mark an image of another user")
+	must.StrContains(t, setup.log.String(), "cannot write the mark")
 	_, err = s.NewRootDisk(t.Context(), "new", src.Digest, "", GiB)
 	must.ErrorContains(t, err, "not in the image cache")
 	must.NoError(t, s.Image(t.Context(), request("new", src, GiB)))

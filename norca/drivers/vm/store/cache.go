@@ -473,7 +473,7 @@ func (s *Store) loadImage(l *load) error {
 	if err := s.sys.step("converted"); err != nil {
 		return err
 	}
-	if err := s.cache.giveToGroup(l.made.path); err != nil {
+	if err := s.cache.giveToGroup(l.made.path, 0); err != nil {
 		return err
 	}
 	if err := s.sys.step("image-ready"); err != nil {

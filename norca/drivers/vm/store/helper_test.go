@@ -426,6 +426,11 @@ func cacheImage(t *testing.T, s *Store, src *structs.VMImageSource) {
 	s.Release("loader")
 }
 
+// markOf is the file that says that the image belonged to another user.
+func markOf(s *setup, src *structs.VMImageSource) string {
+	return filepath.Join(s.dir, "images", strings.TrimPrefix(src.Digest, digestPrefix)+foreignSuffix)
+}
+
 func imagePath(dir string, src *structs.VMImageSource) string {
 	return filepath.Join(dir, "images", fileOf(src.Digest))
 }

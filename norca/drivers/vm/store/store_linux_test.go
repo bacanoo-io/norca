@@ -91,15 +91,63 @@ func TestStore_Rights(t *testing.T) {
 			must.NoError(t, s.Close())
 		}()
 
-		// The next agent has another group, and somebody gave the image away.
+		// The next agent has another group, and somebody gave the image away. The disk
+		// needs it, so it stays, and nobody else can change it any more.
 		setup.group = guests + 1
-		must.NoError(t, os.Chown(imagePath(setup.dir, src), nobody, nobody))
-		must.NoError(t, os.Chmod(imagePath(setup.dir, src), 0o666))
 		setup.sys.owner = ownerOf
+		image := imagePath(setup.dir, src)
+		giveAway := func() {
+			t.Helper()
+			must.NoError(t, os.WriteFile(image, []byte("fake disk of 4 bytes\nevil"), 0o600))
+			must.NoError(t, os.Chown(image, nobody, nobody))
+			must.NoError(t, os.Chmod(image, 0o666))
+		}
+		giveAway()
 		s := setup.open(t)
-		entries := names(t, filepath.Join(setup.dir, "images"))
-		must.Len(t, 1, entries)
-		must.Eq(t, rights{0o640, 0, guests + 1}, rightsOf(t, filepath.Join(setup.dir, "images", entries[0])))
+		mark := markOf(setup, src)
+		must.SliceContainsAll(t, []string{filepath.Base(image), filepath.Base(mark)}, names(t, filepath.Dir(image)))
+		must.Eq(t, rights{0o640, 0, guests + 1}, rightsOf(t, image))
+		must.Eq(t, rights{0o600, 0, 0}, rightsOf(t, mark))
+		_, err := s.NewRootDisk(t.Context(), "new", src.Digest, "", GiB)
+		must.ErrorContains(t, err, "not in the image cache")
+
+		loadsAgain := func(s *Store) {
+			t.Helper()
+			must.NoError(t, s.Image(t.Context(), request("new", src, GiB)))
+			must.Eq(t, []string{filepath.Base(image)}, names(t, filepath.Dir(image)))
+			must.Eq(t, rights{0o640, 0, guests + 1}, rightsOf(t, image))
+			text, err := os.ReadFile(image)
+			must.NoError(t, err)
+			must.StrNotContains(t, string(text), "evil")
+		}
+		loadsAgain(s)
+		must.NoError(t, s.Close())
+
+		// The mark cannot be written. The rights say it then.
+		giveAway()
+		setup.sys.owner = func(info os.FileInfo) int {
+			if info.Name() == filepath.Base(image) {
+				_ = os.Mkdir(mark, 0o700) // in its way
+			}
+			return ownerOf(info)
+		}
+		s = setup.open(t)
+		must.Eq(t, rights{0o650, 0, guests + 1}, rightsOf(t, image))
+		must.NoError(t, s.Close())
+		must.NoError(t, os.Remove(mark))
+		setup.sys.owner = ownerOf
+		s = setup.open(t)
+		must.Eq(t, rights{0o640, 0, guests + 1}, rightsOf(t, image))
+		must.FileExists(t, mark)
+		loadsAgain(s)
+
+		// No disk needs it, so it goes at once.
+		must.NoError(t, s.RemoveRootDisk("vm"))
+		must.NoError(t, s.Close())
+		giveAway()
+		s = setup.open(t)
+		must.Eq(t, []string{}, names(t, filepath.Dir(image)))
+		loadsAgain(s)
 		must.NoError(t, s.Close())
 	}
 }

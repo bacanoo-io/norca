@@ -35,6 +35,10 @@ const (
 
 	// foreignSuffix is for the name of an empty file beside an image, see takeImages.
 	foreignSuffix = ".foreign"
+
+	// foreignMode is a right that says the same if that file cannot be made, for example
+	// in a full pool. Nobody uses it: an image is no program.
+	foreignMode fs.FileMode = 0o010
 )
 
 // passMode is for directories that the user of the VMs has to pass. It cannot list
@@ -500,19 +504,20 @@ func (p *pool) takeImages(o *opened) error {
 			return err
 		}
 		isThere[digest] = true
-		if user := p.sys.owner(info); user != os.Geteuid() {
+		user := p.sys.owner(info)
+		if user != os.Geteuid() {
 			p.log.Warn("an image belonged to another user, who could change it. No new disk is made from it",
 				"pool", p.name, "digest", digestPrefix+digest, "uid", user)
-			if !o.foreign[digest] {
-				o.foreign[digest] = true
-				if err := errors.Join(writeSynced(filepath.Join(dir, digest+foreignSuffix), nil), file.SyncDir(dir)); err != nil {
-					// It keeps its owner. So the next start sees it too.
-					p.log.Warn("cannot mark an image of another user", "pool", p.name, "digest", digestPrefix+digest, "error", err)
-					continue
-				}
+		}
+		var mark fs.FileMode
+		if isForeign := user != os.Geteuid() || info.Mode()&foreignMode != 0; isForeign && !o.foreign[digest] {
+			o.foreign[digest] = true
+			if err := errors.Join(writeSynced(filepath.Join(dir, digest+foreignSuffix), nil), file.SyncDir(dir)); err != nil {
+				p.log.Warn("cannot write the mark of an image of another user", "pool", p.name, "digest", digestPrefix+digest, "error", err)
+				mark = foreignMode
 			}
 		}
-		if err := p.giveToGroup(filepath.Join(dir, e.Name())); err != nil {
+		if err := p.giveToGroup(filepath.Join(dir, e.Name()), mark); err != nil {
 			return err
 		}
 	}
@@ -542,8 +547,8 @@ func (p *pool) trust(digest string) error {
 }
 
 // giveToGroup lets the user of the VMs read an image, and nothing more. It belongs to
-// the agent. The image is on the disk with its rights then.
-func (p *pool) giveToGroup(path string) error {
+// the agent. The image is on the disk with its rights then, and with more, see takeImages.
+func (p *pool) giveToGroup(path string, more fs.FileMode) error {
 	image, err := os.OpenFile(path, os.O_RDWR, 0)
 	if err != nil {
 		return err
@@ -557,7 +562,7 @@ func (p *pool) giveToGroup(path string) error {
 		err = image.Chown(user, p.imageGroup)
 	}
 	if err == nil {
-		err = image.Chmod(mode)
+		err = image.Chmod(mode | more)
 	}
 	if err == nil {
 		err = image.Sync()
