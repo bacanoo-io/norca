@@ -414,25 +414,54 @@ func unlessOff(l *golibvirt.Libvirt, dom golibvirt.Domain, err error) error {
 	return err
 }
 
-func (h *Hypervisor) PowerOff(ctx context.Context, id virt.VMID) error {
-	done := make(chan struct{}, 1)
-	refused := make(chan error, 1)
-	err := h.pool.powerOff(ctx, func(l *golibvirt.Libvirt) error {
-		dom, a, err := ask(l, id)
-		if err != nil {
-			return err
-		}
-		if h.isForeign(id, a) {
-			refused <- errForeign
-			return nil
-		}
-		if err = l.DomainDestroyFlags(dom, 0); err == nil {
-			done <- struct{}{}
-		}
-		return unlessOff(l, dom, err)
+// isOn asks if there is something to turn off, with a usual place. a is nil if libvirt does
+// not know the VM.
+func (h *Hypervisor) isOn(ctx context.Context, id virt.VMID) (_ *answer, on bool, _ error) {
+	var a *answer
+	err := h.pool.call(ctx, func(l *golibvirt.Libvirt) (err error) {
+		_, a, err = ask(l, id)
+		return err
 	})
-	if err = orRefused(err, refused); err != nil && !golibvirt.IsNotFound(err) {
+	switch {
+	case golibvirt.IsNotFound(err):
+		h.pool.hasEnded(id)
+		return nil, false, nil
+	case err != nil:
+		return nil, false, err
+	case h.isForeign(id, a):
+		return nil, false, errForeign
+	case !a.off():
+		return a, true, nil
+	}
+	h.pool.hasEnded(id)
+	return a, false, nil
+}
+
+func (h *Hypervisor) PowerOff(ctx context.Context, id virt.VMID) error {
+	_, on, err := h.isOn(ctx, id)
+	if err != nil {
 		return named("turning off", id, err)
+	}
+	done := make(chan struct{}, 1)
+	if on {
+		refused := make(chan error, 1)
+		err := h.pool.powerOff(ctx, id, func(l *golibvirt.Libvirt) error {
+			dom, a, err := ask(l, id)
+			if err != nil {
+				return err
+			}
+			if h.isForeign(id, a) {
+				refused <- errForeign
+				return nil
+			}
+			if err = l.DomainDestroyFlags(dom, 0); err == nil {
+				done <- struct{}{}
+			}
+			return unlessOff(l, dom, err)
+		})
+		if err = orRefused(err, refused); err != nil && !golibvirt.IsNotFound(err) {
+			return named("turning off", id, err)
+		}
 	}
 	h.mu.Lock()
 	p, _ := h.proofs.load(id)
@@ -457,42 +486,14 @@ const undefineAll = golibvirt.DomainUndefineManagedSave | golibvirt.DomainUndefi
 	golibvirt.DomainUndefineNvram | golibvirt.DomainUndefineCheckpointsMetadata
 
 func (h *Hypervisor) Remove(ctx context.Context, id virt.VMID) error {
-	refused := make(chan error, 1)
-	answers := make(chan *answer, 1)
-	// This can turn a VM off, so it has the same limit.
-	err := h.pool.powerOff(ctx, func(l *golibvirt.Libvirt) error {
-		_, a, err := ask(l, id)
-		if err == nil && h.isForeign(id, a) {
-			refused <- errForeign
-			return nil
-		}
-		if err == nil && !a.off() {
-			refused <- errRuns
-			return nil
-		}
-		if err == nil {
-			answers <- a
-		}
-		for err == nil {
-			// A start that was given up can run at any moment until the definition is
-			// gone. If it was faster, the VM goes on without a definition.
-			var dom golibvirt.Domain
-			if dom, err = l.DomainLookupByName(string(id)); err != nil {
-				break
-			}
-			err = l.DomainUndefineFlags(dom, undefineAll)
-			if err == nil || hasCode(err, golibvirt.ErrOperationInvalid) {
-				if dom, err = l.DomainLookupByName(string(id)); err == nil {
-					err = unlessOff(l, dom, l.DomainDestroyFlags(dom, 0))
-				}
-			}
-		}
-		if golibvirt.IsNotFound(err) {
-			return nil
-		}
-		return err
-	})
-	if err = orRefused(err, refused); err != nil {
+	a, on, err := h.isOn(ctx, id)
+	if err == nil && on {
+		err = errRuns
+	}
+	if err == nil && a != nil {
+		err = h.undefine(ctx, id)
+	}
+	if err != nil {
 		return named("removing", id, err)
 	}
 
@@ -505,11 +506,8 @@ func (h *Hypervisor) Remove(ctx context.Context, id virt.VMID) error {
 	if p != nil {
 		err = h.sys.removeAppArmor(p.UUID)
 	}
-	var a *answer
-	select {
-	case a = <-answers:
+	if a != nil {
 		err = errors.Join(err, h.sys.removeAppArmor(a.uuid))
-	default:
 	}
 	// The reason of the end is partly in the log.
 	if state, same, wrong := h.find(id, a, p); same && wrong == nil {
@@ -524,6 +522,46 @@ func (h *Hypervisor) Remove(ctx context.Context, id virt.VMID) error {
 		delete(h.readings, id)
 	}
 	return named("removing", id, errors.Join(err, h.proofs.remove(id)))
+}
+
+// undefine takes the definition of a VM away until libvirt does not know the VM any more. A
+// start that was given up can run at any moment before that. Then the VM has to be turned
+// off, also if it goes on without a definition.
+func (h *Hypervisor) undefine(ctx context.Context, id virt.VMID) error {
+	refused := make(chan error, 1)
+	runs := make(chan struct{}, 1)
+	try := func(l *golibvirt.Libvirt, turnOff bool) error {
+		for {
+			dom, a, err := ask(l, id)
+			switch {
+			case golibvirt.IsNotFound(err):
+				return nil
+			case err != nil:
+				return err
+			case h.isForeign(id, a):
+				refused <- errForeign
+				return nil
+			case a.off():
+				err = l.DomainUndefineFlags(dom, undefineAll)
+				if hasCode(err, golibvirt.ErrOperationInvalid) {
+					err = nil // it can run now
+				}
+			case turnOff:
+				err = unlessOff(l, dom, l.DomainDestroyFlags(dom, 0))
+			default:
+				runs <- struct{}{}
+				return nil
+			}
+			if err != nil && !golibvirt.IsNotFound(err) {
+				return err
+			}
+		}
+	}
+	err := h.pool.undefine(ctx, func(l *golibvirt.Libvirt) error { return try(l, false) })
+	if err == nil && len(runs) > 0 {
+		err = h.pool.powerOff(ctx, id, func(l *golibvirt.Libvirt) error { return try(l, true) })
+	}
+	return orRefused(err, refused)
 }
 
 // isForeign says that a domain with the name of a VM does not belong to Norca. One

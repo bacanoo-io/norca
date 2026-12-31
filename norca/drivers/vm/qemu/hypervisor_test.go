@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	golibvirt "github.com/digitalocean/go-libvirt"
@@ -35,6 +36,13 @@ func startVM(t *testing.T, h *Hypervisor) (*virt.Spec, string) {
 	must.NoError(t, h.Define(t.Context(), s))
 	must.NoError(t, h.Start(t.Context(), s.ID))
 	return s, string(s.ID)
+}
+
+func mustRun(t *testing.T, h *Hypervisor, id virt.VMID) {
+	t.Helper()
+	state, err := h.State(t.Context(), id)
+	must.NoError(t, err)
+	must.Eq(t, virt.PhaseRunning, state.Phase)
 }
 
 func mustEnd(t *testing.T, h *Hypervisor, id virt.VMID, exp virt.Reason) {
@@ -690,6 +698,118 @@ func TestPowerOff_RealRefusal(t *testing.T) {
 	must.Error(t, h.Shutdown(t.Context(), s.ID))
 }
 
+// hangVMs starts VMs that do not end when they are turned off: each try takes 10 s.
+func hangVMs(t *testing.T, f *fakeHost, h *Hypervisor, n int) (ids []virt.VMID) {
+	hang := map[string]bool{}
+	for range n {
+		s, id := startVM(t, h)
+		ids, hang[id] = append(ids, s.ID), true
+	}
+	real := f.daemon.host
+	f.daemon.host = func(proc uint32, args []byte) ([]byte, *golibvirt.Error) {
+		if proc == callDestroy && hang[string(args[4:4+binary.BigEndian.Uint32(args)])] {
+			time.Sleep(10 * time.Second)
+			return nil, errInternal
+		}
+		return real(proc, args)
+	}
+	return ids
+}
+
+// VMs that hang keep the places for power offs. Only what has to turn a VM off needs one.
+func TestPowerOff_PlaceOnlyForVMsThatRun(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, h, _ := testHypervisor(t)
+		ended, id := startVM(t, h)
+		f.on(id, func(d *fakeDomain) {
+			f.end(d, golibvirt.DomainShutoffShutdown, golibvirt.DomainEventStoppedShutdown)
+		})
+		for _, id := range hangVMs(t, f, h, 8) {
+			go func() { _ = h.PowerOff(t.Context(), id) }()
+		}
+		synctest.Wait()
+		must.Len(t, maxPowerOff, f.got(proc(callDestroy)))
+
+		start := time.Now()
+		next := testSpec(t)
+		for _, id := range []virt.VMID{next.ID, ended.ID} {
+			must.NoError(t, h.PowerOff(t.Context(), id))
+			must.NoError(t, h.Remove(t.Context(), id))
+		}
+		must.NoError(t, h.Define(t.Context(), next))
+		must.NoError(t, h.Start(t.Context(), next.ID))
+		mustRun(t, h, next.ID)
+		must.Zero(t, time.Since(start))
+		time.Sleep(time.Minute)
+	})
+}
+
+// The driver tries for ever to turn a VM off that hangs. The others get a place too.
+func TestPowerOff_AgainLeavesAPlace(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, h, _ := testHypervisor(t)
+		s, _ := startVM(t, h)
+		begin := time.Now()
+		ids := hangVMs(t, f, h, 8)
+		for _, id := range ids {
+			go func() {
+				for time.Since(begin) < 3*time.Minute {
+					_ = h.PowerOff(t.Context(), id)
+					time.Sleep(time.Second)
+				}
+			}()
+		}
+		time.Sleep(time.Minute) // each of them had its first try
+		for time.Since(begin) < 2*time.Minute {
+			start := time.Now()
+			must.NoError(t, h.PowerOff(t.Context(), s.ID))
+			must.NoError(t, h.Remove(t.Context(), s.ID))
+			must.Zero(t, time.Since(start))
+			must.NoError(t, h.Define(t.Context(), s))
+			must.NoError(t, h.Start(t.Context(), s.ID))
+			time.Sleep(3 * time.Second)
+		}
+		time.Sleep(3 * time.Minute)
+		must.MapLen(t, 8, h.pool.hanging)
+		for _, id := range ids {
+			f.on(string(id), func(d *fakeDomain) {
+				f.end(d, golibvirt.DomainShutoffDestroyed, golibvirt.DomainEventStoppedDestroyed)
+			})
+			must.NoError(t, h.Remove(t.Context(), id))
+		}
+		must.MapEmpty(t, h.pool.hanging)
+	})
+}
+
+// The VM ends by itself, or is gone, after the driver saw that it runs.
+func TestPowerOff_EndsMeanwhile(t *testing.T) {
+	for name, gone := range map[string]bool{"ended": false, "gone": true} {
+		t.Run(name, func(t *testing.T) {
+			f, h, _ := testHypervisor(t)
+			s, id := startVM(t, h)
+			real, asked := f.daemon.host, 0
+			f.daemon.host = func(proc uint32, args []byte) ([]byte, *golibvirt.Error) {
+				if proc == callLookup {
+					if asked++; asked == 2 {
+						f.on(id, func(d *fakeDomain) {
+							f.end(d, golibvirt.DomainShutoffShutdown, golibvirt.DomainEventStoppedShutdown)
+							if gone {
+								delete(f.domains, id)
+							}
+						})
+					}
+				}
+				return real(proc, args)
+			}
+			must.NoError(t, h.PowerOff(t.Context(), s.ID))
+			if !gone {
+				mustEnd(t, h, s.ID, virt.ReasonShutdown)
+			}
+			must.NoError(t, h.Remove(t.Context(), s.ID))
+		})
+	}
+}
+
 func TestRemove_AppArmorFiles(t *testing.T) {
 	f, h, runDir := testHypervisor(t)
 	dir := "/etc/apparmor.d/libvirt/"
@@ -752,24 +872,28 @@ func TestRemove_AppArmorFiles(t *testing.T) {
 // TestRemove_StartWasFaster: a start that was given up runs just when the
 // definition goes away.
 func TestRemove_StartWasFaster(t *testing.T) {
-	f, h, _ := testHypervisor(t)
-	s := testSpec(t)
-	must.NoError(t, h.Define(t.Context(), s))
-	real, first := f.daemon.host, true
-	f.daemon.host = func(proc uint32, args []byte) ([]byte, *golibvirt.Error) {
-		if proc == callUndefine && first {
-			first = false
-			f.lock.Lock()
-			defer f.lock.Unlock()
-			f.run(f.domains[string(s.ID)])
-			return nil, nil
-		}
-		return real(proc, args)
+	for name, answer := range map[string]*golibvirt.Error{"goes on without a definition": nil, "definition stays": errOff} {
+		t.Run(name, func(t *testing.T) {
+			f, h, _ := testHypervisor(t)
+			s := testSpec(t)
+			must.NoError(t, h.Define(t.Context(), s))
+			real, first := f.daemon.host, true
+			f.daemon.host = func(proc uint32, args []byte) ([]byte, *golibvirt.Error) {
+				if proc == callUndefine && first {
+					first = false
+					f.on(string(s.ID), f.run)
+					if answer != nil {
+						return nil, answer
+					}
+				}
+				return real(proc, args)
+			}
+			must.NoError(t, h.Remove(t.Context(), s.ID))
+			must.False(t, f.alive(string(s.ID)))
+			_, err := h.State(t.Context(), s.ID)
+			must.ErrorIs(t, err, virt.ErrNotFound)
+		})
 	}
-	must.NoError(t, h.Remove(t.Context(), s.ID))
-	must.False(t, f.alive(string(s.ID)))
-	_, err := h.State(t.Context(), s.ID)
-	must.ErrorIs(t, err, virt.ErrNotFound)
 }
 
 func TestList_OnlyThisNode(t *testing.T) {
@@ -1016,6 +1140,36 @@ func TestDefine_KeepsTheOldOne(t *testing.T) {
 	must.Error(t, h.Define(t.Context(), unseen))
 	_, err := h.State(t.Context(), unseen.ID)
 	must.ErrorIs(t, err, virt.ErrNotFound)
+}
+
+// The same while VMs that hang keep all places for power offs: the VM that runs without a
+// definition is not forgotten.
+func TestRemove_StartWasFasterNoPlace(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, h, _ := testHypervisor(t)
+		s := testSpec(t)
+		must.NoError(t, h.Define(t.Context(), s))
+		ids := hangVMs(t, f, h, 3*maxPowerOff)
+		real, first := f.daemon.host, true
+		f.daemon.host = func(proc uint32, args []byte) ([]byte, *golibvirt.Error) {
+			if proc == callUndefine && first {
+				first = false
+				f.on(string(s.ID), f.run)
+			}
+			return real(proc, args)
+		}
+		for _, id := range ids {
+			go func() { _ = h.PowerOff(t.Context(), id) }()
+		}
+		synctest.Wait()
+		must.Error(t, h.Remove(t.Context(), s.ID))
+		mustRun(t, h, s.ID)
+		time.Sleep(time.Minute)
+		must.ErrorIs(t, h.Remove(t.Context(), s.ID), errRuns)
+		must.NoError(t, h.PowerOff(t.Context(), s.ID))
+		must.NoError(t, h.Remove(t.Context(), s.ID))
+		must.False(t, f.alive(string(s.ID)))
+	})
 }
 
 // TestLateCall_MissesTheNextVM: a call for a guest goes on when its caller has
@@ -1474,6 +1628,35 @@ func TestForeignDomain(t *testing.T) {
 	must.ErrorIs(t, h.Define(t.Context(), s), errForeign)
 	must.ErrorIs(t, h.Start(t.Context(), s.ID), errForeign)
 	f.on(id, func(d *fakeDomain) { must.Eq(t, "foreign", d.text) })
+}
+
+// Somebody makes a domain with the same name after the driver asked if the VM runs.
+func TestForeignDomain_Meanwhile(t *testing.T) {
+	for name, runs := range map[string]bool{"PowerOff": true, "Remove": false} {
+		t.Run(name, func(t *testing.T) {
+			f, h, _ := testHypervisor(t)
+			s, id := startVM(t, h)
+			call := h.PowerOff
+			if !runs {
+				must.NoError(t, h.PowerOff(t.Context(), s.ID))
+				call = h.Remove
+			}
+			real, asked := f.daemon.host, 0
+			f.daemon.host = func(proc uint32, args []byte) ([]byte, *golibvirt.Error) {
+				if proc == callLookup {
+					if asked++; asked == 2 {
+						f.on(id, f.foreign)
+					}
+				}
+				return real(proc, args)
+			}
+			must.ErrorIs(t, call(t.Context(), s.ID), errForeign)
+			f.on(id, func(d *fakeDomain) {
+				must.Eq(t, "foreign", d.text)
+				must.Eq(t, runs, d.pid > 0)
+			})
+		})
+	}
 }
 
 // TestForeignDomain_LostElement: somebody edited the definition of a VM of Norca. It

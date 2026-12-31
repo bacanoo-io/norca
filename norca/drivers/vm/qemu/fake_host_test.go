@@ -85,6 +85,8 @@ type fakeDomain struct {
 	weight uint64
 	flags  uint32         // of the last change of the cores
 	pins   map[int][]byte // -1 is the emulator
+
+	transient bool // it runs without a definition, and is gone when it ends
 }
 
 func newFakeHost(t testing.TB) *fakeHost {
@@ -216,6 +218,9 @@ func (f *fakeHost) gone(d *fakeDomain) {
 func (f *fakeHost) end(d *fakeDomain, reason golibvirt.DomainShutoffReason, detail golibvirt.DomainEventStoppedDetailType) {
 	f.gone(d)
 	d.state, d.reason = golibvirt.DomainShutoff, int32(reason)
+	if d.transient {
+		delete(f.domains, d.dom.Name)
+	}
 	f.emitFor(d.dom, int32(golibvirt.DomainEventStopped), int32(detail))
 }
 
@@ -352,7 +357,9 @@ func (f *fakeHost) reply(proc uint32, args []byte) (out []byte, e *golibvirt.Err
 		d.state = golibvirt.DomainRunning
 		f.emitFor(d.dom, int32(golibvirt.DomainEventResumed), 0)
 	case callUndefine:
-		delete(f.domains, d.dom.Name)
+		if d.transient = !off; off {
+			delete(f.domains, d.dom.Name)
+		}
 	case callAgent:
 		switch command := take(); {
 		case off:
