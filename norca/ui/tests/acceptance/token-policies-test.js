@@ -4,7 +4,13 @@
  */
 
 /* eslint-disable qunit/require-expect */
-import { currentURL, fillIn, triggerEvent, visit } from '@ember/test-helpers';
+import {
+  currentURL,
+  fillIn,
+  settled,
+  triggerEvent,
+  visit,
+} from '@ember/test-helpers';
 import { Response } from 'miragejs';
 import { module, test } from 'qunit';
 import { setupApplicationTest } from 'ember-qunit';
@@ -131,7 +137,14 @@ module('Acceptance | token policies', function (hooks) {
       '/acl/token/self',
       () => new Response(404, {}, 'ACL token not found')
     );
-    await visit('/jobs/web@default');
+    // The way to the sign-in page ends the first transition, and visit()
+    // reports that.
+    try {
+      await visit('/jobs/web@default');
+    } catch (e) {
+      if (e.message !== 'TransitionAborted') throw e;
+    }
+    await settled();
     assert.ok(currentURL().startsWith('/login'), currentURL());
     assert.strictEqual(
       this.owner.lookup('service:token').loginRedirect,
