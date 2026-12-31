@@ -118,6 +118,8 @@ BREAKING CHANGES:
 
 SECURITY:
 
+* client: A session of `norca alloc exec` or `norca vm console` ends within a minute after its ACL token was deleted or has lost a right that the start of the session needs: the capabilities, or the ACL policies that are bound to the job. When the servers need more than 12 seconds for each check, it ends later, as soon as they have refused the token twice. It ends 2 seconds after the expiry of the token. The command shows the reason and has the exit code 1, the web UI shows the reason too, and the audit record for the end of a console has it. The client that runs the allocation asks the leader every 15 to 30 seconds, and once more before it ends a session because of a refusal, whatever `token_ttl`, `policy_ttl` and `role_ttl` say. While no server answers, a session goes on until its token expires. Only the session ends for sure: a process that the user has started in the background can go on, and with the `docker` driver the command itself. To end them, restart the task with `norca alloc restart`. The log of the client has the `exec_id` of a session that ended with an error. Before, the token counted only at the start of a session.
+
 * backup: The temporary file in which `norca operator backup restore-bootstrap` has the decrypted state of the backup is gone when the command ends, in whatever way: by Ctrl-C, a closed terminal, a closed output or a kill. Before, each of these left it in the directory for temporary files. On Linux and macOS the file has no name any more. On Windows its name is there while the command runs, but nobody else can open it, and only a crash or a power loss of the computer can leave it. After an interrupted run of an older version, look for `norca-restore-*.snap` in the directory for temporary files and remove it.
 
 * core: The evaluations that go on with a long rekey of the variables stay in the memory of the leader, as the other evaluations of the servers' own work do, and are not stored.
@@ -405,6 +407,8 @@ IMPROVEMENTS:
 * audit: The record of a refused `norca alloc move` or `norca operator rebalancer move` has the kind of the refusal as `refused`, such as `refused=not_opted_in`. Its `result` stays `success`: the request was answered.
 
 BUG FIXES:
+
+* acl: A server that has just started does not refuse a token or a workload identity that is newer than its last snapshot, when a client looks up the rights of a user. Before, a call that came while the server was not the leader yet waited, and then got `Permission denied`, although the token was good.
 
 * client: An allocation with a `bridge` or `cni` network keeps its address when the client is killed soon after the allocation started. Before, the client saved the address only once a minute. If it was killed before that, a VM did not start again (`the allocation has no network of its own`), and a container started again without the name of the host in its hosts file and without the DNS servers of the CNI network.
 

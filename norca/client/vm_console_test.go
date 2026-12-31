@@ -5,6 +5,7 @@ package client
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -44,9 +45,10 @@ import (
 
 // consoleDriver has the tasks of the mock driver as VMs with a console.
 type consoleDriver struct {
-	mu     sync.Mutex
-	open   func(taskID string, takeOver bool) (drivers.Console, error)
-	opened int
+	mu        sync.Mutex
+	open      func(taskID string, takeOver bool) (drivers.Console, error)
+	opened    int
+	isolation drivers.FSIsolation // "" is that of a VM
 }
 
 func (d *consoleDriver) OpenConsole(_ context.Context, taskID string, takeOver bool) (drivers.Console, error) {
@@ -62,8 +64,15 @@ type consolePlugin struct {
 	*consoleDriver
 }
 
-func (consolePlugin) Capabilities() (*drivers.Capabilities, error) {
-	return &drivers.Capabilities{SendSignals: true, FSIsolation: drivers.FSIsolationImage}, nil
+func (p consolePlugin) Capabilities() (*drivers.Capabilities, error) {
+	return &drivers.Capabilities{SendSignals: true, FSIsolation: cmp.Or(p.isolation, drivers.FSIsolationImage)}, nil
+}
+
+// ExecTaskStreaming runs a command that writes what it reads, until its session ends.
+func (p consolePlugin) ExecTaskStreaming(ctx context.Context, _ string, opts *drivers.ExecOptions) (*drivers.ExitResult, error) {
+	_, _ = io.WriteString(opts.Stdout, "login: ")
+	_, _ = io.Copy(opts.Stdout, opts.Stdin)
+	return &drivers.ExitResult{ExitCode: 7}, ctx.Err()
 }
 
 func (d *consoleDriver) set(open func(taskID string, takeOver bool) (drivers.Console, error)) {
@@ -121,11 +130,15 @@ func (l *lockedText) String() string {
 }
 
 func newConsoleBench(t *testing.T, change func(*config.Config)) *consoleBench {
+	return newConsoleBenchWith(t, &consoleDriver{}, change)
+}
+
+func newConsoleBenchWith(t *testing.T, driver *consoleDriver, change func(*config.Config)) *consoleBench {
 	server, root, cleanup := norca.TestACLServer(t, nil)
 	t.Cleanup(cleanup)
 	testutil.WaitForLeader(t, server.RPC)
 
-	b := &consoleBench{server: server, root: root, driver: &consoleDriver{}, log: &lockedText{}}
+	b := &consoleBench{server: server, root: root, driver: driver, log: &lockedText{}}
 	b.driver.set(func(string, bool) (drivers.Console, error) { return newTestConsole("login: "), nil })
 	client, cleanupClient := TestClient(t, func(c *config.Config) {
 		c.ACLEnabled = true
@@ -172,7 +185,7 @@ type consoleUser struct {
 	ended   chan struct{} // the handler has returned
 }
 
-func openConsole(t *testing.T, handler structs.StreamingRpcHandler, req *cstructs.AllocConsoleRequest) *consoleUser {
+func openConsole(t *testing.T, handler structs.StreamingRpcHandler, req any) *consoleUser {
 	t.Helper()
 	user, conn := net.Pipe()
 	u := &consoleUser{Conn: user, t: t, ended: make(chan struct{}),
@@ -558,8 +571,11 @@ func TestConsole_TellEnd(t *testing.T) {
 		errConsoleVMEnded:       http.StatusNotFound,
 		errConsoleClientEnds:    http.StatusInternalServerError,
 		errConsoleNoReason:      http.StatusInternalServerError,
-		errConsoleUserGone:      0, // nobody is there to be told
-		errConsoleUserStuck:     0,
+		errLoginExpired:         http.StatusForbidden,
+		// The text can have the name of a job in it
+		&loginEnd{`no right to the job "closed-shop"`}: http.StatusForbidden,
+		errConsoleUserGone:  0, // nobody is there to be told
+		errConsoleUserStuck: 0,
 	} {
 		var sent bytes.Buffer
 		tellConsoleEnd(io.NopCloser(nil), codec.NewEncoder(&sent, structs.MsgpackHandle), why)

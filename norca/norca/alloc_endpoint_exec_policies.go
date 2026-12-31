@@ -40,8 +40,8 @@ type boundPoliciesDenied func(*state.StateSnapshot, *acl.ACL, *structs.Authentic
 func (a *Alloc) checkBoundPolicies(method, metric, capability string, denied boundPoliciesDenied,
 	args *structs.AllocSpecificRequest, reply *structs.GenericResponse) error {
 
-	authErr := a.srv.Authenticate(a.ctx, args)
-	if done, err := a.srv.forward(method, args, args, reply); done {
+	done, authErr, err := a.srv.authenticateAndForward(a.ctx, method, args, reply)
+	if done {
 		return err
 	}
 	a.srv.MeasureRPCRate("alloc", structs.RateMetricRead, args)
