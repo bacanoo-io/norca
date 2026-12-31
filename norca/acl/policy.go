@@ -82,6 +82,12 @@ const (
 	// must be granted explicitly, e.g. with a network_policy block.
 	NamespaceCapabilityReadNetworkPolicy  = "read-network-policy"
 	NamespaceCapabilityWriteNetworkPolicy = "write-network-policy"
+
+	// NamespaceCapabilityVMConsole allows opening the console of a VM, which
+	// is a login at the machine (Norca). It is not part of any policy
+	// shorthand and must be granted explicitly; alloc-exec does not include
+	// it.
+	NamespaceCapabilityVMConsole = "vm-console"
 )
 
 var (
@@ -258,7 +264,7 @@ func isNamespaceCapabilityValid(cap string) bool {
 		NamespaceCapabilityListSecrets, NamespaceCapabilityReadSecret,
 		NamespaceCapabilityWriteSecret, NamespaceCapabilityDestroySecret,
 		NamespaceCapabilityReadSecretEngine, NamespaceCapabilityWriteSecretEngine,
-		NamespaceCapabilitySubmitMetrics:
+		NamespaceCapabilitySubmitMetrics, NamespaceCapabilityVMConsole:
 		return true
 	// Capabilities without effect, accepted for compatibility with existing
 	// policies

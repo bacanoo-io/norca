@@ -145,6 +145,9 @@ func (ar *emptyAllocRunner) GetTaskEventHandler(taskName string) drivermanager.E
 func (ar *emptyAllocRunner) GetTaskExecHandler(taskName string) drivermanager.TaskExecHandler {
 	return nil
 }
+func (ar *emptyAllocRunner) GetTaskConsole(taskName string) (drivermanager.TaskConsoleOpener, error) {
+	return nil, drivers.ErrNoConsole
+}
 func (ar *emptyAllocRunner) GetTaskDriverCapabilities(taskName string) (*drivers.Capabilities, error) {
 	return nil, nil
 }

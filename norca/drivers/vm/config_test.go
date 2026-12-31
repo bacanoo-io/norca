@@ -110,7 +110,7 @@ func TestReadTaskConfig(t *testing.T) {
 	const least = "image = \"public/debian-13\"\nroot_size = \"20GiB\"\nimage_digest = \"" + testDigest + "\"\n"
 	c, err := read(least)
 	must.NoError(t, err)
-	must.Eq(t, &vmConfig{VMTaskConfig: &structs.VMTaskConfig{Image: "public/debian-13", ImageDigest: testDigest,
+	must.Eq(t, &vmConfig{ConsoleLog: true, VMTaskConfig: &structs.VMTaskConfig{Image: "public/debian-13", ImageDigest: testDigest,
 		RootSize: 20 << 30, Firmware: "uefi", Hypervisor: "qemu"}}, c)
 
 	c, err = read(least + `vcpus = 2
@@ -118,11 +118,16 @@ func TestReadTaskConfig(t *testing.T) {
 		firmware  = "bios"
 		pool      = "fast"
 		user_data = "secrets/user-data"
+		console_log = false
 		qemu { machine = "pc-q35-7.2" }`)
 	must.NoError(t, err)
 	must.Eq(t, &vmConfig{Pool: "fast", UserData: "secrets/user-data", VMTaskConfig: &structs.VMTaskConfig{
 		Image: "public/debian-13", ImageDigest: testDigest, RootSize: 20 << 30, VCPUs: 2, Agent: true,
 		Firmware: "bios", Hypervisor: "qemu", QEMUMachine: "pc-q35-7.2"}}, c)
+
+	c, err = readJobConfig(map[string]any{"image": "public/debian-13", "root_size": "20GiB", "image_digest": testDigest})
+	must.NoError(t, err)
+	must.True(t, c.ConsoleLog) // a job has only the keys that its author wrote
 
 	_, err = read("image = \"public/debian-13\"\nroot_size = \"20GiB\"")
 	must.ErrorContains(t, err, "image_digest")

@@ -279,7 +279,8 @@ func (s *start) task() (*task, error) {
 		return nil, err
 	}
 	t := newTask(s.cfg, handleState{
-		VMID: s.id, StartedAt: s.begun, Agent: s.config.Agent, Disk: s.rootDisk, Connection: card,
+		VMID: s.id, StartedAt: s.begun, Agent: s.config.Agent, Disk: s.rootDisk, ConsoleLog: s.config.ConsoleLog,
+		Connection: card,
 	}, s.card)
 	t.cpu = &s.spec.CPU
 	t.state = virt.State{Phase: virt.PhaseRunning}

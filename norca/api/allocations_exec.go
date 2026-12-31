@@ -6,12 +6,10 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/url"
-	"strconv"
 	"sync"
 	"time"
 
@@ -25,11 +23,13 @@ const (
 )
 
 type execSession struct {
-	client  *Client
-	alloc   *Allocation
-	task    string
-	tty     bool
-	command []string
+	client *Client
+	alloc  *Allocation
+
+	// action is the last part of the path of the endpoint, exec or console,
+	// and params are its query parameters.
+	action string
+	params map[string]string
 
 	stdin  io.Reader
 	stdout io.Writer
@@ -82,18 +82,9 @@ func (s *execSession) startConnection(ctx context.Context) (*websocket.Conn, err
 		return nil, NodeDownErr
 	}
 
-	commandBytes, err := json.Marshal(s.command)
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal command: %w", err)
-	}
+	q = q.withParams(s.params)
 
-	q = q.withParams(map[string]string{
-		"tty":     strconv.FormatBool(s.tty),
-		"task":    s.task,
-		"command": string(commandBytes),
-	})
-
-	reqPath := fmt.Sprintf("/v1/client/allocation/%s/exec", url.PathEscape(s.alloc.ID))
+	reqPath := fmt.Sprintf("/v1/client/allocation/%s/%s", url.PathEscape(s.alloc.ID), s.action)
 
 	var conn *websocket.Conn
 

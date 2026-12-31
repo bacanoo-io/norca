@@ -29,6 +29,9 @@ type handleState struct {
 	Agent     bool // the guest has an agent, and is ready when that answers
 	Disk      store.RootDisk
 
+	// ConsoleLog says if the output of the console goes to the log of the task.
+	ConsoleLog bool
+
 	// Connection is a virt.Connection as JSON. It is what takes the card away again.
 	Connection []byte
 }
@@ -47,6 +50,9 @@ type task struct {
 	poke chan struct{}
 	done chan struct{} // closed when exit is set
 
+	console *console
+	logged  chan struct{} // closed when nothing more gets into the log
+
 	mu    sync.Mutex
 	state virt.State // the last one that was seen. Unknown is no end
 	ready bool       // the guest agent has answered once
@@ -60,7 +66,8 @@ type task struct {
 }
 
 func newTask(cfg *drivers.TaskConfig, vm handleState, card *virt.Connection) *task {
-	return &task{cfg: cfg, vm: vm, card: card, poke: make(chan struct{}, 1), done: make(chan struct{})}
+	return &task{cfg: cfg, vm: vm, card: card, poke: make(chan struct{}, 1), done: make(chan struct{}),
+		console: newConsole(vm.ConsoleLog && cfg.StdoutPath != ""), logged: make(chan struct{})}
 }
 
 // look lets follow ask for the state of the VM soon.
@@ -214,6 +221,7 @@ func (d *Driver) add(t *task) {
 	d.mu.Unlock()
 	t.look()
 	d.work.Go(func() { d.follow(t) })
+	d.work.Go(func() { d.serveConsole(t) })
 }
 
 // follow looks after one VM until it ends. All that it asks the host is one call after
@@ -390,7 +398,9 @@ func (d *Driver) TaskReady(id string) (bool, error) {
 	}
 }
 
-// WaitTask sends the end of the task. While nobody knows how the VM is, it has not ended.
+// WaitTask sends the end of the task. While nobody knows how the VM is, it has not ended. The
+// last output of the console gets a short time to come into the log: after the end the client
+// closes that.
 func (d *Driver) WaitTask(ctx context.Context, id string) (<-chan *drivers.ExitResult, error) {
 	t, err := d.taskOf(id)
 	if err != nil {
@@ -401,6 +411,11 @@ func (d *Driver) WaitTask(ctx context.Context, id string) (<-chan *drivers.ExitR
 		defer close(result)
 		select {
 		case <-t.done:
+			select {
+			case <-t.logged:
+			case <-time.After(d.times.output):
+			case <-ctx.Done():
+			}
 			result <- t.exit.Copy()
 		case <-ctx.Done():
 			result <- &drivers.ExitResult{Err: ctx.Err()}

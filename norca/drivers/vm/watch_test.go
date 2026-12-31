@@ -464,7 +464,7 @@ func TestReady(t *testing.T) {
 		time.Sleep(10 * time.Second)
 		_, err := a.TaskReady(cfg.ID)
 		must.EqError(t, err, "the guest agent has not answered yet")
-		must.StrNotContains(t, strings.Join(h.History(), " "), "OpenConsole")
+		must.Eq(t, 2, strings.Count(strings.Join(h.History(), " "), "OpenConsole")) // for the output, one for each VM
 
 		// It says what it knows, also while a ping hangs.
 		synctest.Wait() // a ping of this second is not on its way any more
