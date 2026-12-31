@@ -47,10 +47,15 @@ export function sendEvents(owner, namespace, events) {
 }
 
 // The event of a change of an object, with the keys that the servers set.
-export function objectEvent(kindRef, name, namespace = 'default') {
+export function objectEvent(
+  kindRef,
+  name,
+  namespace = 'default',
+  type = 'CustomObjectUpserted'
+) {
   return {
     Topic: 'CustomObject',
-    Type: 'CustomObjectUpserted',
+    Type: type,
     Key: `${kindRef}/${name}`,
     FilterKeys: [kindRef],
     Namespace: namespace,

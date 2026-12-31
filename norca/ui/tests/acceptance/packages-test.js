@@ -10,6 +10,7 @@ import {
   fillIn,
   find,
   select,
+  settled,
   visit,
   waitFor,
   waitUntil,
@@ -87,6 +88,13 @@ module('Acceptance | packages', function (hooks) {
 
     const releases = server.db.norcaReleases;
     releases.remove(releases.findBy({ Name: 'observability' }).id);
+    const event = (type) =>
+      objectEvent('rigger.norca.io/Release', 'observability', 'platform', type);
+    sendEvents(this.owner, '*', [event('CustomObjectEventRecorded')]);
+    await settled();
+    assert
+      .dom('[data-test-release-row="observability"]')
+      .exists('an entry of the event log is no change');
     sendEvents(this.owner, '*', [
       objectEvent('rigger.norca.io/Release', 'observability', 'platform'),
     ]);

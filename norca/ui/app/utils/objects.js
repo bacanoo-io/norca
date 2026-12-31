@@ -15,6 +15,13 @@ import { RELEASE_KIND } from 'nomad-ui/utils/releases';
 
 const enc = encodeURIComponent;
 
+// Whether an event of the event stream says that an object itself is another
+// one. The servers send one for each entry of its event log too, which only the
+// page of the object shows.
+export function isObjectChange(event) {
+  return event.Type !== 'CustomObjectEventRecorded';
+}
+
 export function kindId(kind) {
   return `${kind.Group}/${kind.Kind}`;
 }

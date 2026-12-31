@@ -17,6 +17,7 @@ import {
   phaseTone,
   RELEASE_KIND,
 } from 'nomad-ui/utils/releases';
+import { isObjectChange } from 'nomad-ui/utils/objects';
 import LocalList from 'nomad-ui/utils/local-list';
 import PacedReads from 'nomad-ui/utils/paced-reads';
 
@@ -144,7 +145,9 @@ export default class PackagesList extends Component {
     const unsubscribe = this.eventStream.subscribe({
       topics: [`CustomObject:${RELEASE_KIND}`],
       namespace,
-      onEvents: () => reads.changed(),
+      onEvents: (events) => {
+        if (events.some(isObjectChange)) reads.changed();
+      },
       onResync: async () => (await reads.now())?.index || 0,
     });
     let poll = null;

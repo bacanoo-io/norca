@@ -104,6 +104,11 @@ module('Acceptance | objects and type definitions', function (hooks) {
     ]);
     await settled();
     assert.strictEqual(reads(), before, 'an object of another kind');
+    sendEvents(this.owner, '*', [
+      objectEvent(kind, 'billing', 'default', 'CustomObjectEventRecorded'),
+    ]);
+    await settled();
+    assert.strictEqual(reads(), before, 'an entry of an event log');
 
     // eslint-disable-next-line no-unused-vars
     const { id, ...billing } = server.db.norcaObjects.findBy({

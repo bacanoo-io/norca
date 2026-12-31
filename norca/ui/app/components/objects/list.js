@@ -13,6 +13,7 @@ import { errorMessage, isRefused } from 'nomad-ui/utils/norca-api';
 import {
   listKinds,
   listObjects,
+  isObjectChange,
   kindId,
   evaluatePath,
   display,
@@ -227,7 +228,9 @@ export default class ObjectsList extends Component {
     const unsubscribe = this.eventStream.subscribe({
       topics: [`CustomObject:${id}`],
       namespace,
-      onEvents: () => reads.changed(),
+      onEvents: (events) => {
+        if (events.some(isObjectChange)) reads.changed();
+      },
       onResync: () => reads.now(),
     });
     return () => {

@@ -10,7 +10,11 @@ import { action } from '@ember/object';
 import { modifier } from 'ember-modifier';
 import moment from 'moment';
 import { errorMessage, isRefused } from 'nomad-ui/utils/norca-api';
-import { listObjects, objectHealth } from 'nomad-ui/utils/objects';
+import {
+  listObjects,
+  isObjectChange,
+  objectHealth,
+} from 'nomad-ui/utils/objects';
 import PacedReads from 'nomad-ui/utils/paced-reads';
 import {
   CERTIFICATE_GROUP,
@@ -255,7 +259,9 @@ export default class CertificatesPage extends Component {
         `CustomObject:${KIND(CERTIFICATE_ORDER_KIND)}`,
       ],
       namespace: '*',
-      onEvents: () => reads.changed(),
+      onEvents: (events) => {
+        if (events.some(isObjectChange)) reads.changed();
+      },
       onResync: () => reads.now(),
     });
     return () => {

@@ -8,6 +8,7 @@ import {
   click,
   currentURL,
   find,
+  settled,
   visit,
   waitFor,
   waitUntil,
@@ -28,6 +29,9 @@ import {
   objectEvent,
   sendEvents,
 } from 'nomad-ui/tests/helpers/norca';
+
+// The event of an entry in the event log of an object.
+const LOG_ENTRY = 'CustomObjectEventRecorded';
 
 const WEB = '/objects/norca.io/Certificate/web-tls?namespace=default';
 
@@ -130,6 +134,13 @@ module('Acceptance | certificates', function (hooks) {
       document.querySelectorAll('[data-test-certificate-link]').length;
     assert.strictEqual(shown(), 3);
     const objects = server.db.norcaObjects;
+
+    const read = countRequests('/v1/certificates/roots');
+    sendEvents(this.owner, '*', [
+      objectEvent('norca.io/Certificate', 'web-tls', 'default', LOG_ENTRY),
+    ]);
+    await settled();
+    assert.strictEqual(countRequests('/v1/certificates/roots'), read);
 
     for (const name of ['shop-tls', 'api-tls']) {
       const before = shown();
