@@ -27,14 +27,14 @@ func NewVMEndpoint(srv *Server, ctx *RPCContext) *VM {
 // that has the allocation gets it, with its secret: the address can have a
 // password in it. So the address is in no error, log or metric either.
 //
-// A client ends the task for good after a permission denied, a 403 or a 404. So only a leader that a quorum has confirmed answers, and nothing is refused
+// A client can end the task for good after a refusal. So only a leader that a quorum has confirmed answers, and nothing is refused
 // before that: the state of another server can lack the node or the allocation
 // that the client has already, or have a source that is closed by now. All
 // refusals here are ones that a new try does not change.
 //
-// The code tells them apart: 403 if the namespace has no right to the source, 404
-// if the source does not have the image of the job. A permission denied has no
-// code and is for everything that the node itself may not ask.
+// The code tells them apart: VMImageNoSourceCode if the namespace has no right to the
+// source, 404 if the source does not have the image of the job. A permission denied
+// has no code and is for everything that the node itself may not ask.
 func (v *VM) ImageSource(args *structs.VMImageSourceRequest, reply *structs.VMImageSourceResponse) error {
 	// The identity is for the metric alone. This server can be behind, and
 	// without ACLs there is no identity of a node.

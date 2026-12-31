@@ -785,7 +785,7 @@ func TestVMStoreImage(t *testing.T) {
 
 	noDefault := refusal(404, "prod", "debian-13")
 	must.StrContains(t, noDefault, "default")
-	notThere := refusal(403, "other", "company/debian-13")
+	notThere := refusal(structs.VMImageNoSourceCode, "other", "company/debian-13")
 
 	_, err := c.applyObject(vmStoreObject("company", func(spec map[string]any) {
 		spec["namespaces"], spec["default"] = []any{"prod", "ci"}, true
@@ -810,9 +810,9 @@ func TestVMStoreImage(t *testing.T) {
 	// A namespace that the source does not allow gets the answer of a source
 	// that is not there, by its name and as the default source, for an image
 	// that the source has and for one that it has not.
-	must.Eq(t, notThere, refusal(403, "other", "company/debian-13"))
-	must.Eq(t, strings.ReplaceAll(notThere, "debian-13", "none"), refusal(403, "other", "company/none"))
-	must.Eq(t, strings.ReplaceAll(notThere, "company", "missing"), refusal(403, "other", "missing/debian-13"))
+	must.Eq(t, notThere, refusal(structs.VMImageNoSourceCode, "other", "company/debian-13"))
+	must.Eq(t, strings.ReplaceAll(notThere, "debian-13", "none"), refusal(structs.VMImageNoSourceCode, "other", "company/none"))
+	must.Eq(t, strings.ReplaceAll(notThere, "company", "missing"), refusal(structs.VMImageNoSourceCode, "other", "missing/debian-13"))
 	must.Eq(t, strings.ReplaceAll(noDefault, "prod", "other"), refusal(404, "other", "debian-13"))
 	must.Eq(t, strings.ReplaceAll(noDefault, "prod", "other"), refusal(404, "other", "none"))
 

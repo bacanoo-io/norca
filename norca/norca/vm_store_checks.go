@@ -84,7 +84,8 @@ func checkVMStoreStatusWrite() error {
 // name of its source: "<source>/<image>", or "<image>" for the default source.
 //
 // To a namespace that a source does not allow, the source is not there: the
-// error is the same (403 for a named source, 404 for the default one), and it
+// error is the same (VMImageNoSourceCode for a named source, 404 for the default
+// one), and it
 // says nothing about the images of the source.
 func vmStoreImage(snap *state.StateSnapshot, namespace, name string) (store string, img string, found *structs.VMStoreImage, err error) {
 	store, img, err = structs.ParseVMImageName(name)
@@ -120,7 +121,7 @@ func namedVMStore(snap *state.StateSnapshot, namespace, name string) (*structs.V
 	if spec := vmStoreFor(obj, namespace); spec != nil {
 		return spec, nil
 	}
-	return nil, structs.NewErrRPCCodedf(http.StatusForbidden,
+	return nil, structs.NewErrRPCCodedf(structs.VMImageNoSourceCode,
 		"the namespace %q can use no source of images with the name %q: an administrator makes a source as a VMStore and allows the namespace in it",
 		namespace, name)
 }

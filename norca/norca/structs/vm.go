@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"net/http"
 	"net/url"
 	"path"
 	"regexp"
@@ -452,6 +453,11 @@ func singleBlock(value any) (map[string]any, bool) {
 	}
 	return nil, false
 }
+
+// VMImageNoSourceCode is the code of the answer that the namespace can use no source
+// with the name of the image, because it has no right or there is none. Nothing else
+// answers with it: a forbidden can also refuse the node.
+const VMImageNoSourceCode = http.StatusGone
 
 // VMImageSourceRequest asks for the source of the image of a task. A node
 // asks for its own allocations only.

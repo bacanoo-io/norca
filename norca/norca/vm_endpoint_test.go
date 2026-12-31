@@ -213,7 +213,7 @@ func TestVMImageSource_NamespaceTakenAway(t *testing.T) {
 	const refusal = `the namespace "default" can use no source of images with the name "company"`
 	c.writeVMStore("company", func(spec map[string]any) { spec["namespaces"] = []any{"prod"} })
 	_, denied := c.imageSource(node.SecretID, alloc.ID, "vm")
-	mustRefuse(t, denied, 403, refusal)
+	mustRefuse(t, denied, structs.VMImageNoSourceCode, refusal)
 	c.deleteVMStore("company")
 	_, err = c.imageSource(node.SecretID, alloc.ID, "vm")
 	must.EqError(t, err, denied.Error())
