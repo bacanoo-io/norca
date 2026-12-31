@@ -402,6 +402,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* client: The network namespace of an allocation that ends soon after its start is removed. Before, the client still had a file of it open, so the namespace could stay on the host until the host restarted, with every driver and a `bridge` or `cni` network.
+
 * client: A node keeps its computed class when its agent restarts. The attribute `os.signals` had the names of the signals in another order after each start, and so could the devices of the node, so the class changed although nothing on the node had. Each restart of a node ran the blocked evaluations again, also those of jobs that this node cannot take. The names and the devices are sorted now. The class of each node changes once with the update.
 
 * scheduler: Equal nodes are of one computed class. The address in the attribute `nomad.advertise.address` was a part of the class, so every node had a class of its own: the scheduler checked the constraints of a job on each node, and each new node ran the blocked evaluations again, also when equal nodes could not take their work. The address does not count any more, and a constraint on it is checked on each node.
