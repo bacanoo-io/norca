@@ -30,6 +30,7 @@ import (
 	"github.com/mitchellh/cli"
 	"github.com/shoenig/test/must"
 	"github.com/shoenig/test/wait"
+	"golang.org/x/time/rate"
 )
 
 // restartCluster is a server with a job, whose clients are played by the test: they only
@@ -316,11 +317,11 @@ func TestRefusedTransport(t *testing.T) {
 		{name: "refused twice", answers: answers{refused, refused, ok}, tries: 3, status: 200, from: 2 * time.Second, to: 4 * time.Second},
 		{name: "the agent says when", answers: answers{answer(429, "20"), ok}, tries: 2, status: 200, from: 20 * time.Second, to: 20 * time.Second},
 		{name: "much later is too late", answers: answers{answer(429, "86400"), ok}, tries: 2, status: 200, from: time.Minute, to: time.Minute},
-		{name: "refused for good", answers: answers{refused}, status: 429, from: 4 * time.Minute, to: 5 * time.Minute},
+		{name: "refused for good", answers: answers{refused}, status: 429, from: 4 * time.Minute, to: 5*time.Minute + 2*time.Second},
 		{name: "closed without an answer", answers: answers{closed, closed, ok}, tries: 3, status: 200, from: 2 * time.Second, to: 4 * time.Second},
 		{name: "closed, then refused for longer", answers: answers{closed, refused, refused, refused, refused, refused, refused, refused, refused,
 			refused, refused, refused, ok}, tries: 13, status: 200, from: 12 * time.Second, to: 24 * time.Second},
-		{name: "closed for good", answers: answers{closed}, from: 8 * time.Second, to: 10 * time.Second, mustBeEOF: true},
+		{name: "closed for good", answers: answers{closed}, from: 27 * time.Second, to: 32 * time.Second, mustBeEOF: true},
 		{name: "a restart in place that may be done", path: "/v1/client/allocation/a/restart", answers: answers{closed, ok}, tries: 1, mustBeEOF: true},
 		{name: "a restart in place that was not sent", path: "/v1/client/allocation/a/restart", answers: answers{closedEarly, ok}, tries: 2, status: 200, from: time.Second, to: 2 * time.Second},
 		{name: "a refused restart in place", path: "/v1/client/allocation/a/restart", answers: answers{refused, ok}, tries: 2, status: 200, from: time.Second, to: 2 * time.Second},
@@ -329,16 +330,14 @@ func TestRefusedTransport(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				tries, told := 0, 0
-				transport := &refusedTransport{pause: time.Second, patience: 5 * time.Minute, unanswered: 10 * time.Second,
-					notify: func() { told++ },
-					next: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-						body, err := io.ReadAll(req.Body)
-						must.NoError(t, err)
-						must.Eq(t, "body", string(body))
-						answer := tc.answers[min(tries, len(tc.answers)-1)]
-						tries++
-						return answer(req)
-					})}
+				transport := newRefusedTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					body, err := io.ReadAll(req.Body)
+					must.NoError(t, err)
+					must.Eq(t, "body", string(body))
+					answer := tc.answers[min(tries, len(tc.answers)-1)]
+					tries++
+					return answer(req)
+				}), time.Second, func() { told++ })
 				path := tc.path
 				if path == "" {
 					path = "/v1/allocation/a/stop"
@@ -358,20 +357,167 @@ func TestRefusedTransport(t *testing.T) {
 					must.Eq(t, tc.tries, tries)
 				}
 				must.Between(t, tc.from, time.Since(start), tc.to)
-				must.LessEq(t, 5, told, must.Sprint("the user is told once a minute"))
+				must.LessEq(t, 6, told, must.Sprint("the user is told once a minute"))
 			})
 		})
 	}
 
 	t.Run("the request is canceled", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
-		transport := &refusedTransport{pause: time.Hour, patience: 10 * time.Hour, notify: cancel,
-			next: roundTripFunc(refused)}
+		transport := newRefusedTransport(roundTripFunc(refused), time.Minute, cancel)
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://agent.test/v1/jobs", nil)
 		must.NoError(t, err)
 		_, err = transport.RoundTrip(req)
 		must.ErrorIs(t, err, context.Canceled)
 	})
+}
+
+// Other programs hold all connections of the address for some seconds. The agent has only so many
+// answers for refused requests, and it closes a connection without one after that. So a large
+// batch in place asks slowly enough that each request gets its answer.
+func TestJobRestartCommand_newClient_busyAgent(t *testing.T) {
+	ci.Parallel(t)
+	const limit = 60
+	srv, _, url := testServer(t, false, func(c *agent.Config) { c.Limits.HTTPMaxConnsPerClient = pointer.Of(limit) })
+	busy := make([]net.Conn, limit)
+	for i := range busy {
+		var err error
+		busy[i], err = net.Dial("tcp", srv.Server.Addr)
+		must.NoError(t, err)
+		defer busy[i].Close()
+	}
+
+	ui := cli.NewMockUi()
+	cmd := &JobRestartCommand{Meta: Meta{Ui: &cli.ConcurrentUi{Ui: ui}, flagAddress: url}, refusedPause: 200 * time.Millisecond}
+	client, err := cmd.newClient()
+	must.NoError(t, err)
+	errs := make(chan error, 50)
+	for range cap(errs) {
+		go func() {
+			errs <- client.Allocations().Restart(&api.Allocation{ID: "8ba85cef-26a1-4f0c-a9d0-1d5c0d0f0a01"}, "", nil)
+		}()
+	}
+	time.Sleep(2 * time.Second)
+	for _, conn := range busy {
+		_ = conn.Close()
+	}
+	for range cap(errs) {
+		must.ErrorContains(t, <-errs, "Unknown allocation", must.Sprint("the answer of the agent to the request"))
+	}
+	must.StrContains(t, ui.ErrorWriter.String(), "429")
+}
+
+// Some commands behind one address restart large batches in place while the agent has no room for
+// two minutes. All together they ask slower than the agent answers, and when it has room again
+// they do not go on that slowly.
+func TestRefusedTransport_turns(t *testing.T) {
+	ci.Parallel(t)
+	synctest.Test(t, func(t *testing.T) {
+		const commands, batch, busy = 5, 50, 2 * time.Minute
+		start, answers := time.Now(), rate.NewLimiter(10, 100) // as in the agent
+		agent := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			client, server := net.Pipe()
+			defer client.Close()
+			go func() { _, _ = io.Copy(io.Discard, server) }()
+			conn := &countedConn{Conn: client}
+			httptrace.ContextClientTrace(req.Context()).GotConn(httptrace.GotConnInfo{Conn: conn})
+			_, _ = io.WriteString(conn, "the request")
+			time.Sleep(10 * time.Millisecond)
+			resp := &http.Response{StatusCode: 200, Body: http.NoBody}
+			if time.Since(start) < busy {
+				if !answers.Allow() {
+					return nil, io.EOF
+				}
+				resp.StatusCode = http.StatusTooManyRequests
+			}
+			return resp, nil
+		})
+		type result struct {
+			resp *http.Response
+			err  error
+		}
+		results := make(chan result, commands*batch)
+		for range commands {
+			transport := newRefusedTransport(agent, time.Second, func() {})
+			for range batch {
+				go func() {
+					req, err := http.NewRequest(http.MethodPut, "http://agent.test/v1/client/allocation/a/restart", nil)
+					must.NoError(t, err)
+					resp, err := transport.RoundTrip(req)
+					results <- result{resp, err}
+				}()
+			}
+		}
+		for range cap(results) {
+			r := <-results
+			must.NoError(t, r.err)
+			must.Eq(t, 200, r.resp.StatusCode)
+		}
+		must.Between(t, busy, time.Since(start), busy+15*time.Second)
+	})
+}
+
+// A refused request is given up when the agent took none of the command for the whole time, and
+// not because it waited for a connection of the command.
+func TestRefusedTransport_patience(t *testing.T) {
+	ci.Parallel(t)
+	refuse := func() (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{}, Body: http.NoBody}, nil
+	}
+	for _, tc := range []struct {
+		name   string
+		other  time.Duration // how long there are other requests of the command
+		lasts  time.Duration // each of them
+		wait   time.Duration // for a connection of the command, before the first answer
+		busy   time.Duration // how long the agent refuses the request
+		status int
+	}{
+		{"a long wait for a connection", 0, 0, 10 * time.Minute, 4 * time.Minute, 200},
+		{"a long wait, and refused for good", 0, 0, 10 * time.Minute, time.Hour, 429},
+		{"another request is in progress", 20 * time.Minute, 20 * time.Minute, 0, 24 * time.Minute, 200},
+		{"another request was in progress", 20 * time.Minute, 20 * time.Minute, 0, time.Hour, 429},
+		{"short requests are taken", 20 * time.Minute, time.Millisecond, 0, 23 * time.Minute, 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start, tries := time.Now(), 0
+				transport := newRefusedTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					gotConn := httptrace.ContextClientTrace(req.Context()).GotConn
+					if req.URL.Path == "/other" {
+						gotConn(httptrace.GotConnInfo{})
+						time.Sleep(tc.lasts)
+						return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
+					}
+					if tries++; tries == 1 {
+						time.Sleep(tc.wait)
+					}
+					gotConn(httptrace.GotConnInfo{})
+					if time.Since(start) < tc.wait+tc.busy {
+						return refuse()
+					}
+					return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
+				}), time.Second, func() {})
+				send := func(path string) *http.Response {
+					req, err := http.NewRequest(http.MethodPut, "http://agent.test"+path, nil)
+					must.NoError(t, err)
+					resp, err := transport.RoundTrip(req)
+					must.NoError(t, err)
+					return resp
+				}
+				go func() {
+					for time.Since(start) < tc.other {
+						send("/other")
+						time.Sleep(time.Minute)
+					}
+				}()
+				must.Eq(t, tc.status, send("/v1/client/allocation/a/restart").StatusCode)
+				if tc.status != 200 {
+					from := start.Add(tc.other + tc.wait)
+					must.Between(t, 4*time.Minute, time.Since(from), 6*time.Minute)
+				}
+			})
+		})
+	}
 }
 
 // An agent can refuse a connection before the request is there, with 429 or by closing it. Go's
@@ -557,4 +703,29 @@ func TestNewAllocWaits(t *testing.T) {
 		must.Eq(t, wait, w.wait, must.Sprint(requests))
 		must.Eq(t, 8, cap(w.slots))
 	}
+}
+
+// While nothing changes for a long time, a large batch asks less often.
+func TestAllocWaits_quiet(t *testing.T) {
+	ci.Parallel(t)
+	synctest.Test(t, func(t *testing.T) {
+		w := newAllocWaits(40)
+		for _, tc := range []struct {
+			after   time.Duration
+			changed bool
+			wait    time.Duration
+		}{
+			{0, false, 400 * time.Millisecond},
+			{119 * time.Second, false, 400 * time.Millisecond},
+			{time.Second, false, 800 * time.Millisecond},
+			{time.Hour, false, 2 * time.Second},
+			{0, true, 400 * time.Millisecond},
+		} {
+			time.Sleep(tc.after)
+			if tc.changed {
+				w.changed.Store(time.Now().UnixNano())
+			}
+			must.Eq(t, tc.wait, w.waitTime())
+		}
+	})
 }

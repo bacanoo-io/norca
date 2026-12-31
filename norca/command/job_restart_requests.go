@@ -46,6 +46,12 @@ const (
 	// turn, and jobRestartMinWaitTime the shortest wait, which makes the round longer.
 	jobRestartRound       = 2 * time.Second
 	jobRestartMinWaitTime = 100 * time.Millisecond
+
+	// jobRestartQuiet is the time without a change after which such a round gets longer:
+	// twice as long after twice the time, and jobRestartMaxLonger times as long at most.
+	// So a change is seen late only when it came late.
+	jobRestartQuiet     = time.Minute
+	jobRestartMaxLonger = 5
 )
 
 // newClient returns a client with few connections, which repeats a request that the agent
@@ -83,71 +89,103 @@ func (c *JobRestartCommand) newClient() (*api.Client, error) {
 		}
 		return &countedConn{Conn: conn}, nil
 	}
-	config.HttpClient.Transport = &refusedTransport{
-		next:       transport,
-		pause:      cmp.Or(c.refusedPause, time.Second),
-		patience:   5 * time.Minute,
-		unanswered: 10 * time.Second,
-		notify: func() {
-			c.Ui.Warn(fmt.Sprintf(
-				"    %s: The agent refuses more connections or requests of this client (429), trying again",
-				formatTime(time.Now()),
-			))
-		},
-	}
+	config.HttpClient.Transport = newRefusedTransport(transport, cmp.Or(c.refusedPause, time.Second), func() {
+		c.Ui.Warn(fmt.Sprintf(
+			"    %s: The agent refuses more connections or requests of this client (429), trying again",
+			formatTime(time.Now()),
+		))
+	})
 	return api.NewClient(config)
 }
 
 // refusedTransport repeats a request that the agent refused with 429, which it does before it
 // looks at the request. The connections of next are countedConns.
+//
+// An agent answers only 10 refused connections a second, for all its clients. It closes the others
+// without an answer, and a restart in place cannot be repeated then. So the requests that are
+// repeated and all restarts in place take turns, and the time between two turns grows while the
+// agent refuses them.
 type refusedTransport struct {
 	next http.RoundTripper
 
 	pause      time.Duration // before the request is repeated, when the agent does not say
 	patience   time.Duration // how long a refused request is repeated
-	unanswered time.Duration // the same while there was no answer at all
+	unanswered time.Duration // the same while the agent has not answered 429 to any request
 
-	notify   func() // tells the user, once a minute
+	notify func()        // tells the user, once a minute
+	turns  chan struct{} // held by the request that has the next turn
+
 	lock     sync.Mutex
+	limited  bool // the agent has answered 429
 	notified time.Time
+	lastTurn time.Time
+	gap      time.Duration // between two turns
+	refused  bool          // since the last turn
+	taken    time.Time     // when the agent last answered a request that it did not refuse
+	sent     map[*sentRequest]struct{}
+}
+
+func newRefusedTransport(next http.RoundTripper, pause time.Duration, notify func()) *refusedTransport {
+	return &refusedTransport{
+		next:       next,
+		pause:      pause,
+		patience:   5 * time.Minute,
+		unanswered: 30 * time.Second,
+		notify:     notify,
+		turns:      make(chan struct{}, 1),
+		gap:        pause / 50,
+		sent:       map[*sentRequest]struct{}{},
+	}
 }
 
 func (t *refusedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	start, patience := time.Now(), t.unanswered
+	inPlace := strings.HasSuffix(req.URL.Path, "/restart")
+	if inPlace {
+		if err := t.turn(req.Context()); err != nil {
+			if req.Body != nil {
+				_ = req.Body.Close()
+			}
+			return nil, err
+		}
+	}
+	start := time.Now()
 	for {
-		var sent sentRequest
+		sent, asked := &sentRequest{}, time.Now()
 		resp, err := t.next.RoundTrip(req.WithContext(httptrace.WithClientTrace(req.Context(),
-			&httptrace.ClientTrace{GotConn: sent.gotConn})))
+			&httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) { t.gotConn(sent, info) }})))
+		if sent.connected() {
+			// It may have waited for one that another request of the command had
+			start = start.Add(sent.at.Sub(asked))
+		}
 		pause := t.pause + rand.N(t.pause)
+		limited := err == nil && resp.StatusCode == http.StatusTooManyRequests
 		switch {
-		case err == nil && resp.StatusCode == http.StatusTooManyRequests:
-			patience = t.patience
+		case limited:
 			if seconds, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && seconds > 0 {
 				pause = max(pause, min(time.Duration(seconds)*time.Second, time.Minute))
 			}
-		case err != nil && sent.connected && (!strings.HasSuffix(req.URL.Path, "/restart") || sent.nothing()):
+		case err != nil && sent.connected() && (!inPlace || sent.nothing()):
 			// An agent with many refused connections closes them without an answer,
 			// and an answer that comes before the request is an error here too. The
 			// agent could also have had the request: that is no harm, except for a
 			// restart in place, which would be done twice.
 		default:
+			t.answered(sent, err == nil)
 			return resp, err
 		}
-		if time.Since(start)+pause > patience || req.Body != nil && req.Body != http.NoBody && req.GetBody == nil {
+		if pause > t.refuse(sent, limited, start) || req.Body != nil && req.Body != http.NoBody && req.GetBody == nil {
 			return resp, err
 		}
 		if resp != nil {
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 			_ = resp.Body.Close()
-			t.tell()
 		}
 
-		timer := time.NewTimer(pause)
-		select {
-		case <-req.Context().Done():
-			timer.Stop()
-			return nil, req.Context().Err()
-		case <-timer.C:
+		if err := sleep(req.Context(), pause); err != nil {
+			return nil, err
+		}
+		if err := t.turn(req.Context()); err != nil {
+			return nil, err
 		}
 		if req.GetBody != nil {
 			body, err := req.GetBody()
@@ -160,13 +198,91 @@ func (t *refusedTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	}
 }
 
-func (t *refusedTransport) tell() {
+func sleep(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+// turn waits until it is the turn of a request. The time between two turns is short at first. It
+// doubles after a turn that was followed by a refusal, and is halved after one that was not.
+func (t *refusedTransport) turn(ctx context.Context) error {
+	select {
+	case t.turns <- struct{}{}:
+		defer func() { <-t.turns }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	for {
+		t.lock.Lock()
+		wait := time.Until(t.lastTurn.Add(t.gap))
+		if wait <= 0 {
+			if !t.refused {
+				t.gap = max(t.gap/2, t.pause/50)
+			}
+			t.refused, t.lastTurn = false, time.Now()
+			t.lock.Unlock()
+			return nil
+		}
+		t.lock.Unlock()
+		if err := sleep(ctx, wait); err != nil {
+			return err
+		}
+	}
+}
+
+func (t *refusedTransport) gotConn(sent *sentRequest, info httptrace.GotConnInfo) {
 	t.lock.Lock()
 	defer t.lock.Unlock()
-	if t.notified.IsZero() || time.Since(t.notified) >= time.Minute {
-		t.notified = time.Now()
-		t.notify()
+	sent.gotConn(info)
+	t.sent[sent] = struct{}{}
+}
+
+// answered is for a request that is not repeated.
+func (t *refusedTransport) answered(sent *sentRequest, taken bool) {
+	t.lock.Lock()
+	defer t.lock.Unlock()
+	delete(t.sent, sent)
+	if taken {
+		t.taken = time.Now()
 	}
+}
+
+// refuse is for a request that was refused, with 429 (limited) or without an answer. It returns
+// how much longer the request may be repeated. This time runs from the start, and again whenever
+// the agent has taken a request of the command. One that was not refused for a while is taken.
+func (t *refusedTransport) refuse(sent *sentRequest, limited bool, start time.Time) time.Duration {
+	t.lock.Lock()
+	defer t.lock.Unlock()
+	delete(t.sent, sent)
+	if !t.refused {
+		t.refused, t.gap = true, min(max(2*t.gap, t.pause/5), 2*t.pause)
+	}
+	if limited {
+		t.limited = true
+		if t.notified.IsZero() || time.Since(t.notified) >= time.Minute {
+			t.notified = time.Now()
+			t.notify()
+		}
+	}
+
+	for other := range t.sent {
+		if time.Since(other.at) > 2*t.pause {
+			t.taken = time.Now()
+		}
+	}
+	if t.taken.After(start) {
+		start = t.taken
+	}
+	if t.limited {
+		return t.patience - time.Since(start)
+	}
+	return t.unanswered - time.Since(start)
 }
 
 // countedConn is a connection that knows how much was written to it.
@@ -183,9 +299,9 @@ func (c *countedConn) Write(b []byte) (int, error) {
 
 // sentRequest tells how far a request has come that ended with an error.
 type sentRequest struct {
-	connected bool
-	conn      *countedConn
-	before    int64 // written before the request
+	at     time.Time // when it got its connection
+	conn   *countedConn
+	before int64 // written before the request
 }
 
 func (s *sentRequest) gotConn(info httptrace.GotConnInfo) {
@@ -193,11 +309,13 @@ func (s *sentRequest) gotConn(info httptrace.GotConnInfo) {
 	if tlsConn, ok := conn.(*tls.Conn); ok {
 		conn = tlsConn.NetConn()
 	}
-	s.connected = true
+	s.at = time.Now()
 	if s.conn, _ = conn.(*countedConn); s.conn != nil {
 		s.before = s.conn.written.Load()
 	}
 }
+
+func (s *sentRequest) connected() bool { return !s.at.IsZero() }
 
 // nothing returns whether surely nothing of the request was sent. It is never sure with TLS,
 // where the end of the connection is written too.
@@ -208,17 +326,29 @@ func (s *sentRequest) nothing() bool {
 // allocWaits lets a few requests at a time wait for changes of allocations. The zero value is
 // for one allocation.
 type allocWaits struct {
-	slots chan struct{}
-	wait  time.Duration
+	slots   chan struct{}
+	wait    time.Duration
+	changed *atomic.Int64 // when one of the allocations last changed
 }
 
 // newAllocWaits returns the waits for so many requests that want to wait at the same time.
 func newAllocWaits(requests int) allocWaits {
-	w := allocWaits{slots: make(chan struct{}, jobRestartWaits)}
+	w := allocWaits{slots: make(chan struct{}, jobRestartWaits), changed: new(atomic.Int64)}
+	w.changed.Store(time.Now().UnixNano())
 	if requests > jobRestartWaits {
 		w.wait = max(jobRestartRound*jobRestartWaits/time.Duration(requests), jobRestartMinWaitTime)
 	}
 	return w
+}
+
+// waitTime returns how long the next request waits.
+func (w allocWaits) waitTime() time.Duration {
+	if w.wait == 0 {
+		return jobRestartWaitTime
+	}
+	quiet := time.Since(time.Unix(0, w.changed.Load()))
+	longer := min(max(int(quiet/jobRestartQuiet), 1), jobRestartMaxLonger)
+	return time.Duration(longer) * w.wait
 }
 
 // info returns the allocation when it has changed after the index, or as it is after a while.
@@ -231,11 +361,12 @@ func (w allocWaits) info(ctx context.Context, client *api.Client, allocID string
 			return nil, nil, ctx.Err()
 		}
 	}
-	q := &api.QueryOptions{WaitIndex: index, WaitTime: jobRestartWaitTime}
-	if w.wait > 0 {
-		q.WaitTime = w.wait
+	q := &api.QueryOptions{WaitIndex: index, WaitTime: w.waitTime()}
+	alloc, qm, err := client.Allocations().Info(allocID, q.WithContext(ctx))
+	if err == nil && qm.LastIndex > index && w.changed != nil {
+		w.changed.Store(time.Now().UnixNano())
 	}
-	return client.Allocations().Info(allocID, q.WithContext(ctx))
+	return alloc, qm, err
 }
 
 // evaluationWatch has one request that waits for the evaluations of the job, for all that need
