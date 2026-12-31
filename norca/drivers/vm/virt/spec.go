@@ -81,6 +81,11 @@ type Disk struct {
 	Path   string
 	Format string // of the content, for example "qcow2"
 
+	// Base is the file below this disk, if DiskFormat.Clone said that the disk
+	// needs it. Many VMs can have the same one, so nobody may write it, and its
+	// owner and rights stay as they are.
+	Base string
+
 	// ReadOnly is for a disk that the guest cannot write. Its file can lie in the
 	// memory of the host, as the seed disk does, so it is read through the cache of
 	// the host. All other disks go past this cache.
