@@ -204,6 +204,7 @@ func (h jobVMHook) Validate(job *structs.Job) ([]error, error) {
 					"because all ports of the group go to the VM: put each VM into a group of its own", vm.Name, task.Name))
 			}
 			fail(task.Name, checkVMTask(task)...)
+			fail(task.Name, checkVMFiles(tg, task)...)
 
 			config, configErr := structs.ParseVMTaskConfig(task.Config)
 			if configErr != nil {
@@ -358,6 +359,13 @@ func checkVMTask(task *structs.Task) (errs []error) {
 
 	if task.User != "" {
 		fail("user is not possible with a VM: the users are those of the guest")
+	}
+	if task.KillSignal != "" {
+		fail("kill_signal is not possible with a VM: the guest gets no signal. It is asked to shut down, and turned off after kill_timeout")
+	}
+	if task.KillExitDone {
+		fail("kill_exit_done is not possible with a VM: a guest that shuts down because Norca asks has the exit code 0 too, " +
+			"so work that was interrupted would count as done")
 	}
 	if len(task.VolumeMounts) > 0 {
 		fail("volume_mount is not possible with a VM: files come into the guest by a template or an artifact")
