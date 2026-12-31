@@ -340,6 +340,9 @@ func (d *Driver) takeAway(r *remain) error {
 	return nil
 }
 
+// errDiskLeft says that a VM is gone with all that it had but its root disk.
+var errDiskLeft = errors.New("its disk is left")
+
 func (d *Driver) tryTakeAway(r *remain) error {
 	limit, cancel := context.WithTimeout(d.ctx, d.times.call)
 	defer cancel()
@@ -369,9 +372,12 @@ func (d *Driver) tryTakeAway(r *remain) error {
 	disks := d.disks
 	d.mu.Unlock()
 	if disks == nil {
-		return errors.New("the pools are not open")
+		return fmt.Errorf("%w: the pools are not open", errDiskLeft)
 	}
-	return disks.RemoveRootDisk(string(r.id))
+	if err := disks.RemoveRootDisk(string(r.id)); err != nil {
+		return fmt.Errorf("%w: %w", errDiskLeft, err)
+	}
+	return nil
 }
 
 // releaseImage ends the hold that PrepareImage has for a start that is over. The root disk

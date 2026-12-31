@@ -230,6 +230,78 @@ func TestStopLeftover_AtEachStep(t *testing.T) {
 	}
 }
 
+// The mount of a pool can come long after the agent. A disk alone is no process.
+func TestStopLeftover_DiskStays(t *testing.T) {
+	ci.Parallel(t)
+	leave := func(t *testing.T, h *host) *drivers.TaskConfig {
+		first := newAgent(t, h)
+		cfg := newConfig(t, h)
+		first.start(cfg)
+		first.stop()
+		return cfg
+	}
+	stop := func(t *testing.T, a *agent, cfg *drivers.TaskConfig) time.Duration {
+		t.Helper()
+		begin := time.Now()
+		found, err := a.StopLeftover(t.Context(), drivers.NewTaskStart(cfg), time.Minute, "")
+		must.NoError(t, err)
+		must.True(t, found)
+		must.Nil(t, a.host.Spec(vmOf(cfg)))
+		must.SliceEmpty(t, a.host.net.Connections())
+		return time.Since(begin)
+	}
+
+	t.Run("the pools open soon", func(t *testing.T) {
+		bubble(t, func(t *testing.T, h *host) {
+			cfg := leave(t, h)
+			var works atomic.Bool
+			h.group = groupWhen(&works)
+			a := newAgent(t, h)
+			time.AfterFunc(20*time.Second, func() { works.Store(true) })
+			took := stop(t, a, cfg)
+			must.Between(t, 20*time.Second, took, 30*time.Second)
+			h.mustBeClean(t)
+		})
+	})
+	t.Run("the pools open late", func(t *testing.T) {
+		bubble(t, func(t *testing.T, h *host) {
+			cfg := leave(t, h)
+			var works atomic.Bool
+			h.group = groupWhen(&works)
+			a := newAgent(t, h)
+			must.LessEq(t, a.times.image+5*time.Second, stop(t, a, cfg))
+			must.StrContains(t, h.log.String(), "the pools are not open")
+			must.SliceLen(t, 1, h.disks.owners())
+			works.Store(true)
+			pass(2 * a.times.list)
+			h.mustBeClean(t)
+		})
+	})
+	t.Run("the pool is away", func(t *testing.T) {
+		bubble(t, func(t *testing.T, h *host) {
+			cfg := leave(t, h)
+			h.disks.fail = func(call string) error {
+				if call == "RemoveRootDisk" {
+					return errTest
+				}
+				return nil
+			}
+			a := newAgent(t, h)
+			must.Less(t, 5*time.Second, stop(t, a, cfg))
+			must.StrContains(t, h.log.String(), errTest.Error())
+		})
+	})
+	t.Run("the card stays", func(t *testing.T) {
+		bubble(t, func(t *testing.T, h *host) {
+			cfg := leave(t, h)
+			h.net.Fail("Disconnect", errTest)
+			a := newAgent(t, h)
+			_, err := a.StopLeftover(t.Context(), drivers.NewTaskStart(cfg), time.Minute, "")
+			must.ErrorIs(t, err, errTest)
+		})
+	})
+}
+
 func TestStopLeftover_ContextEnds(t *testing.T) {
 	ci.Parallel(t)
 	bubble(t, func(t *testing.T, h *host) {
