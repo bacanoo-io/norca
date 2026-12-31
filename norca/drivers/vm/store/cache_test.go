@@ -202,6 +202,37 @@ func TestCache_CancelEndsTheLoad(t *testing.T) {
 	must.Eq(t, 2, setup.web.asked("/third"))
 }
 
+// A disk that is a layer cannot be read without its image. So the image stays as long as
+// the disk, also when another agent begins and needs the space.
+func TestCache_BaseOfALayerStays(t *testing.T) {
+	parallel(t)
+	setup := newSetup(t)
+	setup.cache.MaxSize = "2.5MiB"
+	setup.format.Disks.Shared = true
+	s := setup.open(t)
+	image := func(name string) *structs.VMImageSource { return setup.web.file("/"+name, content(name, MiB)) }
+	src, unused, next, last := image("src"), image("unused"), image("next"), image("last")
+	cacheImage(t, s, src)
+	made, err := s.NewRootDisk(t.Context(), "vm", src.Digest, "", GiB)
+	must.NoError(t, err)
+	must.Eq(t, imagePath(setup.dir, src), made.Base)
+	s.Release("vm")
+	cacheImage(t, s, unused)
+	used(t, setup.dir, src, 9*time.Hour) // the first one to go if nobody needed it
+	must.NoError(t, s.Close())
+
+	s = setup.open(t)
+	must.NoError(t, s.Image(t.Context(), request("next", next, GiB)))
+	must.FileNotExists(t, imagePath(setup.dir, unused))
+	must.FileExists(t, made.Base)
+	must.ErrorIs(t, s.Image(t.Context(), request("last", last, GiB)), ErrNoSpace)
+	must.FileExists(t, made.Base)
+
+	must.NoError(t, s.RemoveRootDisk("vm"))
+	must.NoError(t, s.Image(t.Context(), request("last", last, GiB)))
+	must.FileNotExists(t, made.Base)
+}
+
 // max_size is full: the image goes that nobody used for the longest time, and
 // none that a disk or a VM needs.
 func TestCache_InUseStays(t *testing.T) {

@@ -74,7 +74,7 @@ func TestStore_Rights(t *testing.T) {
 			}
 			must.Eq(t, rights{0o640, 0, guests}, rightsOf(t, imagePath(setup.dir, src)))
 			// The disk is that of one VM. Who starts the VM gives it away.
-			must.Eq(t, rights{0o600, 0, 0}, rightsOf(t, root))
+			must.Eq(t, rights{0o600, 0, 0}, rightsOf(t, root.Path))
 			must.Eq(t, rights{0o600, 0, 0}, rightsOf(t, filepath.Join(setup.dir, "vms/vm/disk.json")))
 			must.Eq(t, rights{0o600, 0, 0}, rightsOf(t, filepath.Join(setup.dir, markerName)))
 
