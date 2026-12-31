@@ -50,6 +50,8 @@ type daemon struct {
 	// Set before the first connection.
 	beforeRegister func() // runs before the answer to the registration
 	afterRegister  func() // runs after it was sent
+	// host answers the calls that the daemon has no fixed answer for.
+	host func(proc uint32, args []byte) ([]byte, *golibvirt.Error)
 
 	mu       sync.Mutex
 	away     bool
@@ -174,17 +176,21 @@ func (d *daemon) answer(p *peer, r request, packet []byte) {
 		}
 		number(int32(testCallbackID))
 	}
+	var e *golibvirt.Error
+	if refuse != nil {
+		e = refuse(r)
+	}
+	if e == nil && d.host != nil && r.proc != callAuth && r.proc != callOpen && r.proc != callRegister && r.proc != callUnregister {
+		payload, e = d.host(r.proc, packet[24:])
+	}
 	if garbles != nil && garbles(r) {
 		payload = nil
 	}
-	if refuse != nil {
-		if e := refuse(r); e != nil {
-			status = statusError
-			payload = nil
-			number([]uint32{e.Code, 0, 1})
-			payload = append(payload, xdrString(e.Message)...)
-			number(uint32(2))
-		}
+	if e != nil {
+		status, payload = statusError, nil
+		number([]uint32{e.Code, 0, 1})
+		payload = append(payload, xdrString(e.Message)...)
+		number(uint32(2))
 	}
 	if r.proc == callRegister && status == statusOK {
 		d.mu.Lock()
@@ -212,6 +218,10 @@ func xdrString(s string) []byte {
 
 // emit sends a lifecycle event to all who are registered.
 func (d *daemon) emit(name string, event, detail int32) {
+	d.emitFor(golibvirt.Domain{Name: name}, event, detail)
+}
+
+func (d *daemon) emitFor(dom golibvirt.Domain, event, detail int32) {
 	d.mu.Lock()
 	var to []*peer
 	for _, p := range d.peers {
@@ -221,8 +231,8 @@ func (d *daemon) emit(name string, event, detail int32) {
 	}
 	d.mu.Unlock()
 	payload, _ := binary.Append(nil, binary.BigEndian, int32(testCallbackID))
-	payload = append(payload, xdrString(name)...)
-	payload = append(payload, make([]byte, golibvirt.UUIDBuflen)...)
+	payload = append(payload, xdrString(dom.Name)...)
+	payload = append(payload, dom.UUID[:]...)
 	payload, _ = binary.Append(payload, binary.BigEndian, []int32{1, event, detail})
 	for _, p := range to {
 		p.send(eventLifecycle, typeMessage, 0, statusOK, payload)
