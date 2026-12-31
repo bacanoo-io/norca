@@ -283,19 +283,20 @@ func TestNode_EscapedConstraints(t *testing.T) {
 	}
 }
 
-// The address of the listener of the direct path is unique to a node: it
-// does not split the computed class, and a constraint on it escapes the class.
-func TestNode_ComputedClass_AllocMigrateAddress(t *testing.T) {
+// The addresses of a node are unique to it: they do not split the computed class, and a
+// constraint on one escapes the class.
+func TestNode_ComputedClass_Addresses(t *testing.T) {
 	ci.Parallel(t)
+	for _, name := range []string{NodeAttrAllocMigrateAddress, NodeAttrAdvertiseAddress} {
+		n := testNode()
+		must.NoError(t, n.ComputeClass())
+		old := n.ComputedClass
 
-	n := testNode()
-	must.NoError(t, n.ComputeClass())
-	old := n.ComputedClass
+		n.Attributes[name] = "10.0.0.7:4651"
+		must.NoError(t, n.ComputeClass())
+		must.Eq(t, old, n.ComputedClass, must.Sprint(name))
 
-	n.Attributes[NodeAttrAllocMigrateAddress] = "10.0.0.7:4651"
-	must.NoError(t, n.ComputeClass())
-	must.Eq(t, old, n.ComputedClass)
-
-	c := &Constraint{LTarget: "${attr." + NodeAttrAllocMigrateAddress + "}", RTarget: "10.0.0.7:4651", Operand: "="}
-	must.Eq(t, []*Constraint{c}, EscapedConstraints([]*Constraint{c}))
+		c := &Constraint{LTarget: "${attr." + name + "}", RTarget: "10.0.0.7:4651", Operand: "="}
+		must.Eq(t, []*Constraint{c}, EscapedConstraints([]*Constraint{c}), must.Sprint(name))
+	}
 }

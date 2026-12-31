@@ -32,6 +32,9 @@ type NetworkPolicyChecker struct {
 	// required is set when a required policy selects the task group.
 	required bool
 	mode     string
+
+	// reason is that of the last node that was refused.
+	reason string
 }
 
 // NewNetworkPolicyChecker creates a network policy checker.
@@ -81,6 +84,7 @@ func (c *NetworkPolicyChecker) Feasible(node *structs.Node) bool {
 	}
 	ok, reason := structs.NetworkPolicyNodeCanEnforce(node, c.mode)
 	if !ok {
+		c.reason = reason
 		c.ctx.Metrics().FilterNode(node, reason)
 	}
 	return ok

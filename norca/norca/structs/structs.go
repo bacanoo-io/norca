@@ -1855,6 +1855,10 @@ type NodeClientAllocsResponse struct {
 // datacenter.
 const NodeAttrAllocMigrateAddress = "norca.alloc_migrate.address"
 
+// NodeAttrAdvertiseAddress is the node attribute with the address of the HTTP
+// API of the client.
+const NodeAttrAdvertiseAddress = "nomad.advertise.address"
+
 // DirectMigrate describes the direct path to the data of a previous
 // allocation.
 type DirectMigrate struct {

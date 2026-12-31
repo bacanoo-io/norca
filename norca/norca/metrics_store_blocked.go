@@ -6,6 +6,7 @@ package norca
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -80,7 +81,7 @@ func collectBlocked(snap *state.StateSnapshot, evals []*structs.Evaluation) map[
 				u.Unverifiable = filteredForNewNodes(job, tg, metric)
 			}
 			u.NoNewNode = u.Unverifiable != "" && noNewNodeHelps(job, tg, metric)
-			u.IneligibleGroups = ineligibleNodeGroups(eval, job, tg, groupNodes)
+			u.IneligibleGroups = ineligibleNodeGroups(eval, job, tg, groupNodes, scheduler.NodeEnforcesPolicies(snap, job, tg))
 			// Tasks that never run together share the CPU and the memory, as
 			// for the scheduler, but each has its own reserved cores.
 			size := structs.TaskGroupQuotaResources(tg, 0)
@@ -336,7 +337,9 @@ const computedClassIneligible = "computed class ineligible"
 // a new node of a group passes: distinct_hosts (it runs nothing of the job
 // yet), a distinct_property (counted by the demand), a constraint on
 // ${node.class} that the demand checks against the class of each group, and
-// the computed class of a node skipped after another of its class failed. Any
+// the computed class of a node skipped after another of its class failed. A
+// network policy is one only beside a distinct_*: some nodes can enforce it, and
+// ineligibleNodeGroups names the groups that cannot. Any
 // other reason (an attribute or meta, a driver, a device, a host volume, a CSI
 // volume or plugin, a network, a colocate or separate rule, a quota) would
 // stop a new node the same way.
@@ -364,12 +367,15 @@ func filteredForNewNodes(job *structs.Job, tg *structs.TaskGroup, metric *struct
 		reasons = append(reasons, reason)
 	}
 	slices.Sort(reasons)
+	isDistinct := func(reason string) bool {
+		return reason == structs.ConstraintDistinctHosts || strings.HasPrefix(reason, structs.ConstraintDistinctProperty+":")
+	}
+	hasDistinct := slices.ContainsFunc(reasons, isDistinct)
 	for _, reason := range reasons {
 		switch {
-		case reason == structs.ConstraintDistinctHosts,
-			reason == computedClassIneligible,
-			strings.HasPrefix(reason, structs.ConstraintDistinctProperty+":"),
-			classes[reason]:
+		case isDistinct(reason), reason == computedClassIneligible, classes[reason],
+			// The nodes that a distinct_* filters have passed the network policies
+			hasDistinct && structs.NetworkPolicyFiltered(reason):
 			continue
 		}
 		return "every node was filtered out for a reason a new node would have too: " + reason
@@ -410,8 +416,8 @@ func namesNode(c *structs.Constraint) bool {
 }
 
 // nodeGroupNodes returns the nodes of each node group, by the name the nodes
-// carry in their meta: one for each computed class, number of devices and
-// networks.
+// carry in their meta: one for each computed class, number of devices, networks
+// and host volumes.
 func nodeGroupNodes(snap *state.StateSnapshot) map[string][]*structs.Node {
 	iter, err := snap.Nodes(nil)
 	if err != nil {
@@ -439,6 +445,9 @@ func nodeGroupNodes(snap *state.StateSnapshot) map[string][]*structs.Node {
 				}
 			}
 		}
+		for _, name := range slices.Sorted(maps.Keys(node.HostVolumes)) {
+			kind += fmt.Sprintf(" %q=%v", name, node.HostVolumes[name].ReadOnly)
+		}
 		if !seen[kind] {
 			seen[kind] = true
 			out[group] = append(out[group], node)
@@ -455,9 +464,10 @@ func nodeGroupNodes(snap *state.StateSnapshot) map[string][]*structs.Node {
 // class does not stand for) knows of no such class. Nor can a node that has
 // too few devices, also if all of them were healthy and free, or that lacks a
 // network of the group; the nodes of a class can differ in that. The class has one
-// answer for all task groups of the job, so the constraints of this one are checked
-// as well.
-func ineligibleNodeGroups(eval *structs.Evaluation, job *structs.Job, tg *structs.TaskGroup, groupNodes map[string][]*structs.Node) []string {
+// answer for all task groups of the job, so the constraints of this one, and whether
+// the node can enforce its network policies, are checked as well.
+func ineligibleNodeGroups(eval *structs.Evaluation, job *structs.Job, tg *structs.TaskGroup, groupNodes map[string][]*structs.Node,
+	enforces func(*structs.Node) bool) []string {
 	var out []string
 	for group, nodes := range groupNodes {
 		ineligible := len(nodes) > 0
@@ -466,7 +476,7 @@ func ineligibleNodeGroups(eval *structs.Evaluation, job *structs.Job, tg *struct
 			if known && !eligible && !eval.EscapedComputedClass {
 				continue
 			}
-			if meets, _ := scheduler.NodeKindMeets(node, job, tg); !meets {
+			if meets, _ := scheduler.NodeKindMeets(node, job, tg); !meets || !enforces(node) {
 				continue
 			}
 			if scheduler.NodeKindSuffices(node, tg) {
