@@ -414,18 +414,14 @@ func constraintsOf(job *structs.Job, tg *structs.TaskGroup) []*structs.Constrain
 	return constraints
 }
 
-// nodeKind has nodes of a computed class with the same devices, networks and host volumes, one
-// at least. They differ only in what is not part of the class.
-type nodeKind []*structs.Node
-
 // nodeGroupNodes returns the nodes of each node group by their kind, by the name of the group
 // that the nodes carry in their meta.
-func nodeGroupNodes(snap *state.StateSnapshot) map[string][]nodeKind {
+func nodeGroupNodes(snap *state.StateSnapshot) map[string][]*scheduler.NodeKind {
 	iter, err := snap.Nodes(nil)
 	if err != nil {
 		return nil
 	}
-	out := map[string][]nodeKind{}
+	out := map[string][]*scheduler.NodeKind{}
 	seen := map[string]int{} // to the place in the list of the group
 	for raw := iter.Next(); raw != nil; raw = iter.Next() {
 		node := raw.(*structs.Node)
@@ -453,9 +449,9 @@ func nodeGroupNodes(snap *state.StateSnapshot) map[string][]nodeKind {
 		i, ok := seen[kind]
 		if !ok {
 			i = len(out[group])
-			seen[kind], out[group] = i, append(out[group], nil)
+			seen[kind], out[group] = i, append(out[group], &scheduler.NodeKind{})
 		}
-		out[group][i] = append(out[group][i], node)
+		out[group][i].Nodes = append(out[group][i].Nodes, node)
 	}
 	return out
 }
@@ -471,18 +467,18 @@ func nodeGroupNodes(snap *state.StateSnapshot) map[string][]nodeKind {
 // answer for all task groups of the job, so the constraints of this one, its drivers, and
 // whether the node can enforce its network policies, are checked as well. A constraint on
 // what is measured, or on what is of one machine only, is asked of all nodes of a kind.
-func ineligibleNodeGroups(eval *structs.Evaluation, job *structs.Job, tg *structs.TaskGroup, groupNodes map[string][]nodeKind,
+func ineligibleNodeGroups(eval *structs.Evaluation, job *structs.Job, tg *structs.TaskGroup, groupNodes map[string][]*scheduler.NodeKind,
 	enforces func(*structs.Node) bool) []string {
 	var out []string
 	for group, kinds := range groupNodes {
 		ineligible := len(kinds) > 0
 		for _, kind := range kinds {
-			node := kind[0]
+			node := kind.Nodes[0]
 			eligible, known := eval.ClassEligibility[node.ComputedClass]
 			if known && !eligible && !eval.EscapedComputedClass {
 				continue
 			}
-			if enforces(node) && scheduler.NodeKindSuffices(node, tg) && scheduler.AnyOfKindMeets(kind, job, tg) {
+			if enforces(node) && scheduler.NodeKindSuffices(node, tg) && kind.Meets(job, tg) {
 				ineligible = false
 				break
 			}

@@ -4,6 +4,7 @@
 package scheduler
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
@@ -31,23 +32,52 @@ func NodeKindMeets(node *structs.Node, job *structs.Job, tg *structs.TaskGroup) 
 	return isPossible && newKindChecker(constraints).Feasible(node), isKnown
 }
 
-// AnyOfKindMeets returns whether a new node of the kind of the nodes could pass the constraints
-// of the task group, as one of them does. They are of one computed class, so one node answers
-// for all of them, except for a constraint on what is not part of the class.
-func AnyOfKindMeets(nodes []*structs.Node, job *structs.Job, tg *structs.TaskGroup) bool {
+// NodeKind has nodes of one computed class that are alike in all that a new node of their kind
+// has too. They differ only in what is not part of the class.
+type NodeKind struct {
+	Nodes []*structs.Node
+
+	// answers has whether a node meets the constraints on what is not part of the class,
+	// by their text. A group can have thousands of nodes, and many jobs ask for the same.
+	answers map[string]bool
+}
+
+// Meets returns whether a new node of the kind could pass the constraints of the task group, as
+// one of the nodes does. One node answers for all of them, except for a constraint on what is
+// not part of the class. The nodes must not change between two calls.
+func (k *NodeKind) Meets(job *structs.Job, tg *structs.TaskGroup) bool {
 	constraints, isPossible, _ := constraintsOfNewNode(job, tg)
-	if !isPossible || len(nodes) == 0 {
+	if !isPossible || len(k.Nodes) == 0 {
 		return false
 	}
 	differing := structs.EscapedConstraints(constraints)
 	common := slices.DeleteFunc(constraints, func(c *structs.Constraint) bool { return slices.Contains(differing, c) })
-	if !newKindChecker(common).Feasible(nodes[0]) {
+	if !newKindChecker(common).Feasible(k.Nodes[0]) {
 		return false
 	}
+	if len(differing) == 0 {
+		return true
+	}
+	var key []byte
+	for _, c := range differing {
+		key = fmt.Appendf(key, "%q %q %q\n", c.LTarget, c.Operand, c.RTarget)
+	}
+	answer, known := k.answers[string(key)]
+	if !known {
+		answer = k.hasNodeFor(differing)
+		if k.answers == nil {
+			k.answers = map[string]bool{}
+		}
+		k.answers[string(key)] = answer
+	}
+	return answer
+}
+
+func (k *NodeKind) hasNodeFor(constraints []*structs.Constraint) bool {
 	checker := newKindChecker(nil)
-	return len(differing) == 0 || slices.ContainsFunc(nodes, func(node *structs.Node) bool {
-		// Without the record of each node that is refused: a group can have thousands
-		return !slices.ContainsFunc(differing, func(c *structs.Constraint) bool { return !checker.meetsConstraint(c, node) })
+	return slices.ContainsFunc(k.Nodes, func(node *structs.Node) bool {
+		// Without the record of each node that is refused
+		return !slices.ContainsFunc(constraints, func(c *structs.Constraint) bool { return !checker.meetsConstraint(c, node) })
 	})
 }
 

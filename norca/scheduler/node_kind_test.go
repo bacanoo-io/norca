@@ -64,3 +64,31 @@ func TestNodeKindMeets(t *testing.T) {
 		}
 	}
 }
+
+// The answer for constraints is asked of the nodes once, and is that of these constraints alone.
+func TestNodeKind_Meets_Once(t *testing.T) {
+	ci.Parallel(t)
+	small, large := mock.Node(), mock.Node()
+	small.Attributes["memory.totalbytes"], large.Attributes["memory.totalbytes"] = "4000", "8000"
+	kind := &NodeKind{Nodes: []*structs.Node{small, large}}
+	ask := func(kernel string, constraints ...*structs.Constraint) bool {
+		job := mock.Job()
+		job.Constraints = append([]*structs.Constraint{{LTarget: "${attr.kernel.name}", Operand: "=", RTarget: kernel}}, constraints...)
+		job.TaskGroups[0].Constraints, job.TaskGroups[0].Tasks[0].Constraints = nil, nil
+		return kind.Meets(job, job.TaskGroups[0])
+	}
+	memory := func(operand, size string) *structs.Constraint {
+		return &structs.Constraint{LTarget: "${attr.memory.totalbytes}", Operand: operand, RTarget: size}
+	}
+	must.True(t, ask("linux", memory(">=", "8000")))
+	must.False(t, ask("linux", memory(">=", "8001")))
+	must.False(t, ask("linux", memory(">=", "8000"), memory("<", "8000")))
+	must.True(t, ask("linux", memory("<", "8000")))
+
+	// Without the nodes that gave them, only an answer that is known stays the same
+	large.Attributes["memory.totalbytes"] = "4000"
+	must.True(t, ask("linux", memory(">=", "8000")))
+	must.False(t, ask("windows", memory(">=", "8000"))) // the class is asked each time
+	must.False(t, ask("linux", memory(">=", "7999")))
+	must.True(t, ask("linux"))
+}

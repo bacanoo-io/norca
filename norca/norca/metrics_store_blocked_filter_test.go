@@ -98,18 +98,20 @@ func TestFilteredForNewNodes(t *testing.T) {
 func noPolicy(*structs.Node) bool { return true }
 
 // kindOf is a kind with one node.
-func kindOf(node *structs.Node) []nodeKind { return []nodeKind{{node}} }
+func kindOf(node *structs.Node) []*scheduler.NodeKind {
+	return []*scheduler.NodeKind{{Nodes: []*structs.Node{node}}}
+}
 
 func TestIneligibleNodeGroups(t *testing.T) {
 	ci.Parallel(t)
 
-	of := func(classes ...string) (kinds []nodeKind) {
+	of := func(classes ...string) (kinds []*scheduler.NodeKind) {
 		for _, class := range classes {
-			kinds = append(kinds, nodeKind{{ComputedClass: class, Attributes: map[string]string{"driver.exec": "1"}}})
+			kinds = append(kinds, kindOf(&structs.Node{ComputedClass: class, Attributes: map[string]string{"driver.exec": "1"}})...)
 		}
 		return kinds
 	}
-	classes := map[string][]nodeKind{
+	classes := map[string][]*scheduler.NodeKind{
 		"gpu-pool":   of("v1:1"),
 		"mixed":      of("v1:1", "v1:2"),
 		"cpu-pool":   of("v1:2"),
@@ -134,10 +136,10 @@ func TestIneligibleNodeGroups(t *testing.T) {
 func TestIneligibleNodeGroups_TaskGroup(t *testing.T) {
 	ci.Parallel(t)
 
-	node := func(arch string) []nodeKind {
+	node := func(arch string) []*scheduler.NodeKind {
 		return kindOf(&structs.Node{Name: arch, ComputedClass: arch, Attributes: map[string]string{"cpu.arch": arch, "driver.exec": "1"}})
 	}
-	groups := map[string][]nodeKind{"amd": node("amd64"), "arm": node("arm64")}
+	groups := map[string][]*scheduler.NodeKind{"amd": node("amd64"), "arm": node("arm64")}
 	eval := &structs.Evaluation{ClassEligibility: map[string]bool{"amd64": true, "arm64": true}}
 	amd64 := &structs.Constraint{LTarget: "${attr.cpu.arch}", RTarget: "amd64", Operand: "="}
 
@@ -169,7 +171,7 @@ func TestIneligibleNodeGroups_Networks(t *testing.T) {
 		return n
 	}
 	plain := node(func(*structs.NodeResources) {})
-	groups := map[string][]nodeKind{
+	groups := map[string][]*scheduler.NodeKind{
 		"plain": kindOf(plain),
 		"mesh": kindOf(node(func(r *structs.NodeResources) {
 			r.Networks = append(r.Networks, &structs.NetworkResource{Mode: "cni/mesh"})
@@ -193,7 +195,7 @@ func TestIneligibleNodeGroups_Networks(t *testing.T) {
 	index := uint64(1000)
 	for _, kinds := range groups {
 		index++
-		stored := kinds[0][0].Copy()
+		stored := kinds[0].Nodes[0].Copy()
 		stored.Meta[structs.NodeMetaNodeGroup] = "workers"
 		must.NoError(t, stored.ComputeClass())
 		must.NoError(t, s.fsm.State().UpsertNode(structs.MsgTypeTestSetup, index, stored))
@@ -383,7 +385,7 @@ func TestCollectBlocked_FilteredWorkIsNotDemand(t *testing.T) {
 // those of the others. One of each allocation is not looked for.
 func TestIneligibleNodeGroups_HostVolumes(t *testing.T) {
 	ci.Parallel(t)
-	groups := map[string][]nodeKind{}
+	groups := map[string][]*scheduler.NodeKind{}
 	for name, volumes := range map[string]map[string]*structs.ClientHostVolumeConfig{
 		"none":     nil,
 		"readonly": {"data": {Name: "data", ReadOnly: true}},
@@ -430,7 +432,7 @@ func TestIneligibleNodeGroups_OutsideClass(t *testing.T) {
 	must.NoError(t, err)
 	groups := nodeGroupNodes(snap)
 	must.Len(t, 1, groups["workers"])
-	must.Len(t, 3, groups["workers"][0])
+	must.Len(t, 3, groups["workers"][0].Nodes)
 
 	const instance = "${meta.norca.instance}"
 	for _, tc := range []struct {
