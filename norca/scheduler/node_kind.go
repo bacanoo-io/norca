@@ -11,6 +11,15 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
+// NodeEnforcesPolicies returns a function that says whether a node can enforce the network policies
+// that the task group requires. Each new node of the same kind has the same answer.
+func NodeEnforcesPolicies(state State, job *structs.Job, tg *structs.TaskGroup) func(node *structs.Node) bool {
+	checker := NewNetworkPolicyChecker(NewEvalContext(nil, state, nil, log.NewNullLogger()))
+	checker.SetJob(job)
+	checker.SetTaskGroup(tg)
+	return checker.Feasible
+}
+
 // NodeKindMeets returns whether a new node of the same kind as the node could pass the
 // constraints of the task group, those of its job and its tasks included. A constraint
 // on what differs from node to node (its name, a unique attribute) says nothing about a

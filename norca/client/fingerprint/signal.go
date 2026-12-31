@@ -1,9 +1,12 @@
 // Copyright (c) HashiCorp, Inc.
+// Modifications Copyright (c) 2026 Norca contributors
 // SPDX-License-Identifier: MPL-2.0
 
 package fingerprint
 
 import (
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/hashicorp/consul-template/signals"
@@ -23,13 +26,9 @@ func NewSignalFingerprint(logger log.Logger) Fingerprint {
 }
 
 func (f *SignalFingerprint) Fingerprint(req *FingerprintRequest, resp *FingerprintResponse) error {
-	// Build the list of available signals
-	sigs := make([]string, 0, len(signals.SignalLookup))
-	for signal := range signals.SignalLookup {
-		sigs = append(sigs, signal)
-	}
-
-	resp.AddAttribute("os.signals", strings.Join(sigs, ","))
+	// Sorted, because the attribute is a part of the computed class of the node
+	names := slices.Sorted(maps.Keys(signals.SignalLookup))
+	resp.AddAttribute("os.signals", strings.Join(names, ","))
 	resp.Detected = true
 	return nil
 }

@@ -158,6 +158,54 @@ func (w *waitServer) volumeWaiter() (*structs.Job, structs.CSIVolumeClaimRequest
 	return waiting, claim
 }
 
+// Some nodes cannot enforce a required network policy, and the others take only one of the two
+// allocations. The second one is placed when the policy is deleted: the evaluation still has to know
+// that it waits for that, after the first placement has marked the class of the nodes.
+func TestBlockedEvals_WokenByPolicyDelete(t *testing.T) {
+	ci.Parallel(t)
+	for name, tc := range map[string]struct {
+		able, unable int // nodes that can enforce the policy, and that cannot
+		constraint   *structs.Constraint
+	}{
+		"one node can": {1, 8, &structs.Constraint{Operand: structs.ConstraintDistinctHosts}},
+		"one rack can": {10, 20, &structs.Constraint{LTarget: "${meta.rack}", Operand: structs.ConstraintDistinctProperty}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ci.Parallel(t)
+			w := newWaitServer(t)
+			w.apply(structs.NodeUpdateEligibilityRequestType, &structs.NodeUpdateEligibilityRequest{NodeID: w.node.ID,
+				Eligibility: structs.NodeSchedulingIneligible})
+			for i := range tc.able + tc.unable {
+				node := mock.Node()
+				node.Meta["rack"] = "able"
+				node.Attributes[structs.NetworkPolicyNftablesAttr] = "true"
+				if i >= tc.able {
+					node.Meta["rack"] = "unable"
+					delete(node.Attributes, structs.NetworkPolicyNftablesAttr)
+				}
+				must.NoError(t, node.ComputeClass())
+				w.apply(structs.NodeRegisterRequestType, &structs.NodeRegisterRequest{Node: node})
+			}
+			w.apply(structs.NetworkPolicyUpsertRequestType, &structs.NetworkPolicyUpsertRequest{NetworkPolicies: []*structs.NetworkPolicy{{
+				Name: "deny", Namespace: structs.DefaultNamespace, Selector: map[string]string{"app": "web"},
+				DefaultDeny: []string{"ingress"}, Enforcement: structs.NetworkPolicyEnforcementRequired}}})
+			job := affJob("web")
+			job.TaskGroups[0].Count = 2
+			job.TaskGroups[0].Networks = []*structs.NetworkResource{{Mode: "bridge"}}
+			job.Constraints = append(job.Constraints, tc.constraint)
+			w.register(job)
+			w.blocked()
+			must.Len(t, 1, affLiveAllocs(t, w.s, job))
+
+			w.apply(structs.NetworkPolicyDeleteRequestType, &structs.NetworkPolicyDeleteRequest{
+				Names: []string{"deny"}, WriteRequest: structs.WriteRequest{Namespace: structs.DefaultNamespace}})
+			must.Wait(t, wait.InitialSuccess(
+				wait.BoolFunc(func() bool { return len(affLiveAllocs(t, w.s, job)) == 2 }),
+				wait.Timeout(10*time.Second), wait.Gap(20*time.Millisecond)), must.Sprint("the job still waits"))
+		})
+	}
+}
+
 // A job waits for a volume with one writer. The allocation that has it gives it
 // back, and nothing else happens.
 func TestBlockedEvals_WokenByVolumeRelease(t *testing.T) {
