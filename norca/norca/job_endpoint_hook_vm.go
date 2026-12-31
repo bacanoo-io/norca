@@ -241,6 +241,11 @@ func vmError(group, task string, err error) error {
 // source has it now.
 var errNoVMImageDigest = errors.New("config.image: the source has this image only since a moment ago: submit the job again")
 
+// errOldVMImageDigest says that the source has the image with another digest, and that no
+// stored version of the job has this one.
+var errOldVMImageDigest = errors.New("config.image_digest is not the digest that the source has for this image: " +
+	"leave it out, and the servers fill it in")
+
 // checkVMImage checks that the source has the image of a task with the digest
 // of the job.
 //
@@ -275,8 +280,7 @@ func checkVMImage(snap *state.StateSnapshot, job *structs.Job, config *structs.V
 	if err != nil {
 		return nil, fmt.Errorf("config.image: %s", text)
 	}
-	return nil, errors.New("config.image_digest is not the digest that the source has for this image: " +
-		"leave it out, and the servers fill it in")
+	return nil, errOldVMImageDigest
 }
 
 // storedVMImage reports whether a stored version of the job has a VM with the
