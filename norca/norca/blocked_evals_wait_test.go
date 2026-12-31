@@ -5,6 +5,7 @@ package norca
 
 import (
 	"fmt"
+	"maps"
 	"math/rand"
 	"slices"
 	"strings"
@@ -786,4 +787,120 @@ func TestBlockedEvals_SeparatedAsTheRule(t *testing.T) {
 		}
 		t.Logf("commas %t: %d matches, %d woken for the same text", commas, matches, extra)
 	}
+}
+
+// What a client measures is not in the class of its node. Work with a constraint on it is woken
+// when a node comes or registers again with another value, and other work sleeps on.
+func TestBlockedEvals_WaitsForMeasuredValue(t *testing.T) {
+	ci.Parallel(t)
+	const memory, frequency = "memory.totalbytes", "cpu.frequency"
+	setup := func(t *testing.T, c *structs.Constraint) (*waitServer, *structs.Job) {
+		w := newWaitServer(t)
+		w.measure(w.node, memory, "8000")
+		job := affJob("waiting")
+		job.Constraints = append(job.Constraints, c)
+		w.register(job)
+		w.blocked()
+		return w, job
+	}
+	large := &structs.Constraint{LTarget: "${attr.memory.totalbytes}", Operand: ">=", RTarget: "9000"}
+
+	t.Run("the node changes", func(t *testing.T) {
+		ci.Parallel(t)
+		w, job := setup(t, large)
+		w.measure(w.node, memory, "9000")
+		w.placed(job)
+	})
+	t.Run("a node comes", func(t *testing.T) {
+		ci.Parallel(t)
+		w, job := setup(t, large)
+		node := mock.Node()
+		node.Attributes = maps.Clone(w.node.Attributes)
+		w.measure(node, memory, "9000")
+		must.Eq(t, w.node.ComputedClass, node.ComputedClass)
+		w.placed(job)
+	})
+	t.Run("around a change of the leader", func(t *testing.T) {
+		ci.Parallel(t)
+		w, job := setup(t, large)
+		w.whileOff(func() { w.measure(w.node, memory, "9000") })
+		w.placed(job)
+	})
+	t.Run("other work", func(t *testing.T) {
+		ci.Parallel(t)
+		w, job := setup(t, &structs.Constraint{LTarget: "${attr.rack.size}", Operand: "=", RTarget: "large"})
+		w.sleepsOn(func() {
+			w.measure(w.node, frequency, "2100")
+			w.measure(w.node, memory, "9000")
+		})
+		w.measure(w.node, "rack.size", "large")
+		w.placed(job)
+	})
+	t.Run("an allocation ends", func(t *testing.T) {
+		ci.Parallel(t)
+		w, job := setup(t, large)
+		filler := affJob("filler")
+		w.register(filler)
+		w.placed(filler)
+		// No node has the memory, with the room or without it
+		w.sleepsOn(func() { w.endAll(filler) })
+		w.measure(w.node, memory, "9000")
+		w.placed(job)
+	})
+	t.Run("an allocation ends on a node that has it", func(t *testing.T) {
+		ci.Parallel(t)
+		w := newWaitServer(t)
+		w.measure(w.node, memory, "9000")
+		filler, job := affJob("filler"), affJob("waiting")
+		for _, j := range []*structs.Job{filler, job} {
+			j.TaskGroups[0].Tasks[0].Resources.CPU = 3000
+			j.Constraints = append(j.Constraints, large)
+		}
+		w.register(filler)
+		w.placed(filler)
+		w.register(job)
+		w.blocked()
+		filler.Stop = true
+		w.register(filler)
+		w.endAll(filler)
+		w.placed(job)
+	})
+	t.Run("a system job", func(t *testing.T) {
+		ci.Parallel(t)
+		w := newWaitServer(t)
+		w.measure(w.node, memory, "8000")
+		job := mock.SystemJob()
+		job.TaskGroups[0].Networks = nil
+		job.Constraints = append(job.Constraints, large)
+		w.register(job)
+		w.settled(job)
+		must.SliceEmpty(t, affLiveAllocs(t, w.s, job))
+		w.measure(w.node, memory, "9000")
+		w.placed(job)
+	})
+}
+
+// endAll lets the client report the end of the allocations of the job.
+func (w *waitServer) endAll(job *structs.Job) {
+	w.t.Helper()
+	allocs, err := w.s.State().AllocsByJob(nil, job.Namespace, job.ID, false)
+	must.NoError(w.t, err)
+	for _, a := range allocs {
+		a = a.Copy()
+		a.ClientStatus = structs.AllocClientStatusComplete
+		w.apply(structs.AllocClientUpdateRequestType, &structs.AllocUpdateRequest{Alloc: []*structs.Allocation{a}})
+	}
+}
+
+// measure registers the node with another value of an attribute, as an agent that starts again.
+func (w *waitServer) measure(node *structs.Node, name, value string) {
+	w.t.Helper()
+	node.Attributes[name] = value
+	var resp structs.NodeUpdateResponse
+	must.NoError(w.t, w.s.RPC("Node.Register", &structs.NodeRegisterRequest{Node: node.Copy(), WriteRequest: structs.WriteRequest{Region: "global"}}, &resp))
+	must.NoError(w.t, w.s.RPC("Node.UpdateStatus", &structs.NodeUpdateStatusRequest{NodeID: node.ID, Status: structs.NodeStatusReady,
+		WriteRequest: structs.WriteRequest{Region: "global", AuthToken: node.SecretID}}, &structs.NodeUpdateResponse{}))
+	stored, err := w.s.State().NodeByID(nil, node.ID)
+	must.NoError(w.t, err)
+	node.ComputedClass = stored.ComputedClass
 }

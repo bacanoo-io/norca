@@ -427,8 +427,16 @@ func (f *fleet) add(g *fleetGroup) error {
 	f.made++
 	spec := g.node
 	spec.Name = fmt.Sprintf("%s-%d", g.name, f.made)
-	spec.Meta = map[string]string{structs.NodeMetaNodeGroup: g.name}
+	now := time.Now().UTC()
+	spec.Meta = map[string]string{structs.NodeMetaNodeGroup: g.name,
+		structs.NodeMetaInstance: spec.Name, structs.NodeMetaRequest: fmt.Sprint("request-", f.made),
+		structs.NodeMetaCreatedAt: now.Format(time.RFC3339), structs.NodeMetaCertExpires: now.Add(30 * 24 * time.Hour).Format(time.RFC3339)}
 	maps.Copy(spec.Meta, g.node.Meta)
+	// Equal machines measure about the same
+	mhz := 2000 + f.made%5
+	spec.Attr = map[string]string{"cpu.frequency": fmt.Sprint(mhz), "cpu.totalcompute": fmt.Sprint(mhz * max(spec.Cores, 1)),
+		"memory.totalbytes": fmt.Sprint(spec.MemoryMB<<20 + f.made%7)}
+	maps.Copy(spec.Attr, g.node.Attr)
 	n := spec.Build()
 	n.StatusUpdatedAt = time.Now().Unix()
 	if g.broken {

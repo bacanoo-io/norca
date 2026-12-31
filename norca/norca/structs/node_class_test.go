@@ -6,6 +6,7 @@ package structs
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
@@ -283,20 +284,92 @@ func TestNode_EscapedConstraints(t *testing.T) {
 	}
 }
 
-// The addresses of a node are unique to it: they do not split the computed class, and a
-// constraint on one escapes the class.
-func TestNode_ComputedClass_Addresses(t *testing.T) {
+// What equal machines do not have in common does not split the computed class, and a constraint
+// on it escapes the class. Else one node would answer for others that differ in it. There is one
+// list for both.
+func TestNode_ComputedClass_OutsideClass(t *testing.T) {
 	ci.Parallel(t)
-	for _, name := range []string{NodeAttrAllocMigrateAddress, NodeAttrAdvertiseAddress} {
-		n := testNode()
-		must.NoError(t, n.ComputeClass())
-		old := n.ComputedClass
+	keys := []string{"attr.unique.hostname", "meta.unique.rack"} // of the namespace
+	for key := range outsideClass {
+		keys = append(keys, key)
+	}
+	for _, name := range []string{
+		"attr.nomad.advertise.address", "attr.norca.alloc_migrate.address",
+		"attr.memory.totalbytes", "attr.cpu.totalcompute",
+		"attr.cpu.frequency", "attr.cpu.frequency.power", "attr.cpu.frequency.efficiency",
+		"meta.norca.instance", "meta.norca.request", "meta.norca.created_at", "meta.norca.cert_expires",
+	} {
+		must.SliceContains(t, keys, name)
+	}
 
-		n.Attributes[name] = "10.0.0.7:4651"
+	class := func(n *Node) string {
 		must.NoError(t, n.ComputeClass())
-		must.Eq(t, old, n.ComputedClass, must.Sprint(name))
+		return n.ComputedClass
+	}
+	for _, key := range keys {
+		t.Run(key, func(t *testing.T) {
+			field, name, _ := strings.Cut(key, ".")
+			n := testNode()
+			values, others := n.Attributes, n.Meta
+			if field == "meta" {
+				values, others = others, values
+			}
+			without := class(n)
+			values[name] = "1"
+			must.Eq(t, without, class(n))
+			values[name] = "2"
+			must.Eq(t, without, class(n))
 
-		c := &Constraint{LTarget: "${attr." + name + "}", RTarget: "10.0.0.7:4651", Operand: "="}
-		must.Eq(t, []*Constraint{c}, EscapedConstraints([]*Constraint{c}), must.Sprint(name))
+			for _, target := range []string{"${" + key + "}", "${" + key, "a-${" + key + "}-b", "${node.class}/${" + key + "}/${node.pool}"} {
+				left, right := &Constraint{LTarget: target, RTarget: "1", Operand: "="}, &Constraint{LTarget: "1", RTarget: target, Operand: "="}
+				must.Eq(t, []*Constraint{left, right}, EscapedConstraints([]*Constraint{left, right}), must.Sprint(target))
+			}
+
+			// Only this name, and only where it stands
+			if strings.Contains(key, ".unique.") {
+				return
+			}
+			others[name] = "1"
+			must.NotEq(t, without, class(n))
+			delete(others, name)
+			values[name+".more"] = "1"
+			must.NotEq(t, without, class(n))
+			other := map[string]string{"attr": "meta", "meta": "attr"}[field]
+			for _, target := range []string{key, "${" + key + ".more}", "${more." + key + "}", "${" + other + "." + name + "}"} {
+				must.SliceEmpty(t, EscapedConstraints([]*Constraint{{LTarget: target, RTarget: target, Operand: "="}}), must.Sprint(target))
+			}
+		})
+	}
+}
+
+func TestTargetScope(t *testing.T) {
+	ci.Parallel(t)
+	for target, want := range map[string]NodeValueScope{
+		"linux":                                          NodeValueOfClass,
+		"${attr.kernel.name}":                            NodeValueOfClass,
+		"${node.class}":                                  NodeValueOfClass,
+		"${attr.memory.totalbytes}":                      NodeValueMeasured,
+		"${meta.norca.instance}":                         NodeValueOfMachine,
+		"${attr.unique.cgroup.version}":                  NodeValueUnique,
+		"${attr.unique.cgroup.mountpoint}":               NodeValueUnique,
+		"${attr.unique.storage.volume}":                  NodeValueUnique,
+		"${attr.unique.driver.vm.pool.x}":                NodeValueUnique,
+		"${meta.unique.rack}":                            NodeValueUnique,
+		"${meta.unique.hostname}":                        NodeValueUnique,
+		"${attr.unique.platform.gce.tag.a}":              NodeValueUnique,
+		"${attr.unique.platform.gce.attr.a}":             NodeValueUnique,
+		"${attr.unique.platform.azure.tag.a}":            NodeValueUnique,
+		"${node.unique.id}":                              NodeValueName,
+		"${node.unique.name}":                            NodeValueName,
+		"${attr.unique.hostname}":                        NodeValueName,
+		"${attr.unique.network.ip-address}":              NodeValueName,
+		"${attr.unique.consul.name}":                     NodeValueName,
+		"${attr.unique.platform.aws.instance-id}":        NodeValueName,
+		"${attr.unique.platform.gce.network.default.ip}": NodeValueName,
+		"${attr.nomad.advertise.address}":                NodeValueName,
+		"${attr.norca.alloc_migrate.address}":            NodeValueName,
+		"${node.class}-${attr.unique.hostname}-${attr.unique.cgroup.version}": NodeValueName,
+	} {
+		must.Eq(t, want, TargetScope(target), must.Sprint(target))
 	}
 }

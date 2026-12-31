@@ -439,7 +439,13 @@ func TestLeader_PeriodicDispatcher_Restore_Adds(t *testing.T) {
 // a node.
 func TestLeader_RestoreEvals_DeviceShortClasses(t *testing.T) {
 	ci.Parallel(t)
+	for _, escaped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("escaped: %t", escaped), func(t *testing.T) { restoreDeviceShortClasses(t, escaped) })
+	}
+}
 
+func restoreDeviceShortClasses(t *testing.T, escaped bool) {
+	ci.Parallel(t)
 	s1, cleanupS1 := TestServer(t, func(c *Config) {
 		c.NumSchedulers = 0
 	})
@@ -455,6 +461,9 @@ func TestLeader_RestoreEvals_DeviceShortClasses(t *testing.T) {
 	eval := mock.BlockedEval()
 	eval.SnapshotIndex = 999
 	eval.ClassEligibility = map[string]bool{"v1:gpu": true}
+	if escaped {
+		eval.ClassEligibility, eval.EscapedComputedClass = nil, true
+	}
 	eval.DeviceShortClasses = []string{"v1:gpu"}
 	must.NoError(t, s1.State().UpsertEvals(structs.MsgTypeTestSetup, 1000, []*structs.Evaluation{eval}))
 

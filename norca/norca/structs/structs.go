@@ -13617,7 +13617,9 @@ type Evaluation struct {
 	// DeviceShortClasses are the eligible classes of which every node has too few
 	// healthy devices for the work that is not placed, or lacks a healthy driver
 	// or a network for it. An allocation that ends does not change that, only a
-	// node does (Norca).
+	// node does (Norca). When EscapedComputedClass is set, they are all classes of
+	// which no node could take the work, such as those with too little memory for a
+	// constraint on it.
 	DeviceShortClasses []string
 
 	// WaitsForVolumes are the sources of the per_alloc CSI volumes of which one kept work

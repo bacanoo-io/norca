@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
@@ -57,5 +58,17 @@ func TestFingerprints_ComputedClass(t *testing.T) {
 			t.Logf("differs: %s", name)
 		}
 	}
+	must.Eq(t, one.ComputedClass, other.ComputedClass)
+
+	// Another equal computer measures a little more, by whatever names
+	measured := 0
+	for name := range other.Attributes {
+		if strings.HasPrefix(name, "cpu.frequency") || strings.HasPrefix(name, "cpu.totalcompute") || strings.HasPrefix(name, "memory.") {
+			other.Attributes[name] += "1"
+			measured++
+		}
+	}
+	must.GreaterEq(t, 2, measured) // the memory and the total compute are always there
+	must.NoError(t, other.ComputeClass())
 	must.Eq(t, one.ComputedClass, other.ComputedClass)
 }

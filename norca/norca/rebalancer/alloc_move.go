@@ -277,10 +277,9 @@ func (m *allocMove) unplaceable(placeErr error) (Refusal, error) {
 }
 
 // blockedGroups returns the groups of the job that a blocked evaluation could not
-// place when it was created, with the ID of the newest such evaluation. They may
-// have all their allocations since: an evaluation that places some of its groups
-// and is blocked for the others keeps the groups it had at first
-// (viewBuilder.blockedGroup).
+// place when it was written, with the ID of the newest such evaluation. They may
+// have all their allocations since, as another evaluation of the job can place
+// them (viewBuilder.blockedGroup).
 func blockedGroups(s StateReader, namespace, jobID string) (map[string]string, error) {
 	evals, err := s.EvalsByJob(nil, namespace, jobID)
 	if err != nil {

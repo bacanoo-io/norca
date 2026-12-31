@@ -78,8 +78,10 @@ type SystemScheduler struct {
 	// filteredMetrics are the nodes that do not meet the constraints, by task group.
 	filteredMetrics map[string]*structs.AllocMetric
 
-	// blocked is the evaluation that waits for what this one could not place.
+	// blocked is the evaluation that waits for what this one could not place, and
+	// blocks is whether the last try leaves something to it.
 	blocked *structs.Evaluation
+	blocks  bool
 
 	// waitsFor is the first node that could take an allocation later, but not now.
 	waitsFor *structs.Node
@@ -150,10 +152,9 @@ func (s *SystemScheduler) Process(eval *structs.Evaluation) (err error) {
 	if err := retryMax(limit, s.process, progress); err != nil {
 		if statusErr, ok := err.(*SetStatusError); ok {
 			// (Norca) An evaluation that came forward and ran out of tries
-			// leaves work to do, and no blocked evaluation waits for it.
-			// Another one goes on after a while; each needs progress of its
-			// own to make the next one, so they come to an end. Without
-			// progress the updates that max_parallel holds back still go on.
+			// leaves work to do. Another one goes on after a while. Without
+			// progress the updates that max_parallel holds back still go on,
+			// and a system job without such ones waits as a blocked evaluation.
 			// A sysbatch job would count as finished without another one.
 			if !progressed && !s.sysbatch {
 				if err := s.continueUpdate(); err != nil {
@@ -166,9 +167,16 @@ func (s *SystemScheduler) Process(eval *structs.Evaluation) (err error) {
 					return err
 				}
 			}
+			if err := s.addBlocked(s.nextEval == nil); err != nil {
+				return err
+			}
 			return setStatus(s.logger, s.planner, s.eval, s.nextEval, s.blocked, s.failedTGAllocs, statusErr.EvalStatus, err.Error(),
 				s.queuedAllocs, "")
 		}
+		return err
+	}
+
+	if err := s.addBlocked(false); err != nil {
 		return err
 	}
 
@@ -210,7 +218,7 @@ func (s *SystemScheduler) process() (bool, error) {
 	s.failedTGAllocs = nil
 	s.filteredMetrics = nil
 	s.waitsFor = nil
-	s.blocked = nil
+	s.blocks = false
 	s.updateWait = 0
 	s.followUpEvals = nil
 
@@ -460,9 +468,7 @@ func (s *SystemScheduler) computeJobAllocs() error {
 	// take one: without an evaluation it would count as finished. Once a group ran, one that
 	// has no node ran on all of its nodes, that is on none.
 	ran := len(kept) > 0 || slices.ContainsFunc(selected, func(sel selection) bool { return sel.option != nil })
-	if s.waitsFor != nil || s.sysbatch && !ran && len(s.failedTGAllocs) > 0 {
-		return s.addBlocked(s.waitsFor)
-	}
+	s.blocks = s.waitsFor != nil || s.sysbatch && !ran && len(s.failedTGAllocs) > 0
 	return nil
 }
 
@@ -888,10 +894,15 @@ func (s *SystemScheduler) annotate(desired map[string]*structs.DesiredUpdates, s
 
 // addBlocked creates the blocked eval of this job and submits it to the planner
 // (worker.go), which keeps the eval for execution later. There is one for all the
-// nodes, as the leader tracks one for each job: it is made after the last placement,
-// when it has every failure and the eligibility of every class. The node is the first
-// one that had no room.
-func (s *SystemScheduler) addBlocked(node *structs.Node) error {
+// nodes, as the leader tracks one for each job: it is made after the last try, from
+// which it has every failure and the eligibility of every class. Its node is the first
+// one that had no room. Without anything that waits there is none. planFailure is set
+// when all plans were refused and nothing else goes on with the work: then there is one
+// in any case, and its trigger reason tells the leader to try it again after a while.
+func (s *SystemScheduler) addBlocked(planFailure bool) error {
+	if !s.blocks && !planFailure {
+		return nil
+	}
 	e := s.ctx.Eligibility()
 	escaped := e.HasEscaped()
 
@@ -903,12 +914,22 @@ func (s *SystemScheduler) addBlocked(node *structs.Node) error {
 
 	blocked := s.eval.CreateBlockedEval(classEligibility, escaped, e.QuotaLimitReached(), s.failedTGAllocs)
 	blocked.StatusDescription = blockedEvalFailedPlacements
-	if node != nil {
-		blocked.NodeID = node.ID
+	if s.waitsFor != nil {
+		blocked.NodeID = s.waitsFor.ID
+	}
+	if planFailure {
+		// What the last plan placed did not fail: each change of any class may help
+		blocked.ClassEligibility = nil
+		blocked.TriggeredBy = structs.EvalTriggerMaxPlans
+		blocked.StatusDescription = blockedEvalMaxPlanDesc
 	}
 
 	s.blocked = blocked
-	return s.planner.CreateEval(blocked)
+	if err := s.planner.CreateEval(blocked); err != nil {
+		s.logger.Error("failed to make blocked eval", "error", err)
+		return err
+	}
+	return nil
 }
 
 func (s *SystemScheduler) canHandle(trigger string) bool {
@@ -927,6 +948,7 @@ func (s *SystemScheduler) canHandle(trigger string) bool {
 	case structs.EvalTriggerReconnect:
 	case structs.EvalTriggerMaxDisconnectTimeout:
 	case structs.EvalTriggerRetryFailedAlloc:
+	case structs.EvalTriggerMaxPlans:
 	default:
 		switch s.sysbatch {
 		case true:

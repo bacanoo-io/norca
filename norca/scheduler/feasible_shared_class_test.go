@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -26,7 +27,8 @@ import (
 // class, and a class that a blocked evaluation would not wait for has no node that takes work.
 //
 // The nodes of a class differ in all that is not in the hash: names, addresses, unique
-// attributes, the health of drivers and devices, networks, host volumes and CSI plugins.
+// attributes, measured sizes, the meta of a machine of the node scaling, the health of drivers
+// and devices, networks, host volumes and CSI plugins.
 //
 // NORCA_SCHED_SEEDS=n runs so many seeds.
 func TestFeasibility_SharedClasses(t *testing.T) {
@@ -35,7 +37,7 @@ func TestFeasibility_SharedClasses(t *testing.T) {
 	if n, err := strconv.Atoi(os.Getenv("NORCA_SCHED_SEEDS")); err == nil {
 		seeds = n
 	}
-	asked, taken, refusedByClass, shared, short := 0, 0, 0, 0, 0
+	asked, taken, refusedByClass, shared, short, escaped := 0, 0, 0, 0, 0, 0
 	for seed := range uint64(seeds) {
 		g := &classGen{Rand: rand.New(rand.NewPCG(seed, 1))}
 		for range 3 {
@@ -85,6 +87,7 @@ func TestFeasibility_SharedClasses(t *testing.T) {
 
 			ctx, stack := newCtx()
 			fits := map[string]bool{} // the classes with a node that takes a group
+			full := map[string]bool{} // those with a node that is refused only for the room or an address
 			for round := range 2 {
 				for _, tg := range job.TaskGroups {
 					for _, i := range g.Perm(len(nodes)) {
@@ -97,6 +100,9 @@ func TestFeasibility_SharedClasses(t *testing.T) {
 								seed, kind, round, n.Name, n.ComputedClass, tg.Name, got, want, ctx.Metrics().ConstraintFiltered, constraintsOf(job, tg))
 						}
 						asked++
+						if aloneCtx.Metrics().NodesExhausted > 0 {
+							full[n.ComputedClass] = true
+						}
 						if want {
 							taken++
 							fits[n.ComputedClass] = true
@@ -111,26 +117,35 @@ func TestFeasibility_SharedClasses(t *testing.T) {
 				}
 			}
 			elig := ctx.Eligibility()
-			if elig.HasEscaped() {
-				continue
-			}
 			for class, eligible := range elig.GetClasses() {
-				if !eligible && fits[class] {
+				if !eligible && fits[class] && !elig.HasEscaped() {
 					t.Fatalf("seed %d, %s: a blocked evaluation would not wait for the class %s, of which a node takes work", seed, kind, class)
 				}
 			}
-			for _, class := range elig.DeviceShortClasses() {
+			list := elig.DeviceShortClasses()
+			for _, class := range list {
 				short++
 				if fits[class] {
 					t.Fatalf("seed %d, %s: the class %s counts as short, and a node of it takes work", seed, kind, class)
 				}
 			}
+			if elig.HasEscaped() && !slices.ContainsFunc(job.TaskGroups, func(tg *structs.TaskGroup) bool { return len(tg.Volumes) > 0 }) {
+				// Without a volume only the node itself decides here: each class of which every
+				// node is refused for what it is counts as short, else the end of an allocation wakes the work for nothing
+				escaped++
+				for class := range classes {
+					if !fits[class] && !full[class] && !slices.Contains(list, class) {
+						t.Fatalf("seed %d, %s: no node of the class %s takes work, and it does not count as short", seed, kind, class)
+					}
+				}
+			}
 		}
 	}
-	t.Logf("%d questions, %d yes, %d refused by the class, %d nodes in a class with others, %d short classes", asked, taken, refusedByClass, shared, short)
+	t.Logf("%d questions, %d yes, %d refused by the class, %d nodes in a class with others, %d short classes, %d jobs that escape", asked, taken, refusedByClass, shared, short, escaped)
 	// The test says something only when the nodes share classes and the answers differ
 	must.Positive(t, refusedByClass)
 	must.Positive(t, short)
+	must.Positive(t, escaped)
 	must.Between(t, asked/20, taken, asked*19/20)
 }
 
@@ -202,6 +217,14 @@ func (g *classGen) node(t *testing.T, i int) *structs.Node {
 	n.Attributes[structs.NodeAttrAdvertiseAddress] = fmt.Sprint("10.0.0.", i%4)
 	n.Attributes[structs.NodeAttrAllocMigrateAddress] = fmt.Sprint("10.0.1.", i%4)
 	n.Meta["unique.slot"] = fmt.Sprint(i % 3)
+	for _, name := range measuredAttributes {
+		n.Attributes[name] = fmt.Sprint(1000 + g.IntN(4))
+	}
+	if g.chance(70) {
+		n.Meta[structs.NodeMetaInstance], n.Meta[structs.NodeMetaRequest] = n.Name, fmt.Sprint("r", i%3)
+		n.Meta[structs.NodeMetaCreatedAt] = fmt.Sprintf("2026-12-%02dT00:00:00Z", 1+i)
+		n.Meta[structs.NodeMetaCertExpires] = fmt.Sprintf("2027-02-%02dT00:00:00Z", 1+i)
+	}
 	if info := n.Drivers["exec"]; info != nil {
 		n.Drivers["exec"] = &structs.DriverInfo{Detected: true, Healthy: g.chance(80)}
 	}
@@ -244,9 +267,23 @@ func (g *classGen) node(t *testing.T, i int) *structs.Node {
 	return n
 }
 
+var measuredAttributes = []string{"memory.totalbytes", "cpu.totalcompute", "cpu.frequency", "cpu.frequency.power", "cpu.frequency.efficiency"}
+
 func (g *classGen) constraints(percent int) []*structs.Constraint {
 	if !g.chance(percent) {
 		return nil
+	}
+	if g.chance(40) {
+		measured, number := "${attr."+choose(g, measuredAttributes...)+"}", fmt.Sprint(1000+g.IntN(4))
+		return []*structs.Constraint{choose(g,
+			&structs.Constraint{LTarget: measured, RTarget: number, Operand: choose(g, "=", "!=", ">=", "<")},
+			&structs.Constraint{LTarget: number, RTarget: measured, Operand: choose(g, "=", "!=", ">=", "<")},
+			&structs.Constraint{LTarget: "${attr.cpu.frequency}", RTarget: measured, Operand: "="},
+			&structs.Constraint{LTarget: "${meta." + structs.NodeMetaInstance + "}", RTarget: fmt.Sprint("n", g.IntN(14)), Operand: choose(g, "=", "!=")},
+			&structs.Constraint{LTarget: "${meta." + structs.NodeMetaInstance + "}", Operand: choose(g, structs.ConstraintAttributeIsSet, structs.ConstraintAttributeIsNotSet)},
+			&structs.Constraint{LTarget: "r1", RTarget: "${meta." + structs.NodeMetaRequest + "}", Operand: choose(g, "=", "!=")},
+			&structs.Constraint{LTarget: "${meta." + structs.NodeMetaCreatedAt + "}", RTarget: "2026-12-07T00:00:00Z", Operand: choose(g, "<", ">=")},
+			&structs.Constraint{LTarget: "${meta." + structs.NodeMetaCertExpires + "}", RTarget: "2027-02-0.*", Operand: structs.ConstraintRegex})}
 	}
 	name, address := fmt.Sprint("n", g.IntN(14)), fmt.Sprint("10.0.0.", g.IntN(4))
 	all := []*structs.Constraint{
