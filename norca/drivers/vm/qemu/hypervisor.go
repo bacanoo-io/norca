@@ -271,6 +271,38 @@ func (h *Hypervisor) change(id virt.VMID, f func(p *proof)) error {
 	return h.changeLocked(id, f)
 }
 
+// known returns what is written down about a VM, and if a call of this agent starts it now.
+func (h *Hypervisor) known(id virt.VMID) (p *proof, isStarting bool, err error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	p, err = h.proofs.load(id)
+	return p, h.starting[id] > 0, err
+}
+
+// note writes down what was found out about the run of p. The files of the host are read
+// without h.mu, because one that hangs would stop the calls for all VMs. So a start can
+// have come meanwhile. Then nothing is written, and same is false: what was found out can be
+// about the wrong run. f can see that another call was faster and wrote the end down.
+func (h *Hypervisor) note(id virt.VMID, p *proof, f func(now *proof)) (same bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	now, _ := h.proofs.load(id)
+	if h.starting[id] > 0 || !sameRun(p, now) {
+		return false
+	}
+	if p == nil {
+		return true
+	}
+	if now.LogBefore != p.LogBefore || p.Ended && !now.Ended {
+		return false
+	}
+	was := *now
+	if f(now); *now != was {
+		h.warn(id, h.proofs.store(id, now))
+	}
+	return true
+}
+
 func (h *Hypervisor) changeLocked(id virt.VMID, f func(p *proof)) error {
 	p, err := h.proofs.load(id)
 	if p == nil {
@@ -335,12 +367,12 @@ func (h *Hypervisor) Start(ctx context.Context, id virt.VMID) error {
 		if err = orRefused(nil, refused); err != nil {
 			return named("starting", id, err)
 		}
-		h.warn(id, h.change(id, func(p *proof) {
-			if p.PID, p.PIDStart, _ = h.sys.qemu(id); p.PID == 0 {
-				p.PID = pidUnseen
-			}
-			p.Daemon = h.sys.daemon()
-		}))
+		pid, pidStart, _ := h.sys.qemu(id)
+		if pid == 0 {
+			pid = pidUnseen
+		}
+		daemon := h.sys.daemon()
+		h.warn(id, h.change(id, func(p *proof) { p.PID, p.PIDStart, p.Daemon = pid, pidStart, daemon }))
 		return nil // State looks for the number again
 	}
 	// After an answer the function has ended, and the VM does not run.
@@ -551,9 +583,7 @@ func (h *Hypervisor) State(ctx context.Context, id virt.VMID) (virt.State, error
 
 // living returns the QEMU of a VM without a question to libvirt, or 0.
 func (h *Hypervisor) living(id virt.VMID) (int, error) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	p, _ := h.proofs.load(id)
+	p, _, _ := h.known(id)
 	return h.sys.living(id, p)
 }
 
@@ -566,9 +596,7 @@ func (h *Hypervisor) find(id virt.VMID, a *answer, before *proof) (state virt.St
 	if err != nil {
 		return virt.State{}, true, err
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	p, err := h.proofs.load(id)
+	p, isStarting, err := h.known(id)
 	if err != nil {
 		// Without the proof an end cannot be told from a VM that waits for its start.
 		h.log.Warn("what was written down about a VM cannot be read", "vm", id, "error", err)
@@ -577,13 +605,15 @@ func (h *Hypervisor) find(id virt.VMID, a *answer, before *proof) (state virt.St
 		return virt.State{}, false, nil
 	}
 	pid, unread := h.sys.living(id, p)
-	state, lost := judge(a, evidence{boot: boot, proof: p, alive: pid > 0 || unread != nil, starting: h.starting[id] > 0})
+	state, lost := judge(a, evidence{boot: boot, proof: p, alive: pid > 0 || unread != nil, starting: isStarting})
 	switch state.Phase {
 	case virt.PhaseRunning, virt.PhasePaused, virt.PhaseNoSpace:
 		if p != nil {
 			// It ends the VM when the guest shuts down, and can be gone before anybody asks.
 			p.Daemon = cmp.Or(h.sys.daemon(), p.Daemon)
-			h.warn(id, h.changeLocked(id, func(now *proof) { now.Daemon = p.Daemon }))
+			if !h.note(id, p, func(now *proof) { now.Daemon = p.Daemon }) {
+				return virt.State{}, false, nil
+			}
 		}
 		if unread == nil && pid == 0 {
 			if pid, _, err = h.sys.byName(id); err != nil {
@@ -602,17 +632,19 @@ func (h *Hypervisor) find(id virt.VMID, a *answer, before *proof) (state virt.St
 			return virt.State{}, true, unread
 		}
 		// A start that was given up, or one that somebody else made.
-		h.warn(id, h.changeLocked(id, func(p *proof) {
-			start, alive, err := h.sys.process(pid)
-			if err == nil && alive {
-				*p = proof{UUID: a.uuid, Owner: p.Owner, Boot: boot, Started: true, PID: pid, PIDStart: start, Daemon: p.Daemon}
+		if start, alive, err := h.sys.process(pid); err == nil && alive {
+			next := proof{UUID: a.uuid, Owner: p.Owner, Boot: boot, Started: true, PID: pid, PIDStart: start, Daemon: p.Daemon}
+			if !h.note(id, p, func(now *proof) { *now = next }) {
+				return virt.State{}, false, nil
 			}
-		}))
+		}
 	case virt.PhaseUnknown:
 		return state, true, unread
 	}
 	if state.Phase == virt.PhaseNoSpace {
+		h.mu.Lock()
 		h.awaitSpace(id)
+		h.mu.Unlock()
 	}
 	if !lost {
 		return state, true, nil
@@ -633,8 +665,15 @@ func (h *Hypervisor) find(id virt.VMID, a *answer, before *proof) (state virt.St
 		return virt.State{}, true, nil
 	}
 	state.Reason = endReason(reason, c)
-	if a != nil && p != nil && p.PID != 0 {
-		h.warn(id, h.changeLocked(id, func(p *proof) { p.Ended, p.Reason = true, state.Reason }))
+	if !h.note(id, p, func(now *proof) {
+		switch {
+		case now.Ended && !p.Ended && (a == nil || a.uuid == p.UUID):
+			state.Reason = now.Reason
+		case a != nil && p.PID != 0:
+			now.Ended, now.Reason = true, state.Reason
+		}
+	}) {
+		return virt.State{}, false, nil
 	}
 	return state, true, nil
 }
@@ -748,11 +787,9 @@ func (h *Hypervisor) look(ctx context.Context) (*allVMs, error) {
 		if answers[id] != nil {
 			continue
 		}
-		h.mu.Lock()
 		// It can be a VM that started just now.
-		p, unread := h.proofs.load(id)
+		p, _, unread := h.known(id)
 		left := h.sys.gone(id, p)
-		h.mu.Unlock()
 		if left == nil {
 			continue
 		}
@@ -883,16 +920,21 @@ func (h *Hypervisor) translate(e rawEvent) (virt.Event, bool) {
 // stopped returns the end that an event means. It is unknown while the VM lives,
 // because the event can be about an earlier run.
 func (h *Hypervisor) stopped(id virt.VMID, uuid string, detail golibvirt.DomainEventStoppedDetailType) virt.State {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	p, _ := h.proofs.load(id)
-	if p == nil || p.UUID != uuid || !p.Started || h.starting[id] > 0 || h.sys.gone(id, p) != nil {
+	p, isStarting, _ := h.known(id)
+	if p == nil || p.UUID != uuid || !p.Started || isStarting || h.sys.gone(id, p) != nil {
 		return virt.State{}
 	}
+	reason := p.Reason
 	if !p.Ended {
-		reason := endReason(stoppedReasons[detail], h.clues(id, p))
-		h.warn(id, h.changeLocked(id, func(p *proof) { p.Ended, p.Reason = true, reason }))
-		p.Reason = reason
+		reason = endReason(stoppedReasons[detail], h.clues(id, p))
+		if !h.note(id, p, func(now *proof) {
+			if now.Ended {
+				reason = now.Reason
+			}
+			now.Ended, now.Reason = true, reason
+		}) {
+			return virt.State{}
+		}
 	}
-	return virt.State{Phase: virt.PhaseEnded, Reason: p.Reason}
+	return virt.State{Phase: virt.PhaseEnded, Reason: reason}
 }
