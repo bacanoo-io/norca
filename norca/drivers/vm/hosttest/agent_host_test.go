@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
@@ -51,16 +52,34 @@ type node struct {
 	api    *api.Client
 	cmd    *exec.Cmd
 	exited chan struct{}
+	others map[string][]int // the VMs of Norca that were there before
+}
+
+// vms returns the VMs of this agent.
+func (n *node) vms() map[string][]int {
+	now := qemus()
+	maps.DeleteFunc(now, func(id string, _ []int) bool { return n.others[id] != nil })
+	return now
 }
 
 func newNode(t testing.TB) *node {
 	n := &node{t: t, bin: needs(t, binaryVariable)}
 	plugins := needs(t, cniVariable)
 	image := needs(t, imageVariable)
+	// Another agent would answer in place of the one of the test.
+	for port := httpPort; port <= httpPort+4; port++ {
+		l, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(port))
+		must.NoError(t, err, must.Sprint("the ports of the test are not free"))
+		must.NoError(t, l.Close())
+	}
+	n.others = qemus()
 	// The tables are there for good after the first network of an allocation.
 	mustLeaveNothing(t, "rules table", "file /run/norca/vm/qemu", "file /run/norca/vm/network")
 	// The bridge of the client stays for its next start, but not for that of the host.
-	t.Cleanup(func() { _ = exec.Command("ip", "link", "del", hostBridge).Run() })
+	t.Cleanup(func() {
+		_ = exec.Command("ip", "link", "del", hostBridge).Run()
+		_ = exec.Command("iptables", "-D", "NOMAD-ADMIN", "-d", hostSubnet, "-o", hostBridge, "-j", "ACCEPT").Run()
+	})
 	t.Cleanup(func() {
 		const slice = "/sys/fs/cgroup/" + hostSlice
 		groups := []string{slice}
@@ -139,12 +158,12 @@ plugin "vm" {
 		if t.Failed() {
 			n.showLog()
 		}
-		n.clean()
 		n.end(syscall.SIGINT)
 		if dir := os.Getenv(logsVariable); dir != "" {
 			command(t, "cp", n.logFile(), filepath.Join(dir, t.Name()+".log"))
 		}
 	})
+	t.Cleanup(n.clean) // on its own, so that the agent ends also if this fails
 	n.start()
 	return n
 }
@@ -209,7 +228,7 @@ func (n *node) clean() {
 			return false, err
 		}
 		left, err := os.ReadDir(filepath.Join(n.dir, "data", "alloc"))
-		return err == nil && len(left) == 0 && len(qemus()) == 0, fmt.Sprint(err, left, qemus())
+		return err == nil && len(left) == 0 && len(n.vms()) == 0, fmt.Sprint(err, left, n.vms())
 	})
 }
 
@@ -406,7 +425,7 @@ func (n *node) running(name string, version uint64, count int) []*api.Allocation
 			}
 			seen = append(seen, events(alloc))
 		}
-		return runs == count && len(allocs) == count && len(qemus()) == count, strings.Join(seen, "")
+		return runs == count && len(allocs) == count && len(n.vms()) == count, strings.Join(seen, "")
 	})
 	return allocs
 }
@@ -624,7 +643,7 @@ func TestAgent(t *testing.T) {
 	n.refuses("is blocked", "job", "plan", other)
 	n.refuses("is blocked", "job", "run", "-detach", other)
 	n.refuses("is blocked", "job", "revert", "-detach", "web", "1")
-	must.MapLen(t, 2, qemus())
+	must.MapLen(t, 2, n.vms())
 	n.must("alloc", "restart", allocs[0].ID)
 	await(t, "the VM that starts again is refused", time.Minute, func() (bool, any) {
 		seen := events(n.alloc(allocs[0].ID))
@@ -640,14 +659,15 @@ func TestAgent(t *testing.T) {
 func TestAgent_Batch(t *testing.T) {
 	n := newNode(t)
 	n.store()
+	var startDaemon func()
 	for _, c := range []struct {
 		name       string
 		away, back func()
 	}{
 		{"nobody", func() {}, func() {}},
 		{"agent", func() { n.end(syscall.SIGKILL) }, n.start},
-		{"daemon", func() { libvirt(t, "stop") }, func() { libvirt(t, "start") }},
-		{"both", func() { n.end(syscall.SIGKILL); libvirt(t, "stop") }, func() { libvirt(t, "start"); n.start() }},
+		{"daemon", func() { startDaemon = stopLibvirt(t) }, func() { startDaemon() }},
+		{"both", func() { n.end(syscall.SIGKILL); startDaemon = stopLibvirt(t) }, func() { startDaemon(); n.start() }},
 	} {
 		j := cirros("batch-" + c.name)
 		j.kind = "batch"
