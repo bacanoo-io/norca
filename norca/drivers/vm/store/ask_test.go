@@ -59,10 +59,11 @@ func TestPool_SilentStopsNoOther(t *testing.T) {
 		synctest.Wait()
 		begin := time.Now()
 		must.ErrorIs(t, answers(t, time.Minute, func() error {
-			_, err := s.NewRootDisk(short, "x", src.Digest, "local", GiB)
+			_, err := s.NewRootDisk(short, "x", src.Digest, "far", GiB)
 			return err
 		}), context.DeadlineExceeded)
 		must.Eq(t, 100*time.Millisecond, time.Since(begin))
+		must.Eq(t, "", s.Space()[0].Problem)
 		must.NoError(t, result(t, fingerprint))
 		must.LessEq(t, 10*time.Second, time.Since(begin))
 
@@ -74,10 +75,7 @@ func TestPool_SilentStopsNoOther(t *testing.T) {
 		short, cancel = context.WithTimeout(t.Context(), 100*time.Millisecond)
 		defer cancel()
 		begin = time.Now()
-		must.ErrorIs(t, s.decide(short, func() error {
-			_, err := s.look(short)
-			return err
-		}), context.DeadlineExceeded)
+		must.ErrorIs(t, s.refresh(short, s.pools[1]), context.DeadlineExceeded)
 		must.Eq(t, 100*time.Millisecond, time.Since(begin))
 		must.StrContains(t, s.Space()[1].Problem, silentFar)
 

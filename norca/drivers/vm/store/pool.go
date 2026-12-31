@@ -32,6 +32,9 @@ const (
 	markerName = "norca-pool"
 	markerText = "This directory has the disks of VMs of Norca. Its directory tmp is emptied at each start of the agent.\n"
 	markerID   = "ID: "
+
+	// foreignSuffix is for the name of an empty file beside an image, see takeImages.
+	foreignSuffix = ".foreign"
 )
 
 // passMode is for directories that the user of the VMs has to pass. It cannot list
@@ -58,13 +61,17 @@ type pool struct {
 	closed  bool
 	opened  *opened // nil until the pool was there once
 	problem string  // that the log has, empty if there is none
+
+	// What the last turn found, see turn. These need Store.mu.
+	files  *poolFiles // nil if the pool was not there yet
+	unread error      // the last turn found no pool, or could not read it
 }
 
 // opened is a pool that this agent has.
 type opened struct {
 	found
 	lock    *os.File
-	foreign map[string]bool // digests of images that belonged to another user
+	foreign map[string]bool // digests, see takeImages. Only for who has the turn
 }
 
 // found is the directory of a pool as it is now.
@@ -217,7 +224,7 @@ func inside(in, outer found) bool {
 	}
 }
 
-// ready says if the pool can be used. It is the first step of each job. The
+// ready says if the pool can be used. It is the first step of each turn. The
 // directory has to be the one that was opened: if a file system is gone, the
 // directory below its mount is there, and it is on the disk of the system. A pool
 // that was away and is there again is opened here.
@@ -349,7 +356,8 @@ func (p *pool) lost(now found) error {
 		return nil
 	}
 	return fmt.Errorf("the file system of %s is not mounted, and it was before. Mount it, and the pool is there again. "+
-		"If the pool has to be in the directory itself from now on, make an empty file %s, in place of one that is there",
+		"If the pool has to be in the directory itself from now on, stop the agent, make an empty file %s, "+
+		"in place of one that is there, and start the agent",
 		p.config.Path, path)
 }
 
@@ -465,6 +473,10 @@ func emptyDir(path string) error {
 
 // takeImages gives the images their owner and their rights back. The group can be
 // another one since the last start, and somebody can have given an image away.
+//
+// An image that belonged to another user can have another content. It is not in the
+// cache any more: only a disk that was made from it keeps it, until a new load replaces
+// it. An empty file beside it says so to the next start, when the owner is right again.
 func (p *pool) takeImages(o *opened) error {
 	dir := filepath.Join(o.path, imagesDir)
 	entries, err := os.ReadDir(dir)
@@ -472,8 +484,14 @@ func (p *pool) takeImages(o *opened) error {
 		return err
 	}
 	for _, e := range entries {
-		digest, _, _ := strings.Cut(e.Name(), ".")
-		if !validSum.MatchString(digest) || !e.Type().IsRegular() {
+		if digest, found := strings.CutSuffix(e.Name(), foreignSuffix); found && validSum.MatchString(digest) {
+			o.foreign[digest] = true
+		}
+	}
+	isThere := map[string]bool{}
+	for _, e := range entries {
+		digest, kind, _ := strings.Cut(e.Name(), ".")
+		if !validSum.MatchString(digest) || "."+kind == foreignSuffix || !e.Type().IsRegular() {
 			continue
 		}
 		p.alive()
@@ -481,15 +499,45 @@ func (p *pool) takeImages(o *opened) error {
 		if err != nil {
 			return err
 		}
+		isThere[digest] = true
 		if user := p.sys.owner(info); user != os.Geteuid() {
-			o.foreign[digest] = true
-			p.log.Warn("an image belonged to another user, who could change it. It stays only if a disk needs it",
+			p.log.Warn("an image belonged to another user, who could change it. No new disk is made from it",
 				"pool", p.name, "digest", digestPrefix+digest, "uid", user)
+			if !o.foreign[digest] {
+				o.foreign[digest] = true
+				if err := errors.Join(writeSynced(filepath.Join(dir, digest+foreignSuffix), nil), file.SyncDir(dir)); err != nil {
+					// It keeps its owner. So the next start sees it too.
+					p.log.Warn("cannot mark an image of another user", "pool", p.name, "digest", digestPrefix+digest, "error", err)
+					continue
+				}
+			}
 		}
 		if err := p.giveToGroup(filepath.Join(dir, e.Name())); err != nil {
 			return err
 		}
 	}
+	for digest := range o.foreign {
+		if isThere[digest] {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, digest+foreignSuffix)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// trust ends the mark of an image: another file is in its place, or none.
+func (p *pool) trust(digest string) error {
+	o := p.current()
+	if !o.foreign[digest] {
+		return nil
+	}
+	err := os.Remove(filepath.Join(o.path, imagesDir, digest+foreignSuffix))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	delete(o.foreign, digest)
 	return nil
 }
 

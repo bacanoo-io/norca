@@ -19,11 +19,11 @@ import (
 	"github.com/bacanoo-io/norca/norca/helper/diskusage"
 )
 
-// view is what is in the pools at one moment.
+// view is what the store knows of the pools at one moment.
 type view struct {
 	s     *Store
 	files map[*pool]*poolFiles // of the pools that could be read
-	gone  map[*pool]error      // the others
+	gone  map[*pool]error      // why nobody knows the others
 
 	// blind says why nobody knows all images that are in use. None is deleted then.
 	blind error
@@ -58,6 +58,8 @@ type image struct {
 	digest string
 	size   int64
 	used   time.Time // the last time
+
+	foreign bool // see pool.takeImages
 }
 
 // promise is the space for the disk of a VM whose image is loaded. It is kept until
@@ -78,46 +80,42 @@ type booking struct {
 	short error
 }
 
-// look reads the pools, in decide.
-func (s *Store) look(ctx context.Context) (*view, error) {
+// view needs s.mu, also as long as somebody uses it.
+func (s *Store) view() *view {
 	v := &view{s: s, files: map[*pool]*poolFiles{}, gone: map[*pool]error{}}
 	for _, p := range s.pools {
-		var writing []*booking
-		s.mu.Lock()
-		for b := range s.bookings {
-			if b.pool == p {
-				writing = append(writing, b)
-			}
-		}
-		s.mu.Unlock()
-		files, err := ask(ctx, p, func() (*poolFiles, error) { return p.read(s.format.Name(), writing) })
-		if ctx.Err() != nil {
-			return nil, context.Cause(ctx)
-		}
-		if err != nil {
+		if err := s.away(p); err != nil {
 			v.gone[p], v.blind = err, err
 			continue
 		}
-		v.files[p] = files
-		if files.blind != nil {
-			v.blind = files.blind
+		v.files[p] = p.files
+		if p.files.blind != nil {
+			v.blind = p.files.blind
 		}
 	}
-	return v, nil
+	return v
 }
 
-// read looks at all files of a pool.
-func (p *pool) read(format string, writing []*booking) (*poolFiles, error) {
-	space, err := p.space()
-	if err != nil {
-		return nil, err
+// read looks at all files of a pool, in its turn.
+func (s *Store) read(p *pool) (*poolFiles, error) {
+	f := &poolFiles{written: map[*booking]int64{}}
+	var writing []*booking
+	s.mu.Lock()
+	for b := range s.bookings {
+		if b.pool == p {
+			writing = append(writing, b)
+		}
 	}
-	f := &poolFiles{space: space, written: map[*booking]int64{}}
+	s.mu.Unlock()
 	for _, b := range writing {
-		// The free space knows about this part already.
+		// The free space, which comes later, knows about this part already.
 		if bytes, err := diskusage.Path(b.path); err == nil {
 			f.written[b] = bytes
 		}
+	}
+	var err error
+	if f.space, err = p.sys.space(p.current().path); err != nil {
+		return nil, fmt.Errorf("the space of the pool %q: %w", p.name, err)
 	}
 
 	entries, err := os.ReadDir(p.dir(imagesDir))
@@ -126,7 +124,7 @@ func (p *pool) read(format string, writing []*booking) (*poolFiles, error) {
 	}
 	for _, e := range entries {
 		p.alive()
-		digest, found := strings.CutSuffix(e.Name(), "."+format)
+		digest, found := strings.CutSuffix(e.Name(), "."+s.format.Name())
 		if !found || !validSum.MatchString(digest) || !e.Type().IsRegular() {
 			continue
 		}
@@ -136,6 +134,7 @@ func (p *pool) read(format string, writing []*booking) (*poolFiles, error) {
 		}
 		f.images = append(f.images, image{
 			pool: p, path: filepath.Join(p.dir(imagesDir), e.Name()), digest: digest, size: info.Size(), used: info.ModTime(),
+			foreign: p.current().foreign[digest],
 		})
 	}
 
@@ -241,7 +240,7 @@ func (v *view) unpromised(p *pool) int64 {
 		}
 	}
 	for owner, d := range v.s.making {
-		if !d.placed {
+		if d.counts {
 			take(d.pool, owner, d.size)
 		}
 	}
@@ -268,7 +267,13 @@ func (v *view) unpromised(p *pool) int64 {
 // the files that are being written. It needs s.mu.
 func (v *view) unreserved(p *pool) int64 {
 	space := v.files[p].space
-	left := space.free - p.reserved.of(space.total)
+	free := space.free
+	for at, f := range v.files {
+		if v.sameSpace(at, p) {
+			free = min(free, f.space.free) // what was written there since then
+		}
+	}
+	left := free - p.reserved.of(space.total)
 	for b := range v.s.bookings {
 		if v.counts(b) && v.sameSpace(b.pool, p) {
 			left -= max(0, b.bytes-v.files[b.pool].written[b])
@@ -298,70 +303,152 @@ type question struct {
 	least, enough int64
 
 	room func(*view) int64 // what there is. It has s.mu
+
+	// take is called if there is enough, before anybody else gets the same space. It
+	// has s.mu.
+	take func(v *view, left int64)
+
+	isLast bool // see isBlind
+}
+
+// isBlind says if an image would have to go, and none can because a pool is away. That
+// pool can be there again, so it is worth one look.
+func (q *question) isBlind(v *view, left int64) bool {
+	return !q.isLast && left < q.enough && len(v.gone) > 0
 }
 
 // makeRoom returns how much space there is, and what it saw. If only the conversion
 // that runs is in the way, the error is that conversion.
 func (s *Store) makeRoom(ctx context.Context, q *question) (int64, *view, error) {
 	for {
-		v, err := s.look(ctx)
-		if err != nil {
+		if err := s.refresh(ctx, q.pool); err != nil {
 			return 0, nil, err
 		}
-		if err := v.gone[q.pool]; err != nil {
+		for _, p := range s.sharesSpace(q.pool) {
+			if err := s.refresh(ctx, p); ctx.Err() != nil {
+				return 0, nil, err
+			}
+		}
+		left, v, oldest, err := s.answer(q)
+		switch {
+		case err != nil:
 			return 0, nil, err
+		case oldest != nil:
+			if err := s.evict(ctx, oldest); err != nil {
+				return 0, nil, err
+			}
+		case q.isBlind(v, left):
+			q.isLast = true
+			for p := range v.gone {
+				if err := s.refresh(ctx, p); ctx.Err() != nil {
+					return 0, nil, err
+				}
+			}
+		default:
+			return left, v, nil
 		}
-		v.owner, v.file = q.owner, q.file
-		left, oldest, err := v.answer(q)
-		if oldest == nil {
-			return left, v, err
-		}
-		_, err = ask(ctx, oldest.pool, func() (struct{}, error) { return struct{}{}, oldest.pool.removeImage(oldest) })
-		if err != nil {
-			return 0, nil, err
-		}
-		s.log.Info("an image left the cache", "digest", digestPrefix+oldest.digest, "pool", oldest.pool.name)
 	}
+}
+
+// sharesSpace returns the other pools on the file system of this one.
+func (s *Store) sharesSpace(p *pool) []*pool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v := s.view()
+	var others []*pool
+	for _, other := range p.others {
+		if v.sameSpace(p, other) {
+			others = append(others, other)
+		}
+	}
+	return others
 }
 
 // answer returns how much space there is, or the image that has to go before.
-func (v *view) answer(q *question) (left int64, oldest *image, _ error) {
-	v.s.mu.Lock()
-	defer v.s.mu.Unlock()
+func (s *Store) answer(q *question) (left int64, v *view, oldest *image, _ error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return 0, nil, nil, errClosed
+	}
+	v = s.view()
+	if err := v.gone[q.pool]; err != nil {
+		return 0, nil, nil, err
+	}
+	v.owner, v.file = q.owner, q.file
 	left = q.room(v)
-	if left >= q.enough {
-		return left, nil, nil
+	if q.isBlind(v, left) {
+		return left, v, nil, nil
 	}
-	unused := v.unused(q.pool)
-	var more int64
-	for _, i := range unused {
-		more += i.size
-	}
-	if left+more < q.least {
-		if c := v.s.conversion; c != nil && c.file != q.file {
-			v.ends = c.file
-			enough := q.room(v)+more >= q.least
-			v.ends = nil
-			if enough {
-				return 0, nil, c
-			}
+	if left < q.enough {
+		unused := v.unused(q.pool)
+		var more int64
+		for _, i := range unused {
+			more += i.size
 		}
-		return left, nil, nil
+		if left+more < q.least {
+			if c := s.conversion; c != nil && c.file != q.file {
+				v.ends = c.file
+				enough := q.room(v)+more >= q.least
+				v.ends = nil
+				if enough {
+					return 0, nil, nil, c
+				}
+			}
+			return left, v, nil, nil
+		}
+		if len(unused) > 0 {
+			s.letGo(unused[0].path)
+			return left, v, &unused[0], nil
+		}
 	}
-	if len(unused) == 0 {
-		return left, nil, nil
+	if q.take != nil {
+		q.take(v, left)
 	}
-	return left, &unused[0], nil
+	return left, v, nil, nil
 }
 
-func (p *pool) removeImage(i *image) error {
-	if err := p.ready(); err != nil {
-		return err
+// letGo says that an image has to go. Nobody begins to use it any more. It needs s.mu.
+func (s *Store) letGo(path string) {
+	if _, isLeaving := s.leaving[path]; !isLeaving {
+		s.leaving[path] = false
 	}
-	if err := os.Remove(i.path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("removing an image that nobody uses: %w", err)
+}
+
+// evict removes an image after letGo. If it cannot begin, the image stays.
+func (s *Store) evict(ctx context.Context, i *image) error {
+	err := s.turn(ctx, i.pool, func() error {
+		s.mu.Lock()
+		_, isLeaving := s.leaving[i.path]
+		if isLeaving {
+			s.leaving[i.path] = true
+		}
+		s.mu.Unlock()
+		if !isLeaving {
+			return nil // another call removed it, or a new one is in its place
+		}
+		err := os.Remove(i.path)
+		if errors.Is(err, os.ErrNotExist) {
+			err = nil
+		}
+		if err == nil {
+			err = i.pool.trust(i.digest)
+		}
+		if err != nil {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			delete(s.leaving, i.path)
+			return fmt.Errorf("removing an image that nobody uses: %w", err)
+		}
+		s.log.Info("an image left the cache", "digest", digestPrefix+i.digest, "pool", i.pool.name)
+		return nil
+	}, func() { delete(s.leaving, i.path) })
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err != nil && !s.leaving[i.path] {
+		delete(s.leaving, i.path)
 	}
-	return nil
+	return err
 }
 
 // conversion makes the disk of an image. Nobody knows before how large it gets, so it
@@ -418,11 +505,11 @@ func (s *Store) endConversion(c *conversion) {
 	}, s.cache)
 }
 
-// whenSpace runs try, which asks for space, in decide. If a conversion has the space,
+// whenSpace runs try, which asks for space. If a conversion has the space,
 // it tells so and tries again after its end.
 func (s *Store) whenSpace(ctx context.Context, tell func(reason string), try func() error) error {
 	for {
-		err := s.decide(ctx, try)
+		err := try()
 		c, ok := errors.AsType[*conversion](err)
 		if !ok {
 			return err
@@ -440,7 +527,7 @@ func (s *Store) whenSpace(ctx context.Context, tell func(reason string), try fun
 		}
 		select {
 		case <-c.done:
-			err = s.decide(ctx, try)
+			err = try()
 		case <-ctx.Done():
 			err = context.Cause(ctx)
 		case <-s.ctx.Done():
@@ -453,9 +540,10 @@ func (s *Store) whenSpace(ctx context.Context, tell func(reason string), try fun
 	}
 }
 
-// admitDisk says if a disk of this size can come into the pool, in decide. What the
-// owner has there already does not count, because the new disk comes in its place.
-func (s *Store) admitDisk(ctx context.Context, p *pool, owner string, bytes int64) error {
+// admitDisk says if a disk of this size can come into the pool, and then take makes it
+// count. What the owner has there already does not count, because the new disk comes in
+// its place.
+func (s *Store) admitDisk(ctx context.Context, p *pool, owner string, bytes int64, take func()) error {
 	// How full the disks are now, whatever was promised.
 	left, v, err := s.makeRoom(ctx, &question{pool: p, owner: owner, room: func(v *view) int64 {
 		space := v.files[p].space
@@ -471,7 +559,8 @@ func (s *Store) admitDisk(ctx context.Context, p *pool, owner string, bytes int6
 	}
 
 	left, v, err = s.makeRoom(ctx, &question{pool: p, owner: owner, least: bytes, enough: bytes,
-		room: func(v *view) int64 { return v.unpromised(p) }})
+		room: func(v *view) int64 { return v.unpromised(p) },
+		take: func(*view, int64) { take() }})
 	if err != nil {
 		return err
 	}
@@ -494,12 +583,17 @@ func (s *Store) book(ctx context.Context, b *booking, least, enough, wanted int6
 		}
 		return left
 	}
-	left, v, err := s.makeRoom(ctx, &question{pool: b.pool, file: b, least: least, enough: enough, room: room})
+	take := func(v *view, left int64) {
+		b.bytes, b.short = min(left, wanted), nil
+		if left < wanted {
+			b.short = v.noSpace(fmt.Sprintf("the pool %q can spare %s", b.pool.name, human(left)))
+		}
+		s.bookings[b] = struct{}{}
+	}
+	left, v, err := s.makeRoom(ctx, &question{pool: b.pool, file: b, least: least, enough: enough, room: room, take: take})
 	if err != nil {
 		return err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if left < least {
 		if b.isImage && left == v.uncached() {
 			return v.noSpace(fmt.Sprintf("the image cache has no space for an image: max_size is %s, and images that are in use take %s",
@@ -508,11 +602,6 @@ func (s *Store) book(ctx context.Context, b *booking, least, enough, wanted int6
 		return v.noSpace(fmt.Sprintf("the pool %q has no space for an image: it needs %s, and %s are left",
 			b.pool.name, human(least), human(left)))
 	}
-	b.bytes, b.short = min(left, wanted), nil
-	if left < wanted {
-		b.short = v.noSpace(fmt.Sprintf("the pool %q can spare %s", b.pool.name, human(left)))
-	}
-	s.bookings[b] = struct{}{}
 	return nil
 }
 
@@ -533,30 +622,28 @@ func (v *view) noSpace(text string) error {
 // belonged to another user, and those in another pool, from a time when the cache was
 // there. The others go when their space is needed.
 func (s *Store) tidyImages() error {
-	return s.decide(s.ctx, func() error {
-		v, err := s.look(s.ctx)
-		if err != nil {
-			return err
+	for _, p := range s.pools {
+		if err := s.refresh(s.ctx, p); err != nil && !errors.Is(err, ErrPoolAway) {
+			return fmt.Errorf("reading the pool %q: %w", p.name, err)
 		}
-		for p, err := range v.gone {
-			if !isAway(err) {
-				return fmt.Errorf("reading the pool %q: %w", p.name, err)
-			}
-		}
-		for p := range v.files {
-			s.mu.Lock()
-			unused := v.unused(p)
-			s.mu.Unlock()
-			for _, i := range unused {
-				if i.pool != p || p == s.cache && !p.current().foreign[i.digest] {
-					continue
-				}
-				_, err := ask(s.ctx, p, func() (struct{}, error) { return struct{}{}, p.removeImage(&i) })
-				if err != nil && !isAway(err) {
-					return err
+	}
+	for _, p := range s.pools {
+		var useless []image
+		s.mu.Lock()
+		if s.away(p) == nil {
+			for _, i := range s.view().unused(p) {
+				if i.pool == p && (p != s.cache || i.foreign) {
+					s.letGo(i.path)
+					useless = append(useless, i)
 				}
 			}
 		}
-		return nil
-	})
+		s.mu.Unlock()
+		for _, i := range useless {
+			if err := s.evict(s.ctx, &i); err != nil && !errors.Is(err, ErrPoolAway) {
+				return err
+			}
+		}
+	}
+	return nil
 }

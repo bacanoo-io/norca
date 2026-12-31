@@ -5,8 +5,10 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"github.com/shoenig/test/must"
@@ -110,7 +112,10 @@ func TestOpen_MountIsGivenUp(t *testing.T) {
 	setup, far, src := mountedPool(t)
 	setup.lose(t, far)
 	s := setup.open(t)
-	must.StrContains(t, s.Space()[1].Problem, "make an empty file "+filepath.Join(far, markerName))
+	// The agent has to stop for it: it writes into the marker at once, and then nobody
+	// sees any more that an operator made it.
+	must.StrContains(t, s.Space()[1].Problem, "stop the agent, make an empty file "+filepath.Join(far, markerName))
+	must.StrContains(t, s.Space()[1].Problem, "and start the agent")
 	must.NoError(t, os.WriteFile(filepath.Join(far, markerName), nil, 0o600))
 	must.Eq(t, "", s.Space()[1].Problem) // also without a new start
 	_, err := s.NewRootDisk(t.Context(), "vm", src.Digest, "far", GiB)
@@ -238,5 +243,123 @@ func TestOpen_ForeignImage(t *testing.T) {
 	must.FileExists(t, imagePath(setup.dir, used)) // the disk needs it
 	must.FileExists(t, imagePath(setup.dir, good))
 	must.FileNotExists(t, imagePath(setup.dir, unused))
+	must.Len(t, 3, names(t, filepath.Join(setup.dir, "images"))) // and the mark of the first one
 	must.StrContains(t, setup.log.String(), "belonged to another user")
+}
+
+// The mark of such an image cannot be written, for example in a full pool. The pool is
+// opened all the same.
+func TestOpen_ForeignImageWithoutMark(t *testing.T) {
+	parallel(t)
+	setup := newSetup(t)
+	s := setup.open(t)
+	src := setup.web.file("/a", []byte("good"))
+	cacheImage(t, s, src)
+	_, err := s.NewRootDisk(t.Context(), "old", src.Digest, "", GiB)
+	must.NoError(t, err)
+	must.NoError(t, s.Close())
+
+	path := imagePath(setup.dir, src)
+	mark := filepath.Join(filepath.Dir(path), src.Digest[len(digestPrefix):]+foreignSuffix)
+	setup.sys.owner = func(info os.FileInfo) int {
+		if info.Name() == filepath.Base(path) {
+			_ = os.Mkdir(mark, 0o700) // in its way
+			return 107
+		}
+		return os.Geteuid()
+	}
+	setup.log.reset()
+	s = setup.open(t)
+	must.StrContains(t, setup.log.String(), "cannot mark an image of another user")
+	_, err = s.NewRootDisk(t.Context(), "new", src.Digest, "", GiB)
+	must.ErrorContains(t, err, "not in the image cache")
+	must.NoError(t, s.Image(t.Context(), request("new", src, GiB)))
+	must.Eq(t, 2, setup.web.asked("/a"))
+	must.FileNotExists(t, mark)
+	must.NoError(t, s.Close())
+
+	// The mark of an image that is gone goes too.
+	setup.sys.owner = func(os.FileInfo) int { return os.Geteuid() }
+	must.NoError(t, os.WriteFile(mark, nil, 0o600))
+	must.NoError(t, os.Remove(path))
+	setup.open(t)
+	must.FileNotExists(t, mark)
+}
+
+// A new VM never gets an image that another user could change, whatever kept it from
+// being removed at the start.
+func TestCache_ForeignImageIsLoadedAgain(t *testing.T) {
+	parallel(t)
+	const evil = "fake disk of 4 bytes\nevil"
+	for _, tc := range []struct {
+		name   string
+		away   string // the pool that comes back after the start
+		isUsed bool   // by the disk of an old VM
+	}{
+		{"nothing is away", "", false},
+		{"the pool of the cache is away", "local", false},
+		{"another pool is away", "far", false},
+		{"an old disk needs it", "", true},
+	} {
+		for _, starts := range []int{1, 2} {
+			t.Run(fmt.Sprint(tc.name, ", start ", starts), func(t *testing.T) {
+				setup := newSetup(t)
+				far := setup.second(t, "far")
+				s := setup.open(t)
+				src := setup.web.file("/a", []byte("good"))
+				cacheImage(t, s, src)
+				if tc.isUsed {
+					_, err := s.NewRootDisk(t.Context(), "old", src.Digest, "", GiB)
+					must.NoError(t, err)
+				}
+				must.NoError(t, s.Close())
+				path := imagePath(setup.dir, src)
+				must.NoError(t, os.WriteFile(path, []byte(evil), 0o600))
+
+				var isForeign atomic.Bool
+				isForeign.Store(true)
+				setup.sys.owner = func(info os.FileInfo) int {
+					if isForeign.Load() && info.Name() == filepath.Base(path) {
+						return 107
+					}
+					return os.Geteuid()
+				}
+				gone := map[string]string{"local": setup.dir, "far": far}[tc.away]
+				for range starts {
+					if gone != "" {
+						must.NoError(t, os.Rename(gone, gone+"-away"))
+					}
+					s = setup.open(t)
+					if gone != "" {
+						must.NoError(t, os.Rename(gone+"-away", gone))
+					}
+					must.Eq(t, "", s.Space()[0].Problem+s.Space()[1].Problem)
+					isForeign.Store(false) // it got its owner back
+					if starts == 2 {
+						must.NoError(t, s.Close())
+						gone = ""
+					}
+				}
+				if starts == 2 {
+					s = setup.open(t)
+				}
+
+				_, err := s.NewRootDisk(t.Context(), "early", src.Digest, "", GiB)
+				must.ErrorContains(t, err, "not in the image cache")
+				must.NoError(t, s.Image(t.Context(), request("new", src, GiB)))
+				must.Eq(t, 2, setup.web.asked("/a"))
+				text, err := os.ReadFile(path)
+				must.NoError(t, err)
+				must.StrNotContains(t, string(text), "evil")
+
+				// It is good from now on, also after the next start.
+				must.NoError(t, s.Image(t.Context(), request("next", src, GiB)))
+				must.NoError(t, s.Close())
+				s = setup.open(t)
+				must.NoError(t, s.Image(t.Context(), request("next", src, GiB)))
+				must.Eq(t, 2, setup.web.asked("/a"))
+				must.Eq(t, []string{filepath.Base(path)}, names(t, filepath.Dir(path)))
+			})
+		}
+	}
 }

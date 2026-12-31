@@ -234,3 +234,49 @@ func TestDownload_EndsInTheHeader(t *testing.T) {
 	err := s.receive(ctx, l, &booking{pool: s.cache}, from, -1, io.Discard, time.NewTimer(time.Hour))
 	must.ErrorIs(t, err, errSlow)
 }
+
+// The image left the cache before the VM got its disk. Another load repairs it.
+func TestRootDisk_WithoutAnImageIsTriedAgain(t *testing.T) {
+	bubble(t, func(t *testing.T, setup *setup) {
+		setup.cache.MaxSize = "1.5MiB"
+		s := setup.open(t)
+		a, b := setup.web.file("/a", content("a", MiB)), setup.web.file("/b", content("b", MiB))
+		must.NoError(t, s.Image(t.Context(), request("vm", a, GiB)))
+		time.Sleep(11 * time.Minute)
+		must.NoError(t, s.Image(t.Context(), request("other", b, GiB)))
+		_, err := s.NewRootDisk(t.Context(), "vm", a.Digest, "", GiB)
+		must.ErrorContains(t, err, "not in the image cache")
+		must.True(t, structs.IsRecoverable(err))
+	})
+}
+
+// Who calls the store can ask if a pool is away. Then a later call can work.
+func TestPool_AwayIsAnError(t *testing.T) {
+	bubble(t, func(t *testing.T, setup *setup) {
+		far := setup.second(t, "far")
+		s := setup.open(t)
+		src := setup.web.file("/a", content("a", MiB))
+		cacheImage(t, s, src)
+		_, err := s.NewRootDisk(t.Context(), "vm", src.Digest, "far", GiB)
+		must.NoError(t, err)
+		_, err = s.NewRootDisk(t.Context(), "vm", src.Digest, "far", GiB)
+		must.False(t, errors.Is(err, ErrPoolAway))
+
+		all := func() {
+			t.Helper()
+			_, err := s.NewRootDisk(t.Context(), "new", src.Digest, "far", GiB)
+			must.ErrorIs(t, err, ErrPoolAway)
+			r := request("new", src, GiB)
+			r.Pool = "far"
+			must.ErrorIs(t, s.Image(t.Context(), r), ErrPoolAway)
+			must.ErrorIs(t, s.RemoveRootDisk("vm"), ErrPoolAway)
+		}
+		goOn := setup.files.stop(far) // silent
+		defer goOn()
+		all()
+		goOn()
+		synctest.Wait()
+		replace(t, s.pools[1], t.TempDir()) // another directory
+		all()
+	})
+}

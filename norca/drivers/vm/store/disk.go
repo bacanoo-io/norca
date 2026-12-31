@@ -8,11 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 
 	"github.com/bacanoo-io/norca/norca/lib/file"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
 const (
@@ -66,7 +66,7 @@ type newDisk struct {
 	err  error
 
 	// These need s.mu.
-	placed  bool // it is at its place, and counts there
+	counts  bool // its space is taken, and it is not at its place yet
 	givenUp bool // nobody waits for it any more
 }
 
@@ -123,42 +123,52 @@ func (s *Store) newRootDisk(ctx context.Context, owner string, d *newDisk) (stri
 	}
 }
 
-// beginDisk takes the space for a disk, holds its image, and begins to make it, in
-// decide.
+// beginDisk takes the space for a disk, holds its image, and begins to make it.
 func (s *Store) beginDisk(ctx context.Context, owner string, d *newDisk) error {
-	s.mu.Lock()
-	isMade := s.making[owner] != nil
-	s.mu.Unlock()
-	if isMade {
-		return errors.New("it is being made already")
-	}
-	// A pool that cannot be read is an error below, if it is the one for this disk.
-	if there, _ := s.findDisk(ctx, owner); there != nil {
-		return fmt.Errorf("the VM has a disk already, in the pool %q", there.pool.name)
-	}
-	image, found, err := s.cached(ctx, d.digest)
-	if err != nil {
+	if err := s.refresh(ctx, d.pool); err != nil {
 		return err
 	}
-	if !found {
-		return fmt.Errorf("the image %s%s is not in the image cache", digestPrefix, d.digest)
+	// From now on its image does not go, also not to make room for it.
+	if err := s.reserveOwner(owner, d); err != nil {
+		return err
 	}
+	err := s.cached(ctx, d.digest)
+	if err == nil {
+		s.mu.Lock()
+		if err = s.away(s.cache); err == nil && !s.has(d.digest) {
+			// With another load it comes back.
+			err = structs.NewRecoverableError(fmt.Errorf("the image %s%s is not in the image cache", digestPrefix, d.digest), true)
+		}
+		s.mu.Unlock()
+	}
+	if err == nil {
+		err = s.admitDisk(ctx, d.pool, owner, d.size, func() {
+			d.counts = true
+			s.goOn(func() { s.runDisk(ctx, owner, s.imagePath(d.digest), d) }, d.pool, s.cache)
+		})
+	}
+	if err != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		delete(s.making, owner)
+	}
+	return err
+}
 
-	// Its image must not go to make room for it.
-	s.mu.Lock()
-	s.making[owner] = d
-	s.mu.Unlock()
-	err = s.admitDisk(ctx, d.pool, owner, d.size)
+func (s *Store) reserveOwner(owner string, d *newDisk) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err == nil && s.closed {
-		err = errClosed
+	if s.closed {
+		return errClosed
 	}
-	if err != nil {
-		delete(s.making, owner)
-		return err
+	if s.making[owner] != nil {
+		return errors.New("it is being made already")
 	}
-	s.goOn(func() { s.runDisk(ctx, owner, image, d) }, d.pool, s.cache)
+	// Of a pool that was not there yet nobody knows it.
+	if there := s.diskOf(owner); there != nil {
+		return fmt.Errorf("the VM has a disk already, in the pool %q", there.pool.name)
+	}
+	s.making[owner] = d
 	return nil
 }
 
@@ -237,25 +247,16 @@ func (s *Store) makeDisk(ctx context.Context, p *pool, owner, image, dir, place 
 		return "", err
 	}
 
-	err = s.decide(ctx, func() error {
-		// Not with ctx: this is over at once, or nobody knows if the disk has its place.
-		_, err := ask(context.Background(), p, func() (struct{}, error) {
-			if err := p.ready(); err != nil {
-				return struct{}{}, err
-			}
-			return struct{}{}, os.Rename(dir, place)
-		})
-		if err == nil {
-			s.mu.Lock()
-			defer s.mu.Unlock()
-			s.making[owner].placed = true
-		}
-		return err
-	})
+	if ctx.Err() != nil {
+		return "", context.Cause(ctx)
+	}
+	// Not with ctx: this is over at once, or nobody knows if the disk has its place.
+	d := s.beingMade(owner)
+	err = s.turn(context.Background(), p, func() error { return os.Rename(dir, place) }, func() { d.counts = false })
 	if isSilent(err) {
 		p.settle()
 		if _, statErr := os.Lstat(place); statErr == nil {
-			s.takeBack(owner, s.beingMade(owner))
+			s.takeBack(owner, d)
 		}
 	}
 	if err != nil {
@@ -267,7 +268,7 @@ func (s *Store) makeDisk(ctx context.Context, p *pool, owner, image, dir, place 
 	}
 	if err != nil {
 		// The caller learns no path, so nobody would remove the disk.
-		s.takeBack(owner, s.beingMade(owner))
+		s.takeBack(owner, d)
 		return "", err
 	}
 	return filepath.Join(place, name), nil
@@ -296,29 +297,19 @@ func (s *Store) awaitGivenUp(ctx context.Context, owner string) error {
 	}
 }
 
-// findDisk looks for the disk of an owner in all pools, in decide. It is nil if there
-// is none, and if a pool cannot be read then, the error says so.
-func (s *Store) findDisk(ctx context.Context, owner string) (*disk, error) {
-	var errs []error
+// diskOf returns the disk of an owner, as the store knows it. It needs s.mu.
+func (s *Store) diskOf(owner string) *disk {
 	for _, p := range s.pools {
-		d, err := ask(ctx, p, func() (*disk, error) {
-			if err := p.ready(); err != nil {
-				return nil, err
-			}
-			if _, err := os.Lstat(filepath.Join(p.dir(vmsDir), owner)); err != nil {
-				if errors.Is(err, fs.ErrNotExist) {
-					err = nil
-				}
-				return nil, err
-			}
-			return p.readDisk(owner)
-		})
-		if d != nil {
-			return d, nil
+		if p.files == nil {
+			continue
 		}
-		errs = append(errs, err)
+		for _, d := range p.files.disks {
+			if d.owner == owner {
+				return &d
+			}
+		}
 	}
-	return nil, errors.Join(errs...)
+	return nil
 }
 
 // Strays returns the paths of all in the places of disks whose owner is not known.
@@ -328,15 +319,10 @@ func (s *Store) Strays(known func(owner string) bool) []string {
 	var strays []string
 	for _, p := range s.pools {
 		var entries []os.DirEntry
-		err := s.decide(s.ctx, func() (err error) {
-			entries, err = ask(s.ctx, p, func() ([]os.DirEntry, error) {
-				if err := p.ready(); err != nil {
-					return nil, err
-				}
-				return os.ReadDir(p.dir(vmsDir))
-			})
+		err := s.turn(s.ctx, p, func() (err error) {
+			entries, err = os.ReadDir(p.dir(vmsDir))
 			return err
-		})
+		}, func() {})
 		if err != nil {
 			s.log.Warn("cannot look for disks without a VM", "pool", p.name, "error", err)
 			continue

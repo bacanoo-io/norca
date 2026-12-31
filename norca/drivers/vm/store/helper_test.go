@@ -455,7 +455,7 @@ func nothingLeft(t *testing.T, s *Store) {
 	eventually(t, "the loads end", func() bool {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		return len(s.loads)+len(s.bookings)+len(s.removals)+len(s.making)+len(s.converting) == 0 && s.conversion == nil
+		return len(s.loads)+len(s.bookings)+len(s.removals)+len(s.making)+len(s.converting)+len(s.leaving) == 0 && s.conversion == nil
 	})
 	for _, p := range s.pools {
 		eventually(t, "tmp is empty", func() bool { return len(names(t, p.dir("tmp"))) == 0 })
@@ -465,18 +465,12 @@ func nothingLeft(t *testing.T, s *Store) {
 // evictable returns the images that could leave the cache.
 func evictable(t *testing.T, s *Store) []image {
 	t.Helper()
-	var images []image
-	must.NoError(t, s.decide(t.Context(), func() error {
-		v, err := s.look(t.Context())
-		if err != nil {
-			return err
-		}
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		images = v.unused(s.cache)
-		return nil
-	}))
-	return images
+	for _, p := range s.pools {
+		_ = s.refresh(t.Context(), p)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.view().unused(s.cache)
 }
 
 func eventually(t *testing.T, what string, is func() bool) {

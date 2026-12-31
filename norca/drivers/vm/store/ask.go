@@ -17,12 +17,8 @@ type awayError struct {
 	silent bool // the file system does not answer
 }
 
-func (e *awayError) Error() string { return e.text }
-
-func isAway(err error) bool {
-	_, ok := errors.AsType[*awayError](err)
-	return ok
-}
+func (e *awayError) Error() string        { return e.text }
+func (e *awayError) Is(target error) bool { return target == ErrPoolAway }
 
 func isSilent(err error) bool {
 	e, ok := errors.AsType[*awayError](err)
@@ -78,6 +74,9 @@ func ask[T any](ctx context.Context, p *pool, do func() (T, error)) (T, error) {
 // begin waits for its turn.
 func (p *pool) begin(ctx context.Context) (*job, error) {
 	for {
+		if ctx.Err() != nil {
+			return nil, context.Cause(ctx)
+		}
 		p.mu.Lock()
 		if p.closed {
 			p.mu.Unlock()
@@ -244,17 +243,57 @@ func (p *pool) shut() <-chan error {
 	return result
 }
 
-// decide runs what looks at the files and then changes what is counted, one after the
-// other. Each look ends by itself, so nobody waits here for a pool that hangs.
-func (s *Store) decide(ctx context.Context, do func() error) error {
-	select {
-	case s.deciding <- struct{}{}:
-	case <-ctx.Done():
-		return context.Cause(ctx)
+// turn does something with the files of a pool that is there, and then reads what the
+// pool has. So the store knows of a pool what its last turn left, also if nobody waits
+// for that turn any more, and nobody has to look at a pool for a question about another
+// one. If do has no error, then changes what is counted, at the same moment. It has s.mu.
+func (s *Store) turn(ctx context.Context, p *pool, do func() error, then func()) error {
+	_, err := ask(ctx, p, func() (struct{}, error) {
+		if err := p.ready(); err != nil {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			p.unread = err
+			return struct{}{}, err
+		}
+		err := do()
+		files, unread := s.read(p)
+
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		p.unread = unread
+		if unread == nil {
+			p.files = files
+		}
+		if err == nil {
+			then()
+		}
+		return struct{}{}, err
+	})
+	return err
+}
+
+// refresh reads what a pool has now.
+func (s *Store) refresh(ctx context.Context, p *pool) error {
+	var unread error
+	err := s.turn(ctx, p, func() error { return nil }, func() { unread = p.unread })
+	if err != nil {
+		return err
 	}
-	defer func() { <-s.deciding }()
-	if ctx.Err() != nil {
-		return context.Cause(ctx)
+	return unread
+}
+
+// away says why nobody knows what a pool has now. It needs s.mu.
+func (s *Store) away(p *pool) error {
+	p.mu.Lock()
+	isSilent := p.job != nil && p.job.isLate
+	p.mu.Unlock()
+	switch {
+	case isSilent:
+		return p.silent()
+	case p.unread != nil:
+		return p.unread
+	case p.files == nil:
+		return &awayError{text: fmt.Sprintf("the pool %q was not there yet", p.name)}
 	}
-	return do()
+	return nil
 }

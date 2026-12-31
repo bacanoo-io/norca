@@ -14,12 +14,13 @@
 //
 // A file gets its name in images/ or vms/ only when it is complete. So an agent
 // that ends at any moment leaves whole files there, and Open empties tmp/. What
-// is on the disk is the truth: the store reads it each time and remembers only
-// what is going on.
+// is on the disk is the truth: the store reads a pool each time that it needs it, and
+// keeps this only for questions about other pools, see turn.
 //
 // A file system can stop to answer, or be unmounted. Then its pool is away, and the
 // others go on. So nobody looks at the files of a pool with a lock that others need,
-// see ask. What the store took for a file stays taken until the file is gone.
+// see ask, and nobody waits for a pool that he does not need. What the store took for
+// a file stays taken until the file is gone.
 //
 // The disk of a VM is deleted only by RemoveRootDisk. A disk that nobody knows is
 // reported by Strays. Images are only copies, and one that nobody uses can go at
@@ -48,6 +49,10 @@ import (
 
 // ErrNoSpace says that a pool cannot take a disk or an image now. Another host may.
 var ErrNoSpace = errors.New("no space in the pool")
+
+// ErrPoolAway says that the file system of a pool is not mounted, does not answer, or
+// is another one now. The same call can work later.
+var ErrPoolAway = errors.New("the pool cannot be used now")
 
 // errClosed ends what still runs when the store is closed.
 var errClosed = errors.New("the store for the disks of VMs is closed")
@@ -85,7 +90,6 @@ type Store struct {
 	ctx  context.Context // ends with Close
 	stop context.CancelCauseFunc
 
-	deciding   chan struct{} // see decide
 	converting chan struct{} // one image at a time, see conversion
 
 	mu         sync.Mutex // never held while somebody looks at a file
@@ -97,6 +101,7 @@ type Store struct {
 	removals   map[*removal]struct{}  // disks that are not gone yet
 	bookings   map[*booking]struct{}  // files that are being written
 	conversion *conversion            // the one that runs, or nil
+	leaving    map[string]bool        // images that have to go, by path. True while one is removed
 	timers     map[string]*time.Timer // end the holds of VMs that get no disk, by owner
 	names      int                    // counts the names in tmp/
 }
@@ -159,7 +164,9 @@ func open(pools []PoolConfig, cache CacheConfig, stateDir string, imageGroup int
 		removals: map[*removal]struct{}{},
 		bookings: map[*booking]struct{}{},
 
-		deciding: make(chan struct{}, 1), converting: make(chan struct{}, 1),
+		leaving: map[string]bool{},
+
+		converting: make(chan struct{}, 1),
 	}
 	s.ctx, s.stop = context.WithCancelCause(context.Background())
 	defer func() {
@@ -242,7 +249,7 @@ func (s *Store) openPools() error {
 				}
 				return struct{}{}, nil
 			})
-			if err != nil && !isAway(err) {
+			if err != nil && !errors.Is(err, ErrPoolAway) {
 				return err
 			}
 		}
@@ -299,29 +306,25 @@ func (s *Store) Space() []PoolSpace {
 	var all []PoolSpace
 	for _, p := range s.pools {
 		answer := PoolSpace{Name: p.name}
-		err := s.decide(s.ctx, func() error {
-			space, err := ask(s.ctx, p, p.space)
-			answer.TotalBytes, answer.FreeBytes = space.total, space.free
-			return err
+		var space fileSystem
+		err := s.turn(s.ctx, p, func() error { return nil }, func() {
+			if p.files != nil {
+				space = p.files.space
+			}
 		})
+		if err == nil {
+			s.mu.Lock()
+			err = s.away(p)
+			s.mu.Unlock()
+		}
 		if err != nil {
 			answer.Problem = err.Error()
+		} else {
+			answer.TotalBytes, answer.FreeBytes = space.total, space.free
 		}
 		all = append(all, answer)
 	}
 	return all
-}
-
-// space looks at the file system of a pool that is there.
-func (p *pool) space() (fileSystem, error) {
-	if err := p.ready(); err != nil {
-		return fileSystem{}, err
-	}
-	space, err := p.sys.space(p.current().path)
-	if err != nil {
-		return fileSystem{}, fmt.Errorf("the space of the pool %q: %w", p.name, err)
-	}
-	return space, nil
 }
 
 // poolNamed finds a pool. Without a name it is that of the cache, or the only one

@@ -349,7 +349,7 @@ func TestPool_NewFileSystemWhileItRuns(t *testing.T) {
 	setup.sys.space, setup.sys.mounted = spaceOf, isMount
 	s := setup.open(t)
 	src := setup.web.file("/debian", []byte("image"))
-	cacheImage(t, s, src)
+	must.NoError(t, s.Image(t.Context(), request("vm", src, MiB)))
 	must.NoError(t, unix.Unmount(setup.dir, unix.MNT_DETACH))
 	must.StrContains(t, s.Space()[0].Problem, "is not mounted")
 	must.NoError(t, unix.Mount("tmpfs", setup.dir, "tmpfs", 0, "size=32m"))

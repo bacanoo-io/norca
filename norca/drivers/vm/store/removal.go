@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 )
@@ -44,17 +45,7 @@ func (s *Store) removeRootDisk(owner string) error {
 	if err := s.awaitGivenUp(s.ctx, owner); err != nil {
 		return err
 	}
-	err := s.decide(s.ctx, func() error {
-		if s.beingMade(owner) != nil {
-			return errors.New("it is being made")
-		}
-		there, err := s.findDisk(s.ctx, owner)
-		if there == nil {
-			return err
-		}
-		_, err = s.takeAway(there)
-		return err
-	})
+	err := s.takeAwayOf(owner)
 	errs := []error{err}
 
 	// This one, and what is left of older ones.
@@ -84,7 +75,51 @@ func (s *Store) removeRootDisk(owner string) error {
 	return errors.Join(errs...)
 }
 
-// takeAway moves a disk to tmp/, in decide. So it loses its place as a whole, and one
+// takeAwayOf takes the disk of an owner away, if there is one.
+func (s *Store) takeAwayOf(owner string) error {
+	s.mu.Lock()
+	err := s.canTakeAway(owner)
+	there := s.diskOf(owner)
+	var away []*pool
+	for _, p := range s.pools {
+		if s.away(p) != nil {
+			away = append(away, p)
+		}
+	}
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+
+	// It can be in a pool that nobody could read the last time.
+	var errs []error
+	for _, p := range away {
+		if there == nil {
+			errs = append(errs, s.refresh(s.ctx, p))
+			s.mu.Lock()
+			there = s.diskOf(owner)
+			s.mu.Unlock()
+		}
+	}
+	if there == nil {
+		return errors.Join(errs...)
+	}
+	_, err = s.takeAway(there)
+	return err
+}
+
+// canTakeAway needs s.mu.
+func (s *Store) canTakeAway(owner string) error {
+	switch {
+	case s.closed:
+		return errClosed
+	case s.making[owner] != nil:
+		return errors.New("it is being made")
+	}
+	return nil
+}
+
+// takeAway moves a disk to tmp/. So it loses its place as a whole, and one
 // that is half deleted is never taken for a disk, also if the agent ends then.
 //
 // If the pool is silent, nobody knows if the disk was moved. Then there is a removal
@@ -97,12 +132,14 @@ func (s *Store) takeAway(d *disk) (*removal, error) {
 	s.mu.Lock()
 	s.removals[r] = struct{}{}
 	s.mu.Unlock()
-	_, err := ask(context.Background(), d.pool, func() (struct{}, error) {
-		if err := d.pool.ready(); err != nil {
-			return struct{}{}, err
+	err := s.turn(context.Background(), d.pool, func() error {
+		place := filepath.Join(d.pool.dir(vmsDir), d.owner)
+		err := os.Rename(place, r.path)
+		if _, statErr := os.Lstat(place); errors.Is(statErr, fs.ErrNotExist) {
+			return nil // also if somebody else deleted it
 		}
-		return struct{}{}, d.pool.ifFull(os.Rename(filepath.Join(d.pool.dir(vmsDir), d.owner), r.path))
-	})
+		return d.pool.ifFull(err)
+	}, func() {})
 	if err != nil && !isSilent(err) {
 		s.mu.Lock()
 		delete(s.removals, r)
@@ -139,11 +176,7 @@ func (s *Store) runRemoval(r *removal) {
 // the work that made it, and waits as long as it takes.
 func (s *Store) takeBack(owner string, d *newDisk) {
 	for {
-		var r *removal
-		err := s.decide(context.Background(), func() (err error) {
-			r, err = s.takeAway(&disk{pool: d.pool, owner: owner, size: d.size})
-			return err
-		})
+		r, err := s.takeAway(&disk{pool: d.pool, owner: owner, size: d.size})
 		if r != nil {
 			s.mu.Lock()
 			s.beginRemoval(r)
