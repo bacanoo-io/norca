@@ -9,10 +9,11 @@ import { inject as service } from '@ember/service';
 import { action } from '@ember/object';
 import { modifier } from 'ember-modifier';
 import { waitForPromise } from '@ember/test-waiters';
-import { errorMessage } from 'nomad-ui/utils/norca-api';
+import { errorMessage, isRefused } from 'nomad-ui/utils/norca-api';
 import {
   listKinds,
   listObjects,
+  isObjectChange,
   kindId,
   evaluatePath,
   display,
@@ -20,6 +21,7 @@ import {
 } from 'nomad-ui/utils/objects';
 import { isReleaseKind } from 'nomad-ui/utils/releases';
 import LocalList from 'nomad-ui/utils/local-list';
+import PacedReads from 'nomad-ui/utils/paced-reads';
 import { allowsObject } from 'nomad-ui/utils/norca-acl';
 
 /**
@@ -177,10 +179,19 @@ export default class ObjectsList extends Component {
     }
   }
 
-  async loadObjects() {
+  // The kind and the namespace of the objects shown.
+  shownScope = null;
+
+  async loadObjects(isCurrent) {
     const k = this.kind;
     if (!k) return 0;
-    this.objectsLoading = true;
+    const scope = `${kindId(k)} ${this.namespace}`;
+    if (this.shownScope !== scope) {
+      this.shownScope = scope;
+      this.objects = [];
+      this.objectsError = null;
+      this.objectsLoading = true;
+    }
     try {
       const { body, index } = await listObjects(
         this.token,
@@ -188,18 +199,21 @@ export default class ObjectsList extends Component {
         k.Kind,
         this.namespace
       );
+      if (!isCurrent()) return 0;
       this.objects = body || [];
       this.objectsError = null;
       return index;
     } catch (e) {
-      this.objects = [];
+      if (!isCurrent()) return 0;
       this.objectsError =
         e.status === 403
           ? `Your token cannot read ${kindId(k)} objects in this namespace.`
           : errorMessage(e);
+      if (!isRefused(e)) throw e;
+      this.objects = [];
       return 0;
     } finally {
-      this.objectsLoading = false;
+      if (isCurrent()) this.objectsLoading = false;
     }
   }
 
@@ -209,14 +223,20 @@ export default class ObjectsList extends Component {
 
   objectsLoader = modifier((element, [id, namespace]) => {
     if (!id) return;
-    waitForPromise(Promise.resolve().then(() => this.loadObjects()));
+    const reads = new PacedReads((isCurrent) => this.loadObjects(isCurrent));
+    reads.now();
     const unsubscribe = this.eventStream.subscribe({
       topics: [`CustomObject:${id}`],
       namespace,
-      onEvents: () => waitForPromise(this.loadObjects()),
-      onResync: () => this.loadObjects(),
+      onEvents: (events) => {
+        if (events.some(isObjectChange)) reads.changed();
+      },
+      onResync: () => reads.now(),
     });
-    return () => unsubscribe();
+    return () => {
+      unsubscribe();
+      reads.stop();
+    };
   });
 
   @action

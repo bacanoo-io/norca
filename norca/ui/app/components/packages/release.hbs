@@ -256,7 +256,7 @@
   {{/if}}
 
   {{#if (and this.upgrading this.riggerTarget)}}
-    <Ui::Modal @title="Upgrade {{this.release.Name}}" @size="xl" @onClose={{this.closeUpgrade}} data-test-upgrade-modal>
+    <Ui::Modal @title="Upgrade {{this.release.Name}}" @size="xl" @onClose={{this.closeUpgrade}} data-test-upgrade-modal as |modal|>
       <p class="text-secondary">
         The servers render {{this.riggerTarget.name}} of the {{this.riggerTarget.registry}} registry with these values and
         apply it as the next revision. Pick another version to upgrade the module itself.
@@ -274,6 +274,7 @@
         @initialValues={{this.deployedRevision.Spec.Values}}
         @onDeployed={{this.upgraded}}
         @onClose={{this.closeUpgrade}}
+        @onBusy={{modal.setBusy}}
       />
     </Ui::Modal>
   {{/if}}

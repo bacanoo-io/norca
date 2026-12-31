@@ -4,14 +4,14 @@
  */
 
 /* eslint-disable qunit/require-expect */
-import { click, currentURL, select, visit } from '@ember/test-helpers';
+import { click, currentURL, select, settled, visit } from '@ember/test-helpers';
 import { module, test } from 'qunit';
 import { setupApplicationTest } from 'ember-qunit';
 import { setupMirage } from 'ember-cli-mirage/test-support';
 import a11yAudit, { STRICT } from 'nomad-ui/tests/helpers/a11y-audit';
 import { seedScaling } from 'nomad-ui/mirage/norca/scaling';
 import { collection } from 'nomad-ui/mirage/norca/util';
-import { useToken, chartTexts } from 'nomad-ui/tests/helpers/norca';
+import { useToken, chartTexts, sendEvents } from 'nomad-ui/tests/helpers/norca';
 
 module('Acceptance | scaling', function (hooks) {
   setupApplicationTest(hooks);
@@ -313,8 +313,8 @@ module('Acceptance | scaling', function (hooks) {
     );
   });
 
-  test('the policy is edited in the scaling block editor of its job', async function (assert) {
-    seedScaling(server);
+  // The job of the seeded policy, with its task groups.
+  function createScaledJob(groups = ['web']) {
     server.create('namespace', { id: 'default' });
     const job = server.create('job', {
       id: 'api',
@@ -325,14 +325,88 @@ module('Acceptance | scaling', function (hooks) {
       noActiveDeployment: true,
       namespaceId: 'default',
     });
-    const group = server.create('task-group', {
-      job,
-      name: 'web',
-      count: 3,
-      shallow: true,
-      withScaling: true,
+    const taskGroupIds = groups.map(
+      (name) =>
+        server.create('task-group', {
+          job,
+          name,
+          count: 3,
+          shallow: true,
+          withScaling: true,
+        }).id
+    );
+    job.update({ taskGroupIds });
+  }
+
+  test('the job shows the decisions for its own groups only', async function (assert) {
+    seedScaling(server);
+    createScaledJob(['web', 'api']);
+    await visit('/jobs/api@default/scaling');
+    assert.dom('[data-test-scaling-decision]').doesNotExist();
+
+    // The keys as the servers set them: the job, then the group and the
+    // policy. Both jobs have a group with the name of the first one.
+    const decision = (jobID, group, reason) => ({
+      Topic: 'Scaling',
+      Type: 'ScalingDecision',
+      Key: jobID,
+      FilterKeys: [group, `policy-${jobID}-${group}`],
+      Namespace: 'default',
+      Index: 100,
+      Payload: {
+        JobID: jobID,
+        Namespace: 'default',
+        Group: group,
+        PreviousCount: 3,
+        Count: 4,
+        Reason: reason,
+      },
     });
-    job.update({ taskGroupIds: [group.id] });
+    sendEvents(this.owner, 'default', [
+      decision('api', 'web', 'more requests'),
+    ]);
+    sendEvents(this.owner, 'default', [decision('other', 'api', 'not ours')]);
+    await settled();
+    assert.dom('[data-test-scaling-decision]').exists({ count: 1 });
+    assert.dom('[data-test-scaling-decision]').includesText('more requests');
+  });
+
+  test('the events of a job have its allocations, evaluations and deployments', async function (assert) {
+    createScaledJob();
+    await visit('/jobs/api@default/events');
+    assert.dom('[data-test-job-events-empty]').exists();
+
+    // Their own key is their ID; the job is one of the filter keys.
+    const event = (Topic, jobID) => ({
+      Topic,
+      Type: `${Topic}Updated`,
+      Key: `${Topic}-${jobID}`,
+      FilterKeys: [jobID],
+      Namespace: 'default',
+      Index: 100,
+      Payload: {
+        [Topic]: {
+          ID: `${Topic}-${jobID}`,
+          JobID: jobID,
+          Namespace: 'default',
+        },
+      },
+    });
+    const topics = ['Allocation', 'Evaluation', 'Deployment'];
+    sendEvents(
+      this.owner,
+      'default',
+      topics.flatMap((topic) => [event(topic, 'api'), event(topic, 'other')])
+    );
+    await settled();
+    assert
+      .dom('[data-test-job-events] [data-test-timeline-item]')
+      .exists({ count: 3 });
+  });
+
+  test('the policy is edited in the scaling block editor of its job', async function (assert) {
+    seedScaling(server);
+    createScaledJob();
 
     await visit('/scaling/policy-api-web?namespace=default');
     await click('[data-test-edit-scaling-policy]');

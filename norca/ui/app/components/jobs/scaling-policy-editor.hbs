@@ -2,7 +2,7 @@
   SPDX-FileCopyrightText: 2026 Norca contributors
   SPDX-License-Identifier: MPL-2.0
 ~}}
-<Ui::Modal @title="Scaling policy of {{@group.name}}" @size="xl" @onClose={{@onClose}} data-test-scaling-policy-editor>
+<Ui::Modal @title="Scaling policy of {{@group.name}}" @size="xl" @onClose={{@onClose}} data-test-scaling-policy-editor as |modal|>
   {{#if this.load.isRunning}}
     <Ui::Spinner @showLabel={{true}} @label="Loading the job definition" />
   {{else if this.loadError}}
@@ -25,6 +25,7 @@
       @submitLabel="Submit the job"
       @permission="submit jobs"
       @onCancel={{@onClose}}
+      @onBusy={{modal.setBusy}}
       @minHeight="16rem"
       @autofocus={{true}}
     >

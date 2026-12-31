@@ -408,6 +408,22 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* ui: When a read after a change fails once, the lists of objects, of certificates and of installed packages and the page of an object keep what they show, with a line above it that says so. They try again by themselves, after about one second at first and later about every 30 seconds. Before, the list was empty or an error stood in its place until the next change.
+
+* ui: A condition of an object that the UI does not know, such as one that your own controller sets, is shown neutral. Before, it was green when it was `True` and red when it was `False`, so a problem such as `DiskPressure` looked good.
+
+* ui: After a sign-out or a sign-in in one tab of the browser, the other tabs with the UI load their page again with the token of that tab, or show the sign-in page. After the next sign-in each tab comes back to its own page. Before, they went on with the old token until they were loaded again. This ends a shell in the window of exec too, without a question, because no session of the old token goes on after a sign-out. A text that is not saved in another tab is lost.
+
+* ui: A dialog that asks for a confirmation stays open while its request runs. Before, the Escape key, the cross and a click beside the dialog closed it, and an error of the request was not seen. The first focus is on Cancel, or on the field to type in, and no longer on the cross. After a request that failed, the focus goes back to the button that was pressed, so that the keyboard still works. When a request takes longer than some seconds, the dialog says that it still runs. The dialogs that start a backup, restore a version of a job, upgrade a package, and save a secret, a registry, an endpoint or an object in the editor stay open in the same way.
+
+* ui: The terminal of exec shows a character that comes in two parts, such as an accented letter or a line of a frame in a large output. Before, it showed two or more replacement characters instead. The same is true for a log or a file that is followed.
+
+* ui: The page of an object asks the servers only for the objects that the object owns: at once after a change that you make on the page, and after an event of the object at most every ten seconds. Before, it read all objects of all kinds in all namespaces after each event of the object, which was slow in a region with many objects.
+
+* ui: The counts and the scaling events in the tab "Scaling" of a job follow the changes without a reload of the page. Before, they stayed as they were when the tab was opened.
+
+* ui: The lists of objects, of certificates and of installed packages follow the changes in the region without a reload of the page. The tab "Events" of a job has the events of its deployments, evaluations and allocations too. Before, the UI got these events and dropped them, so a list stayed as it was when it was opened. When many events come at once, a list is read again about once a second.
+
 * client: `cgroup_parent` can be a name without a slash at its beginning on a node with cgroups v1 too, such as `norca.slice`. It is a cgroup below the top there, as on cgroups v2. Before, the client did not start with it (`client cannot run tasks without its cgroups`). So the nodes of the Docker node provider of `norca-provider` did not start on such a host.
 
 * acl: A server that has just started does not refuse a token or a workload identity that is newer than its last snapshot, when a client looks up the rights of a user. Before, a call that came while the server was not the leader yet waited, and then got `Permission denied`, although the token was good.

@@ -30,6 +30,35 @@ export default class TokenService extends Service {
   // the sign-in gate (routes/application) does not know whether ACLs are on.
   checked = false;
 
+  init() {
+    super.init(...arguments);
+    this.storageChanged = this.storageChanged.bind(this);
+    window.addEventListener('storage', this.storageChanged);
+  }
+
+  willDestroy() {
+    window.removeEventListener('storage', this.storageChanged);
+    super.willDestroy(...arguments);
+  }
+
+  // A sign-in or a sign-out in another tab: the browser has one token for all
+  // of them. The page starts again with it, as what it shows, and its open
+  // streams, belong to the token before. So does a shell in the window of exec:
+  // it ends too, without a question. (No key: the storage was emptied.)
+  storageChanged({ key }) {
+    if (key !== null && key !== 'nomadTokenSecret') return;
+    if (this.secret === window.localStorage.nomadTokenSecret) return;
+    this.notifyPropertyChange('secret');
+    // The answer to a check of the token before would store that one again.
+    this.fetchSelfTokenAndPolicies.cancelAll();
+    this.fetchSelfToken.cancelAll();
+    this.reloadPage();
+  }
+
+  reloadPage() {
+    window.location.reload();
+  }
+
   // The page asked for before the sign-in page, opened after the sign-in.
   get loginRedirect() {
     return window.sessionStorage.getItem('norcaLoginRedirect');
@@ -70,8 +99,12 @@ export default class TokenService extends Service {
   @task(function* () {
     const TokenAdapter = getOwner(this).lookup('adapter:token');
     try {
+      const sent = this.secret;
       var token = yield TokenAdapter.findSelf();
-      this.secret = token.secret;
+      // Another tab may have signed out or in since then, before this one has
+      // heard of it: what it stored stays.
+      if (window.localStorage.nomadTokenSecret === sent)
+        this.secret = token.secret;
       return token;
     } catch (e) {
       const errors = e.errors ? e.errors.mapBy('detail') : [];

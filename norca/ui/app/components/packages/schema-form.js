@@ -433,6 +433,9 @@ export default class PackagesSchemaForm extends Component {
     this.actionError = null;
     if (!this.check()) return;
     this.isDeploying = true;
+    // Kept: the dialog, and this with it, may be gone at the end.
+    const { onBusy } = this.args;
+    onBusy?.(true);
     try {
       const body = await waitForPromise(
         this.backend.apply(
@@ -468,6 +471,7 @@ export default class PackagesSchemaForm extends Component {
       this.actionError = errorMessage(e);
     } finally {
       this.isDeploying = false;
+      onBusy?.(false);
     }
   }
 }

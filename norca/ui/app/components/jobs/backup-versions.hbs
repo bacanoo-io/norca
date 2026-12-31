@@ -96,7 +96,7 @@
 {{/if}}
 
 {{#if this.isPreviewing}}
-  <Ui::Modal @title="Restore version {{this.previewVersion.Version}} as a new version?" @onClose={{this.closePreview}} data-test-backup-restore-modal>
+  <Ui::Modal @title="Restore version {{this.previewVersion.Version}} as a new version?" @onClose={{this.closePreview}} @isBusy={{this.restore.isRunning}} data-test-backup-restore-modal>
     <:default>
       {{#if this.restoreError}}
         <Ui::Alert @tone="danger" class="mb-3" data-test-backup-restore-error>{{this.restoreError}}</Ui::Alert>
@@ -116,7 +116,7 @@
       </p>
     </:default>
     <:footer>
-      <Ui::Button {{on "click" this.closePreview}}>Cancel</Ui::Button>
+      <Ui::Button @disabled={{this.restore.isRunning}} {{on "click" this.closePreview}}>Cancel</Ui::Button>
       <Ui::Button
         @variant="primary"
         @icon="history"

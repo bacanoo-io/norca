@@ -5,6 +5,7 @@
 
 import Route from '@ember/routing/route';
 import { collect } from '@ember/object/computed';
+import { inject as service } from '@ember/service';
 import { resolve } from 'rsvp';
 import { watchRecord } from 'nomad-ui/utils/properties/watch';
 import WithWatchers from 'nomad-ui/mixins/with-watchers';
@@ -12,6 +13,8 @@ import WithWatchers from 'nomad-ui/mixins/with-watchers';
 // The Scaling tab: the job with its task groups and its scale status
 // (counts and scaling events), kept fresh with blocking queries.
 export default class ScalingRoute extends Route.extend(WithWatchers) {
+  @service store;
+
   model() {
     const job = this.modelFor('jobs.job');
     if (!job) return;

@@ -4,13 +4,34 @@
  */
 
 /* eslint-disable qunit/require-expect */
-import { click, currentURL, visit } from '@ember/test-helpers';
+import {
+  click,
+  currentURL,
+  find,
+  settled,
+  visit,
+  waitFor,
+  waitUntil,
+} from '@ember/test-helpers';
 import { module, test } from 'qunit';
 import { setupApplicationTest } from 'ember-qunit';
 import { setupMirage } from 'ember-cli-mirage/test-support';
+import { Response } from 'miragejs';
 import a11yAudit, { STRICT } from 'nomad-ui/tests/helpers/a11y-audit';
-import { seedCertificates } from 'nomad-ui/mirage/norca/certificates';
-import { useToken, lastRequest } from 'nomad-ui/tests/helpers/norca';
+import registerCertificateRoutes, {
+  seedCertificates,
+} from 'nomad-ui/mirage/norca/certificates';
+import registerObjectRoutes from 'nomad-ui/mirage/norca/objects';
+import {
+  useToken,
+  countRequests,
+  lastRequest,
+  objectEvent,
+  sendEvents,
+} from 'nomad-ui/tests/helpers/norca';
+
+// The event of an entry in the event log of an object.
+const LOG_ENTRY = 'CustomObjectEventRecorded';
 
 const WEB = '/objects/norca.io/Certificate/web-tls?namespace=default';
 
@@ -105,6 +126,59 @@ module('Acceptance | certificates', function (hooks) {
       'the trust bundle holds the active and the retired CA'
     );
     await a11yAudit(assert, STRICT);
+  });
+
+  test('the page follows the certificates, the issuers and the orders', async function (assert) {
+    await visit('/certificates');
+    const shown = () =>
+      document.querySelectorAll('[data-test-certificate-link]').length;
+    assert.strictEqual(shown(), 3);
+    const objects = server.db.norcaObjects;
+
+    const read = countRequests('/v1/certificates/roots');
+    sendEvents(this.owner, '*', [
+      objectEvent('norca.io/Certificate', 'web-tls', 'default', LOG_ENTRY),
+    ]);
+    await settled();
+    assert.strictEqual(countRequests('/v1/certificates/roots'), read);
+
+    for (const name of ['shop-tls', 'api-tls']) {
+      const before = shown();
+      const roots = countRequests('/v1/certificates/roots');
+      objects.remove(objects.findBy({ Kind: 'Certificate', Name: name }).id);
+      sendEvents(this.owner, '*', [
+        objectEvent(
+          name === 'shop-tls'
+            ? 'norca.io/Certificate'
+            : 'norca.io/CertificateIssuer',
+          name
+        ),
+      ]);
+      await waitUntil(() => shown() === before - 1);
+      await waitUntil(() => countRequests('/v1/certificates/roots') > roots);
+    }
+    assert.dom('[data-test-certificate-link="web-tls"]').exists();
+  });
+
+  test('a failed read keeps the certificates and the issuing CAs', async function (assert) {
+    await visit('/certificates');
+    const answer = () => new Response(500, {}, 'No cluster leader');
+    server.get('/objects/:group/:kind', answer);
+    server.get('/certificates/roots', answer);
+    sendEvents(this.owner, '*', [
+      objectEvent('norca.io/Certificate', 'web-tls'),
+    ]);
+    await waitFor('[data-test-stale-notice]');
+    assert.dom('[data-test-certificate-link="web-tls"]').exists();
+    assert
+      .dom('[data-test-authorities] [data-test-ui-table-row]')
+      .exists({ count: 2 });
+    assert.dom('[data-test-certificates-error]').doesNotExist();
+
+    registerObjectRoutes(server);
+    registerCertificateRoutes(server);
+    await waitUntil(() => !find('[data-test-stale-notice]'));
+    assert.dom('[data-test-certificate-link="web-tls"]').exists();
   });
 
   test('the revocation list of an issuing CA is shown on request', async function (assert) {

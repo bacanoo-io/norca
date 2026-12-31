@@ -52,6 +52,35 @@ module('Unit | Service | event-stream', function (hooks) {
     assert.true(matchesTopics(event, ['*']));
   });
 
+  test('matchesTopics compares the filter keys as the servers do', function (assert) {
+    const kind = 'db.example.com/PostgresCluster';
+    const object = {
+      Topic: 'CustomObject',
+      Key: `${kind}/billing`,
+      FilterKeys: [kind],
+    };
+    assert.true(matchesTopics(object, [`CustomObject:${kind}`]));
+    assert.true(matchesTopics(object, [`CustomObject:${kind}/billing`]));
+    assert.true(matchesTopics(object, [`*:${kind}`]));
+    assert.false(matchesTopics(object, [`CustomObject:${kind}/reports`]));
+    assert.false(matchesTopics(object, ['CustomObject:db.example.com/Post']));
+    assert.false(matchesTopics(object, [`Secret:${kind}`]));
+
+    const allocation = {
+      Topic: 'Allocation',
+      Key: 'a1',
+      FilterKeys: ['web', 'd1'],
+    };
+    assert.true(matchesTopics(allocation, ['Job:web', 'Allocation:web']));
+    assert.false(matchesTopics(allocation, ['Job:web', 'Allocation:api']));
+    assert.true(
+      matchesTopics({ ...allocation, FilterKeys: null }, ['Allocation:a1'])
+    );
+    assert.false(
+      matchesTopics({ ...allocation, FilterKeys: null }, ['Allocation:web'])
+    );
+  });
+
   test('subscribers of a namespace share one connection with the union of their topics', async function (assert) {
     const calls = stubRequests(this.service, []);
     const off1 = this.service.subscribe({ topics: ['Job'], namespace: 'web' });

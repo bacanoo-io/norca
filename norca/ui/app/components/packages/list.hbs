@@ -27,10 +27,10 @@
     {{else}}
       {{#if this.isLoading}}
         <Ui::Card><Ui::Spinner @showLabel={{true}} @label="Loading the releases" /></Ui::Card>
+      {{else if (and this.error (not this.rows.length))}}
+        <Ui::Alert @tone="danger" @title="The releases could not be loaded" data-test-releases-error>{{this.error}}</Ui::Alert>
       {{else}}
-        {{#if this.error}}
-          <Ui::Alert @tone="danger" @title="The releases could not be loaded" class="mb-3">{{this.error}}</Ui::Alert>
-        {{/if}}
+        {{#if this.error}}<Ui::StaleNotice @error={{this.error}} />{{/if}}
         {{#if this.driftCount}}
           <Ui::Alert @tone="warning" @title="{{this.driftCount}} {{if (eq this.driftCount 1) 'release differs' 'releases differ'}} from their revision" class="mb-3" data-test-drift-alert>
             Their resources were changed outside the release. Roll back, or take the change into the variables and upgrade.

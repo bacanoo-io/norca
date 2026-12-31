@@ -4,14 +4,34 @@
  */
 
 /* eslint-disable qunit/require-expect */
-import { click, currentURL, fillIn, visit } from '@ember/test-helpers';
+import {
+  click,
+  currentURL,
+  fillIn,
+  find,
+  settled,
+  visit,
+  waitFor,
+  waitUntil,
+} from '@ember/test-helpers';
 import { module, test } from 'qunit';
 import { setupApplicationTest } from 'ember-qunit';
 import { setupMirage } from 'ember-cli-mirage/test-support';
+import { Response } from 'miragejs';
 import a11yAudit, { STRICT } from 'nomad-ui/tests/helpers/a11y-audit';
-import { seedObjects } from 'nomad-ui/mirage/norca/objects';
+import registerObjectRoutes, {
+  seedObjects,
+} from 'nomad-ui/mirage/norca/objects';
+import { OWNED_PAUSE_MS } from 'nomad-ui/components/objects/detail';
 import { seedReleases } from 'nomad-ui/mirage/norca/releases';
-import { useToken, lastRequest } from 'nomad-ui/tests/helpers/norca';
+import {
+  useToken,
+  countRequests,
+  holdTimers,
+  lastRequest,
+  objectEvent,
+  sendEvents,
+} from 'nomad-ui/tests/helpers/norca';
 
 const BILLING =
   '/objects/db.example.com/PostgresCluster/billing?namespace=default';
@@ -73,6 +93,26 @@ module('Acceptance | object lifecycle and webhooks', function (hooks) {
       Status: {},
       Events: [],
     });
+    // the owner of this one has the same name, in another namespace
+    server.db.norcaObjects.insert({
+      ID: 'obj-10',
+      Group: 'backup.example.com',
+      Kind: 'Schedule',
+      Namespace: '',
+      Name: 'staging-nightly',
+      Owners: [
+        {
+          Kind: 'db.example.com/PostgresCluster',
+          Namespace: 'staging',
+          Name: 'billing',
+          ID: 'obj-8',
+        },
+      ],
+      Generation: 1,
+      Spec: {},
+      Status: {},
+      Events: [],
+    });
 
     await visit(BILLING);
     assert.dom('[data-test-object-status]').includesText('Schema version');
@@ -94,6 +134,12 @@ module('Acceptance | object lifecycle and webhooks', function (hooks) {
       'the owned jobs are found by their owner meta'
     );
     assert.dom('[data-test-owned-object="billing-nightly"]').exists();
+    assert
+      .dom('[data-test-owned-object]')
+      .exists(
+        { count: 1 },
+        'the owner of the other one is in another namespace'
+      );
     await a11yAudit(assert, STRICT);
 
     await click('[data-test-owned-object="billing-nightly"] a');
@@ -106,6 +152,142 @@ module('Acceptance | object lifecycle and webhooks', function (hooks) {
       .hasText('PostgresCluster billing');
     await click('[data-test-object-owner-link]');
     assert.strictEqual(currentURL(), BILLING);
+  });
+
+  test('the page asks only for the objects that the object owns, and seldom', async function (assert) {
+    const reads = () =>
+      countRequests('/v1/object/db.example.com/PostgresCluster/billing');
+    const lists = () =>
+      server.pretender.handledRequests.filter((r) =>
+        r.url.startsWith('/v1/objects/')
+      );
+    await visit(BILLING);
+    const kinds = server.db.norcaObjectKinds.length;
+    assert.strictEqual(lists().length, kinds, 'one list for each kind');
+    assert.ok(
+      lists().every(
+        (r) =>
+          r.queryParams.filter ===
+          'any Owners as o { o.Kind == "db.example.com/PostgresCluster" and o.Name == "billing" }'
+      ),
+      'each with the owner as the filter'
+    );
+
+    const before = reads();
+    const billing = server.db.norcaObjects.findBy({ Name: 'billing' });
+    server.db.norcaObjects.update(billing.id, { Generation: 4711 });
+    for (let i = 0; i < 30; i++)
+      sendEvents(this.owner, 'default', [
+        objectEvent('db.example.com/PostgresCluster', 'billing'),
+      ]);
+    await waitUntil(() =>
+      document
+        .querySelector('[data-test-object-status]')
+        .textContent.includes('4711')
+    );
+    assert.ok(reads() <= before + 2, 'many events are few reads of the object');
+    assert.ok(
+      lists().length <= 3 * kinds,
+      'and at most as many of what it owns'
+    );
+  });
+
+  test('a list that fails does not hide what else the object owns', async function (assert) {
+    server.create('job', {
+      id: 'billing-db',
+      name: 'billing-db',
+      namespaceId: 'default',
+      meta: {
+        'norca.owner': 'default/crd/db-example-com/PostgresCluster/billing',
+      },
+      createAllocations: false,
+      shallow: true,
+    });
+    server.get(
+      '/objects/:group/:kind',
+      () => new Response(500, {}, 'No cluster leader')
+    );
+    await visit(BILLING);
+    await waitFor('[data-test-object-owns-error]');
+    assert
+      .dom('[data-test-object-owns-error]')
+      .includesText('No cluster leader');
+    assert.dom('[data-test-owned-job="billing-db"]').exists();
+    assert.dom('[data-test-object-owns-none]').doesNotExist();
+
+    registerObjectRoutes(server);
+    await waitUntil(() => !find('[data-test-object-owns-error]'));
+    assert.dom('[data-test-owned-job="billing-db"]').exists();
+  });
+
+  test('what the object owns is read at once after a change of the user, and after a pause for others', async function (assert) {
+    const own = (name) =>
+      server.db.norcaObjects.insert({
+        ID: `obj-${name}`,
+        Group: 'backup.example.com',
+        Kind: 'Schedule',
+        Namespace: '',
+        Name: name,
+        Owners: [
+          {
+            Kind: 'db.example.com/PostgresCluster',
+            Namespace: 'default',
+            Name: 'billing',
+            ID: 'obj-1',
+          },
+        ],
+        Generation: 1,
+        Spec: {},
+        Status: {},
+        Events: [],
+      });
+    const billing = server.db.norcaObjects.findBy({ Name: 'billing' });
+    // Another one changes the object, and the page shows it.
+    const changeByOther = async (generation) => {
+      server.db.norcaObjects.update(billing.id, { Generation: generation });
+      sendEvents(this.owner, 'default', [
+        objectEvent('db.example.com/PostgresCluster', 'billing'),
+      ]);
+      await waitUntil(() =>
+        document
+          .querySelector('[data-test-object-status]')
+          .textContent.includes(generation)
+      );
+      await settled();
+    };
+
+    const pause = holdTimers(OWNED_PAUSE_MS);
+    try {
+      await visit(BILLING);
+      own('nightly');
+      await changeByOther(4711);
+      assert
+        .dom('[data-test-owned-object="nightly"]')
+        .doesNotExist('the change of another one waits');
+      pause.release();
+      await waitFor('[data-test-owned-object="nightly"]');
+      await settled();
+
+      // The object has a finalizer: it is only marked, and the page stays.
+      own('weekly');
+      await click('[data-test-delete-object]');
+      await fillIn('[data-test-confirm-typed]', 'billing');
+      await click('[data-test-confirm-submit]');
+      assert.dom('[data-test-object-deletion]').exists();
+      assert
+        .dom('[data-test-owned-object="weekly"]')
+        .exists('the change of the user does not wait');
+
+      own('monthly');
+      await changeByOther(4712);
+      assert
+        .dom('[data-test-owned-object="monthly"]')
+        .doesNotExist('then the others wait again');
+      pause.release();
+      await waitFor('[data-test-owned-object="monthly"]');
+    } finally {
+      pause.restore();
+    }
   });
 
   test('the job page links to the object that owns the job', async function (assert) {

@@ -242,12 +242,13 @@ export default class PackagesRiggerRegistries extends Component {
         )
       );
       this.editing = null;
-      await this.sync({ name });
     } catch (e) {
       this.formError = errorMessage(e);
+      return;
     } finally {
       this.isSaving = false;
     }
+    await this.sync({ name });
   }
 
   @action askDelete(row) {

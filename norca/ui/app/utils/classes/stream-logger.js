@@ -15,6 +15,9 @@ import classic from 'ember-classic-decorator';
 export default class StreamLogger extends EmberObject.extend(AbstractLogger) {
   reader = null;
 
+  // Keeps a character that two chunks share.
+  frameDecoder = new TextDecoder();
+
   static get isSupported() {
     return !!window.ReadableStream;
   }
@@ -85,11 +88,9 @@ export default class StreamLogger extends EmberObject.extend(AbstractLogger) {
 
           // Assuming the logs endpoint never returns nested JSON (it shouldn't), at this
           // point chunk is a series of valid JSON objects with no delimiter.
-          const { offset, message } = decode(chunk);
-          if (message) {
-            this.set('endOffset', offset);
-            this.write(message);
-          }
+          const { offset, message } = decode(chunk, this.frameDecoder);
+          if (offset !== undefined) this.set('endOffset', offset);
+          if (message) this.write(message);
         }
       });
     }

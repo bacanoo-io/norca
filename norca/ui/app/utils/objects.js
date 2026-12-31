@@ -15,6 +15,13 @@ import { RELEASE_KIND } from 'nomad-ui/utils/releases';
 
 const enc = encodeURIComponent;
 
+// Whether an event of the event stream says that an object itself is another
+// one. The servers send one for each entry of its event log too, which only the
+// page of the object shows.
+export function isObjectChange(event) {
+  return event.Type !== 'CustomObjectEventRecorded';
+}
+
 export function kindId(kind) {
   return `${kind.Group}/${kind.Kind}`;
 }
@@ -30,6 +37,19 @@ export function getKind(token, group, kind) {
 export function listObjects(token, group, kind, namespace) {
   return apiRequest(token, `/v1/objects/${enc(group)}/${enc(kind)}`, {
     params: { namespace },
+  });
+}
+
+// The objects of a kind that name the given object as an owner, in every
+// namespace. The servers pick them: only they are sent.
+export function listOwnedObjects(token, group, kind, owner) {
+  return apiRequest(token, `/v1/objects/${enc(group)}/${enc(kind)}`, {
+    params: {
+      namespace: '*',
+      filter: `any Owners as o { o.Kind == "${kindId(owner)}" and o.Name == "${
+        owner.Name
+      }" }`,
+    },
   });
 }
 

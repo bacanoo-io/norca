@@ -13,7 +13,12 @@ import { seedReleases } from 'nomad-ui/mirage/norca/releases';
 import { seedRigger } from 'nomad-ui/mirage/norca/rigger';
 import { seedSecrets } from 'nomad-ui/mirage/norca/secrets';
 import { Response } from 'miragejs';
-import { useToken, lastBody, lastRequest } from 'nomad-ui/tests/helpers/norca';
+import {
+  assertStaysOpen,
+  useToken,
+  lastBody,
+  lastRequest,
+} from 'nomad-ui/tests/helpers/norca';
 
 const REDIS = 'global/norca/redis';
 
@@ -378,6 +383,19 @@ module('Acceptance | rigger catalog', function (hooks) {
     assert.dom('[data-test-registry-row="mirror"]').doesNotExist();
   });
 
+  test('the form of a registry stays open while it is saved', async function (assert) {
+    useToken(null, 'management');
+    await visit('/packages');
+    await click('[data-test-tab="registries"]');
+    await click('[data-test-btn-edit="global"]');
+    await assertStaysOpen(
+      assert,
+      '[data-test-btn-save-registry]',
+      'put',
+      '/object/:group/:kind/:name'
+    );
+  });
+
   test('a release of a module is upgraded from the registry it came from', async function (assert) {
     useToken(null, 'management');
     await fetch('/v1/rigger/install?namespace=default', {
@@ -434,6 +452,14 @@ module('Acceptance | rigger catalog', function (hooks) {
       resources: { cpu: 500, memory: 1024 },
     });
     assert.dom('[data-test-upgrade-modal]').doesNotExist();
+
+    await click('[data-test-upgrade-release]');
+    await assertStaysOpen(
+      assert,
+      '[data-test-upgrade-modal] [data-test-btn-deploy]',
+      'put',
+      '/rigger/install'
+    );
   });
 
   test('a release of a registry repository is upgraded by the name of its module', async function (assert) {

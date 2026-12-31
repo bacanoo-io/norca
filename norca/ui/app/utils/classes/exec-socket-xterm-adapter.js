@@ -6,7 +6,7 @@
 
 const ANSI_UI_GRAY_400 = '\x1b[38;2;142;150;163m';
 
-import { base64DecodeString, base64EncodeString } from 'nomad-ui/utils/encode';
+import { base64DecodeBytes, base64EncodeString } from 'nomad-ui/utils/encode';
 
 export const HEARTBEAT_INTERVAL = 10000; // ten seconds
 
@@ -31,7 +31,9 @@ export default class ExecSocketXtermAdapter {
 
       // stderr messages will not be produced as the socket is opened with the tty flag
       if (json.stdout && json.stdout.data) {
-        terminal.write(base64DecodeString(json.stdout.data));
+        // A character can be split over two messages: the terminal gets the
+        // bytes, and joins them.
+        terminal.write(base64DecodeBytes(json.stdout.data));
       }
     };
 
@@ -43,8 +45,10 @@ export default class ExecSocketXtermAdapter {
       // Why the agent has ended the session, or refused it. A reason can have
       // a name from a job in it, so no control characters go to the terminal.
       if (event?.reason) {
-        // eslint-disable-next-line no-control-regex
-        this.terminal.writeln(event.reason.replace(/[\x00-\x1f\x7f-\x9f]/g, ' '));
+        this.terminal.writeln(
+          // eslint-disable-next-line no-control-regex
+          event.reason.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ')
+        );
       }
       // Issue to add interpretation of close events: https://github.com/hashicorp/nomad/issues/7464
     };

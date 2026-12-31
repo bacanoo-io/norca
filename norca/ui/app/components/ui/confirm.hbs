@@ -5,7 +5,9 @@
   The unified confirmation of dangerous operations: a modal that says what
   happens (the block), optionally asks to type a word (@typedValue, for
   example the name of the item) and runs @onConfirm. @error shows the
-  failure of the last attempt; the dialog stays open until @onClose.
+  failure of the last attempt; the dialog stays open until @onClose. While
+  @isRunning nothing closes it. The first focus is on the field to type in,
+  or on Cancel (the first [autofocus] in the dialog).
     {{#if this.confirming}}
       <Ui::Confirm @title="Roll back the release?" @confirmLabel="Roll back"
         @typedValue={{this.release.Name}} @onConfirm={{this.rollback}}
@@ -19,6 +21,7 @@
   @tone={{or @tone "danger"}}
   @size={{@size}}
   @onClose={{@onClose}}
+  @isBusy={{@isRunning}}
   data-test-confirm
   ...attributes
 >
@@ -38,6 +41,7 @@
           @onInput={{this.setTyped}}
           @monospace={{true}}
           @autocomplete="off"
+          autofocus
           data-test-confirm-typed
         />
       </Ui::Field>
@@ -47,7 +51,7 @@
     {{/if}}
   </:default>
   <:footer>
-    <Ui::Button @disabled={{@isRunning}} data-test-confirm-cancel {{on "click" this.cancel}}>Cancel</Ui::Button>
+    <Ui::Button @disabled={{@isRunning}} autofocus data-test-confirm-cancel {{on "click" this.cancel}}>Cancel</Ui::Button>
     <Ui::Button
       @variant={{if (eq (or @tone "danger") "danger") "danger" "primary"}}
       @icon={{@confirmIcon}}

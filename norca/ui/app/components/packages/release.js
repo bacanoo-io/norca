@@ -11,6 +11,7 @@ import { modifier } from 'ember-modifier';
 import { waitForPromise } from '@ember/test-waiters';
 import moment from 'moment';
 import { errorMessage } from 'nomad-ui/utils/norca-api';
+import { conditionTone } from 'nomad-ui/utils/conditions';
 import { allowsObject } from 'nomad-ui/utils/norca-acl';
 import {
   getRelease,
@@ -243,16 +244,7 @@ export default class PackagesRelease extends Component {
   get conditions() {
     return (this.release?.Status?.Conditions || []).map((c) => ({
       ...c,
-      tone:
-        c.Type === 'Drifted'
-          ? c.Status === 'True'
-            ? 'warning'
-            : 'success'
-          : c.Status === 'True'
-          ? 'success'
-          : c.Status === 'False'
-          ? 'danger'
-          : 'neutral',
+      tone: conditionTone(c.Type, c.Status),
     }));
   }
 

@@ -23,9 +23,10 @@
     {{else if this.kind}}
       <div {{this.objectsLoader (concat this.kind.Group "/" this.kind.Kind) this.namespace}}>
         {{#if this.kind.Description}}<p class="text-secondary">{{this.kind.Description}}</p>{{/if}}
-        {{#if this.objectsError}}
+        {{#if (and this.objectsError (not this.objects.length))}}
           <Ui::Alert @tone="warning" data-test-objects-load-error>{{this.objectsError}}</Ui::Alert>
         {{else}}
+          {{#if this.objectsError}}<Ui::StaleNotice @error={{this.objectsError}} />{{/if}}
           <Ui::DataTable
             @id={{concat "objects-" this.kind.Group "/" this.kind.Kind}}
             @caption={{concat "Objects of " this.kind.Group "/" this.kind.Kind}}

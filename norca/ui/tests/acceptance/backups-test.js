@@ -13,7 +13,11 @@ import Backups from 'nomad-ui/tests/pages/backups';
 import seedBackups from 'nomad-ui/mirage/norca/seeds/backups';
 import { backupIdentity } from 'nomad-ui/mirage/norca/backups';
 import { collection } from 'nomad-ui/mirage/norca/util';
-import { useToken, lastRequest } from 'nomad-ui/tests/helpers/norca';
+import {
+  assertStaysOpen,
+  useToken,
+  lastRequest,
+} from 'nomad-ui/tests/helpers/norca';
 
 async function unlock() {
   await fillIn('[data-test-identity-input]', backupIdentity);
@@ -128,6 +132,41 @@ module('Acceptance | backups', function (hooks) {
     assert.true(body.Detach);
     assert.dom('[data-test-backup-now-modal]').doesNotExist();
     assert.strictEqual(Backups.rows.length, 5);
+  });
+
+  test('the dialog of a backup stays open while it is started', async function (assert) {
+    useToken(null, 'management');
+    seedBackups(server);
+    await Backups.visit();
+    await Backups.backupNow();
+    await assertStaysOpen(
+      assert,
+      '[data-test-backup-now-submit]',
+      'post',
+      '/operator/backups'
+    );
+  });
+
+  test('the dialog that restores a version of a job stays open while it runs', async function (assert) {
+    useToken(null, 'management');
+    seedBackups(server);
+    server.create('job', {
+      id: 'api',
+      createAllocations: false,
+      shallow: true,
+    });
+    await visit('/jobs/api@default/versions');
+    await click('[data-test-backup-versions-open]');
+    await fillIn('[data-test-backup-identity]', backupIdentity);
+    await click('[data-test-backup]');
+    await click('[data-test-backup-restore]');
+    assert.dom('[data-test-backup-restore-result]').exists();
+    await assertStaysOpen(
+      assert,
+      '[data-test-backup-restore-confirm]',
+      'post',
+      '/operator/backup/:id/restore'
+    );
   });
 
   test('a backup can be pinned and unpinned from the list', async function (assert) {

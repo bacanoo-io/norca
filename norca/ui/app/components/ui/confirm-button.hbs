@@ -34,7 +34,7 @@
 </span>
 
 {{#if (eq this.state "typed")}}
-  <Ui::Modal @title={{or @title @label}} @tone="danger" @onClose={{this.cancel}} data-test-typed-confirmation>
+  <Ui::Modal @title={{or @title @label}} @tone="danger" @onClose={{this.cancel}} @isBusy={{@isRunning}} data-test-typed-confirmation>
     <:default>
       <p data-test-confirmation-message>{{@message}}</p>
       <form id={{this.formId}} {{on "submit" this.submitTyped}}>
@@ -44,8 +44,8 @@
             @value={{this.typed}}
             @onInput={{this.setTyped}}
             @monospace={{true}}
+            autofocus
             data-test-typed-confirmation-input
-            {{autofocus}}
           />
         </Ui::Field>
       </form>

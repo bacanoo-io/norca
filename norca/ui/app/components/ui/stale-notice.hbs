@@ -1,0 +1,12 @@
+{{!--
+  SPDX-FileCopyrightText: 2026 Norca contributors
+  SPDX-License-Identifier: MPL-2.0
+
+  A line above data that could not be read again: the data of the last good
+  read stays, and the page tries again (utils/paced-reads).
+
+    {{#if this.error}}<Ui::StaleNotice @error={{this.error}} />{{/if}}
+--}}
+<Ui::Alert @tone="warning" @title="This page is not up to date" class="mb-3" data-test-stale-notice ...attributes>
+  The last read failed. You see what was read before, and the page tries again by itself. The error: {{@error}}
+</Ui::Alert>

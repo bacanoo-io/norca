@@ -5,6 +5,7 @@
 
 import EmberObject from '@ember/object';
 import { task, timeout } from 'ember-concurrency';
+import TextDecoder from 'nomad-ui/utils/classes/text-decoder';
 import { decode } from 'nomad-ui/utils/stream-frames';
 import AbstractLogger from './abstract-logger';
 import { fetchFailure } from './log';
@@ -13,6 +14,9 @@ import classic from 'ember-classic-decorator';
 @classic
 export default class PollLogger extends EmberObject.extend(AbstractLogger) {
   interval = 1000;
+
+  // Keeps a character that two answers share.
+  frameDecoder = new TextDecoder();
 
   start() {
     return this.poll.linked().perform();
@@ -35,11 +39,9 @@ export default class PollLogger extends EmberObject.extend(AbstractLogger) {
       let text = yield response.text();
 
       if (text) {
-        const { offset, message } = decode(text);
-        if (message) {
-          this.set('endOffset', offset);
-          this.write(message);
-        }
+        const { offset, message } = decode(text, this.frameDecoder);
+        if (offset !== undefined) this.set('endOffset', offset);
+        if (message) this.write(message);
       }
 
       yield timeout(interval);

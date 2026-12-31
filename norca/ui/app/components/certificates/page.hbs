@@ -11,9 +11,10 @@
   <Ui::PageBody>
     {{#if this.isLoading}}
       <Ui::Card><Ui::Spinner @showLabel={{true}} @label="Loading the certificates" /></Ui::Card>
-    {{else if this.error}}
+    {{else if (and this.error (not this.isLoaded))}}
       <Ui::Alert @tone="danger" @title="The certificates could not be loaded" data-test-certificates-error>{{this.error}}</Ui::Alert>
     {{else}}
+      {{#if this.staleError}}<Ui::StaleNotice @error={{this.staleError}} />{{/if}}
       <div class="row row-cards mb-3">
         <div class="col-sm-6 col-lg-3">
           <Ui::Stat @id="certificates" @label="Certificates" @value={{this.totals.total}} @hint="in the namespaces you can read" @color="blue" />
@@ -121,7 +122,7 @@
           {{/if}}
         </:actions>
         <:default>
-          {{#if this.rootsError}}
+          {{#if (and this.rootsError (not this.roots))}}
             <div class="p-3"><Ui::Alert @tone="warning" class="mb-0" data-test-roots-error>{{this.rootsError}}</Ui::Alert></div>
           {{else}}
             <Ui::Table

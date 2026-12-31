@@ -4,7 +4,13 @@
  */
 
 /* eslint-disable qunit/require-expect */
-import { currentURL, fillIn, triggerEvent, visit } from '@ember/test-helpers';
+import {
+  currentURL,
+  fillIn,
+  settled,
+  triggerEvent,
+  visit,
+} from '@ember/test-helpers';
 import { Response } from 'miragejs';
 import { module, test } from 'qunit';
 import { setupApplicationTest } from 'ember-qunit';
@@ -44,6 +50,7 @@ module('Acceptance | token policies', function (hooks) {
 
   hooks.afterEach(function () {
     window.localStorage.clear();
+    window.sessionStorage.removeItem('norcaLoginRedirect');
   });
 
   function assertActions(assert, allowed, where) {
@@ -120,6 +127,39 @@ module('Acceptance | token policies', function (hooks) {
 
     await visit('/jobs/web@default');
     assertActions(assert, true, 'the other policy allows the gate');
+  });
+
+  // A tab that loads again after a sign-out, and then after a sign-in, in
+  // another tab: each load is an app of its own, so the parts are two tests.
+  test('a tab without a token remembers its page', async function (assert) {
+    server.create('token');
+    server.get(
+      '/acl/token/self',
+      () => new Response(404, {}, 'ACL token not found')
+    );
+    // The way to the sign-in page ends the first transition, and visit()
+    // reports that.
+    try {
+      await visit('/jobs/web@default');
+    } catch (e) {
+      if (e.message !== 'TransitionAborted') throw e;
+    }
+    await settled();
+    assert.ok(currentURL().startsWith('/login'), currentURL());
+    assert.strictEqual(
+      this.owner.lookup('service:token').loginRedirect,
+      '/jobs/web@default'
+    );
+  });
+
+  test('a tab at the sign-in page comes back to its page when there is a token', async function (assert) {
+    useToken(null, 'management');
+    window.sessionStorage.setItem('norcaLoginRedirect', '/jobs/web@default');
+    await visit('/login');
+    assert.strictEqual(currentURL(), '/jobs/web@default');
+
+    await visit('/login');
+    assert.strictEqual(currentURL(), '/', 'only once');
   });
 
   test('a policy named by the token and by its role is fetched once', async function (assert) {
