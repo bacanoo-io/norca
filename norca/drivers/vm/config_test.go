@@ -121,9 +121,9 @@ func TestReadTaskConfig(t *testing.T) {
 		console_log = false
 		qemu { machine = "pc-q35-7.2" }`)
 	must.NoError(t, err)
-	must.Eq(t, &vmConfig{Pool: "fast", UserData: "secrets/user-data", VMTaskConfig: &structs.VMTaskConfig{
+	must.Eq(t, &vmConfig{UserData: "secrets/user-data", VMTaskConfig: &structs.VMTaskConfig{
 		Image: "public/debian-13", ImageDigest: testDigest, RootSize: 20 << 30, VCPUs: 2, Agent: true,
-		Firmware: "bios", Hypervisor: "qemu", QEMUMachine: "pc-q35-7.2"}}, c)
+		Firmware: "bios", Hypervisor: "qemu", Pool: "fast", QEMUMachine: "pc-q35-7.2"}}, c)
 
 	c, err = readJobConfig(map[string]any{"image": "public/debian-13", "root_size": "20GiB", "image_digest": testDigest})
 	must.NoError(t, err)

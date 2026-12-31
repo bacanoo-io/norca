@@ -247,7 +247,7 @@ func TestParseVMTaskConfig(t *testing.T) {
 		})
 		must.NoError(t, err, must.Sprint(name))
 		must.Eq(t, &VMTaskConfig{Image: "company/debian-13", ImageDigest: digest, RootSize: 100 << 30, VCPUs: 4,
-			Firmware: "bios", Hypervisor: "qemu", QEMUMachine: "pc-q35-7.2"}, config, must.Sprint(name))
+			Firmware: "bios", Hypervisor: "qemu", Pool: "fast", QEMUMachine: "pc-q35-7.2"}, config, must.Sprint(name))
 	}
 	config, err = ParseVMTaskConfig(map[string]any{"image": "d", "root_size": "1GiB", "user_data": "secrets/user-data"})
 	must.NoError(t, err)

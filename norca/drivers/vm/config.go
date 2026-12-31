@@ -154,7 +154,6 @@ type TaskConfig struct {
 // vmConfig is a config that was checked.
 type vmConfig struct {
 	*structs.VMTaskConfig
-	Pool     string
 	UserData string // the path of a file in the directory of the task
 
 	ConsoleLog bool // the output of the console goes to the log of the task
@@ -194,7 +193,6 @@ func readJobConfig(raw map[string]any) (*vmConfig, error) {
 		return nil, errors.New("config.image_digest is missing: the servers fill it in when the job is submitted")
 	}
 	c := &vmConfig{VMTaskConfig: parsed}
-	c.Pool, _ = raw["pool"].(string)
 	c.UserData, _ = raw["user_data"].(string)
 	c.ConsoleLog = raw["console_log"] != false // without the key it is on
 	return c, nil
