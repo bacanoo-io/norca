@@ -134,8 +134,9 @@ func (c *VMConsoleCommand) Run(args []string) int {
 		return 1
 	}
 
-	c.Ui.Warn(fmt.Sprintf("Connecting to the console of task %q in allocation %q. Press Ctrl+C to stop.",
-		task, limit(alloc.ID, shortId)))
+	// The node can still refuse the session when the connection is open, so both keys are told here
+	c.Ui.Warn(fmt.Sprintf("Connecting to the console of task %q in allocation %q. Press Ctrl+C to stop.\n"+
+		"When the session is open, press Ctrl+] to end it.", task, limit(alloc.ID, shortId)))
 	hasLeft, err := c.connect(client, alloc, task, takeOver)
 	if hasLeft {
 		c.Ui.Warn("\nThe session has ended. The VM goes on.")
@@ -175,10 +176,7 @@ func (c *VMConsoleCommand) connect(client *api.Client, alloc *api.Allocation, ta
 	ctx, cancel := signals(context.Background())
 	defer cancel()
 	keys := &consoleKeys{in: stdin, left: make(chan struct{})}
-	terminal := &consoleTerminal{keys: keys, stdout: stdout, setRaw: func() (func(), error) {
-		c.Ui.Warn("Press Ctrl+] to end the session.")
-		return raw(stdin, stdout)
-	}}
+	terminal := &consoleTerminal{keys: keys, stdout: stdout, setRaw: func() (func(), error) { return raw(stdin, stdout) }}
 	go func() {
 		select {
 		case <-keys.left:

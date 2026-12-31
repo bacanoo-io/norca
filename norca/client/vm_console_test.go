@@ -241,7 +241,9 @@ func (c *testConsole) Read(p []byte) (int, error) {
 	n, err := c.text.Read(p)
 	if err == io.EOF && len(c.rest) > 0 {
 		n, err = copy(p, c.rest[0]), nil
-		c.rest = c.rest[1:]
+		if c.rest[0] = c.rest[0][n:]; c.rest[0] == "" {
+			c.rest = c.rest[1:]
+		}
 	}
 	return n, err
 }
@@ -270,7 +272,9 @@ func (c *testConsole) end(err error) {
 		c.why = err
 		close(c.closed)
 	})
-	c.in.CloseWithError(err)
+	if err != nil {
+		c.in.CloseWithError(err)
+	}
 }
 
 func namespaceRules(namespace string, capabilities ...string) string {
@@ -362,6 +366,7 @@ func TestConsole_Refuses(t *testing.T) {
 		{"no task", func(r *cstructs.AllocConsoleRequest) { r.Task = "" }, nil, 400, "task"},
 		{"unknown task", func(r *cstructs.AllocConsoleRequest) { r.Task = "db" }, nil, 400, `unknown task name "db"`},
 		{"no VM", nil, drivers.ErrNoConsole, 400, "only a VM has a console"},
+		{"no error and no console", nil, nil, 400, "only a VM has a console"},
 		{"in use", nil, drivers.ErrConsoleInUse, 409, "the console is in use"},
 		{"ended", nil, drivers.ErrTaskNotFound, 404, "is not running"},
 		{"another error", nil, errors.New("the hypervisor is away"), 500, "the hypervisor is away"},
@@ -552,6 +557,7 @@ func TestConsole_TellEnd(t *testing.T) {
 		drivers.ErrConsoleTaken: http.StatusConflict,
 		errConsoleVMEnded:       http.StatusNotFound,
 		errConsoleClientEnds:    http.StatusInternalServerError,
+		errConsoleNoReason:      http.StatusInternalServerError,
 		errConsoleUserGone:      0, // nobody is there to be told
 		errConsoleUserStuck:     0,
 	} {
@@ -654,6 +660,23 @@ func TestConsoleSession(t *testing.T) {
 		}
 		must.Eq(t, "login: kernel panic - not syncing", text)
 		must.ErrorIs(t, <-s.result, errConsoleVMEnded)
+	})
+	run("end of the VM with a user behind a slow line", func(t *testing.T, s *side) {
+		must.Eq(t, "login: ", <-s.stream.out)
+		s.console.rest = []string{strings.Repeat("x", 9000)}
+		s.console.end(io.EOF)
+		for left := 9000; left > 0; {
+			n := len(<-s.stream.out)
+			must.LessEq(t, 4096, n)
+			left -= n
+			time.Sleep(29 * time.Second)
+		}
+		must.ErrorIs(t, <-s.result, errConsoleVMEnded)
+	})
+	run("end without a reason", func(t *testing.T, s *side) {
+		must.Eq(t, "login: ", <-s.stream.out)
+		s.console.end(nil)
+		must.EqError(t, <-s.result, "the console has ended")
 	})
 	run("end of the client while the VM has ended", func(t *testing.T, s *side) {
 		s.console.rest = slices.Repeat([]string{"text"}, 100)

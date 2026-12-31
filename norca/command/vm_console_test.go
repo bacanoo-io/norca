@@ -230,7 +230,7 @@ func TestVMConsoleCommand_Connecting(t *testing.T) {
 			must.Zero(t, raws)
 			must.Zero(t, reads)
 			must.StrContains(t, ui.ErrorWriter.String(), "Ctrl+C")
-			must.StrNotContains(t, ui.ErrorWriter.String(), "Ctrl+]")
+			must.StrContains(t, ui.ErrorWriter.String(), "Ctrl+]")
 			must.StrContains(t, ui.ErrorWriter.String(), "The command was stopped")
 			must.StrNotContains(t, ui.ErrorWriter.String(), "canceled")
 		})
@@ -332,6 +332,7 @@ func TestVMConsoleCommand_End(t *testing.T) {
 	must.One(t, r.code)
 	must.StrContains(t, r.ui, "the console is in use")
 	must.StrContains(t, r.ui, "-take-over")
+	must.Eq(t, 1, strings.Count(r.ui, "Ctrl+]")) // it is told before the node has allowed anything
 }
 
 func TestVMConsoleCommand_Fails(t *testing.T) {

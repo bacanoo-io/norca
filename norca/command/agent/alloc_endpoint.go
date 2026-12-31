@@ -508,7 +508,7 @@ func (s *HTTPServer) allocExec(allocID string, resp http.ResponseWriter, req *ht
 	// every way out (Norca).
 	defer conn.Close()
 
-	return s.execStreamImpl(conn, "Allocations.Exec", allocID, &args, 0)
+	return s.execStreamImpl(conn, "Allocations.Exec", allocID, &args, wsLimits{})
 }
 
 // upgradeExec makes the connection of an exec or console request a websocket,
@@ -651,8 +651,8 @@ type wsHandshakeMessage struct {
 }
 
 // execStreamImpl connects the websocket with the streaming RPC method, whose
-// first message is args. See streamToWs for endLimit.
-func (s *HTTPServer) execStreamImpl(ws *websocket.Conn, method, allocID string, args any, endLimit time.Duration) (interface{}, error) {
+// first message is args.
+func (s *HTTPServer) execStreamImpl(ws *websocket.Conn, method, allocID string, args any, limits wsLimits) (interface{}, error) {
 	// Get the correct handler
 	localClient, remoteClient, localServer := s.rpcHandlerForAlloc(allocID)
 	var handler structs.StreamingRpcHandler
@@ -668,14 +668,21 @@ func (s *HTTPServer) execStreamImpl(ws *websocket.Conn, method, allocID string, 
 	if handlerErr != nil {
 		return nil, CodedError(500, handlerErr.Error())
 	}
-	return s.streamToWs(ws, handler, method, args, endLimit)
+	return s.streamToWs(ws, handler, method, args, limits)
+}
+
+// wsLimits are how long a session waits for a user who takes nothing. 0 is no
+// limit.
+type wsLimits struct {
+	message time.Duration // for one message
+	end     time.Duration // for the last message, and then for a sign of the user
+	leave   time.Duration // for the user to leave, after the last message
 }
 
 // streamToWs connects the websocket with a streaming RPC until that has ended
-// and the user has got all. If endLimit is not 0, it cuts the connection when
-// the user has not taken the rest in that time after the end.
+// and the user has got all, or is over one of the limits.
 func (s *HTTPServer) streamToWs(ws *websocket.Conn, handler structs.StreamingRpcHandler, method string, args any,
-	endLimit time.Duration) (interface{}, error) {
+	limits wsLimits) (interface{}, error) {
 
 	// Create a pipe connecting the (possibly remote) handler to the http response
 	httpPipe, handlerPipe := net.Pipe()
@@ -697,6 +704,7 @@ func (s *HTTPServer) streamToWs(ws *websocket.Conn, handler structs.StreamingRpc
 
 	// Create a channel that decodes the results
 	errCh := make(chan HTTPCodedError, 2)
+	inputEnded := make(chan struct{}) // closed when nobody reads ws any more
 
 	// stream response
 	go func() {
@@ -704,11 +712,13 @@ func (s *HTTPServer) streamToWs(ws *websocket.Conn, handler structs.StreamingRpc
 
 		// Send the request
 		if err := encoder.Encode(args); err != nil {
+			close(inputEnded)
 			errCh <- CodedError(500, err.Error())
 			return
 		}
 
 		go func() {
+			defer close(inputEnded)
 			// The end of the input is a message like the others. When the
 			// websocket can't be read any more, the user is gone, and the
 			// command must not go on without them.
@@ -736,7 +746,10 @@ func (s *HTTPServer) streamToWs(ws *websocket.Conn, handler structs.StreamingRpc
 				return
 			}
 
-			if err := wsw.WriteMessage(websocket.TextMessage, res.Payload); err != nil {
+			stop := closeAfter(ws, limits.message)
+			err = wsw.WriteMessage(websocket.TextMessage, res.Payload)
+			stop()
+			if err != nil {
 				errCh <- CodedError(500, err.Error())
 				return
 			}
@@ -747,11 +760,8 @@ func (s *HTTPServer) streamToWs(ws *websocket.Conn, handler structs.StreamingRpc
 	handler(handlerPipe)
 	// stop streaming background goroutines for streaming - but not websocket activity
 	cancel()
-	if endLimit > 0 {
-		// Close ends each write that waits
-		last := time.AfterFunc(endLimit, func() { ws.Close() })
-		defer last.Stop()
-	}
+	stopLast := closeAfter(ws, limits.end)
+	defer stopLast()
 	// retrieve any error and/or wait until goroutine stop and close errCh connection before
 	// closing websocket connection
 	codedErr := <-errCh
@@ -771,11 +781,43 @@ func (s *HTTPServer) streamToWs(ws *websocket.Conn, handler structs.StreamingRpc
 		wsw.WriteMessage(websocket.CloseMessage,
 			websocket.FormatCloseMessage(toWsCode(codedErr.Code()), wsCloseReason(codedErr.Error())))
 	}
+	if limits.leave > 0 {
+		stopLast()
+		awaitLeave(ws, inputEnded, limits)
+	}
 	// Close may be called concurrently with writes; it must not wait for the
 	// write lock, so that it can unblock a write stuck on a stalled peer.
 	ws.Close()
 
 	return nil, codedErr
+}
+
+// closeAfter closes the connection after the limit, unless stop is called
+// before. Close ends each read and write that waits.
+func closeAfter(ws *websocket.Conn, limit time.Duration) (stop func()) {
+	if limit == 0 {
+		return func() {}
+	}
+	timer := time.AfterFunc(limit, func() { ws.Close() })
+	return func() { timer.Stop() }
+}
+
+// awaitLeave waits after the last message until the user has left. What he has
+// not read yet can still be on its way, and is lost if the connection is closed
+// while something of him is unread. So it reads on, until limits.leave, or until
+// he gives no sign for limits.end. inputEnded is closed when no other reads ws.
+func awaitLeave(ws *websocket.Conn, inputEnded <-chan struct{}, limits wsLimits) {
+	defer closeAfter(ws, limits.leave)()
+	stop := closeAfter(ws, limits.end)
+	<-inputEnded
+	for {
+		stop()
+		stop = closeAfter(ws, limits.end)
+		if _, _, err := ws.NextReader(); err != nil {
+			stop()
+			return
+		}
+	}
 }
 
 // wsSyncWriter serializes writes to a websocket connection. A gorilla

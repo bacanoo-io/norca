@@ -141,13 +141,15 @@ func TestStreamToWs_End(t *testing.T) {
 	ci.Parallel(t)
 	const frameLimit = 1000
 	for _, tc := range []struct {
-		name     string
-		endLimit time.Duration
-		send     int // the size of a message of the user
+		name   string
+		limits wsLimits
+		send   int // the size of a message of the user
 	}{
-		{"console", 100 * time.Millisecond, 0},
-		{"console, message over the limit", 100 * time.Millisecond, 2 * frameLimit},
-		{"exec", 0, 0},
+		{"console", wsLimits{end: 100 * time.Millisecond}, 0},
+		{"console, message over the limit", wsLimits{end: 100 * time.Millisecond}, 2 * frameLimit},
+		// A server between the agent and the node does not pass on that the node has cut the connection
+		{"console, the stream does not end", wsLimits{message: time.Second, end: 100 * time.Millisecond}, 0},
+		{"exec", wsLimits{}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ci.Parallel(t)
@@ -162,7 +164,7 @@ func TestStreamToWs_End(t *testing.T) {
 					must.NoError(t, conn.(net.Conn).SetWriteDeadline(time.Now().Add(500*time.Millisecond)))
 					if encoder.Encode(cstructs.StreamErrWrapper{Payload: payload}) != nil {
 						close(stuck)
-						if tc.send > 0 { // the user ends this session
+						if tc.send > 0 || tc.limits.message > 0 { // it ends when the pipe is closed
 							must.NoError(t, conn.(net.Conn).SetWriteDeadline(time.Time{}))
 							_, _ = conn.Write(payload)
 						}
@@ -181,7 +183,7 @@ func TestStreamToWs_End(t *testing.T) {
 				}
 				ws.SetReadLimit(frameLimit)
 				s := &HTTPServer{logger: testlog.HCLogger(t)}
-				_, _ = s.streamToWs(ws, stream, "test", &cstructs.AllocConsoleRequest{}, tc.endLimit)
+				_, _ = s.streamToWs(ws, stream, "test", &cstructs.AllocConsoleRequest{}, tc.limits)
 			}))
 			defer srv.Close()
 			conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
@@ -192,7 +194,7 @@ func TestStreamToWs_End(t *testing.T) {
 				must.NoError(t, conn.WriteMessage(websocket.TextMessage, bytes.Repeat([]byte(" "), tc.send)))
 			}
 
-			if tc.endLimit > 0 {
+			if tc.limits != (wsLimits{}) {
 				select {
 				case <-ended:
 				case <-time.After(10 * time.Second):
@@ -210,6 +212,100 @@ func TestStreamToWs_End(t *testing.T) {
 			must.Eq(t, sent, got-1)
 		})
 	}
+}
+
+// A user who is far behind still reads why the session has ended. What he sends meanwhile must not
+// break the connection before.
+func TestStreamToWs_Reason(t *testing.T) {
+	ci.Parallel(t)
+	const messages = 10 // the network takes them all
+	stream := func(conn io.ReadWriteCloser) {
+		defer conn.Close()
+		must.NoError(t, codec.NewDecoder(conn, structs.MsgpackHandle).Decode(new(cstructs.AllocConsoleRequest)))
+		encoder := codec.NewEncoder(conn, structs.MsgpackHandle)
+		for i := range messages {
+			if i == messages-1 {
+				time.Sleep(300 * time.Millisecond) // a VM that is silent for a while
+			}
+			_ = encoder.Encode(cstructs.StreamErrWrapper{Payload: bytes.Repeat([]byte("x"), 4096)})
+		}
+		_ = encoder.Encode(cstructs.StreamErrWrapper{Error: cstructs.NewRpcError(drivers.ErrConsoleTaken, nil)})
+	}
+	start := func(t *testing.T, limits wsLimits) (*websocket.Conn, <-chan struct{}) {
+		ended := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			defer close(ended)
+			ws, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_, _ = (&HTTPServer{logger: testlog.HCLogger(t)}).streamToWs(ws, stream, "test", &cstructs.AllocConsoleRequest{}, limits)
+		}))
+		t.Cleanup(srv.Close)
+		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+		must.NoError(t, err)
+		t.Cleanup(func() { conn.Close() })
+		return conn, ended
+	}
+	// signs sends what the client of the API sends all the time, for as long as that works.
+	signs := func(conn *websocket.Conn) {
+		for conn.WriteMessage(websocket.TextMessage, []byte("{}")) == nil {
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	mustEnd := func(t *testing.T, ended <-chan struct{}) {
+		t.Helper()
+		select {
+		case <-ended:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the connection is still there")
+		}
+	}
+
+	t.Run("far behind", func(t *testing.T) {
+		ci.Parallel(t)
+		conn, ended := start(t, wsLimits{end: 500 * time.Millisecond, leave: 20 * time.Second})
+		go signs(conn)
+		time.Sleep(2 * time.Second)
+		got := 0
+		var err error
+		for ; err == nil; got++ {
+			_, _, err = conn.ReadMessage()
+		}
+		must.ErrorContains(t, err, drivers.ErrConsoleTaken.Error())
+		must.Eq(t, messages, got-1)
+		mustEnd(t, ended)
+	})
+	t.Run("gives no sign", func(t *testing.T) {
+		ci.Parallel(t)
+		_, ended := start(t, wsLimits{end: 200 * time.Millisecond, leave: time.Minute})
+		mustEnd(t, ended)
+	})
+	t.Run("gives no more signs", func(t *testing.T) {
+		ci.Parallel(t)
+		conn, ended := start(t, wsLimits{end: time.Second, leave: time.Minute})
+		time.Sleep(500 * time.Millisecond) // the last message is out
+		must.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte("{}")))
+		mustEnd(t, ended)
+	})
+	t.Run("silent for longer than the limit of a message", func(t *testing.T) {
+		ci.Parallel(t)
+		conn, _ := start(t, wsLimits{message: 100 * time.Millisecond, end: 10 * time.Second, leave: 10 * time.Second})
+		got := 0
+		var err error
+		for ; err == nil; got++ {
+			_, _, err = conn.ReadMessage()
+		}
+		must.ErrorContains(t, err, drivers.ErrConsoleTaken.Error())
+		must.Eq(t, messages, got-1)
+	})
+	t.Run("never leaves", func(t *testing.T) {
+		ci.Parallel(t)
+		conn, ended := start(t, wsLimits{end: 200 * time.Millisecond, leave: time.Second})
+		go signs(conn)
+		mustEnd(t, ended)
+	})
 }
 
 // What is wrong is answered before the connection is one, and a task without a console in it.

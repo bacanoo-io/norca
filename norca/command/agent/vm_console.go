@@ -12,9 +12,10 @@ import (
 	cstructs "github.com/bacanoo-io/norca/norca/client/structs"
 )
 
-// consoleEndLimit is how long the rest of a session may take after its end. A
-// user whose terminal takes nothing must not keep the connection.
-const consoleEndLimit = 5 * time.Second
+// consoleLimits end the connection of a user whose terminal takes nothing. The
+// first is long, because a terminal takes nothing while its user marks a text in
+// it. The second is longer than the 10 seconds between two signs of a client.
+var consoleLimits = wsLimits{message: 5 * time.Minute, end: 30 * time.Second, leave: 5 * time.Minute}
 
 // allocConsole connects a websocket with the console of a VM. Its messages are
 // those of an exec session.
@@ -35,5 +36,5 @@ func (s *HTTPServer) allocConsole(allocID string, resp http.ResponseWriter, req 
 		return nil, err
 	}
 	defer conn.Close()
-	return s.execStreamImpl(conn, "Allocations.Console", allocID, &args, consoleEndLimit)
+	return s.execStreamImpl(conn, "Allocations.Console", allocID, &args, consoleLimits)
 }

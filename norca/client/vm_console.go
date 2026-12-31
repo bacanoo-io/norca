@@ -33,8 +33,14 @@ const (
 	// consoleInputLimit is how much input waits for a guest that takes none.
 	consoleInputLimit = 1024 * 1024
 
-	// consoleEndTimeout is how long the last output of a session that ends may take.
-	consoleEndTimeout = 5 * time.Second
+	// consoleEndTimeout is how long each message may take after the end of a session. The console
+	// is free by then, so a user behind a slow line can have the time to get the last output and
+	// the reason.
+	consoleEndTimeout = 30 * time.Second
+
+	// consoleMessageSize is the most output in one message. It is small, so that a slow line takes
+	// a message in much less than consoleEndTimeout.
+	consoleMessageSize = 4 * 1024
 
 	// consoleOpenTimeout is how long a driver may take to open a console.
 	consoleOpenTimeout = 30 * time.Second
@@ -47,6 +53,7 @@ var (
 	errConsoleVMEnded    = errors.New("the VM has ended")
 	errConsoleInputFull  = errors.New("the VM does not take the input")
 	errConsoleClientEnds = errors.New("the agent of the node ends")
+	errConsoleNoReason   = errors.New("the console has ended")
 )
 
 // console connects a user with the console of a VM. The messages are those of an exec session
@@ -167,6 +174,9 @@ func openConsoleOf(open consoleOpener, req *cstructs.AllocConsoleRequest) (drive
 	ctx, cancel := context.WithTimeout(context.Background(), consoleOpenTimeout)
 	defer cancel()
 	console, err := open(ctx, req.TakeOver)
+	if err == nil && console == nil {
+		err = drivers.ErrNoConsole
+	}
 	code := http.StatusInternalServerError
 	switch {
 	case err == nil:
@@ -204,7 +214,7 @@ func (a *Allocations) auditConsole(req *cstructs.AllocConsoleRequest, who *struc
 
 // runConsole connects the stream of a user with a console until one of them ends or ctx is done,
 // closes the console and returns the reason. It calls ended with the reason as soon as that is
-// known: a user who takes no output can hold up the rest for consoleEndTimeout. cut ends each call
+// known: a user who takes the output slowly, or not at all, holds up the rest. cut ends each call
 // of the stream that waits. When runConsole returns, nothing more is sent, and the caller has to
 // cut the stream to end what still receives.
 func runConsole(ctx context.Context, stream drivers.ExecTaskStream, console drivers.Console, cut func(), ended func(why error)) error {
@@ -239,7 +249,7 @@ func runConsole(ctx context.Context, stream drivers.ExecTaskStream, console driv
 	sent := make(chan struct{}) // closed when nothing more is sent
 	go func() {
 		defer close(sent)
-		buf := make([]byte, 32*1024)
+		buf := make([]byte, consoleMessageSize)
 		for {
 			n, err := console.Read(buf)
 			if n > 0 {
@@ -268,6 +278,8 @@ func runConsole(ctx context.Context, stream drivers.ExecTaskStream, console driv
 	hasVMEnded := errors.Is(why, io.EOF)
 	if hasVMEnded {
 		why = errConsoleVMEnded
+	} else if why == nil {
+		why = errConsoleNoReason
 	}
 	ended(why)
 	sending.shorten(consoleEndTimeout)
