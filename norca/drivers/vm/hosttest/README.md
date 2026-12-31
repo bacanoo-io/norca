@@ -25,7 +25,7 @@ run at a time can use a host.
 | Variable | Value | Without it |
 | --- | --- | --- |
 | `NORCA_VM_TEST_IMAGE` | The file of a cirros image | Nothing runs |
-| `NORCA_VM_TEST_AGENT_IMAGE` | A cloud image (qcow2, UEFI) with cloud-init. With `qemu-guest-agent` in it, the tests also show when a VM is ready | Tests of cloud-init are skipped |
+| `NORCA_VM_TEST_AGENT_IMAGE` | A cloud image (qcow2, UEFI) with cloud-init. With `qemu-guest-agent` in it, the tests also show when a VM is ready. `TestContract_Host/guest_agent_shuts_down` and `TestRealHost_BIOSImage` need it and fail without it. The cloud image of Rocky Linux 9 has it, that of Debian 12 does not | Tests of cloud-init and of the guest agent are skipped |
 | `NORCA_VM_TEST_AGENT` | The program `norca`, built for the host | `TestAgent*` are skipped |
 | `NORCA_VM_TEST_CNI` | A directory with the CNI plugins | `TestAgent*` are skipped |
 | `NORCA_VM_TEST_LOGS` | A directory of the host that keeps the logs of the agent and of the driver | The logs go away with the test |
