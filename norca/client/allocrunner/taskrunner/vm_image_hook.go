@@ -36,13 +36,18 @@ const (
 	// askRetryBase and askRetryLimit are the first and the longest time between two
 	// questions for an image
 	askRetryBase, askRetryLimit = time.Second, 30 * time.Second
+
+	// askAgainAfter is how old an answer of the servers can be at the start of the VM. An
+	// image that is on the host is ready well before.
+	askAgainAfter = time.Second
 )
 
 var _ interfaces.TaskPrestartHook = (*vmImageHook)(nil)
 
 // vmImageHook has the driver load the image of the task before each start. It asks the
-// servers first, also if the host has the image, because an administrator can block it. Only
-// a task whose driver is a drivers.ImagePreparer has it.
+// servers first, also if the host has the image, because an administrator can block it, and
+// again after a load, which can take long. Only a task whose driver is a
+// drivers.ImagePreparer has it.
 type vmImageHook struct {
 	driver     drivers.ImagePreparer
 	rpc        config.RPCer
@@ -63,12 +68,12 @@ func (h *vmImageHook) Prestart(ctx context.Context, req *interfaces.TaskPrestart
 		return nil // the client attaches to the task, which is no start
 	}
 
-	source, err := h.ask(ctx, req.Alloc.ID, req.Task.Name)
+	source, err := h.ask(ctx, req.Alloc, req.Task.Name)
 	switch {
 	case ctx.Err() != nil:
 		return nil // as after the load
 	case err != nil:
-		return imageError(fmt.Errorf("the servers refuse the start: %w", structs.NewRecoverableError(err, false)), &addressFilter{})
+		return refusedStart(err)
 	}
 
 	hidden := &addressFilter{}
@@ -97,8 +102,20 @@ func (h *vmImageHook) Prestart(ctx context.Context, req *interfaces.TaskPrestart
 	case err != nil:
 		return imageError(fmt.Errorf("failed to load the image: %w", err), hidden)
 	}
-	h.logger.Debug("the image is on the host", "duration", time.Since(begin))
+	duration := time.Since(begin)
+	h.logger.Debug("the image is on the host", "duration", duration)
+
+	if duration > askAgainAfter {
+		if _, err := h.ask(ctx, req.Alloc, req.Task.Name); err != nil && ctx.Err() == nil {
+			return refusedStart(err)
+		}
+	}
 	return nil
+}
+
+// refusedStart returns the error of a start that the servers refuse for good.
+func refusedStart(err error) error {
+	return imageError(fmt.Errorf("the servers refuse the start: %w", structs.NewRecoverableError(err, false)), &addressFilter{})
 }
 
 // warnOfLongEnd writes a warning if the driver has not returned some time after the end of
@@ -125,9 +142,9 @@ func (h *vmImageHook) warnOfLongEnd(ctx context.Context, returned <-chan struct{
 // Only what is known to be final ends the wait. Everything else can pass: there is no leader,
 // a new one is not ready yet, or no server can be reached. The restart policy counts no
 // attempt for it: the VM has done nothing wrong. ctx ends the wait.
-func (h *vmImageHook) ask(ctx context.Context, allocID, task string) (source func(context.Context) (*structs.VMImageSource, error), err error) {
+func (h *vmImageHook) ask(ctx context.Context, alloc *structs.Allocation, task string) (source func(context.Context) (*structs.VMImageSource, error), err error) {
 	for attempt := uint64(0); ; attempt++ {
-		image, err := h.askOnce(ctx, allocID, task)
+		image, err := h.askOnce(ctx, alloc, task)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -168,7 +185,7 @@ func (h *vmImageHook) ask(ctx context.Context, allocID, task string) (source fun
 
 // askOnce asks the servers for the source of the image. The RPC cannot be cancelled, so it
 // runs on a goroutine of its own, which ends with it.
-func (h *vmImageHook) askOnce(ctx context.Context, allocID, task string) (*structs.VMImageSource, error) {
+func (h *vmImageHook) askOnce(ctx context.Context, alloc *structs.Allocation, task string) (*structs.VMImageSource, error) {
 	type result struct {
 		image *structs.VMImageSource
 		err   error
@@ -176,7 +193,7 @@ func (h *vmImageHook) askOnce(ctx context.Context, allocID, task string) (*struc
 	done := make(chan result, 1)
 	go func() {
 		req := &structs.VMImageSourceRequest{
-			AllocID:      allocID,
+			AllocID:      alloc.ID,
 			Task:         task,
 			QueryOptions: structs.QueryOptions{Region: h.region, AuthToken: h.nodeSecret},
 		}

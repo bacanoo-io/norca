@@ -405,6 +405,79 @@ func TestVMImageHook_Answers(t *testing.T) {
 	}
 }
 
+// A load can take hours, and an administrator can block the image meanwhile. So the servers are
+// asked again after it, by the same rules. A start with the image on the host asks once.
+func TestVMImageHook_AsksAgainAfterALoad(t *testing.T) {
+	ci.Parallel(t)
+	coded := structs.NewErrRPCCoded
+	for name, tc := range map[string]struct {
+		load      time.Duration
+		then      []error // the answers after the first one, the last one stays
+		questions int
+		err       string // "" if the VM starts
+	}{
+		"on the host":         {time.Second, []error{coded(structs.VMImageBlockedCode, imageBlocked)}, 1, ""},
+		"nothing changed":     {30 * time.Minute, []error{nil}, 2, ""},
+		"blocked":             {30 * time.Minute, []error{coded(structs.VMImageBlockedCode, imageBlocked)}, 2, imageBlocked},
+		"blocked, short load": {1001 * time.Millisecond, []error{coded(structs.VMImageBlockedCode, imageBlocked)}, 2, imageBlocked},
+		"the end":             {30 * time.Minute, []error{structs.ErrPermissionDenied}, 2, "Permission denied"},
+		"another image":       {30 * time.Minute, []error{coded(http.StatusNotFound, imageChanged)}, 2, ""},
+		"no right any more":   {30 * time.Minute, []error{coded(structs.VMImageNoSourceCode, "x")}, 2, ""},
+		"no leader, then ok":  {30 * time.Minute, []error{structs.ErrNoLeader, structs.ErrNoLeader, nil}, 4, ""},
+		"no leader, then blocked": {30 * time.Minute,
+			[]error{structs.ErrNoLeader, coded(structs.VMImageBlockedCode, imageBlocked)}, 3, imageBlocked},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				questions, loads := 0, 0
+				h, _ := testImageHook(t, imageServer{func(*structs.VMImageSourceRequest) (*structs.VMImageSource, error) {
+					questions++
+					if questions == 1 {
+						return &structs.VMImageSource{URL: "https://example.com/x"}, nil
+					}
+					return &structs.VMImageSource{URL: "https://example.com/x"}, tc.then[min(questions-2, len(tc.then)-1)]
+				}}, func(context.Context, *drivers.ImageRequest) error {
+					loads++
+					time.Sleep(tc.load)
+					return nil
+				})
+				_, err := imagePrestart(t.Context(), h)
+				must.Eq(t, tc.questions, questions)
+				must.Eq(t, 1, loads)
+				if tc.err == "" {
+					must.NoError(t, err)
+					return
+				}
+				must.ErrorContains(t, err, tc.err)
+				must.False(t, structs.IsRecoverable(err))
+			})
+		})
+	}
+}
+
+// A kill while the servers are asked again ends the wait too, and is no failure.
+func TestVMImageHook_SecondWaitEndsWithItsContext(t *testing.T) {
+	ci.Parallel(t)
+	synctest.Test(t, func(t *testing.T) {
+		questions := 0
+		h, _ := testImageHook(t, imageServer{func(*structs.VMImageSourceRequest) (*structs.VMImageSource, error) {
+			if questions++; questions > 1 {
+				return nil, structs.ErrNoLeader
+			}
+			return &structs.VMImageSource{URL: "https://example.com/x"}, nil
+		}}, func(context.Context, *drivers.ImageRequest) error {
+			time.Sleep(time.Minute)
+			return nil
+		})
+		ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+		defer cancel()
+		begin := time.Now()
+		_, err := imagePrestart(ctx, h)
+		must.NoError(t, err)
+		must.Eq(t, time.Hour, time.Since(begin))
+	})
+}
+
 func TestVMImageHook_ErrorOfTheDriver(t *testing.T) {
 	ci.Parallel(t)
 	for text, tc := range map[string]struct {
