@@ -4,6 +4,7 @@
 package norca
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -32,9 +33,11 @@ func NewVMEndpoint(srv *Server, ctx *RPCContext) *VM {
 // that the client has already, or have a source that is closed by now. All
 // refusals here are ones that a new try does not change.
 //
-// The code tells them apart: VMImageNoSourceCode if the namespace has no right to the
-// source, 404 if the source does not have the image of the job. A permission denied
-// has no code and is for everything that the node itself may not ask.
+// The code tells them apart: VMImageBlockedCode if an administrator has blocked the
+// image, which a node obeys also if it has the image. VMImageNoSourceCode if the
+// namespace has no right to the source, 404 if the source does not have the image of
+// the job. A permission denied has no code and is for everything that the node itself
+// may not ask.
 func (v *VM) ImageSource(args *structs.VMImageSourceRequest, reply *structs.VMImageSourceResponse) error {
 	// The identity is for the metric alone. This server can be behind, and
 	// without ACLs there is no identity of a node.
@@ -80,6 +83,12 @@ func (v *VM) ImageSource(args *structs.VMImageSourceRequest, reply *structs.VMIm
 	// The job of the allocation is the version that it runs. Other faults of its
 	// config do not matter here: it was checked when it was submitted.
 	config, _ := structs.ParseVMTaskConfig(task.Config)
+	if err := checkBlockedVMImage(snap, alloc.Namespace, config); err != nil {
+		if blocked, ok := errors.AsType[*blockedVMImageError](err); ok {
+			return structs.NewErrRPCCoded(structs.VMImageBlockedCode, blocked.Error())
+		}
+		return err
+	}
 	store, name, _ := structs.ParseVMImageName(config.Image) // both empty for a wrong name
 	if store == "" || config.ImageDigest == "" {
 		return structs.NewErrRPCCodedf(http.StatusNotFound,

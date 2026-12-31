@@ -409,6 +409,21 @@ func TestVMImageSource_ForwardedToTheLeader(t *testing.T) {
 		req.AllocID = uuid.Generate()
 		must.True(t, structs.IsErrPermissionDenied(msgpackrpc.CallWithCodec(codec, "VM.ImageSource", req, &resp)))
 	}
+
+	// Only the leader has the list with the image.
+	security := vmStoreObject("security", setBlocked(testVMImageDigest))
+	security.ID, security.Generation = uuid.Generate(), 1
+	must.NoError(t, leader.State().UpsertCustomObject(structs.MsgTypeTestSetup, 3000, security, 0))
+	missingList, err := follower.State().CustomObjectByName(nil, structs.VMGroup, structs.VMStoreKind, "", "security")
+	must.NoError(t, err)
+	must.Nil(t, missingList)
+	req := &structs.VMImageSourceRequest{AllocID: alloc.ID, Task: "vm",
+		QueryOptions: structs.QueryOptions{Region: "global", AuthToken: node.SecretID, AllowStale: true}}
+	var resp structs.VMImageSourceResponse
+	mustRefuse(t, msgpackrpc.CallWithCodec(codec, "VM.ImageSource", req, &resp), structs.VMImageBlockedCode, "is blocked by the administrator")
+	must.Nil(t, resp.Image)
+	req.AllocID = gone.ID // its digest is not in the list
+	mustRefuse(t, msgpackrpc.CallWithCodec(codec, "VM.ImageSource", req, &resp), 404, "another image")
 }
 
 // Like every RPC of a node, it stays in the region, and a certificate that is not
@@ -506,4 +521,97 @@ func TestVMImageSource_AddressIsNotLogged(t *testing.T) {
 	mustRefuse(t, err, 404, "another image")
 	must.StrContains(t, logs.String(), "job mutate results") // the log has the traces
 	must.False(t, strings.Contains(logs.String(), "s3cret"))
+}
+
+// A node hears "blocked" before anything about the source, and only for its own
+// allocations that can still start.
+func TestVMImageSource_Blocked(t *testing.T) {
+	ci.Parallel(t)
+	c, cleanup := vmJobServer(t)
+	defer cleanup()
+	job := vmJob(nil)
+	_, err := c.registerVMJob(job)
+	must.NoError(t, err)
+	node := c.vmNode()
+	alloc := c.vmAlloc(job, node, nil)
+	ended := c.vmAlloc(job, node, func(a *structs.Allocation) { a.ClientStatus = structs.AllocClientStatusFailed })
+
+	c.applyVMStore("company", false, setBlocked(testVMImageDigest))
+	_, err = c.imageSource(node.SecretID, alloc.ID, "vm")
+	mustRefuse(t, err, structs.VMImageBlockedCode, blockedByCompany)
+
+	c.blockVMImages(testVMImageDigest)
+	for _, change := range []func(){
+		func() { c.writeVMStore("company", setVMImage(testVMImageDigest2)) },
+		func() {
+			c.writeVMStore("company", func(spec map[string]any) {
+				spec["namespaces"] = []any{"secret"}
+				setBlocked(testVMImageDigest)(spec)
+			})
+		},
+		func() { c.deleteVMStore("company") },
+	} {
+		change()
+		_, err = c.imageSource(node.SecretID, alloc.ID, "vm")
+		mustRefuse(t, err, structs.VMImageBlockedCode, blockedBySomeone)
+		must.StrNotContains(t, err.Error(), "VMStore")
+	}
+
+	_, err = c.imageSource(node.SecretID, ended.ID, "vm")
+	must.EqError(t, err, allocationHasEnded)
+	_, err = c.imageSource(uuid.Generate(), alloc.ID, "vm")
+	must.EqError(t, err, structs.ErrPermissionDenied.Error())
+
+	c.deleteVMStore("security")
+	_, err = c.imageSource(node.SecretID, alloc.ID, "vm")
+	mustRefuse(t, err, structs.VMImageNoSourceCode, `can use no source of images with the name "company"`)
+}
+
+// A task can have anything as its image if its job came to the servers another way. An
+// address, which can hold a password, is not repeated.
+func TestBlockedVMImage_AddressStaysHidden(t *testing.T) {
+	ci.Parallel(t)
+	c, cleanup := vmJobServer(t)
+	defer cleanup()
+	job := vmJob(nil)
+	_, err := c.registerVMJob(job)
+	must.NoError(t, err)
+	node := c.vmNode()
+	c.blockVMImages(testVMImageDigest)
+	alloc := c.vmAlloc(job, node, func(a *structs.Allocation) {
+		a.Job = a.Job.Copy()
+		a.Job.TaskGroups[0].Tasks[0].Config["image"] = "https://u:s3cret@h/d.qcow2"
+		a.Job.TaskGroups[0].Tasks[0].Config["image_digest"] = testVMImageDigest
+	})
+	_, err = c.imageSource(node.SecretID, alloc.ID, "vm")
+	mustRefuse(t, err, structs.VMImageBlockedCode, "the image is blocked by an administrator")
+	must.StrNotContains(t, err.Error(), "s3cret")
+}
+
+// A list can change at any time. A plan promises nothing for the registration, and a
+// node asks although the job was stored before.
+func TestBlockedVMImage_ListChangesMeanwhile(t *testing.T) {
+	ci.Parallel(t)
+	c, cleanup := vmJobServer(t)
+	defer cleanup()
+
+	job := vmJob(nil)
+	must.NoError(t, c.callJob("Plan", &structs.JobPlanRequest{Job: job, WriteRequest: c.write("default")}, &structs.JobPlanResponse{}))
+	c.blockVMImages(testVMImageDigest)
+	_, err := c.registerVMJob(job)
+	must.ErrorContains(t, err, blockedBySomeone)
+	c.blockVMImages(testVMImageDigest2)
+	_, err = c.registerVMJob(job)
+	must.NoError(t, err)
+
+	node := c.vmNode()
+	alloc := c.vmAlloc(job, node, nil)
+	_, err = c.imageSource(node.SecretID, alloc.ID, "vm")
+	must.NoError(t, err)
+	c.blockVMImages(testVMImageDigest)
+	_, err = c.imageSource(node.SecretID, alloc.ID, "vm")
+	mustRefuse(t, err, structs.VMImageBlockedCode, blockedBySomeone)
+	c.blockVMImages(testVMImageDigest2)
+	_, err = c.imageSource(node.SecretID, alloc.ID, "vm")
+	must.NoError(t, err)
 }
