@@ -6,6 +6,7 @@ package seed
 import (
 	"bytes"
 	"compress/gzip"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -195,14 +196,24 @@ func target(n *yaml.Node) *yaml.Node {
 func isMap(n *yaml.Node) bool   { return target(n).Kind == yaml.MappingNode }
 func isNoMap(n *yaml.Node) bool { return !isMap(n) }
 
+// metaData returns the ID of the instance and the name of the host as JSON. cloud-init reads
+// it as YAML, and JSON is YAML too. Cirros reads only JSON here, and without this file it
+// leaves out the whole disk and waits minutes for a server.
 func metaData(c *Content) ([]byte, error) {
 	if c.InstanceID == "" {
 		return nil, errors.New("the instance has no ID")
 	}
-	return toYAML(struct {
-		InstanceID string `yaml:"instance-id"`
-		Hostname   string `yaml:"local-hostname,omitempty"`
+	var buf bytes.Buffer
+	encoder := json.NewEncoder(&buf)
+	encoder.SetEscapeHTML(false)
+	err := encoder.Encode(struct {
+		InstanceID string `json:"instance-id"`
+		Hostname   string `json:"local-hostname,omitempty"`
 	}{c.InstanceID, c.Hostname})
+	if err != nil {
+		return nil, fmt.Errorf("the settings for cloud-init: %w", err)
+	}
+	return buf.Bytes(), nil
 }
 
 // cardName is what Linux takes as the name of a card, without the characters that

@@ -100,7 +100,7 @@ func TestWrite_ReadBack(t *testing.T) {
 	must.Eq(t, "cidata", image.label)
 	must.Eq(t, []string{"meta-data", "network-config", "norca.tar", "user-data", "vendor-data"}, image.names())
 	must.Eq(t, string(c.UserData), string(image.data(t, "user-data")))
-	must.Eq(t, "instance-id: 3f1c7d50-7f2b-4a07-9f0e-9a2d0c3b1e55\nlocal-hostname: ci-runner-0\n", string(image.data(t, "meta-data")))
+	must.Eq(t, `{"instance-id":"3f1c7d50-7f2b-4a07-9f0e-9a2d0c3b1e55","local-hostname":"ci-runner-0"}`+"\n", string(image.data(t, "meta-data")))
 	must.Eq(t, string(bootScript(GuestDir, "/run")), string(image.data(t, "vendor-data")))
 
 	names, headers, data := readTar(t, image.data(t, "norca.tar"))

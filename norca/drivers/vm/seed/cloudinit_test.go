@@ -124,11 +124,15 @@ func TestMetaData(t *testing.T) {
 		{InstanceID: "1234", Hostname: "yes"},
 		{InstanceID: "12:30:45", Hostname: "a: b\nuser-data: c"},
 		{InstanceID: "0x10", Hostname: "- 'x' \"y\" #z"},
+		{InstanceID: `a\b`, Hostname: "tab\t é <&> \u2028 end"},
 	} {
 		data, err := metaData(c)
 		must.NoError(t, err)
 		var got map[string]any
 		must.NoError(t, yaml.Unmarshal(data, &got))
+		must.Eq(t, map[string]any{"instance-id": c.InstanceID, "local-hostname": c.Hostname}, got)
+		got = nil
+		must.NoError(t, json.Unmarshal(data, &got)) // cirros reads only this
 		must.Eq(t, map[string]any{"instance-id": c.InstanceID, "local-hostname": c.Hostname}, got)
 	}
 }

@@ -260,7 +260,7 @@ func TestStart_Again(t *testing.T) {
 }
 
 func instanceID(t *testing.T, seed []byte) string {
-	_, rest, found := strings.Cut(string(seed), "instance-id: ")
+	_, rest, found := strings.Cut(string(seed), `"instance-id":"`)
 	must.True(t, found)
 	return rest[:36]
 }
