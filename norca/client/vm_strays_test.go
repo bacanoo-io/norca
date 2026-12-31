@@ -73,6 +73,8 @@ func (b *strayBench) done() []string {
 	return slices.Clone(b.steps)
 }
 
+// set changes something of the bench or an allocation of the servers while the client runs. A
+// time.Sleep of the test alone does not order the change before what the client reads.
 func (b *strayBench) set(change func()) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -365,7 +367,9 @@ func TestStrays_KnownAllocationIsLeft(t *testing.T) {
 	strayTest(t, func(t *testing.T, b *strayBench) {
 		running, invalid := b.vm(strayHistory), b.vm(strayHistory)
 		b.runner(b.serverAlloc(running, structs.AllocClientStatusLost))
+		b.c.invalidAllocsLock.Lock()
 		b.c.invalidAllocs[invalid.AllocID] = struct{}{}
+		b.c.invalidAllocsLock.Unlock()
 		time.Sleep(time.Hour)
 		b.mustStop()
 		must.SliceNotContains(t, b.done(), "list") // there is nothing to ask
@@ -408,7 +412,7 @@ func TestStrays_AllocationOnThisNodeIsLeft(t *testing.T) {
 			strayTest(t, func(t *testing.T, b *strayBench) {
 				vm := b.vm(strayHistory)
 				alloc := b.serverAlloc(vm, status)
-				alloc.DesiredStatus = desired
+				b.set(func() { alloc.DesiredStatus = desired })
 				time.Sleep(time.Hour)
 				b.mustStop()
 				b.runner(alloc)
@@ -542,7 +546,8 @@ func TestStrays_OtherClusterIsLeft(t *testing.T) {
 	strayTest(t, func(t *testing.T, b *strayBench) {
 		other, unknown, moved := b.vm("history-b"), b.vm(""), b.vm(strayHistory)
 		b.serverAlloc(other, structs.AllocClientStatusFailed) // a copy of its cluster says so
-		b.serverAlloc(moved, structs.AllocClientStatusLost).NodeID = "other-node"
+		elsewhere := b.serverAlloc(moved, structs.AllocClientStatusLost)
+		b.set(func() { elsewhere.NodeID = "other-node" })
 		lost := b.vm(strayHistory)
 		b.serverAlloc(lost, structs.AllocClientStatusLost)
 		gone := b.vm(strayHistory)
@@ -621,13 +626,15 @@ func TestStrays_OldHeartbeatDoesNotCount(t *testing.T) {
 func TestStrays_AllocationThatComesIsLeft(t *testing.T) {
 	strayTest(t, func(t *testing.T, b *strayBench) {
 		vm := b.vm(strayHistory)
-		b.alloc = func(count int, _ *structs.AllocsGetResponse) {
-			if count == 1 { // the second answer, just before the stop
-				alloc := mock.Alloc()
-				alloc.ID = vm.AllocID
-				b.runner(alloc)
+		b.set(func() {
+			b.alloc = func(count int, _ *structs.AllocsGetResponse) {
+				if count == 1 { // the second answer, just before the stop
+					alloc := mock.Alloc()
+					alloc.ID = vm.AllocID
+					b.runner(alloc)
+				}
 			}
-		}
+		})
 		time.Sleep(time.Hour)
 		b.mustStop()
 		b.mustBeDone()
@@ -685,10 +692,12 @@ func TestStrays_NoEventIsLost(t *testing.T) {
 func TestStrays_EndsWithTheClient(t *testing.T) {
 	strayTest(t, func(t *testing.T, b *strayBench) {
 		b.vm(strayHistory)
-		b.stop = func(ctx context.Context) error {
-			<-ctx.Done()
-			return ctx.Err()
-		}
+		b.set(func() {
+			b.stop = func(ctx context.Context) error {
+				<-ctx.Done()
+				return ctx.Err()
+			}
+		})
 		time.Sleep(15 * time.Second)
 		must.SliceContains(t, b.done(), "stop")
 	})
@@ -702,7 +711,7 @@ func TestStrays_EndsWithTheClient(t *testing.T) {
 func TestStrays_UnknownClusterIsLeft(t *testing.T) {
 	strayTest(t, func(t *testing.T, b *strayBench) {
 		b.vm("")
-		b.vms = append(b.vms, drivers.NodeVM{Cluster: strayHistory})
+		b.set(func() { b.vms = append(b.vms, drivers.NodeVM{Cluster: strayHistory}) })
 		time.Sleep(time.Minute)
 		b.mustStop()
 		must.Len(t, 1, b.events())
