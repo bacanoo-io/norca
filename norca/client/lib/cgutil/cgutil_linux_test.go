@@ -40,6 +40,11 @@ func TestUtil_GetCgroupParent(t *testing.T) {
 			parent := GetCgroupParent("/bar")
 			require.Equal(t, exp, parent)
 		})
+
+		// as somebody writes it who knows the names of systemd
+		t.Run("without a slash", func(t *testing.T) {
+			require.Equal(t, "/abc.slice", GetCgroupParent("abc.slice"))
+		})
 	})
 
 	t.Run("v2", func(t *testing.T) {
@@ -87,6 +92,28 @@ func TestUtil_CreateCPUSetManager(t *testing.T) {
 		must.True(t, ok)
 		must.NoError(t, cgroups.RemovePath(filepath.Join(CgroupRoot, parent)))
 	})
+}
+
+// A parent without a slash at its beginning is one below the top on cgroups v1 too, also in a
+// container, where the top is the cgroup of the container.
+func TestUtil_InitCPUSetManager_ParentWithoutSlash(t *testing.T) {
+	ci.Parallel(t)
+	testutil.CgroupsCompatibleV1(t)
+	testutil.RequireCgroupsWritable(t)
+
+	parent := uuid.Short() + ".slice"
+	path, err := GetCgroupPathHelperV1("cpuset", "/"+parent)
+	must.NoError(t, err)
+	t.Cleanup(func() { must.NoError(t, cgroups.RemovePath(path)) })
+
+	sched := cgroupInitSchedule{base: time.Millisecond, limit: time.Millisecond, attempts: 1}
+	_, err = initCPUSetManager(parent, []uint16{0}, nil, testlog.HCLogger(t), sched)
+	must.NoError(t, err)
+	must.DirExists(t, filepath.Join(path, SharedCpusetCgroupName))
+
+	cpus, err := GetCPUsFromCgroup(parent)
+	must.NoError(t, err)
+	must.SliceNotEmpty(t, cpus)
 }
 
 // TestUtil_InitCPUSetManager_Fails checks that a cgroup parent that cannot
