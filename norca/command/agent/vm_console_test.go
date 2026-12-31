@@ -231,7 +231,13 @@ func TestStreamToWs_Reason(t *testing.T) {
 		}
 		_ = encoder.Encode(cstructs.StreamErrWrapper{Error: cstructs.NewRpcError(drivers.ErrConsoleTaken, nil)})
 	}
-	start := func(t *testing.T, limits wsLimits) (*websocket.Conn, <-chan struct{}) {
+	refuse := func(conn io.ReadWriteCloser) {
+		defer conn.Close()
+		must.NoError(t, codec.NewDecoder(conn, structs.MsgpackHandle).Decode(new(cstructs.AllocConsoleRequest)))
+		_ = codec.NewEncoder(conn, structs.MsgpackHandle).Encode(
+			cstructs.StreamErrWrapper{Error: cstructs.NewRpcError(structs.ErrPermissionDenied, nil)})
+	}
+	startWith := func(t *testing.T, stream structs.StreamingRpcHandler, limits wsLimits) (*websocket.Conn, <-chan struct{}) {
 		ended := make(chan struct{})
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			defer close(ended)
@@ -247,6 +253,9 @@ func TestStreamToWs_Reason(t *testing.T) {
 		must.NoError(t, err)
 		t.Cleanup(func() { conn.Close() })
 		return conn, ended
+	}
+	start := func(t *testing.T, limits wsLimits) (*websocket.Conn, <-chan struct{}) {
+		return startWith(t, stream, limits)
 	}
 	// signs sends what the client of the API sends all the time, for as long as that works.
 	signs := func(conn *websocket.Conn) {
@@ -265,7 +274,7 @@ func TestStreamToWs_Reason(t *testing.T) {
 
 	t.Run("far behind", func(t *testing.T) {
 		ci.Parallel(t)
-		conn, ended := start(t, wsLimits{end: 500 * time.Millisecond, leave: 20 * time.Second})
+		conn, ended := start(t, wsLimits{end: 500 * time.Millisecond, leave: 20 * time.Second, refused: time.Millisecond})
 		go signs(conn)
 		time.Sleep(2 * time.Second)
 		got := 0
@@ -299,6 +308,16 @@ func TestStreamToWs_Reason(t *testing.T) {
 		}
 		must.ErrorContains(t, err, drivers.ErrConsoleTaken.Error())
 		must.Eq(t, messages, got-1)
+	})
+	// It needs no right to be refused, so this must not hold a connection for long
+	t.Run("refused, and never leaves", func(t *testing.T) {
+		ci.Parallel(t)
+		conn, ended := startWith(t, refuse, wsLimits{end: time.Minute, leave: time.Minute, refused: time.Second})
+		conn.SetCloseHandler(func(int, string) error { return nil }) // no answer, which would be the end
+		go signs(conn)
+		_, _, err := conn.ReadMessage()
+		must.ErrorContains(t, err, structs.ErrPermissionDenied.Error())
+		mustEnd(t, ended)
 	})
 	t.Run("never leaves", func(t *testing.T) {
 		ci.Parallel(t)
