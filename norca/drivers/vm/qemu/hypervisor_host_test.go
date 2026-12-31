@@ -62,6 +62,7 @@ type realHost struct {
 	runDir string
 	base   string
 	vms    []virt.VMID
+	left   []string // directories of libvirt that outlive a restart of the host
 }
 
 func newRealHost(t testing.TB) *realHost {
@@ -78,6 +79,11 @@ func newRealHost(t testing.TB) *realHost {
 		must.NoError(t, os.Mkdir(dir, 0o711))
 		t.Cleanup(func() { must.NoError(t, os.RemoveAll(dir)) })
 	}
+	t.Cleanup(func() {
+		for _, dir := range r.left {
+			must.NoError(t, os.RemoveAll(dir))
+		}
+	})
 	h, err := New(Config{NodeID: name, RunDir: r.runDir + "/vm"}, hclog.New(&hclog.LoggerOptions{Output: t.Output(), Level: hclog.Debug}))
 	must.NoError(t, err)
 	h.partition = "/norcat13"
@@ -204,17 +210,20 @@ func (r *realHost) reboot(t testing.TB) {
 // the time when the host started. A note with another time counts no more.
 func (r *realHost) labelsOfEarlierBoot(t testing.TB) {
 	const stateDir = "/var/lib/libvirt/qemu"
-	dirs := []string{r.dir}
-	entries, err := os.ReadDir(stateDir)
-	must.NoError(t, err)
-	for _, e := range entries {
-		for _, id := range r.vms {
-			if strings.HasPrefix(e.Name(), "domain-") && strings.HasSuffix(e.Name(), "-"+string(id)) {
-				dirs = append(dirs, filepath.Join(stateDir, e.Name()))
+	for _, parent := range []string{stateDir, stateDir + "/channel/target"} {
+		entries, err := os.ReadDir(parent)
+		if !errors.Is(err, fs.ErrNotExist) { // the second is not in each version
+			must.NoError(t, err)
+		}
+		for _, e := range entries {
+			for _, id := range r.vms {
+				if strings.HasPrefix(e.Name(), "domain-") && strings.HasSuffix(e.Name(), "-"+string(id)) {
+					r.left = append(r.left, filepath.Join(parent, e.Name()))
+				}
 			}
 		}
 	}
-	for _, dir := range dirs {
+	for _, dir := range append([]string{r.dir}, r.left...) {
 		must.NoError(t, filepath.WalkDir(dir, func(path string, _ fs.DirEntry, err error) error {
 			for _, model := range []string{"dac", "selinux"} {
 				note := "trusted.libvirt.security.timestamp_" + model
@@ -415,34 +424,36 @@ func (r *realHost) shutdownUnseen(change func(*proof)) {
 // TestRealHost_KilledWithoutDaemon: libvirt kept what it wrote about a QEMU that is gone.
 // Nobody may take it for one that runs, also if the agent starts with the daemon.
 func TestRealHost_KilledWithoutDaemon(t *testing.T) {
-	for _, isKnown := range []bool{true, false} {
-		r := newRealHost(t)
-		s := r.start(r.dir)
-		back := r.lose(t)
-		pid := hostQEMU(s.ID)
-		must.Positive(t, pid)
-		must.NoError(t, unix.Kill(pid, unix.SIGKILL))
-		must.NoError(t, r.h.sys.waitGone(t.Context(), s.ID, nil))
-		must.True(t, r.h.sys.has(qemuDir+string(s.ID)+".xml"))
-		if !isKnown {
-			must.NoError(t, r.h.proofs.remove(s.ID))
-		}
-		back()
-		agent, err := New(Config{NodeID: r.h.nodeID, RunDir: r.runDir + "/vm"}, r.h.log)
-		must.NoError(t, err)
-		t.Cleanup(agent.Close)
-		begin := time.Now()
-		for {
-			state, err := agent.State(t.Context(), s.ID)
-			must.NotEq(t, virt.PhaseRunning, state.Phase)
-			if err == nil && state.Phase == virt.PhaseEnded {
-				break
+	for name, isKnown := range map[string]bool{"known": true, "nothing written": false} {
+		t.Run(name, func(t *testing.T) {
+			r := newRealHost(t)
+			s := r.start(r.dir)
+			back := r.lose(t)
+			pid := hostQEMU(s.ID)
+			must.Positive(t, pid)
+			must.NoError(t, unix.Kill(pid, unix.SIGKILL))
+			must.NoError(t, r.h.sys.waitGone(t.Context(), s.ID, nil))
+			must.True(t, r.h.sys.has(qemuDir+string(s.ID)+".xml"))
+			if !isKnown {
+				must.NoError(t, r.h.proofs.remove(s.ID))
 			}
-			must.Less(t, 30*time.Second, time.Since(begin))
-			time.Sleep(time.Millisecond)
-		}
-		t.Logf("the end is known after %v", time.Since(begin).Round(time.Millisecond))
-		r.again("it starts again", func() error { return r.h.Start(t.Context(), s.ID) })
+			back()
+			agent, err := New(Config{NodeID: r.h.nodeID, RunDir: r.runDir + "/vm"}, r.h.log)
+			must.NoError(t, err)
+			t.Cleanup(agent.Close)
+			begin := time.Now()
+			for {
+				state, err := agent.State(t.Context(), s.ID)
+				must.NotEq(t, virt.PhaseRunning, state.Phase)
+				if err == nil && state.Phase == virt.PhaseEnded {
+					break
+				}
+				must.Less(t, 30*time.Second, time.Since(begin))
+				time.Sleep(time.Millisecond)
+			}
+			t.Logf("the end is known after %v", time.Since(begin).Round(time.Millisecond))
+			r.again("it starts again", func() error { return r.h.Start(t.Context(), s.ID) })
+		})
 	}
 }
 
