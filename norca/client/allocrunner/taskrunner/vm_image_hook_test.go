@@ -63,7 +63,8 @@ func (m imageDriverManager) Dispense(name string) (drivers.DriverPlugin, error) 
 	return imageDriver{plugin, m.prepare}, err
 }
 
-// imageServer answers the question for the source of an image.
+// imageServer answers the question for the source of an image. Without answer it gives one
+// that does not matter.
 type imageServer struct {
 	answer func(*structs.VMImageSourceRequest) (*structs.VMImageSource, error)
 }
@@ -71,6 +72,10 @@ type imageServer struct {
 func (s imageServer) RPC(method string, args, reply any) error {
 	if method != "VM.ImageSource" {
 		return fmt.Errorf("the hook called %s", method)
+	}
+	if s.answer == nil {
+		reply.(*structs.VMImageSourceResponse).Image = &structs.VMImageSource{URL: "https://example.com/x"}
+		return nil
 	}
 	image, err := s.answer(args.(*structs.VMImageSourceRequest))
 	reply.(*structs.VMImageSourceResponse).Image = image
@@ -239,124 +244,260 @@ func TestVMImageHook_OtherDriversHaveNoHook(t *testing.T) {
 	}
 }
 
-// The servers are asked with the ID of the node, and only when the driver wants to know.
+// The servers are asked before the driver, with the ID of the node, and the driver gets their
+// answer without another question.
 func TestVMImageHook_AsksTheServers(t *testing.T) {
 	ci.Parallel(t)
-	var asked *structs.VMImageSourceRequest
+	var asked []*structs.VMImageSourceRequest
 	image := &structs.VMImageSource{Name: "company/debian-13", Digest: "sha256:1", URL: "https://example.com/x"}
 	var got *drivers.ImageRequest
-	h, _ := testImageHook(t, imageServer{func(r *structs.VMImageSourceRequest) (*structs.VMImageSource, error) {
-		asked = r
+	h, events := testImageHook(t, imageServer{func(r *structs.VMImageSourceRequest) (*structs.VMImageSource, error) {
+		asked = append(asked, r)
 		return image, nil
 	}}, func(ctx context.Context, r *drivers.ImageRequest) error {
-		must.Nil(t, asked)
+		must.Len(t, 1, asked)
 		got = r
-		source, err := r.Source(ctx)
-		must.NoError(t, err)
-		must.Eq(t, image, source)
+		for range 2 {
+			source, err := r.Source(ctx)
+			must.NoError(t, err)
+			must.Eq(t, image, source)
+		}
 		return nil
 	})
 	alloc := mock.Alloc()
 	task := alloc.Job.TaskGroups[0].Tasks[0]
 	task.Config = map[string]any{"image": "company/${meta.x}"}
+	alloc.ModifyIndex = 1234
 	must.NoError(t, h.Prestart(t.Context(), &interfaces.TaskPrestartRequest{Alloc: alloc, Task: task}, &interfaces.TaskPrestartResponse{}))
 
-	must.Eq(t, &structs.VMImageSourceRequest{
-		AllocID: alloc.ID, Task: task.Name,
+	must.Eq(t, []*structs.VMImageSourceRequest{{
+		AllocID: alloc.ID, Task: task.Name, MinIndex: 1234,
 		QueryOptions: structs.QueryOptions{Region: "global", AuthToken: "secret-of-the-node"},
-	}, asked)
+	}}, asked)
 	must.Eq(t, alloc.ID, got.AllocID)
 	must.Eq(t, task.Name, got.Task)
 	must.Eq(t, map[string]any{"image": "company/${meta.x}"}, got.Config)
+	must.Len(t, 0, events.all)
 }
 
-// Nobody waits for servers that do not answer once the context has ended. A load that many
-// tasks share still finds the source after the task that asked first was killed.
-func TestVMImageHook_SourceEndsWithItsContext(t *testing.T) {
+// The kill of the task and the end of the client do not wait for servers that do not answer.
+func TestVMImageHook_QuestionEndsWithItsContext(t *testing.T) {
 	ci.Parallel(t)
-	answer := make(chan struct{})
-	h, _ := testImageHook(t, imageServer{func(*structs.VMImageSourceRequest) (*structs.VMImageSource, error) {
-		<-answer
-		return &structs.VMImageSource{URL: "https://example.com/x"}, nil
-	}}, nil)
-	var source func(context.Context) (*structs.VMImageSource, error)
-	h.driver = imageDriver{prepare: func(ctx context.Context, r *drivers.ImageRequest) error {
-		source = r.Source
-		callCtx, cancel := context.WithCancel(ctx)
-		time.AfterFunc(10*time.Millisecond, cancel)
-		_, err := r.Source(callCtx)
-		must.ErrorIs(t, err, context.Canceled)
+	never := make(chan struct{})
+	defer close(never)
+	h, events := testImageHook(t, imageServer{func(*structs.VMImageSourceRequest) (*structs.VMImageSource, error) {
+		<-never
+		return nil, nil
+	}}, func(context.Context, *drivers.ImageRequest) error {
+		t.Error("the driver was called")
 		return nil
-	}}
+	})
 	ctx, cancel := context.WithCancel(t.Context())
+	time.AfterFunc(10*time.Millisecond, cancel)
 	_, err := imagePrestart(ctx, h)
 	must.NoError(t, err)
-	cancel()
-	close(answer)
-	image, err := source(t.Context())
-	must.NoError(t, err)
-	must.Eq(t, "https://example.com/x", image.URL)
+	must.Len(t, 0, events.all)
 }
 
-func TestVMImageHook_SourceErrorIsRecoverable(t *testing.T) {
+// They do not wait for the next question either.
+func TestVMImageHook_WaitEndsWithItsContext(t *testing.T) {
 	ci.Parallel(t)
-	gone := `the source "company" has another image with the name "debian-13" now`
-	ask := func(ctx context.Context, r *drivers.ImageRequest) error {
-		if _, err := r.Source(ctx); err != nil {
-			return fmt.Errorf("the image is not in the cache: %w", err)
-		}
-		return nil
-	}
-	cases := []struct {
-		name        string
-		answer      error
-		noImage     bool
-		prepare     func(context.Context, *drivers.ImageRequest) error // ask if nil
-		recoverable bool
-		text        string
-	}{
-		{name: "no leader", answer: structs.ErrNoLeader, recoverable: true, text: "No cluster leader"},
-		{name: "the servers are gone", answer: errors.New("rpc error: EOF"), recoverable: true, text: "rpc error: EOF"},
-		{name: "404", answer: structs.NewErrRPCCoded(http.StatusNotFound, gone), text: gone},
-		{name: "403", answer: structs.NewErrRPCCoded(http.StatusForbidden, "not for this namespace"), text: "not for this namespace"},
-		{name: "403 without a code", answer: fmt.Errorf("rpc error: %w", structs.ErrPermissionDenied), text: "Permission denied"},
-		{name: "409", answer: structs.NewErrRPCCoded(http.StatusConflict, "two default sources"), recoverable: true, text: "two default sources"},
-		{name: "500", answer: structs.NewErrRPCCoded(http.StatusInternalServerError, "x 404,403"), recoverable: true, text: "x 404,403"},
-		{name: "no error and no image", noImage: true, recoverable: true, text: "without a source"},
-		{
-			name:        "an error of the driver",
-			prepare:     func(context.Context, *drivers.ImageRequest) error { return errors.New("no space in the pool") },
-			recoverable: true, text: "no space in the pool",
-		},
-		{
-			name: "an error of the driver that stays",
-			prepare: func(context.Context, *drivers.ImageRequest) error {
-				return fmt.Errorf("image: %w", structs.NewRecoverableError(errors.New("root_size is smaller"), false))
-			},
-			text: "image: root_size is smaller",
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			prepare := tc.prepare
-			if prepare == nil {
-				prepare = ask
-			}
-			h, _ := testImageHook(t, imageServer{func(*structs.VMImageSourceRequest) (*structs.VMImageSource, error) {
-				return nil, tc.answer
-			}}, prepare)
-			resp, err := imagePrestart(t.Context(), h)
-			must.ErrorContains(t, err, "failed to load the image")
-			must.ErrorContains(t, err, tc.text)
-			must.StrNotContains(t, err.Error(), "RPC Error::")
-			must.Eq(t, tc.recoverable, structs.IsRecoverable(err))
-			must.False(t, resp.Done)
-
-			var hookErr *hookError
-			must.True(t, errors.As(err, &hookErr))
-			must.Eq(t, structs.TaskDriverFailure, hookErr.taskEvent.Type)
-			must.Eq(t, err.Error(), hookErr.taskEvent.DriverError)
+	synctest.Test(t, func(t *testing.T) {
+		h, _ := testImageHook(t, imageServer{func(*structs.VMImageSourceRequest) (*structs.VMImageSource, error) {
+			return nil, structs.ErrNoLeader
+		}}, func(context.Context, *drivers.ImageRequest) error {
+			t.Error("the driver was called")
+			return nil
 		})
+		const kill = time.Hour + time.Millisecond
+		ctx, cancel := context.WithTimeout(t.Context(), kill)
+		defer cancel()
+		begin := time.Now()
+		_, err := imagePrestart(ctx, h)
+		must.NoError(t, err)
+		must.Eq(t, kill, time.Since(begin))
+	})
+}
+
+const (
+	imageBlocked = `the image "company/debian-13" is blocked by an administrator`
+	imageChanged = `the source "company" has another image with the name "debian-13" now`
+)
+
+// Three kinds of answers: the task ends, also if the host has its image; only a host with the
+// image can start it; or the start waits.
+func TestVMImageHook_Answers(t *testing.T) {
+	ci.Parallel(t)
+	const ends, cacheOnly, waits = "ends", "cache only", "waits"
+	coded := structs.NewErrRPCCoded
+	for name, tc := range map[string]struct {
+		answer error
+		want   string
+		text   string
+	}{
+		"blocked":           {coded(structs.VMImageBlockedCode, imageBlocked), ends, imageBlocked},
+		"permission denied": {fmt.Errorf("rpc error: the allocation has ended: %w", structs.ErrPermissionDenied), ends, "the allocation has ended: Permission denied"},
+
+		"another image":             {coded(http.StatusNotFound, imageChanged), cacheOnly, imageChanged},
+		"no right to the source":    {coded(structs.VMImageNoSourceCode, "not for this namespace"), cacheOnly, "not for this namespace"},
+		"no leader":                 {structs.ErrNoLeader, waits, "No cluster leader"},
+		"a new leader":              {structs.ErrNotReadyForConsistentReads, waits, "Not ready to serve consistent reads"},
+		"a leader without a quorum": {errors.New("rpc error: consistent read: leadership not confirmed: leadership lost"), waits, "leadership not confirmed"},
+		"a broken connection":       {errors.New("rpc error: EOF"), waits, "EOF"},
+		"a refused connection":      {errors.New("rpc error: failed to get conn: dial tcp 192.0.2.1:4647: connection refused"), waits, "connection refused"},
+		"no server":                 {errors.New("no servers"), waits, "no servers"},
+		"403, not of the image":     {coded(http.StatusForbidden, "node RPCs stay in their region"), waits, "node RPCs stay in their region"},
+		"429":                       {coded(http.StatusTooManyRequests, "slowly"), waits, "slowly"},
+		"500":                       {coded(http.StatusInternalServerError, "x 404,423"), waits, "x 404,423"},
+		"an address in the text":    {errors.New("rpc error: https://u:s3cret@h/x"), waits, "rpc error: <address>"},
+		"no error and no image":     {nil, waits, "has no source"},
+	} {
+		for _, onHost := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, on the host: %v", name, onHost), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					begin := time.Now()
+					questions, loads := 0, 0
+					h, events := testImageHook(t, imageServer{func(*structs.VMImageSourceRequest) (*structs.VMImageSource, error) {
+						questions++
+						if time.Since(begin) > time.Hour {
+							return &structs.VMImageSource{URL: "https://example.com/x"}, nil
+						}
+						return nil, tc.answer
+					}}, func(ctx context.Context, r *drivers.ImageRequest) error {
+						loads++
+						if onHost {
+							return nil
+						}
+						if _, err := r.Source(ctx); err != nil {
+							return fmt.Errorf("the image is not on the host: %w", err)
+						}
+						return nil
+					})
+					_, err := imagePrestart(t.Context(), h)
+
+					must.Eq(t, tc.want != ends, loads == 1)
+					if tc.want == waits {
+						must.NoError(t, err)
+						must.Between(t, time.Hour, time.Since(begin), time.Hour+askRetryLimit)
+						must.Between(t, 100, questions, 260) // not all nodes at once, and not too often
+						must.Len(t, 1, events.all)
+						must.StrContains(t, events.texts()[0], "the start waits")
+						must.StrContains(t, events.texts()[0], tc.text)
+						must.StrNotContains(t, events.texts()[0], "RPC Error::")
+						return
+					}
+					must.Eq(t, 1, questions)
+					must.Eq(t, begin, time.Now())
+					must.Len(t, 0, events.all)
+					if tc.want == cacheOnly && onHost {
+						must.NoError(t, err)
+						return
+					}
+					must.ErrorContains(t, err, tc.text)
+					must.StrNotContains(t, err.Error(), "RPC Error::")
+					must.False(t, structs.IsRecoverable(err))
+					var hookErr *hookError
+					must.True(t, errors.As(err, &hookErr))
+					must.Eq(t, structs.TaskDriverFailure, hookErr.taskEvent.Type)
+					must.Eq(t, err.Error(), hookErr.taskEvent.DriverError)
+				})
+			})
+		}
+	}
+}
+
+// A load can take hours, and an administrator can block the image meanwhile. So the servers are
+// asked again after it, by the same rules. A start with the image on the host asks once.
+func TestVMImageHook_AsksAgainAfterALoad(t *testing.T) {
+	ci.Parallel(t)
+	coded := structs.NewErrRPCCoded
+	for name, tc := range map[string]struct {
+		load      time.Duration
+		then      []error // the answers after the first one, the last one stays
+		questions int
+		err       string // "" if the VM starts
+	}{
+		"on the host":         {time.Second, []error{coded(structs.VMImageBlockedCode, imageBlocked)}, 1, ""},
+		"nothing changed":     {30 * time.Minute, []error{nil}, 2, ""},
+		"blocked":             {30 * time.Minute, []error{coded(structs.VMImageBlockedCode, imageBlocked)}, 2, imageBlocked},
+		"blocked, short load": {1001 * time.Millisecond, []error{coded(structs.VMImageBlockedCode, imageBlocked)}, 2, imageBlocked},
+		"the end":             {30 * time.Minute, []error{structs.ErrPermissionDenied}, 2, "Permission denied"},
+		"another image":       {30 * time.Minute, []error{coded(http.StatusNotFound, imageChanged)}, 2, ""},
+		"no right any more":   {30 * time.Minute, []error{coded(structs.VMImageNoSourceCode, "x")}, 2, ""},
+		"no leader, then ok":  {30 * time.Minute, []error{structs.ErrNoLeader, structs.ErrNoLeader, nil}, 4, ""},
+		"no leader, then blocked": {30 * time.Minute,
+			[]error{structs.ErrNoLeader, coded(structs.VMImageBlockedCode, imageBlocked)}, 3, imageBlocked},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				questions, loads := 0, 0
+				h, _ := testImageHook(t, imageServer{func(*structs.VMImageSourceRequest) (*structs.VMImageSource, error) {
+					questions++
+					if questions == 1 {
+						return &structs.VMImageSource{URL: "https://example.com/x"}, nil
+					}
+					return &structs.VMImageSource{URL: "https://example.com/x"}, tc.then[min(questions-2, len(tc.then)-1)]
+				}}, func(context.Context, *drivers.ImageRequest) error {
+					loads++
+					time.Sleep(tc.load)
+					return nil
+				})
+				_, err := imagePrestart(t.Context(), h)
+				must.Eq(t, tc.questions, questions)
+				must.Eq(t, 1, loads)
+				if tc.err == "" {
+					must.NoError(t, err)
+					return
+				}
+				must.ErrorContains(t, err, tc.err)
+				must.False(t, structs.IsRecoverable(err))
+			})
+		})
+	}
+}
+
+// A kill while the servers are asked again ends the wait too, and is no failure.
+func TestVMImageHook_SecondWaitEndsWithItsContext(t *testing.T) {
+	ci.Parallel(t)
+	synctest.Test(t, func(t *testing.T) {
+		questions := 0
+		h, _ := testImageHook(t, imageServer{func(*structs.VMImageSourceRequest) (*structs.VMImageSource, error) {
+			if questions++; questions > 1 {
+				return nil, structs.ErrNoLeader
+			}
+			return &structs.VMImageSource{URL: "https://example.com/x"}, nil
+		}}, func(context.Context, *drivers.ImageRequest) error {
+			time.Sleep(time.Minute)
+			return nil
+		})
+		ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+		defer cancel()
+		begin := time.Now()
+		_, err := imagePrestart(ctx, h)
+		must.NoError(t, err)
+		must.Eq(t, time.Hour, time.Since(begin))
+	})
+}
+
+func TestVMImageHook_ErrorOfTheDriver(t *testing.T) {
+	ci.Parallel(t)
+	for text, tc := range map[string]struct {
+		err         error
+		recoverable bool
+	}{
+		"no space in the pool": {errors.New("no space in the pool"), true},
+		"root_size is smaller": {fmt.Errorf("image: %w", structs.NewRecoverableError(errors.New("root_size is smaller"), false)), false},
+	} {
+		h, _ := testImageHook(t, imageServer{}, func(context.Context, *drivers.ImageRequest) error { return tc.err })
+		resp, err := imagePrestart(t.Context(), h)
+		must.ErrorContains(t, err, "failed to load the image: ")
+		must.ErrorContains(t, err, text)
+		must.Eq(t, tc.recoverable, structs.IsRecoverable(err))
+		must.False(t, resp.Done)
+		var hookErr *hookError
+		must.True(t, errors.As(err, &hookErr))
+		must.Eq(t, structs.TaskDriverFailure, hookErr.taskEvent.Type)
+		must.Eq(t, err.Error(), hookErr.taskEvent.DriverError)
 	}
 }
 
@@ -410,6 +551,13 @@ func imageAlloc(attempts int) *structs.Allocation {
 	return alloc
 }
 
+// testImageConfig is for a task runner of an imageAlloc. The servers give each image.
+func testImageConfig(t *testing.T, alloc *structs.Allocation) (*Config, func()) {
+	conf, cleanup := testTaskRunnerConfig(t, alloc, alloc.Job.TaskGroups[0].Tasks[0].Name)
+	conf.RPCClient = imageServer{}
+	return conf, cleanup
+}
+
 func waitForTask(t *testing.T, tr *TaskRunner, what string, f func(*structs.TaskState) bool) {
 	t.Helper()
 	must.Wait(t, wait.InitialSuccess(
@@ -437,7 +585,7 @@ func eventTypes(ts *structs.TaskState) (out []string) {
 func TestVMImageHook_KillCancels(t *testing.T) {
 	ci.Parallel(t)
 	alloc := imageAlloc(3)
-	conf, cleanup := testTaskRunnerConfig(t, alloc, alloc.Job.TaskGroups[0].Tasks[0].Name)
+	conf, cleanup := testImageConfig(t, alloc)
 	defer cleanup()
 	loading, ended := make(chan struct{}), make(chan struct{})
 	conf.DriverManager = imageDriverManager{conf.DriverManager, func(ctx context.Context, r *drivers.ImageRequest) error {
@@ -505,15 +653,23 @@ func TestVMImageHook_WarnsOfLongEnd(t *testing.T) {
 	}
 }
 
-// Each start asks for the image. A client that attaches to a VM that runs does not, because
-// a source that is gone would end the VM.
+// Each start asks for the image, also if the host has it. A client that attaches to a VM that
+// runs does not: that is no start, and what the servers answer must not end the VM.
 func TestVMImageHook_EachRestart(t *testing.T) {
 	ci.Parallel(t)
 	alloc := imageAlloc(3)
-	conf, cleanup := testTaskRunnerConfig(t, alloc, alloc.Job.TaskGroups[0].Tasks[0].Name)
+	conf, cleanup := testImageConfig(t, alloc)
 	defer cleanup()
 	conf.StateDB = cstate.NewMemDB(conf.Logger)
-	var loads atomic.Int32
+	var loads, questions atomic.Int32
+	var isBlocked atomic.Bool
+	conf.RPCClient = imageServer{func(*structs.VMImageSourceRequest) (*structs.VMImageSource, error) {
+		questions.Add(1)
+		if isBlocked.Load() {
+			return nil, structs.NewErrRPCCoded(structs.VMImageBlockedCode, imageBlocked)
+		}
+		return &structs.VMImageSource{}, nil
+	}}
 	conf.DriverManager = imageDriverManager{conf.DriverManager, func(_ context.Context, r *drivers.ImageRequest) error {
 		loads.Add(1)
 		r.Progress("loading")
@@ -543,6 +699,17 @@ func TestVMImageHook_EachRestart(t *testing.T) {
 	must.NoError(t, tr.Restart(t.Context(), structs.NewTaskEvent(structs.TaskRestartSignal), false))
 	waitForTask(t, tr, "the restart after the attach", func(ts *structs.TaskState) bool { return isRunning(ts) && ts.Restarts == 2 })
 	must.Eq(t, 3, loads.Load())
+	must.Eq(t, 3, questions.Load())
+
+	// The image is blocked while the VM runs. The VM goes on, and does not start again.
+	isBlocked.Store(true)
+	must.NoError(t, tr.Restart(t.Context(), structs.NewTaskEvent(structs.TaskRestartSignal), false))
+	waitForTask(t, tr, "the end", func(ts *structs.TaskState) bool { return ts.State == structs.TaskStateDead && ts.Failed })
+	must.Eq(t, 3, loads.Load())
+	must.Eq(t, 4, questions.Load())
+	must.True(t, slices.ContainsFunc(tr.TaskState().Events, func(e *structs.TaskEvent) bool {
+		return e.Type == structs.TaskDriverFailure && strings.Contains(e.DisplayMessage, imageBlocked)
+	}))
 }
 
 // A client that ends while the image loads leaves a task that waits for its start, and the
@@ -550,7 +717,7 @@ func TestVMImageHook_EachRestart(t *testing.T) {
 func TestVMImageHook_ClientRestart(t *testing.T) {
 	ci.Parallel(t)
 	alloc := imageAlloc(0) // an error would be the end
-	conf, cleanup := testTaskRunnerConfig(t, alloc, alloc.Job.TaskGroups[0].Tasks[0].Name)
+	conf, cleanup := testImageConfig(t, alloc)
 	defer cleanup()
 	db := cstate.NewMemDB(conf.Logger)
 	conf.StateDB = db
@@ -584,61 +751,68 @@ func TestVMImageHook_ClientRestart(t *testing.T) {
 	})
 }
 
-// While the servers have no leader, the restart policy tries again. What the servers refuse
-// is the end at once. Nothing that a client writes down has the address of the image.
+// While no server answers, the start waits and no attempt of the restart policy is used, also
+// if the policy has none. What the servers refuse is the end at once. Nothing that a client
+// writes down has the address of the image.
 func TestVMImageHook_RestartPolicy(t *testing.T) {
 	ci.Parallel(t)
 	const address = "https://images.example.com/x?token=password"
 	for _, tc := range []struct {
 		name    string
 		answers []error // the last one stays
-		loads   int32
 		starts  bool
 	}{
-		{"no leader for a while", []error{structs.ErrNoLeader, structs.ErrNoLeader, nil}, 3, true},
-		{"no leader", []error{structs.ErrNoLeader}, 4, false},
-		{"refused", []error{structs.NewErrRPCCoded(http.StatusForbidden, "not for this namespace")}, 1, false},
+		{"no leader for a while", []error{structs.ErrNoLeader, structs.ErrNotReadyForConsistentReads, nil}, true},
+		{"blocked", []error{structs.NewErrRPCCoded(structs.VMImageBlockedCode, imageBlocked)}, false},
+		{"another image", []error{structs.NewErrRPCCoded(http.StatusNotFound, imageChanged)}, false},
+		{"no right to the source", []error{structs.NewErrRPCCoded(structs.VMImageNoSourceCode, "not for this namespace")}, false},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			alloc := imageAlloc(3)
-			conf, cleanup := testTaskRunnerConfig(t, alloc, alloc.Job.TaskGroups[0].Tasks[0].Name)
-			defer cleanup()
-			var log syncBuffer
-			conf.Logger = hclog.New(&hclog.LoggerOptions{Level: hclog.Trace, Output: &log})
-			db := cstate.NewMemDB(conf.Logger)
-			conf.StateDB = db
-			var loads atomic.Int32
-			conf.DriverManager = imageDriverManager{conf.DriverManager, func(ctx context.Context, r *drivers.ImageRequest) error {
-				r.Progress("loading " + address)
-				_, err := r.Source(ctx)
-				if err != nil {
-					return fmt.Errorf("%s: %w", address, err)
-				}
-				return nil
-			}}
-			conf.RPCClient = imageServer{func(*structs.VMImageSourceRequest) (*structs.VMImageSource, error) {
-				i := int(loads.Add(1)) - 1
-				return &structs.VMImageSource{URL: address}, tc.answers[min(i, len(tc.answers)-1)]
-			}}
-			tr, err := NewTaskRunner(conf)
-			must.NoError(t, err)
-			go tr.Run()
-			defer func() { _ = tr.Kill(context.Background(), structs.NewTaskEvent("cleanup")) }()
-			waitForTask(t, tr, "the end", func(ts *structs.TaskState) bool {
-				return tc.starts && isRunning(ts) || !tc.starts && ts.State == structs.TaskStateDead && ts.Failed
-			})
-			must.Eq(t, tc.loads, loads.Load())
-
-			local, state, err := db.GetTaskRunnerState(alloc.ID, conf.Task.Name)
-			must.NoError(t, err)
-			for _, v := range []any{local, state, tr.TaskState()} {
-				text, err := json.Marshal(v)
+		for _, mode := range []string{structs.RestartPolicyModeFail, structs.RestartPolicyModeDelay} {
+			t.Run(tc.name+", mode "+mode, func(t *testing.T) {
+				alloc := imageAlloc(map[bool]int{false: 3}[tc.starts])
+				alloc.Job.TaskGroups[0].RestartPolicy.Mode = mode
+				conf, cleanup := testImageConfig(t, alloc)
+				defer cleanup()
+				var log syncBuffer
+				conf.Logger = hclog.New(&hclog.LoggerOptions{Level: hclog.Trace, Output: &log})
+				db := cstate.NewMemDB(conf.Logger)
+				conf.StateDB = db
+				var questions atomic.Int32
+				conf.DriverManager = imageDriverManager{conf.DriverManager, func(ctx context.Context, r *drivers.ImageRequest) error {
+					r.Progress("loading " + address)
+					_, err := r.Source(ctx)
+					if err != nil {
+						return fmt.Errorf("%s: %w", address, err)
+					}
+					return nil
+				}}
+				conf.RPCClient = imageServer{func(*structs.VMImageSourceRequest) (*structs.VMImageSource, error) {
+					i := int(questions.Add(1)) - 1
+					return &structs.VMImageSource{URL: address}, tc.answers[min(i, len(tc.answers)-1)]
+				}}
+				tr, err := NewTaskRunner(conf)
 				must.NoError(t, err)
-				must.StrNotContains(t, string(text), "password")
-			}
-			must.StrContains(t, log.String(), "loading <address>") // the test reads the right log
-			must.StrNotContains(t, log.String(), "password")
-		})
+				go tr.Run()
+				defer func() { _ = tr.Kill(context.Background(), structs.NewTaskEvent("cleanup")) }()
+				waitForTask(t, tr, "the end", func(ts *structs.TaskState) bool {
+					return tc.starts && isRunning(ts) || !tc.starts && ts.State == structs.TaskStateDead && ts.Failed
+				})
+				must.Eq(t, len(tc.answers), int(questions.Load()))
+				must.Eq(t, 0, tr.TaskState().Restarts)
+
+				local, state, err := db.GetTaskRunnerState(alloc.ID, conf.Task.Name)
+				must.NoError(t, err)
+				for _, v := range []any{local, state, tr.TaskState()} {
+					text, err := json.Marshal(v)
+					must.NoError(t, err)
+					must.StrNotContains(t, string(text), "password")
+				}
+				if tc.starts {
+					must.StrContains(t, log.String(), "loading <address>") // the test reads the right log
+				}
+				must.StrNotContains(t, log.String(), "password")
+			})
+		}
 	}
 }
 
@@ -647,7 +821,7 @@ func TestVMImageHook_RestartPolicy(t *testing.T) {
 func TestTaskRunner_replaceEvent(t *testing.T) {
 	ci.Parallel(t)
 	alloc := imageAlloc(0)
-	conf, cleanup := testTaskRunnerConfig(t, alloc, alloc.Job.TaskGroups[0].Tasks[0].Name)
+	conf, cleanup := testImageConfig(t, alloc)
 	defer cleanup()
 	conf.DriverManager = imageDriverManager{Manager: conf.DriverManager}
 	db := cstate.NewMemDB(conf.Logger)

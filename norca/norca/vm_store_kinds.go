@@ -24,7 +24,7 @@ const vmStoreKindSchema = `{
   "properties": {
     "spec": {
       "type": "object",
-      "required": ["use", "type", "image"],
+      "required": ["use", "type"],
       "properties": {
         "use": {"type": "string", "enum": ["images"]},
         "type": {"type": "string", "enum": ["https"]},
@@ -32,7 +32,6 @@ const vmStoreKindSchema = `{
         "default": {"type": "boolean", "default": false},
         "image": {
           "type": "object",
-          "minProperties": 1,
           "maxProperties": 1000,
           "additionalProperties": {
             "type": "object",
@@ -44,7 +43,8 @@ const vmStoreKindSchema = `{
             },
             "additionalProperties": false
           }
-        }
+        },
+        "blocked": {"type": "array", "maxItems": 1000, "items": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}}
       },
       "additionalProperties": false
     },

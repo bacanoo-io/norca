@@ -1446,6 +1446,7 @@ func (s *Server) setupDeploymentWatcher() error {
 		deploymentwatcher.CrossDeploymentUpdateBatchDuration,
 	)
 	s.deploymentWatcher.SetAutoRevertAnyStable(s.config.AutoRevertAnyStable)
+	s.deploymentWatcher.SetRevertRefusal(s.blockedRevert)
 
 	return nil
 }
@@ -1645,6 +1646,7 @@ func (s *Server) setupRpcServer(server *rpc.Server, ctx *RPCContext) {
 	_ = server.Register(NewStatusEndpoint(s, ctx))
 	_ = server.Register(NewSystemEndpoint(s, ctx))
 	_ = server.Register(NewVariablesEndpoint(s, ctx, s.encrypter))
+	_ = server.Register(NewVMEndpoint(s, ctx))
 
 	// Register non-streaming
 

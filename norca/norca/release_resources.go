@@ -740,6 +740,7 @@ func (op *releaseOp) applyResourceRPC(res *structs.ReleaseResource, index *uint6
 		if err == nil && reply.Object != nil {
 			out.index = reply.Object.ModifyIndex
 		}
+		out.warnings = strings.Join(reply.Warnings, "; ")
 		return out, err
 	case structs.ReleaseResourceJob:
 		j := res.Job.Copy()

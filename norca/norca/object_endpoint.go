@@ -1020,6 +1020,7 @@ func (c *CustomObject) Apply(args *structs.CustomObjectApplyRequest, reply *stru
 	}
 
 	namespace := args.RequestNamespace()
+	var vmStoreWarnings []string
 	w := &objectWrite{
 		args:         args,
 		group:        in.Group,
@@ -1160,6 +1161,9 @@ func (c *CustomObject) Apply(args *structs.CustomObjectApplyRequest, reply *stru
 				if err := checkVMStoreApply(snap, obj); err != nil {
 					return nil, "", err
 				}
+				if vmStoreWarnings, err = blockedVMImageWarnings(snap, obj.Name, existing, obj, false); err != nil {
+					return nil, "", err
+				}
 			}
 			return obj, operation, nil
 		},
@@ -1171,7 +1175,11 @@ func (c *CustomObject) Apply(args *structs.CustomObjectApplyRequest, reply *stru
 		}
 		defer unlock()
 	}
-	return c.writeObject(w, reply)
+	if err := c.writeObject(w, reply); err != nil {
+		return err
+	}
+	reply.Warnings = append(reply.Warnings, vmStoreWarnings...)
+	return nil
 }
 
 // UpdateStatus replaces the status of an object. The spec, the metadata and

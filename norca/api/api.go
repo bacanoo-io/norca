@@ -165,8 +165,9 @@ type WriteMeta struct {
 	RequestTime time.Duration
 
 	// Warnings returned by the server for the write, from the
-	// X-Nomad-Warnings header. Norca returns the warnings of admission
-	// policies and webhooks for Variables writes here.
+	// X-Nomad-Warnings header. Norca returns the warnings for the writes of
+	// variables and objects here, also those of admission policies and
+	// webhooks.
 	Warnings []string
 }
 

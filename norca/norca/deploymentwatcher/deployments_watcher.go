@@ -106,6 +106,10 @@ type Watcher struct {
 	// allocations of a task group, nil for never (Norca, SetNodeIsComing).
 	nodeIsComing func(namespace, job, group string) bool
 
+	// revertRefusal says why the servers do not register a version again in place of
+	// the current one, "" if they do. It is nil for always (Norca, SetRevertRefusal).
+	revertRefusal func(current, target *structs.Job) string
+
 	// watchers is the set of active watchers, one per deployment
 	watchers map[string]*deploymentWatcher
 
@@ -166,6 +170,15 @@ func (w *Watcher) SetNodeIsComing(isComing func(namespace, job, group string) bo
 	w.l.Lock()
 	defer w.l.Unlock()
 	w.nodeIsComing = isComing
+}
+
+// SetRevertRefusal sets what says why an automatic revert must not go to a version: the
+// deployment then fails without it, and its description has the reason (Norca). It is to be
+// set before the watcher is enabled.
+func (w *Watcher) SetRevertRefusal(refusal func(current, target *structs.Job) string) {
+	w.l.Lock()
+	defer w.l.Unlock()
+	w.revertRefusal = refusal
 }
 
 // SetEnabled is used to control if the watcher is enabled. The watcher
@@ -359,7 +372,7 @@ func (w *Watcher) addLocked(d *structs.Deployment) (*deploymentWatcher, error) {
 	}
 
 	watcher := newDeploymentWatcher(w.ctx, &w.work, w.queryLimiter, w.logger, w.state, d, job,
-		w, w.autoRevertAnyStable, w.nodeIsComing)
+		w, w.autoRevertAnyStable, w.nodeIsComing, w.revertRefusal)
 	w.watchers[d.ID] = watcher
 	return watcher, nil
 }

@@ -52,13 +52,24 @@ type JobEvalDispatcher interface {
 	RunningChildren(job *structs.Job) (bool, error)
 
 	// SkipLaunch notes that a launch of the job was skipped, so that a new leader does
-	// not make up for it (Norca).
-	SkipLaunch(job *structs.Job, launch time.Time) error
+	// not make up for it (Norca). The reason is for the event, "" if an instance still runs.
+	SkipLaunch(job *structs.Job, launch time.Time, reason string) error
 }
 
 // DispatchJob creates an evaluation for the passed job and commits both the
 // evaluation and the job to the raft log. It returns the eval.
+//
+// An instance with a VM whose image is blocked is refused with a *blockedVMImageError
+// (Norca).
 func (s *Server) DispatchJob(job *structs.Job) (*structs.Evaluation, error) {
+	snap, err := s.State().Snapshot()
+	if err != nil {
+		return nil, err
+	}
+	if err := checkBlockedVMImages(snap, nil, job, false); err != nil {
+		return nil, err
+	}
+
 	now := time.Now().UTC().UnixNano()
 	eval := &structs.Evaluation{
 		ID:          uuid.Generate(),
@@ -93,9 +104,9 @@ func (s *Server) DispatchJob(job *structs.Job) (*structs.Evaluation, error) {
 }
 
 // SkipLaunch commits a skipped launch to the raft log.
-func (s *Server) SkipLaunch(job *structs.Job, launch time.Time) error {
+func (s *Server) SkipLaunch(job *structs.Job, launch time.Time, reason string) error {
 	resp, _, err := s.raftApply(structs.PeriodicLaunchSkipRequestType|structs.IgnoreUnknownTypeFlag, &structs.PeriodicLaunchSkipRequest{
-		JobID: job.ID, Launch: launch, WriteRequest: structs.WriteRequest{Region: s.config.Region, Namespace: job.Namespace}})
+		JobID: job.ID, Launch: launch, Reason: reason, WriteRequest: structs.WriteRequest{Region: s.config.Region, Namespace: job.Namespace}})
 	if err != nil {
 		return err
 	}
@@ -381,11 +392,19 @@ func (p *PeriodicDispatch) dispatch(job *structs.Job, launchTime time.Time) {
 	switch {
 	case job == nil:
 	case isSkipped:
-		if err := p.dispatcher.SkipLaunch(job, launchTime); err != nil {
-			p.logger.Error("failed to note a skipped launch", "job_id", job.ID, "namespace", job.Namespace, "error", err)
-		}
+		p.skipLaunch(job, launchTime, "")
 	default:
-		p.createEval(job, launchTime)
+		_, err := p.createEval(job, launchTime)
+		if blocked, ok := errors.AsType[*blockedVMImageError](err); ok {
+			p.skipLaunch(job, launchTime, blocked.Error())
+		}
+	}
+}
+
+// skipLaunch notes a skipped launch, which also makes its event.
+func (p *PeriodicDispatch) skipLaunch(job *structs.Job, launch time.Time, reason string) {
+	if err := p.dispatcher.SkipLaunch(job, launch, reason); err != nil {
+		p.logger.Error("failed to note a skipped launch", "job_id", job.ID, "namespace", job.Namespace, "error", err)
 	}
 }
 

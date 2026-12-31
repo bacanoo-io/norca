@@ -18,6 +18,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/command/agent"
 	"github.com/mitchellh/cli"
 	"github.com/shoenig/test/must"
+	"github.com/shoenig/test/wait"
 )
 
 func TestObjectCommands_Implements(t *testing.T) {
@@ -514,5 +515,39 @@ func TestParseObjectScaleArgs(t *testing.T) {
 	for _, bad := range [][]string{{}, {"db.example.com/PG"}, {"db.example.com/PG/billing", "x"}, {"a/b/c", "1", "2"}} {
 		_, _, _, _, err := parseObjectScaleArgs(bad)
 		must.Error(t, err, must.Sprint(bad))
+	}
+}
+
+// "object apply" and "object delete" show the warnings of the servers, also in a dry run,
+// and end well.
+func TestObjectCommands_Warnings(t *testing.T) {
+	ci.Parallel(t)
+	srv, client, url := testServer(t, false, nil)
+	defer srv.Shutdown()
+	must.Wait(t, wait.InitialSuccess(wait.ErrorFunc(func() error {
+		_, _, err := client.ObjectKinds().Info("vm.norca.io", "VMStore", nil)
+		return err
+	}), wait.Timeout(20*time.Second), wait.Gap(20*time.Millisecond)))
+
+	digest := "sha256:" + strings.Repeat("a", 64)
+	path := filepath.Join(t.TempDir(), "company.json")
+	must.NoError(t, os.WriteFile(path, []byte(`{"Group": "vm.norca.io", "Kind": "VMStore", "Name": "company", "Spec": {
+  "use": "images", "type": "https", "blocked": ["`+digest+`"],
+  "image": {"debian-13": {"url": "https://example.com/x", "checksum": "`+digest+`"}}}}`), 0o600))
+	for _, tc := range []struct {
+		command func(Meta) cli.Command
+		args    []string
+		warning string
+	}{
+		{func(m Meta) cli.Command { return &ObjectApplyCommand{Meta: m} }, []string{"-json", "-dry-run", path}, "debian-13"},
+		{func(m Meta) cli.Command { return &ObjectApplyCommand{Meta: m} }, []string{"-json", path}, "debian-13"},
+		{func(m Meta) cli.Command { return &ObjectDeleteCommand{Meta: m} }, []string{"-dry-run", "vm.norca.io/VMStore", "company"}, digest},
+		{func(m Meta) cli.Command { return &ObjectDeleteCommand{Meta: m} }, []string{"vm.norca.io/VMStore", "company"}, digest},
+	} {
+		ui := cli.NewMockUi()
+		code := tc.command(Meta{Ui: ui}).Run(append([]string{"-address", url}, tc.args...))
+		must.Eq(t, 0, code, must.Sprint(ui.ErrorWriter.String()))
+		must.StrContains(t, ui.ErrorWriter.String(), "Object Warnings")
+		must.StrContains(t, ui.ErrorWriter.String(), tc.warning)
 	}
 }
