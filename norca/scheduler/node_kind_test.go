@@ -84,6 +84,8 @@ func TestNodeKind_Meets_Once(t *testing.T) {
 	must.False(t, ask("linux", memory(">=", "8001")))
 	must.False(t, ask("linux", memory(">=", "8000"), memory("<", "8000")))
 	must.True(t, ask("linux", memory("<", "8000")))
+	must.True(t, ask("linux", memory(">=", "4000")))
+	must.False(t, ask("linux", memory("<", "4000")))
 
 	// Without the nodes that gave them, only an answer that is known stays the same
 	large.Attributes["memory.totalbytes"] = "4000"

@@ -80,8 +80,10 @@ func collectBlocked(snap *state.StateSnapshot, evals []*structs.Evaluation) map[
 			if u.Unverifiable == "" {
 				u.Unverifiable = filteredForNewNodes(job, tg, metric)
 			}
-			if c := namingNode(job, tg); c != nil && u.Unverifiable == "" {
-				u.Unverifiable = c.String() // the node that it waits for has no room, or is not there
+			if all := constraintsOf(job, tg); u.Unverifiable == "" {
+				if i := slices.IndexFunc(all, scheduler.NamesOneNode); i >= 0 {
+					u.Unverifiable = all[i].String() // the node that it waits for has no room
+				}
 			}
 			u.NoNewNode = u.Unverifiable != "" && noNewNodeHelps(job, tg, metric)
 			u.IneligibleGroups = ineligibleNodeGroups(eval, job, tg, groupNodes, scheduler.NodeEnforcesPolicies(snap, job, tg))
@@ -382,7 +384,7 @@ func filteredForNewNodes(job *structs.Job, tg *structs.TaskGroup, metric *struct
 // the quota, a volume that is not there or is in use, or the allocations that a colocate
 // rule asks for.
 func noNewNodeHelps(job *structs.Job, tg *structs.TaskGroup, metric *structs.AllocMetric) bool {
-	if namingNode(job, tg) != nil ||
+	if slices.ContainsFunc(constraintsOf(job, tg), scheduler.NamesNode) ||
 		slices.ContainsFunc(tg.Colocate, func(rule *structs.AllocAffinity) bool { return rule.Required }) {
 		return true
 	}
@@ -393,16 +395,6 @@ func noNewNodeHelps(job *structs.Job, tg *structs.TaskGroup, metric *structs.All
 		}
 	}
 	return false
-}
-
-// namingNode returns a constraint of the work that asks for one of the nodes that it names, nil
-// without one.
-func namingNode(job *structs.Job, tg *structs.TaskGroup) *structs.Constraint {
-	constraints := constraintsOf(job, tg)
-	if i := slices.IndexFunc(constraints, scheduler.NamesNode); i >= 0 {
-		return constraints[i]
-	}
-	return nil
 }
 
 // constraintsOf returns the constraints of the task group, those of its job and its tasks included.

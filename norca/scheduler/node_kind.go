@@ -123,6 +123,16 @@ func NamesNode(c *structs.Constraint) bool {
 	return false
 }
 
+// NamesOneNode returns whether the constraint asks for a single node, by its name. Node scaling
+// numbers its machines, so a list of names can have the one of a machine that is still to come.
+func NamesOneNode(c *structs.Constraint) bool {
+	switch c.Operand {
+	case structs.ConstraintSetContains, structs.ConstraintSetContainsAll, structs.ConstraintSetContainsAny:
+		return NamesNode(c) && !strings.Contains(c.LTarget+c.RTarget, ",")
+	}
+	return NamesNode(c)
+}
+
 // asksForOwnValue returns whether the constraint compares a name of a node, or a value that
 // node scaling gave to one machine, with a literal, and not with another value of the same node.
 func asksForOwnValue(c *structs.Constraint) bool {

@@ -474,7 +474,7 @@ func TestIneligibleNodeGroups_OutsideClass(t *testing.T) {
 }
 
 // Work that names a node waits for that one: no new node takes it, also when the node is there
-// and has no room.
+// and has no room. A list can name one that is still to come.
 func TestCollectBlocked_NamesNode(t *testing.T) {
 	ci.Parallel(t)
 	for name, tc := range map[string]struct {
@@ -482,7 +482,8 @@ func TestCollectBlocked_NamesNode(t *testing.T) {
 		isDemand   bool
 	}{
 		"the instance":     {&structs.Constraint{LTarget: "${meta.norca.instance}", RTarget: "workers-1", Operand: "="}, false},
-		"one of instances": {&structs.Constraint{LTarget: "workers-1,workers-2", RTarget: "${meta.norca.instance}", Operand: structs.ConstraintSetContains}, false},
+		"a list of one":    {&structs.Constraint{LTarget: "${meta.norca.instance}", RTarget: "workers-1", Operand: structs.ConstraintSetContainsAny}, false},
+		"one of instances": {&structs.Constraint{LTarget: "workers-1,workers-3", RTarget: "${meta.norca.instance}", Operand: structs.ConstraintSetContains}, true},
 		"the name":         {&structs.Constraint{LTarget: "${node.unique.name}", RTarget: "workers-1", Operand: "="}, false},
 		"the cgroups":      {&structs.Constraint{LTarget: "${attr.unique.cgroup.version}", RTarget: "v2", Operand: "="}, true},
 		"another instance": {&structs.Constraint{LTarget: "${meta.norca.instance}", RTarget: "workers-2", Operand: "!="}, true},
