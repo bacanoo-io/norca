@@ -196,13 +196,16 @@ func TestTaskConfig_RoundTrip(t *testing.T) {
 			Mode: NetIsolationModeGroup, Path: "/ns", Labels: map[string]string{"c": "3"},
 			HostsConfig: &HostsConfig{Hostname: "h", Address: "10.0.0.2"},
 		},
-		DNS: &DNSConfig{Servers: []string{"1.1.1.1"}, Searches: []string{"x"}, Options: []string{"y"}},
+		DNS:     &DNSConfig{Servers: []string{"1.1.1.1"}, Searches: []string{"x"}, Options: []string{"y"}},
+		Cluster: "history",
 	}
 	v := reflect.ValueOf(*config)
 	for i := range v.NumField() {
 		must.False(t, v.Field(i).IsZero(), must.Sprintf("the test has no value for %s", v.Type().Field(i).Name))
 	}
-	must.Eq(t, config, taskConfigFromProto(taskConfigToProto(config)))
+	got := taskConfigFromProto(taskConfigToProto(config))
+	config.Cluster = "" // only for drivers in the client
+	must.Eq(t, config, got)
 }
 
 // A driver measures the memory of a task alone, or nothing.

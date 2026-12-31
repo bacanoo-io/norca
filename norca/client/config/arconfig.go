@@ -120,6 +120,10 @@ type AllocRunnerConfig struct {
 	// this machine, whatever its drivers can tell: the machine was started after all that is
 	// known of it. Empty when that is not sure (Norca).
 	EndedWithMachine string
+
+	// ClusterLineage returns the history of the cluster that the client is of, empty while it
+	// has none (structs.ClusterMetadata.Lineage). It can be nil (Norca).
+	ClusterLineage func() string
 }
 
 // PrevAllocWatcher allows AllocRunners to wait for a previous allocation to

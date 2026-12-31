@@ -234,6 +234,9 @@ type allocRunner struct {
 	// endedWithMachine is config.AllocRunnerConfig.EndedWithMachine
 	endedWithMachine string
 
+	// clusterLineage is config.AllocRunnerConfig.ClusterLineage
+	clusterLineage func() string
+
 	// namespaceCreated is set when the network hook created the network
 	// namespace of the alloc (Norca, network_namespace_restart.go).
 	namespaceCreated atomic.Bool
@@ -296,6 +299,7 @@ func NewAllocRunner(config *config.AllocRunnerConfig) (interfaces.AllocRunner, e
 		getter:                   config.Getter,
 		stateLost:                config.StateLost,
 		endedWithMachine:         config.EndedWithMachine,
+		clusterLineage:           config.ClusterLineage,
 		hookResources:            cstructs.NewAllocHookResources(),
 	}
 
@@ -379,6 +383,7 @@ func (ar *allocRunner) initTaskRunners(tasks []*structs.Task) error {
 			AllocHookResources:  ar.hookResources,
 			RPCClient:           ar.taskRPCClient,
 			ServersGoneCh:       ar.serversGone.gone,
+			ClusterLineage:      ar.clusterLineage,
 			Starts:              func() { ar.checks.taskStarts(task.Name) },
 		}
 
