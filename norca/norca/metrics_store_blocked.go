@@ -336,7 +336,8 @@ const computedClassIneligible = "computed class ineligible"
 // a new node of a group passes: distinct_hosts (it runs nothing of the job
 // yet), a distinct_property (counted by the demand), a constraint on
 // ${node.class} that the demand checks against the class of each group, and
-// the computed class of a node skipped after another of its class failed. Any
+// the computed class of a node skipped after another of its class failed. A
+// network policy is one only beside a distinct_*: some nodes can enforce it. Any
 // other reason (an attribute or meta, a driver, a device, a host volume, a CSI
 // volume or plugin, a network, a colocate or separate rule, a quota) would
 // stop a new node the same way.
@@ -364,12 +365,15 @@ func filteredForNewNodes(job *structs.Job, tg *structs.TaskGroup, metric *struct
 		reasons = append(reasons, reason)
 	}
 	slices.Sort(reasons)
+	isDistinct := func(reason string) bool {
+		return reason == structs.ConstraintDistinctHosts || strings.HasPrefix(reason, structs.ConstraintDistinctProperty+":")
+	}
+	hasDistinct := slices.ContainsFunc(reasons, isDistinct)
 	for _, reason := range reasons {
 		switch {
-		case reason == structs.ConstraintDistinctHosts,
-			reason == computedClassIneligible,
-			strings.HasPrefix(reason, structs.ConstraintDistinctProperty+":"),
-			classes[reason]:
+		case isDistinct(reason), reason == computedClassIneligible, classes[reason],
+			// The nodes that a distinct_* filters have passed the network policies
+			hasDistinct && structs.NetworkPolicyFiltered(reason):
 			continue
 		}
 		return "every node was filtered out for a reason a new node would have too: " + reason

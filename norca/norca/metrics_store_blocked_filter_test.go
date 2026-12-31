@@ -27,6 +27,7 @@ func TestFilteredForNewNodes(t *testing.T) {
 	job := mock.Job()
 	tg := job.TaskGroups[0]
 	tg.Constraints = append(tg.Constraints, &structs.Constraint{LTarget: "${node.class}", Operand: "=", RTarget: "gpu"})
+	_, noNftables := structs.NetworkPolicyNodeCanEnforce(&structs.Node{}, "bridge")
 
 	cases := []struct {
 		name   string
@@ -56,6 +57,16 @@ func TestFilteredForNewNodes(t *testing.T) {
 				structs.ConstraintDistinctHosts: 1, "missing drivers": 2,
 			},
 		}, "missing drivers"},
+		{"a network policy", structs.AllocMetric{
+			NodesEvaluated: 3, NodesFiltered: 3, ConstraintFiltered: map[string]int{noNftables: 3},
+		}, noNftables},
+		{"a network policy, and distinct_hosts on a node that can enforce it", structs.AllocMetric{
+			NodesEvaluated: 3, NodesFiltered: 3, ConstraintFiltered: map[string]int{noNftables: 2, structs.ConstraintDistinctHosts: 1},
+		}, ""},
+		{"a network policy, and distinct_property on a node that can enforce it", structs.AllocMetric{
+			NodesEvaluated: 3, NodesFiltered: 3, ConstraintFiltered: map[string]int{noNftables: 2,
+				"distinct_property: ${meta.rack}=r1 used by 1 allocs": 1},
+		}, ""},
 		{"missing devices", structs.AllocMetric{
 			NodesEvaluated: 1, NodesFiltered: 1, ConstraintFiltered: map[string]int{"missing devices": 1},
 		}, "missing devices"},
