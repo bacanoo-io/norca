@@ -839,13 +839,42 @@ func TestSetCPUs(t *testing.T) {
 }
 
 func TestAgent_Shutdown(t *testing.T) {
-	_, h, _ := testHypervisor(t)
+	f, h, _ := testHypervisor(t)
 	s := testSpec(t)
 	s.GuestAgent = true
 	must.NoError(t, h.Define(t.Context(), s))
 	must.NoError(t, h.Start(t.Context(), s.ID))
 	must.NoError(t, h.ShutdownGuest(t.Context(), s.ID))
 	mustEnd(t, h, s.ID, virt.ReasonShutdown)
+
+	// The guest can be gone before libvirt has read the answer. That is another error, and
+	// libvirt also has it for a command that the agent refused.
+	real := f.daemon.host
+	noAnswer := &golibvirt.Error{Code: uint32(golibvirt.ErrAgentCommandTimeout), Message: "no answer"}
+	for name, tc := range map[string]struct {
+		answer            *golibvirt.Error
+		isGone, isRefused bool
+	}{
+		"gone":             {errInternal, true, false},
+		"refused":          {errInternal, false, true},
+		"still shuts down": {noAnswer, false, false},
+	} {
+		s := testSpec(t)
+		s.GuestAgent = true
+		must.NoError(t, h.Define(t.Context(), s))
+		must.NoError(t, h.Start(t.Context(), s.ID))
+		f.daemon.host = func(proc uint32, args []byte) ([]byte, *golibvirt.Error) {
+			if proc != callAgent || !strings.Contains(string(args), "guest-shutdown") {
+				return real(proc, args)
+			}
+			if tc.isGone {
+				real(proc, args)
+			}
+			return nil, tc.answer
+		}
+		err := h.ShutdownGuest(t.Context(), s.ID)
+		must.Eq(t, tc.isRefused, err != nil, must.Sprint(name, err))
+	}
 
 	// Without an agent it is an error, so the caller takes another way.
 	silent, _ := startVM(t, h)

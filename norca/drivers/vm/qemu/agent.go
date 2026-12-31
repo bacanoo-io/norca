@@ -47,6 +47,9 @@ func (h *Hypervisor) ShutdownGuest(ctx context.Context, id virt.VMID) error {
 		if hasCode(err, golibvirt.ErrAgentUnresponsive) || hasCode(err, golibvirt.ErrAgentCommandTimeout) {
 			return nil
 		}
+		if isAnswer(err) && tellAgent(l, dom, agentPing) != nil {
+			return nil // the guest was gone before libvirt had read an answer
+		}
 		return err
 	}))
 }
