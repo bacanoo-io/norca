@@ -26,15 +26,29 @@ import (
 // needs alloc-exec in the allocation's namespace here too, so that only the
 // one who could exec learns the names.
 func (a *Alloc) CheckExecBoundPolicies(args *structs.AllocSpecificRequest, reply *structs.GenericResponse) error {
+	return a.checkBoundPolicies("Alloc.CheckExecBoundPolicies", "check_exec_bound_policies",
+		acl.NamespaceCapabilityAllocExec, a.srv.execBoundPoliciesDenied, args, reply)
+}
+
+// boundPoliciesDenied is the form of execBoundPoliciesDenied and
+// consoleBoundPoliciesDenied.
+type boundPoliciesDenied func(*state.StateSnapshot, *acl.ACL, *structs.AuthenticatedIdentity,
+	*structs.Allocation) (denied, err error)
+
+// checkBoundPolicies answers a client that asks with method if its caller,
+// who needs the capability, may use what denied is for.
+func (a *Alloc) checkBoundPolicies(method, metric, capability string, denied boundPoliciesDenied,
+	args *structs.AllocSpecificRequest, reply *structs.GenericResponse) error {
+
 	authErr := a.srv.Authenticate(a.ctx, args)
-	if done, err := a.srv.forward("Alloc.CheckExecBoundPolicies", args, args, reply); done {
+	if done, err := a.srv.forward(method, args, args, reply); done {
 		return err
 	}
 	a.srv.MeasureRPCRate("alloc", structs.RateMetricRead, args)
 	if authErr != nil {
 		return structs.ErrPermissionDenied
 	}
-	defer metrics.MeasureSince([]string{"server", "alloc", "check_exec_bound_policies"}, time.Now())
+	defer metrics.MeasureSince([]string{"server", "alloc", metric}, time.Now())
 
 	aclObj, err := a.srv.ResolveACL(args)
 	if err != nil {
@@ -48,15 +62,15 @@ func (a *Alloc) CheckExecBoundPolicies(args *structs.AllocSpecificRequest, reply
 	if err != nil {
 		return err
 	}
-	if aclObj != nil && !aclObj.AllowNsOp(alloc.Namespace, acl.NamespaceCapabilityAllocExec) {
+	if aclObj != nil && !aclObj.AllowNsOp(alloc.Namespace, capability) {
 		return structs.ErrPermissionDenied
 	}
-	denied, err := a.srv.execBoundPoliciesDenied(snap, aclObj, args.GetIdentity(), alloc)
+	refusal, err := denied(snap, aclObj, args.GetIdentity(), alloc)
 	if err != nil {
 		return err
 	}
-	if denied != nil {
-		return structs.NewErrRPCCoded(http.StatusForbidden, denied.Error())
+	if refusal != nil {
+		return structs.NewErrRPCCoded(http.StatusForbidden, refusal.Error())
 	}
 	return nil
 }
@@ -72,6 +86,15 @@ func (a *Alloc) CheckExecBoundPolicies(args *structs.AllocSpecificRequest, reply
 // the state. aclObj is nil when ACLs are disabled.
 func (s *Server) execBoundPoliciesDenied(snap *state.StateSnapshot, aclObj *acl.ACL,
 	identity *structs.AuthenticatedIdentity, alloc *structs.Allocation) (denied, err error) {
+
+	return s.boundPoliciesDenied(snap, aclObj, identity, alloc, "a command run in it", "exec into it")
+}
+
+// boundPoliciesDenied is execBoundPoliciesDenied for any login at a task. The
+// error says that user can use the policies, and that action needs a token
+// that holds them.
+func (s *Server) boundPoliciesDenied(snap *state.StateSnapshot, aclObj *acl.ACL,
+	identity *structs.AuthenticatedIdentity, alloc *structs.Allocation, user, action string) (denied, err error) {
 
 	if aclObj == nil || aclObj.IsManagement() {
 		return nil, nil
@@ -89,6 +112,6 @@ func (s *Server) execBoundPoliciesDenied(snap *state.StateSnapshot, aclObj *acl.
 	if boundID != alloc.Job.ID {
 		to = fmt.Sprintf("the parent job %q of its job %q", boundID, alloc.Job.ID)
 	}
-	return fmt.Errorf("%w: allocation %q runs with the ACL policies bound to %s, and a command run in it can use them, so exec into it needs a token that holds them; the token doesn't hold %s",
-		structs.ErrPermissionDenied, alloc.ID, to, strings.Join(missing, ", ")), nil
+	return fmt.Errorf("%w: allocation %q runs with the ACL policies bound to %s, and %s can use them, so %s needs a token that holds them; the token doesn't hold %s",
+		structs.ErrPermissionDenied, alloc.ID, to, user, action, strings.Join(missing, ", ")), nil
 }

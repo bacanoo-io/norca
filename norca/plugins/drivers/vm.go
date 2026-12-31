@@ -5,6 +5,8 @@ package drivers
 
 import (
 	"context"
+	"errors"
+	"io"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
@@ -64,6 +66,29 @@ type ReadinessReporter interface {
 	// the task. If the time for a deployment runs out, the user reads it in an event, so it is
 	// short and holds nothing secret.
 	TaskReady(taskID string) (bool, error)
+}
+
+// The errors of a ConsoleOpener.
+var (
+	ErrNoConsole    = errors.New("only a VM has a console")
+	ErrConsoleInUse = errors.New("the console is in use")
+	ErrConsoleTaken = errors.New("another client has taken over the console")
+)
+
+// ConsoleOpener is a driver whose tasks have a console, at which a user can log in. It is no
+// part of the protocol of external driver plugins.
+type ConsoleOpener interface {
+	// OpenConsole returns the console of a task that runs. ctx is for the opening only. One
+	// client at a time has it. A second one gets ErrConsoleInUse, unless it takes over: then
+	// the first one gets ErrConsoleTaken when it reads.
+	//
+	// Reading begins with the last output of before. A reader that is slow misses a part of
+	// the output, and a line says so. It gets io.EOF when the VM has ended. Close ends each
+	// call that waits. What was read or written must not get into an error or a log.
+	//
+	// The error is ErrNoConsole if the task cannot have a console, and ErrTaskNotFound if it
+	// does not run.
+	OpenConsole(ctx context.Context, taskID string, takeOver bool) (io.ReadWriteCloser, error)
 }
 
 // StrayStopper is a driver whose tasks can outlive all that the client knows of them, such as

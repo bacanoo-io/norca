@@ -193,6 +193,21 @@ type AllocExecRequest struct {
 	structs.QueryOptions
 }
 
+// AllocConsoleRequest is the first message of the streaming RPC
+// Allocations.Console, which opens the console of a VM. The messages after it
+// are those of an exec session.
+type AllocConsoleRequest struct {
+	// AllocID and Task name the VM.
+	AllocID string
+	Task    string
+
+	// TakeOver ends the session of another client that has the console now.
+	// Without it such a console is refused.
+	TakeOver bool
+
+	structs.QueryOptions
+}
+
 // AllocSnapshotRequest is the request of the AllocSnapshotRPCMethod streaming
 // RPC (alloc_snapshot.go). It is in this file so that it gets a generated
 // codec: without one, a release build (tag codegen_generated) encodes it with

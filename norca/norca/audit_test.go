@@ -33,7 +33,7 @@ type auditSink struct {
 }
 
 func (s *auditSink) Accept(name string, level hclog.Level, msg string, args ...any) {
-	if msg != "operator write call" && msg != "autoscaler record" {
+	if msg != "operator write call" && msg != "autoscaler record" && msg != "console of a VM" {
 		return
 	}
 	s.mu.Lock()

@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1991,6 +1992,22 @@ func (tr *TaskRunner) TaskExecHandler() drivermanager.TaskExecHandler {
 		return nil
 	}
 	return handle.ExecStreaming
+}
+
+// Console returns the call that opens the console of the VM that runs then. The
+// error is drivers.ErrNoConsole if the driver has no VMs.
+func (tr *TaskRunner) Console() (drivermanager.TaskConsoleOpener, error) {
+	opener, ok := tr.driver.(drivers.ConsoleOpener)
+	if !ok {
+		return nil, drivers.ErrNoConsole
+	}
+	return func(ctx context.Context, takeOver bool) (io.ReadWriteCloser, error) {
+		handle := tr.getDriverHandle()
+		if handle == nil {
+			return nil, drivers.ErrTaskNotFound
+		}
+		return opener.OpenConsole(ctx, handle.ID(), takeOver)
+	}, nil
 }
 
 func (tr *TaskRunner) DriverCapabilities() (*drivers.Capabilities, error) {
