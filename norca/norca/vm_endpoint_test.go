@@ -58,11 +58,11 @@ func newVMAlloc(job *structs.Job, node *structs.Node) *structs.Allocation {
 	return alloc
 }
 
-// Two refusals for the node of the allocation. The client knows them by the
-// first words.
+// Two refusals for the node of the allocation. The last words tell the client
+// that it is refused.
 const (
-	allocationHasEnded = "Permission denied: the allocation has ended"
-	allocationHasNoVM  = "Permission denied: the allocation has no VM with this name"
+	allocationHasEnded = "the allocation has ended: Permission denied"
+	allocationHasNoVM  = "the allocation has no VM with this name: Permission denied"
 )
 
 // mustRefuse checks an answer that is final for the client.

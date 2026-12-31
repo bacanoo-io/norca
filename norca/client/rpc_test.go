@@ -6,15 +6,18 @@ package client
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/client/config"
 	"github.com/bacanoo-io/norca/norca/norca"
+	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	sconfig "github.com/bacanoo-io/norca/norca/norca/structs/config"
 	"github.com/bacanoo-io/norca/norca/testutil"
+	"github.com/hashicorp/go-hclog"
 	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/require"
 )
@@ -165,4 +168,53 @@ func TestClient_RPC_RetryKeepsBlockTime(t *testing.T) {
 	var resp structs.SingleNodeResponse
 	must.Error(t, c.UnauthenticatedRPC("Node.GetNode", &req, &resp))
 	must.Eq(t, 300*time.Millisecond, req.MaxQueryTime)
+}
+
+func TestRefusesRequest(t *testing.T) {
+	ci.Parallel(t)
+	for code, want := range map[int]bool{400: true, 403: true, 404: true, 410: true, 429: false, 500: false, 503: false} {
+		must.Eq(t, want, refusesRequest(structs.NewErrRPCCoded(code, "text")), must.Sprint(code))
+	}
+	must.False(t, refusesRequest(errors.New("404")))
+	must.False(t, refusesRequest(nil))
+}
+
+// TestClient_RPC_RefusalIsNoFault asserts that an answer that refuses a request is
+// no error in the log: the caller knows what it means. One that is a fault still is.
+func TestClient_RPC_RefusalIsNoFault(t *testing.T) {
+	ci.Parallel(t)
+
+	s, _, cleanupS := testServer(t, nil)
+	defer cleanupS()
+	testutil.WaitForLeader(t, s.RPC)
+	logs := &syncBuffer{}
+	c, cleanupC := TestClient(t, func(c *config.Config) {
+		c.Servers = []string{s.GetConfig().RPCAddr.String()}
+		c.Logger.(hclog.InterceptLogger).RegisterSink(hclog.NewSinkAdapter(&hclog.LoggerOptions{Output: logs, Level: hclog.Debug}))
+	})
+	defer cleanupC()
+	waitTilNodeReady(c, t)
+
+	job := mock.Job()
+	task := job.TaskGroups[0].Tasks[0]
+	task.Driver = structs.VMDriver
+	task.Config = map[string]any{"image": "company/debian-13", "image_digest": "sha256:" + strings.Repeat("a", 64)}
+	alloc := mock.AllocForNode(c.Node())
+	alloc.Job, alloc.JobID, alloc.TaskGroup = job, job.ID, job.TaskGroups[0].Name
+	must.NoError(t, s.State().UpsertAllocs(structs.MsgTypeTestSetup, 5000, []*structs.Allocation{alloc}))
+	ask := func(task string) error {
+		req := &structs.VMImageSourceRequest{AllocID: alloc.ID, Task: task,
+			QueryOptions: structs.QueryOptions{Region: "global", AuthToken: c.secretNodeID()}}
+		return c.RPC("VM.ImageSource", req, &structs.VMImageSourceResponse{})
+	}
+
+	err := ask(task.Name)
+	code, _, _ := structs.CodeFromRPCCodedErr(err)
+	must.Eq(t, structs.VMImageNoSourceCode, code, must.Sprintf("%v", err))
+	must.True(t, structs.IsErrPermissionDenied(ask("other")))
+	must.Eq(t, 0, logs.lines("ERROR", "VM.ImageSource"))
+	must.Eq(t, 2, logs.lines("DEBUG", "server refused the RPC"))
+
+	must.Error(t, c.RPC("VM.NotThere", &structs.VMImageSourceRequest{}, &structs.VMImageSourceResponse{}))
+	must.Positive(t, logs.lines("ERROR", "VM.NotThere"))
 }

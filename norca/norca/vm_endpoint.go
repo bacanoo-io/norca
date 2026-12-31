@@ -71,10 +71,10 @@ func (v *VM) ImageSource(args *structs.VMImageSourceRequest, reply *structs.VMIm
 
 	task := alloc.LookupTask(args.Task)
 	if task == nil || !isVMTask(task) {
-		return fmt.Errorf("%w: the allocation has no VM with this name", structs.ErrPermissionDenied)
+		return fmt.Errorf("the allocation has no VM with this name: %w", structs.ErrPermissionDenied)
 	}
 	if vmTaskHasEnded(alloc, task) {
-		return fmt.Errorf("%w: the allocation has ended", structs.ErrPermissionDenied)
+		return fmt.Errorf("the allocation has ended: %w", structs.ErrPermissionDenied)
 	}
 
 	// The job of the allocation is the version that it runs. Other faults of its
