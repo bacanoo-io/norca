@@ -7,15 +7,18 @@ package allocrunner
 
 import (
 	"fmt"
+	"os"
 	"runtime"
 	"testing"
 
 	"github.com/shoenig/test/must"
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
+	"golang.org/x/sys/unix"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/client/testutil"
+	"github.com/bacanoo-io/norca/norca/helper/uuid"
 )
 
 // A new namespace has only lo. An interface that is down and has no address,
@@ -77,4 +80,29 @@ func TestNamespaceConfigured(t *testing.T) {
 
 	_, err = namespaceConfigured("/nonexistent/netns")
 	must.Error(t, err)
+}
+
+// Nothing in the client keeps the namespace of an alloc open. An open file makes it busy, so
+// an alloc that ends soon would leave its namespace on the host for good.
+func TestDefaultNetworkManager_ClosesTheNamespace(t *testing.T) {
+	ci.Parallel(t)
+	testutil.RequireRoot(t)
+
+	m := new(defaultNetworkManager)
+	id := uuid.Generate()
+	spec, created, err := m.CreateNetwork(id, nil)
+	must.NoError(t, err)
+	must.True(t, created)
+	t.Cleanup(func() { _ = unix.Unmount(spec.Path, unix.MNT_DETACH); _ = os.Remove(spec.Path) })
+
+	files, err := os.ReadDir("/proc/self/fd")
+	must.NoError(t, err)
+	for _, f := range files {
+		if to, err := os.Readlink("/proc/self/fd/" + f.Name()); err == nil {
+			must.StrNotContains(t, to, id)
+		}
+	}
+	must.NoError(t, m.DestroyNetwork(id, spec))
+	_, err = os.Stat(spec.Path)
+	must.ErrorIs(t, err, os.ErrNotExist)
 }
