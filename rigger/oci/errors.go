@@ -95,12 +95,20 @@ func reason(ctx context.Context, err error) error {
 		return ctx.Err()
 	}
 
-	kind := kindOf(err)
+	kind, proxy := kindOf(err), false
 
 	for op := (*net.OpError)(nil); errors.As(err, &op); err = op.Err {
 		if op.Op == "dial" {
-			return &net.OpError{Op: op.Op, Net: "tcp", Err: kind}
+			kind = &net.OpError{Op: op.Op, Net: "tcp", Err: kind}
+
+			break
 		}
+
+		proxy = proxy || op.Op == opProxy || op.Op == opSocks
+	}
+
+	if proxy {
+		return fmt.Errorf("the proxy: %w", kind)
 	}
 
 	return kind
@@ -109,7 +117,7 @@ func reason(ctx context.Context, err error) error {
 // kindOf is the kind of an error of net/http. One that is not known is only an
 // answer that can't be read.
 func kindOf(err error) error {
-	for _, known := range []error{errLocal, errDowngrade, errNearer, sameorigin.ErrRedirects, http.ErrSchemeMismatch, context.Canceled} {
+	for _, known := range []error{errLocal, errDowngrade, errNearer, errProxyAddress, sameorigin.ErrRedirects, http.ErrSchemeMismatch, context.Canceled} {
 		if errors.Is(err, known) {
 			return known
 		}
@@ -119,10 +127,12 @@ func kindOf(err error) error {
 		errno   syscall.Errno
 		timeout net.Error
 		name    *net.DNSError
-		op      *net.OpError
+		refusal refusalError
 	)
 
 	switch {
+	case errors.As(err, &refusal):
+		return refusal
 	case errors.As(err, &errno):
 		return errno
 	case errors.As(err, &timeout) && timeout.Timeout():
@@ -131,10 +141,22 @@ func kindOf(err error) error {
 		return errNoHost
 	case name != nil:
 		return errNoName
+	default:
+		return answerKind(err)
+	}
+}
+
+// answerKind is kindOf for a connection that was made.
+func answerKind(err error) error {
+	op := (*net.OpError)(nil)
+
+	switch {
 	case errors.As(err, &op) && op.Op == "remote error":
 		return errTLS
 	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
 		return errClosed
+	case op != nil && op.Op == opSocks:
+		return errProxyRefuses
 	default:
 		return certificateKind(err)
 	}

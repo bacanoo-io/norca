@@ -134,14 +134,8 @@ func dialAddr(u *url.URL) string {
 // still checked (mayBeLocal).
 func (c *Client) newTransport() *http.Transport {
 	t := http.DefaultTransport.(*http.Transport).Clone() //nolint:errcheck,forcetypeassert // the type of net/http
-	t.Proxy = func(req *http.Request) (*url.URL, error) {
-		u, err := http.ProxyFromEnvironment(req)
-		if u != nil {
-			c.proxies.Store(dialAddr(u), true)
-		}
-
-		return u, err
-	}
+	t.Proxy = c.proxyOf(http.ProxyFromEnvironment)
+	t.OnProxyConnectResponse = proxyAnswer
 	t.DialContext = c.dialContext
 
 	return t
