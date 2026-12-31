@@ -157,7 +157,7 @@ func hostProblem(a *hostAnswers, arch string, h *hostFacts, security map[string]
 	case h.user < 0:
 		return "libvirt does not say which user runs QEMU: remove security_default_confined and security_driver from /etc/libvirt/qemu.conf and restart its daemon"
 	case h.user == 0 || h.group == 0:
-		return `QEMU runs as root or with the group root, so a guest that breaks out of its VM owns the host: set user and group in /etc/libvirt/qemu.conf to those of the package, "libvirt-qemu" on Debian and "qemu" on Red Hat, and restart the daemon of libvirt`
+		return `QEMU runs as root or with the group root, so a guest that breaks out of its VM owns the host: set user and group in /etc/libvirt/qemu.conf to those of the package, "libvirt-qemu" on Debian and "qemu" on Red Hat and Alpine, and restart the daemon of libvirt`
 	case sys.read("/sys/module/apparmor/parameters/enabled") == "Y" && !security["apparmor"]:
 		return "AppArmor is on, but libvirt does not use it for its VMs: remove security_driver from /etc/libvirt/qemu.conf and restart the daemon of libvirt"
 	case sys.has("/sys/fs/selinux/enforce") && !security["selinux"]:
