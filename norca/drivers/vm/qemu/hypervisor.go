@@ -33,6 +33,7 @@ var (
 	_ virt.Consoler   = (*Hypervisor)(nil)
 	_ virt.GuestAgent = (*Hypervisor)(nil)
 	_ virt.CPUSetter  = (*Hypervisor)(nil)
+	_ virt.OtherNodes = (*Hypervisor)(nil)
 )
 
 var (
