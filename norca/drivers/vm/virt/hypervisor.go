@@ -27,6 +27,10 @@ var ErrNotFound = errors.New("no such VM")
 // the work, or will do it later. The caller reads the state and does not repeat
 // the call blindly.
 //
+// What is done later is done only to the VM that had this ID at the time of the
+// call. Each start of a task has the same ID, so after Remove and a new Define the
+// next VM is not ended or changed by it.
+//
 // virttest.RunHypervisorTests is the contract as tests. A new implementation is
 // ready when it passes them.
 type Hypervisor interface {

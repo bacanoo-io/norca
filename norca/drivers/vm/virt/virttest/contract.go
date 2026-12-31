@@ -91,6 +91,7 @@ var hypervisorTests = []hypervisorTest{
 	{"context_ended_before_call", testContextEndedBefore},
 	{"context_ends_call", testContextEndsCall},
 	{"remove_ends_a_start_that_was_given_up", testRemoveAfterGivenUpStart},
+	{"late_call_misses_the_next_vm", testLateCall},
 	{"lost_host_is_no_end", testLostHost},
 	{"host_restart_is_an_end", testReboot},
 }
@@ -431,6 +432,35 @@ func testRemoveAfterGivenUpStart(t testing.TB, h *Host) {
 	})
 	for end := time.Now().Add(h.Timeout / 5); time.Now().Before(end); time.Sleep(h.interval()) {
 		must.False(t, h.Alive(t, spec.ID), must.Sprint("the VM was removed, and its guest runs after that"))
+	}
+}
+
+// testLateCall: each start of a task has a VM with the same ID. What a caller gave
+// up for the one before must not end or change it.
+func testLateCall(t testing.TB, h *Host) {
+	need(t, "Hang", h.Hang != nil)
+	spec := h.start(t)
+	release := h.Hang(t)
+	t.Cleanup(release)
+	for _, c := range h.calls(t, spec) {
+		switch c.name {
+		case "Shutdown", "PowerOff", "Remove", "ShutdownGuest", "SetCPUs":
+			ctx, cancel := context.WithTimeout(t.Context(), h.interval())
+			_ = h.inTime(t, ctx, c)
+			cancel()
+		}
+	}
+
+	release()
+	h.eventually(t, "the VM is removed", func() bool {
+		return h.Hypervisor.PowerOff(h.ctx(t), spec.ID) == nil && h.Hypervisor.Remove(h.ctx(t), spec.ID) == nil
+	})
+	next := *spec
+	next.Owner.Start += "-next"
+	must.NoError(t, h.Hypervisor.Define(h.ctx(t), &next))
+	must.NoError(t, h.Hypervisor.Start(h.ctx(t), next.ID))
+	for end := time.Now().Add(h.Timeout / 5); time.Now().Before(end); time.Sleep(h.interval()) {
+		h.mustState(t, &next, running)
 	}
 }
 

@@ -732,6 +732,55 @@ func TestDefine_KeepsTheOldOne(t *testing.T) {
 	must.ErrorIs(t, err, virt.ErrNotFound)
 }
 
+// TestLateCall_MissesTheNextVM: a call for a guest goes on when its caller has
+// left. The next VM with the same ID starts before the call finds its domain.
+func TestLateCall_MissesTheNextVM(t *testing.T) {
+	for name, call := range map[string]func(*Hypervisor, context.Context, virt.VMID) error{
+		"shutdown": (*Hypervisor).Shutdown,
+		"agent":    (*Hypervisor).ShutdownGuest,
+		"cores": func(h *Hypervisor, ctx context.Context, id virt.VMID) error {
+			return h.SetCPUs(ctx, id, virt.CPU{Weight: 777})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, h, _ := testHypervisor(t)
+			s := testSpec(t)
+			s.GuestAgent = true
+			start := func() {
+				must.NoError(t, h.Define(t.Context(), s))
+				must.NoError(t, h.Start(t.Context(), s.ID))
+			}
+			start()
+
+			var held atomic.Bool
+			release := f.hang(func(r request) bool {
+				return (r.proc == callLookup || r.proc == callLookupUUID) && held.CompareAndSwap(false, true)
+			})
+			defer release()
+			ctx, cancel := context.WithCancel(t.Context())
+			result := make(chan error)
+			go func() { result <- call(h, ctx, s.ID) }()
+			waitFor(t, held.Load)
+			cancel()
+			must.ErrorIs(t, <-result, context.Canceled)
+
+			must.NoError(t, h.PowerOff(t.Context(), s.ID))
+			must.NoError(t, h.Remove(t.Context(), s.ID))
+			start()
+			release()
+			waitFor(t, func() bool {
+				h.pool.mu.Lock()
+				defer h.pool.mu.Unlock()
+				return len(h.pool.guests) == 0 // the late call has ended
+			})
+			for _, number := range []uint32{callShutdown, callAgent, callScheduler} {
+				must.SliceEmpty(t, f.got(proc(number)))
+			}
+			must.True(t, f.alive(string(s.ID)))
+		})
+	}
+}
+
 func TestConsole(t *testing.T) {
 	f, h, _ := testHypervisor(t)
 	s, id := startVM(t, h)

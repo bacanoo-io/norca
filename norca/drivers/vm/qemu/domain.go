@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	golibvirt "github.com/digitalocean/go-libvirt"
 
@@ -42,6 +43,22 @@ func describe(l *golibvirt.Libvirt, dom golibvirt.Domain) (*answer, error) {
 	a.meta, _ = readMetadata(text)
 	a.ours = true
 	return a, nil
+}
+
+// finder returns a function that finds the domain that a VM has now. A call for a
+// guest goes on when its caller has left, and the next start has a VM with the same
+// ID. So such a call must not look for the ID later, but for the UUID, which is new
+// after each Remove. Without the proof there is only the ID.
+func (h *Hypervisor) finder(id virt.VMID) func(*golibvirt.Libvirt) (golibvirt.Domain, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if p, _ := h.proofs.load(id); p != nil {
+		if raw, err := hex.DecodeString(strings.ReplaceAll(p.UUID, "-", "")); err == nil && len(raw) == golibvirt.UUIDBuflen {
+			uuid := golibvirt.UUID(raw)
+			return func(l *golibvirt.Libvirt) (golibvirt.Domain, error) { return l.DomainLookupByUUID(uuid) }
+		}
+	}
+	return func(l *golibvirt.Libvirt) (golibvirt.Domain, error) { return l.DomainLookupByName(string(id)) }
 }
 
 func uuidOf(dom golibvirt.Domain) string {

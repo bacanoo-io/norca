@@ -24,6 +24,7 @@ import (
 // The other calls that the driver makes, by their numbers in the protocol.
 const (
 	callAgent          = 3
+	callLookupUUID     = 24
 	callHostVersion    = 4
 	callCapabilities   = 7
 	callCreate         = 9
@@ -257,6 +258,16 @@ func (f *fakeHost) reply(proc uint32, args []byte) (out []byte, e *golibvirt.Err
 		return out, nil
 	case callDefine:
 		return f.define(take(), domain, func() []byte { return out })
+	}
+
+	if proc == callLookupUUID {
+		for _, d := range f.domains {
+			if string(args[:16]) == string(d.dom.UUID[:]) {
+				domain(d)
+				return out, nil
+			}
+		}
+		return nil, errMissing
 	}
 
 	// All others begin with the domain. A lookup has only the name.

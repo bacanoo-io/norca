@@ -22,17 +22,27 @@ const (
 )
 
 func (h *Hypervisor) PingGuest(ctx context.Context, id virt.VMID) error {
+	find := h.finder(id)
 	return named("asking the agent in", id, h.pool.agent(ctx, id, func(l *golibvirt.Libvirt) error {
-		return tellAgent(l, id, agentPing)
+		dom, err := find(l)
+		if err != nil {
+			return err
+		}
+		return tellAgent(l, dom, agentPing)
 	}))
 }
 
 func (h *Hypervisor) ShutdownGuest(ctx context.Context, id virt.VMID) error {
+	find := h.finder(id)
 	return named("asking the agent in", id, h.pool.agent(ctx, id, func(l *golibvirt.Libvirt) error {
-		if err := tellAgent(l, id, agentPing); err != nil {
+		dom, err := find(l)
+		if err != nil {
 			return err
 		}
-		err := tellAgent(l, id, agentShutdown)
+		if err := tellAgent(l, dom, agentPing); err != nil {
+			return err
+		}
+		err = tellAgent(l, dom, agentShutdown)
 		// It has just answered, and there is no answer to a shutdown that works.
 		if hasCode(err, golibvirt.ErrAgentUnresponsive) || hasCode(err, golibvirt.ErrAgentCommandTimeout) {
 			return nil
@@ -41,11 +51,7 @@ func (h *Hypervisor) ShutdownGuest(ctx context.Context, id virt.VMID) error {
 	}))
 }
 
-func tellAgent(l *golibvirt.Libvirt, id virt.VMID, command string) error {
-	dom, err := l.DomainLookupByName(string(id))
-	if err != nil {
-		return err
-	}
-	_, err = l.QEMUDomainAgentCommand(dom, command, agentSeconds, 0)
+func tellAgent(l *golibvirt.Libvirt, dom golibvirt.Domain, command string) error {
+	_, err := l.QEMUDomainAgentCommand(dom, command, agentSeconds, 0)
 	return err
 }

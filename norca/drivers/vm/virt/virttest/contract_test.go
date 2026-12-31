@@ -229,6 +229,9 @@ var wrongHypervisors = []struct {
 	{"starts_after_remove", "remove_ends_a_start_that_was_given_up", func(f *Fake, _ <-chan struct{}) virt.Hypervisor {
 		return lateStart{f}
 	}},
+	{"late_shutdown_ends_the_next_vm", "late_call_misses_the_next_vm", func(f *Fake, _ <-chan struct{}) virt.Hypervisor {
+		return lateShutdown{f}
+	}},
 	{"mark_before_connect", "lost_host_is_no_end", func(f *Fake, _ <-chan struct{}) virt.Hypervisor {
 		return &earlyMark{Fake: f, marked: map[virt.VMID]bool{}}
 	}},
@@ -429,6 +432,18 @@ func (h lateStart) Start(ctx context.Context, id virt.VMID) error {
 			_ = h.Define(context.Background(), spec)
 			_ = h.Fake.Start(context.Background(), id)
 		})
+	}
+	return err
+}
+
+// lateShutdown carries out a request that was given up for the VM that has the ID
+// then.
+type lateShutdown struct{ *Fake }
+
+func (h lateShutdown) Shutdown(ctx context.Context, id virt.VMID) error {
+	err := h.Fake.Shutdown(ctx, id)
+	if errors.Is(err, context.DeadlineExceeded) {
+		time.AfterFunc(goesOn, func() { _ = h.Fake.Shutdown(context.Background(), id) })
 	}
 	return err
 }

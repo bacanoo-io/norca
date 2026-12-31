@@ -336,8 +336,9 @@ func (h *Hypervisor) Start(ctx context.Context, id virt.VMID) error {
 }
 
 func (h *Hypervisor) Shutdown(ctx context.Context, id virt.VMID) error {
+	find := h.finder(id)
 	return named("shutting down", id, h.pool.shutdown(ctx, id, func(l *golibvirt.Libvirt) error {
-		dom, err := l.DomainLookupByName(string(id))
+		dom, err := find(l)
 		if err != nil {
 			return err
 		}

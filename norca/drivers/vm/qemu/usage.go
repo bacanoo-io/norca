@@ -100,9 +100,14 @@ func (h *Hypervisor) SetCPUs(ctx context.Context, id virt.VMID, cpu virt.CPU) er
 	if err := checkCPU(cpu, len(cpu.Dedicated)); err != nil {
 		return err
 	}
+	find := h.finder(id)
 	refused := make(chan error, 1)
 	err := h.pool.guest(ctx, id, func(l *golibvirt.Libvirt) error {
-		dom, a, err := ask(l, id)
+		dom, err := find(l)
+		if err != nil {
+			return err
+		}
+		a, err := describe(l, dom)
 		if err != nil {
 			return err
 		}
