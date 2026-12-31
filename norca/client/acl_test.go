@@ -56,22 +56,22 @@ func TestClient_ACL_resolveTokenValue(t *testing.T) {
 	must.NoError(t, err)
 
 	// Test the client resolution
-	out0, err := c1.resolveTokenValue("")
+	out0, err := c1.resolveTokenValue("", cacheFirst)
 	test.Nil(t, err)
 	must.NotNil(t, out0)
 	test.Eq(t, structs.AnonymousACLToken, out0.ACLToken)
 
-	out1, err := c1.resolveTokenValue(token.SecretID)
+	out1, err := c1.resolveTokenValue(token.SecretID, cacheFirst)
 	test.Nil(t, err)
 	must.NotNil(t, out1)
 	test.Eq(t, token, out1.ACLToken)
 
-	out2, err := c1.resolveTokenValue(token2.SecretID)
+	out2, err := c1.resolveTokenValue(token2.SecretID, cacheFirst)
 	test.Nil(t, err)
 	must.NotNil(t, out2)
 	test.Eq(t, token2, out2.ACLToken)
 
-	out3, err := c1.resolveTokenValue(token.SecretID)
+	out3, err := c1.resolveTokenValue(token.SecretID, cacheFirst)
 	test.Nil(t, err)
 	must.Eq(t, out1, out3, must.Sprintf("bad caching"))
 }
@@ -106,12 +106,12 @@ func TestClient_ACL_resolvePolicies(t *testing.T) {
 	must.NoError(t, err)
 
 	// Test the client resolution
-	out, err := c1.resolvePolicies(root.SecretID, []string{policy.Name, policy2.Name})
+	out, err := c1.resolvePolicies(root.SecretID, []string{policy.Name, policy2.Name}, cacheFirst)
 	must.NoError(t, err)
 	test.Len(t, 2, out)
 
 	// Test caching
-	out2, err := c1.resolvePolicies(root.SecretID, []string{policy.Name, policy2.Name})
+	out2, err := c1.resolvePolicies(root.SecretID, []string{policy.Name, policy2.Name}, cacheFirst)
 	must.NoError(t, err)
 	test.Len(t, 2, out2)
 
@@ -147,7 +147,7 @@ func TestClient_resolveTokenACLRoles(t *testing.T) {
 	must.NoError(t, err)
 
 	// Resolve the ACL policies linked via the role.
-	resolvedRoles1, err := testClient.resolveTokenACLRoles(rootACLToken.SecretID, mockACLToken.Roles)
+	resolvedRoles1, err := testClient.resolveTokenACLRoles(rootACLToken.SecretID, mockACLToken.Roles, cacheFirst)
 	must.NoError(t, err)
 	must.Len(t, 2, resolvedRoles1)
 
@@ -157,7 +157,7 @@ func TestClient_resolveTokenACLRoles(t *testing.T) {
 	must.True(t, testClient.roleCache.Contains(mockACLRole1.ID))
 
 	// Resolve the roles again to check we get the same results.
-	resolvedRoles2, err := testClient.resolveTokenACLRoles(rootACLToken.SecretID, mockACLToken.Roles)
+	resolvedRoles2, err := testClient.resolveTokenACLRoles(rootACLToken.SecretID, mockACLToken.Roles, cacheFirst)
 	must.NoError(t, err)
 	must.SliceContainsAll(t, resolvedRoles1, resolvedRoles2)
 
@@ -177,7 +177,7 @@ func TestClient_resolveTokenACLRoles(t *testing.T) {
 
 	// Ensure when resolving the ACL token, we are returned a deduplicated list
 	// of ACL policy names.
-	resolvedRoles3, err := testClient.resolveTokenACLRoles(rootACLToken.SecretID, mockACLToken.Roles)
+	resolvedRoles3, err := testClient.resolveTokenACLRoles(rootACLToken.SecretID, mockACLToken.Roles, cacheFirst)
 	must.NoError(t, err)
 	must.SliceContainsAll(t, []string{"mocked-test-policy-1", "mocked-test-policy-2"}, resolvedRoles3)
 }

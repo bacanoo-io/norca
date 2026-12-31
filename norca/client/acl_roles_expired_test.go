@@ -55,7 +55,7 @@ func TestClient_resolveTokenACLRoles_ExpiredCacheOnRPCError(t *testing.T) {
 	must.NoError(t, testServer.State().UpsertACLRoles(structs.MsgTypeTestSetup, 10, []*structs.ACLRole{role}, true))
 	links := []*structs.ACLTokenRoleLink{{ID: role.ID}}
 
-	want, err := testClient.resolveTokenACLRoles(rootACLToken.SecretID, links)
+	want, err := testClient.resolveTokenACLRoles(rootACLToken.SecretID, links, cacheFirst)
 	must.NoError(t, err)
 	must.Len(t, 2, want)
 
@@ -64,19 +64,19 @@ func TestClient_resolveTokenACLRoles_ExpiredCacheOnRPCError(t *testing.T) {
 	testClient.roleCache.AddAtTime(role.ID, role, expiredAt)
 	handler.fail.Store(true)
 
-	got, err := testClient.resolveTokenACLRoles(rootACLToken.SecretID, links)
+	got, err := testClient.resolveTokenACLRoles(rootACLToken.SecretID, links, cacheFirst)
 	must.NoError(t, err)
 	must.SliceContainsAll(t, want, got)
 
 	// A role the client never cached can't be resolved without the servers.
 	other := mock.ACLRole()
 	_, err = testClient.resolveTokenACLRoles(rootACLToken.SecretID,
-		[]*structs.ACLTokenRoleLink{{ID: role.ID}, {ID: other.ID}})
+		[]*structs.ACLTokenRoleLink{{ID: role.ID}, {ID: other.ID}}, cacheFirst)
 	must.ErrorContains(t, err, "no servers")
 
 	// Once the servers answer again, the role is looked up and cached anew.
 	handler.fail.Store(false)
-	got, err = testClient.resolveTokenACLRoles(rootACLToken.SecretID, links)
+	got, err = testClient.resolveTokenACLRoles(rootACLToken.SecretID, links, cacheFirst)
 	must.NoError(t, err)
 	must.SliceContainsAll(t, want, got)
 	entry, ok := testClient.roleCache.Get(role.ID)
