@@ -16,6 +16,11 @@ const (
 	// NodeMetaNodeGroup is the meta key of a node with the name of the
 	// NodeGroup the node scaling operator created it for.
 	NodeMetaNodeGroup = "norca.node_group"
+	// The node scaling operator gives each machine a name of its own (NodeMetaInstance),
+	// and writes the request that it was made with and the time of it (RFC 3339) to its meta.
+	NodeMetaInstance  = "norca.instance"
+	NodeMetaRequest   = "norca.request"
+	NodeMetaCreatedAt = "norca.created_at"
 	// NodeMetaCertExpires is the meta key of a node with the expiry of its
 	// certificate (RFC 3339), which the bootstrap of the node scaling
 	// operator writes; a node that renews its certificate itself (norca-join)

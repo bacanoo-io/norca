@@ -1729,11 +1729,14 @@ func (c *NodeChecker) Feasible(option *structs.Node) bool {
 }
 
 // NodeKindSuffices returns whether a new node of the same kind as the node could
-// take the task group: one with the same networks, the same host volumes and the
-// same devices, all of them healthy and free. The state of this node does not
+// take the task group: one with the same drivers, the same networks, the same host
+// volumes and the same devices, all of them healthy and free. The state of this node does not
 // matter. A host volume of each allocation (per_alloc) is not looked for.
 func NodeKindSuffices(node *structs.Node, tg *structs.TaskGroup) bool {
 	ctx := NewEvalContext(nil, nil, nil, log.NewNullLogger())
+	if !NewDriverKindChecker(ctx, taskGroupConstraints(tg).drivers).Feasible(node) {
+		return false
+	}
 	if len(tg.Networks) > 0 && node.NodeResources != nil {
 		network := NewNetworkChecker(ctx)
 		network.SetNetwork(tg.Networks[0])

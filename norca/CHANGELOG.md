@@ -418,6 +418,8 @@ BUG FIXES:
 
 * scheduler: Equal nodes are of one computed class. The address in the attribute `nomad.advertise.address` was a part of the class, so every node had a class of its own: the scheduler checked the constraints of a job on each node, and each new node ran the blocked evaluations again, also when equal nodes could not take their work. The address does not count any more, and a constraint on it is checked on each node.
 
+* scheduler: Equal machines are of one computed class also when they measure another frequency or a little more memory, and when node scaling made them. The attributes `memory.totalbytes`, `cpu.totalcompute` and `cpu.frequency` (with `.power` and `.efficiency`), and the meta `norca.instance`, `norca.request`, `norca.created_at` and `norca.cert_expires` were a part of the class. So each machine of a node group had a class of its own, and an agent that measured another frequency at its start ran all blocked evaluations again. These values do not count any more, and a constraint on one of them is checked on each node. The class of a node changes once, when it registers after the update.
+
 * scheduler: A job that waits for the end of a network policy is placed when the policy is deleted, also when a part of its allocations was placed before. Until now it could wait until something else ran its evaluation again.
 
 * autoscaler: A node group is not left out any more because its first node lacks the host volume that a job asks for, when another node of the group has it.

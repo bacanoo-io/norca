@@ -5,6 +5,7 @@ package scheduler
 
 import (
 	"slices"
+	"strings"
 
 	log "github.com/hashicorp/go-hclog"
 
@@ -21,13 +22,81 @@ func NodeEnforcesPolicies(state State, job *structs.Job, tg *structs.TaskGroup) 
 }
 
 // NodeKindMeets returns whether a new node of the same kind as the node could pass the
-// constraints of the task group, those of its job and its tasks included. A constraint
-// on what differs from node to node (its name, a unique attribute) says nothing about a
-// new one: it is left out, and isKnown is false.
+// constraints of the task group, those of its job and its tasks included. What a client
+// measures is about the same on a new one. What node scaling gives to one machine (its name,
+// say) no other one gets. A constraint on what is unique to a node says nothing about a new
+// one: it is left out, and isKnown is false.
 func NodeKindMeets(node *structs.Node, job *structs.Job, tg *structs.TaskGroup) (meets, isKnown bool) {
-	all := slices.Concat(job.Constraints, taskGroupConstraints(tg).constraints)
-	escaped := structs.EscapedConstraints(all)
-	kind := slices.DeleteFunc(all, func(c *structs.Constraint) bool { return slices.Contains(escaped, c) })
-	checker := NewConstraintChecker(NewEvalContext(nil, nil, nil, log.NewNullLogger()), kind)
-	return checker.Feasible(node), len(escaped) == 0
+	constraints, isPossible, isKnown := constraintsOfNewNode(job, tg)
+	return isPossible && newKindChecker(constraints).Feasible(node), isKnown
+}
+
+// AnyOfKindMeets returns whether a new node of the kind of the nodes could pass the constraints
+// of the task group, as one of them does. They are of one computed class, so one node answers
+// for all of them, except for a constraint on what is not part of the class.
+func AnyOfKindMeets(nodes []*structs.Node, job *structs.Job, tg *structs.TaskGroup) bool {
+	constraints, isPossible, _ := constraintsOfNewNode(job, tg)
+	if !isPossible || len(nodes) == 0 {
+		return false
+	}
+	differing := structs.EscapedConstraints(constraints)
+	common := slices.DeleteFunc(constraints, func(c *structs.Constraint) bool { return slices.Contains(differing, c) })
+	if !newKindChecker(common).Feasible(nodes[0]) {
+		return false
+	}
+	checker := newKindChecker(nil)
+	return len(differing) == 0 || slices.ContainsFunc(nodes, func(node *structs.Node) bool {
+		// Without the record of each node that is refused: a group can have thousands
+		return !slices.ContainsFunc(differing, func(c *structs.Constraint) bool { return !checker.meetsConstraint(c, node) })
+	})
+}
+
+func newKindChecker(constraints []*structs.Constraint) *ConstraintChecker {
+	return NewConstraintChecker(NewEvalContext(nil, nil, nil, log.NewNullLogger()), constraints)
+}
+
+// constraintsOfNewNode returns the constraints of the task group that a node of a kind answers
+// for a new one. isPossible is false if there is one that no new node passes, and isKnown is
+// false if one was left out as nothing tells whether a new node passes it.
+func constraintsOfNewNode(job *structs.Job, tg *structs.TaskGroup) (constraints []*structs.Constraint, isPossible, isKnown bool) {
+	isPossible, isKnown = true, true
+	for _, c := range slices.Concat(job.Constraints, taskGroupConstraints(tg).constraints) {
+		switch max(structs.TargetScope(c.LTarget), structs.TargetScope(c.RTarget)) {
+		case structs.NodeValueUnique:
+			isKnown = false
+			continue
+		case structs.NodeValueOfMachine:
+			if !asksForOwnValue(c) {
+				break
+			}
+			switch c.Operand {
+			case "=", "==", "is":
+				isPossible = false
+				continue
+			case "!=", "not":
+				continue
+			}
+		}
+		constraints = append(constraints, c)
+	}
+	return constraints, isPossible, isKnown
+}
+
+// NamesNode returns whether the constraint asks for one of the nodes that it names, by a
+// value that no new node has.
+func NamesNode(c *structs.Constraint) bool {
+	switch c.Operand {
+	case "=", "==", "is", structs.ConstraintSetContains, structs.ConstraintSetContainsAll, structs.ConstraintSetContainsAny:
+		return asksForOwnValue(c)
+	}
+	return false
+}
+
+// asksForOwnValue returns whether the constraint compares a value that is unique to a node or
+// a machine with a literal, and not with another value of the same node.
+func asksForOwnValue(c *structs.Constraint) bool {
+	isOwn := func(target, other string) bool {
+		return structs.TargetScope(target) >= structs.NodeValueOfMachine && !strings.Contains(other, "${")
+	}
+	return isOwn(c.LTarget, c.RTarget) || isOwn(c.RTarget, c.LTarget)
 }

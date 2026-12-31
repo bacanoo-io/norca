@@ -85,6 +85,8 @@ func TestFleet_StaticRefuses(t *testing.T) {
 		{name: "attribute", job: constrained("${attr.cpu.arch}", "=", "arm64"), own: func(n *simtest.NodeSpec) { n.Attr = map[string]string{"cpu.arch": "arm64"} }, made: 3},
 		{name: "attribute, not there either", job: constrained("${attr.cpu.arch}", "=", "arm64"), made: 1},
 		{name: "meta", job: constrained("${meta.rack}", "=", "r1"), own: func(n *simtest.NodeSpec) { n.Meta = map[string]string{"rack": "r1"} }, made: 3},
+		{name: "measured value, not there either", job: constrained("${attr.memory.totalbytes}", ">=", "9000000000"), made: 1},
+		{name: "no machine of the node scaling", job: constrained("${meta.norca.instance}", "is_not_set", ""), made: 1},
 		{name: "class by an operand that is not known for a group", job: constrained("${node.class}", "regexp", "^big"),
 			own: func(n *simtest.NodeSpec) { n.Class = "big" }, made: 3},
 		{name: "network", static: func(n *structs.Node) { n.NodeResources.Networks, n.NodeResources.NodeNetworks = nil, nil },
@@ -99,6 +101,7 @@ func TestFleet_StaticRefuses(t *testing.T) {
 		// No new node helps these.
 		{name: "no: a node by its name", job: constrained("${node.unique.name}", "=", "other"), made: 0},
 		{name: "no: a node by its host name", job: constrained("${attr.unique.hostname}", "set_contains_any", "x,y"), made: 0},
+		{name: "no: a node by its instance", job: constrained("${meta.norca.instance}", "=", "other"), made: 0},
 		{name: "no: a volume that is not there", change: withCSI("missing"), made: 0},
 		{name: "no: beside allocations that are not there", job: func(j *simtest.JobSpec) {
 			j.Groups[0].Colocate = []simtest.RuleSpec{{App: "other"}}

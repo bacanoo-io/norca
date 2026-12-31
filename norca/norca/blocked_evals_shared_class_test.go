@@ -212,7 +212,7 @@ func (c *classCluster) status(n *structs.Node, status string) {
 
 // change changes something of the node that is not in its class.
 func (c *classCluster) change(n *structs.Node) string {
-	switch c.g.IntN(5) {
+	switch c.g.IntN(7) {
 	case 0:
 		if _, ok := n.HostVolumes["data"]; ok {
 			n.HostVolumes = map[string]*structs.ClientHostVolumeConfig{}
@@ -233,6 +233,18 @@ func (c *classCluster) change(n *structs.Node) string {
 			n.NodeResources.Networks = append(n.NodeResources.Networks, &structs.NetworkResource{Mode: "bridge"})
 		}
 		return "bridge network"
+	case 4:
+		name := []string{"memory.totalbytes", "cpu.frequency", "cpu.totalcompute"}[c.g.IntN(3)]
+		n.Attributes[name] = fmt.Sprint(1000 + c.g.IntN(3))
+		return name
+	case 5:
+		if n.Meta[structs.NodeMetaInstance] == "" {
+			n.Meta[structs.NodeMetaInstance], n.Meta[structs.NodeMetaRequest] = n.Name, "request-"+n.Name
+			n.Meta[structs.NodeMetaCreatedAt], n.Meta[structs.NodeMetaCertExpires] = "2026-12-01T00:00:00Z", "2027-02-01T00:00:00Z"
+		} else {
+			delete(n.Meta, structs.NodeMetaInstance)
+		}
+		return "instance"
 	default:
 		for _, dev := range n.NodeResources.Devices {
 			for _, instance := range dev.Instances {
@@ -277,6 +289,16 @@ func (c *classCluster) addJob() string {
 		}
 		if c.chance(5) {
 			tg.Constraints = append(tg.Constraints, &structs.Constraint{LTarget: "${attr.unique.hostname}", Operand: "!=", RTarget: "n0"})
+		}
+		if c.chance(25) {
+			tg.Constraints = append(tg.Constraints, []*structs.Constraint{
+				{LTarget: "${attr.memory.totalbytes}", Operand: ">=", RTarget: "1001"},
+				{LTarget: "1001", Operand: ">=", RTarget: "${attr.cpu.frequency}"},
+				{LTarget: "${attr.cpu.totalcompute}", Operand: "=", RTarget: "${attr.memory.totalbytes}"},
+				{LTarget: "${meta.norca.instance}", Operand: structs.ConstraintAttributeIsNotSet},
+				{LTarget: "${meta.norca.instance}", Operand: "=", RTarget: fmt.Sprint("n", c.g.IntN(6))},
+				{LTarget: "${meta.norca.created_at}", Operand: "<", RTarget: "2026-12-02T00:00:00Z"},
+			}[c.g.IntN(6)])
 		}
 		if kind == "service" && c.chance(30) {
 			tg.Constraints = append(tg.Constraints, &structs.Constraint{Operand: structs.ConstraintDistinctHosts})

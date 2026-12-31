@@ -26,7 +26,7 @@ import (
 // class, and a class that a blocked evaluation would not wait for has no node that takes work.
 //
 // The nodes of a class differ in all that is not in the hash: names, addresses, unique
-// attributes, the health of drivers and devices, networks, host volumes and CSI plugins.
+// attributes, measured sizes, the meta of a machine of the node scaling, the health of drivers and devices, networks, host volumes and CSI plugins.
 //
 // NORCA_SCHED_SEEDS=n runs so many seeds.
 func TestFeasibility_SharedClasses(t *testing.T) {
@@ -202,6 +202,14 @@ func (g *classGen) node(t *testing.T, i int) *structs.Node {
 	n.Attributes[structs.NodeAttrAdvertiseAddress] = fmt.Sprint("10.0.0.", i%4)
 	n.Attributes[structs.NodeAttrAllocMigrateAddress] = fmt.Sprint("10.0.1.", i%4)
 	n.Meta["unique.slot"] = fmt.Sprint(i % 3)
+	for _, name := range measuredAttributes {
+		n.Attributes[name] = fmt.Sprint(1000 + g.IntN(4))
+	}
+	if g.chance(70) {
+		n.Meta[structs.NodeMetaInstance], n.Meta[structs.NodeMetaRequest] = n.Name, fmt.Sprint("r", i%3)
+		n.Meta[structs.NodeMetaCreatedAt] = fmt.Sprintf("2026-12-%02dT00:00:00Z", 1+i)
+		n.Meta[structs.NodeMetaCertExpires] = fmt.Sprintf("2027-02-%02dT00:00:00Z", 1+i)
+	}
 	if info := n.Drivers["exec"]; info != nil {
 		n.Drivers["exec"] = &structs.DriverInfo{Detected: true, Healthy: g.chance(80)}
 	}
@@ -244,9 +252,23 @@ func (g *classGen) node(t *testing.T, i int) *structs.Node {
 	return n
 }
 
+var measuredAttributes = []string{"memory.totalbytes", "cpu.totalcompute", "cpu.frequency", "cpu.frequency.power", "cpu.frequency.efficiency"}
+
 func (g *classGen) constraints(percent int) []*structs.Constraint {
 	if !g.chance(percent) {
 		return nil
+	}
+	if g.chance(40) {
+		measured, number := "${attr."+choose(g, measuredAttributes...)+"}", fmt.Sprint(1000+g.IntN(4))
+		return []*structs.Constraint{choose(g,
+			&structs.Constraint{LTarget: measured, RTarget: number, Operand: choose(g, "=", "!=", ">=", "<")},
+			&structs.Constraint{LTarget: number, RTarget: measured, Operand: choose(g, "=", "!=", ">=", "<")},
+			&structs.Constraint{LTarget: "${attr.cpu.frequency}", RTarget: measured, Operand: "="},
+			&structs.Constraint{LTarget: "${meta." + structs.NodeMetaInstance + "}", RTarget: fmt.Sprint("n", g.IntN(14)), Operand: choose(g, "=", "!=")},
+			&structs.Constraint{LTarget: "${meta." + structs.NodeMetaInstance + "}", Operand: choose(g, structs.ConstraintAttributeIsSet, structs.ConstraintAttributeIsNotSet)},
+			&structs.Constraint{LTarget: "r1", RTarget: "${meta." + structs.NodeMetaRequest + "}", Operand: choose(g, "=", "!=")},
+			&structs.Constraint{LTarget: "${meta." + structs.NodeMetaCreatedAt + "}", RTarget: "2026-12-07T00:00:00Z", Operand: choose(g, "<", ">=")},
+			&structs.Constraint{LTarget: "${meta." + structs.NodeMetaCertExpires + "}", RTarget: "2027-02-0.*", Operand: structs.ConstraintRegex})}
 	}
 	name, address := fmt.Sprint("n", g.IntN(14)), fmt.Sprint("10.0.0.", g.IntN(4))
 	all := []*structs.Constraint{
