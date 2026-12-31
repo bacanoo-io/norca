@@ -40,6 +40,7 @@ var (
 	errRuns     = errors.New("it runs")
 	errNoRun    = errors.New("it does not run")
 	errQEMULeft = errors.New("its QEMU is still there")
+	errForeign  = errors.New("somebody else has a domain of this name in libvirt")
 )
 
 // Config is what the driver has to say.
@@ -175,6 +176,10 @@ func (h *Hypervisor) Define(ctx context.Context, vm *virt.Spec) error {
 			return err
 		}
 		if a != nil {
+			if h.isForeign(vm.ID, a) {
+				refused <- errForeign
+				return nil
+			}
 			if !a.off() {
 				refused <- errRuns
 				return nil
@@ -301,6 +306,10 @@ func (h *Hypervisor) Start(ctx context.Context, id virt.VMID) error {
 		if err != nil {
 			return err
 		}
+		if h.isForeign(id, a) {
+			refused <- errForeign
+			return nil
+		}
 		if !a.off() {
 			refused <- errRuns
 			return nil
@@ -361,17 +370,22 @@ func unlessOff(l *golibvirt.Libvirt, dom golibvirt.Domain, err error) error {
 
 func (h *Hypervisor) PowerOff(ctx context.Context, id virt.VMID) error {
 	done := make(chan struct{}, 1)
+	refused := make(chan error, 1)
 	err := h.pool.powerOff(ctx, func(l *golibvirt.Libvirt) error {
-		dom, err := l.DomainLookupByName(string(id))
+		dom, a, err := ask(l, id)
 		if err != nil {
 			return err
+		}
+		if h.isForeign(id, a) {
+			refused <- errForeign
+			return nil
 		}
 		if err = l.DomainDestroyFlags(dom, 0); err == nil {
 			done <- struct{}{}
 		}
 		return unlessOff(l, dom, err)
 	})
-	if err != nil && !golibvirt.IsNotFound(err) {
+	if err = orRefused(err, refused); err != nil && !golibvirt.IsNotFound(err) {
 		return named("turning off", id, err)
 	}
 	h.mu.Lock()
@@ -402,6 +416,10 @@ func (h *Hypervisor) Remove(ctx context.Context, id virt.VMID) error {
 	// This can turn a VM off, so it has the same limit.
 	err := h.pool.powerOff(ctx, func(l *golibvirt.Libvirt) error {
 		_, a, err := ask(l, id)
+		if err == nil && h.isForeign(id, a) {
+			refused <- errForeign
+			return nil
+		}
 		if err == nil && !a.off() {
 			refused <- errRuns
 			return nil
@@ -449,6 +467,18 @@ func (h *Hypervisor) Remove(ctx context.Context, id virt.VMID) error {
 	default:
 	}
 	return named("removing", id, errors.Join(err, h.proofs.remove(id)))
+}
+
+// isForeign says that a domain with the name of a VM does not belong to Norca. One
+// that was edited by hand can have lost the element of Norca.
+func (h *Hypervisor) isForeign(id virt.VMID, a *answer) bool {
+	if a.ours {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	p, _ := h.proofs.load(id)
+	return p == nil || p.UUID != a.uuid
 }
 
 func (h *Hypervisor) State(ctx context.Context, id virt.VMID) (virt.State, error) {

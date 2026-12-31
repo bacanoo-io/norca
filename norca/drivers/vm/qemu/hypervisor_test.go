@@ -885,3 +885,46 @@ func TestEvents_OtherNode(t *testing.T) {
 	})
 	must.SliceEmpty(t, f.got(proc(callResume)))
 }
+
+// foreign makes a domain that somebody else calls like a VM of Norca.
+func (f *fakeHost) foreign(d *fakeDomain) {
+	d.meta, d.text = "", "foreign"
+	d.dom.UUID[0]++
+}
+
+// TestForeignDomain: Norca neither changes nor ends a domain that it did not make.
+func TestForeignDomain(t *testing.T) {
+	f, h, _ := testHypervisor(t)
+	s, id := startVM(t, h)
+	f.on(id, f.foreign)
+	for name, call := range map[string]func() error{
+		"PowerOff": func() error { return h.PowerOff(t.Context(), s.ID) },
+		"Remove":   func() error { return h.Remove(t.Context(), s.ID) },
+		"Define":   func() error { return h.Define(t.Context(), s) },
+		"Start":    func() error { return h.Start(t.Context(), s.ID) },
+	} {
+		must.ErrorIs(t, call(), errForeign, must.Sprint(name))
+	}
+	f.on(id, func(d *fakeDomain) {
+		must.Eq(t, "foreign", d.text)
+		must.Positive(t, d.pid)
+	})
+
+	// It is off, and nothing about it was ever written down.
+	f.on(id, func(d *fakeDomain) { f.end(d, golibvirt.DomainShutoffShutdown, 0) })
+	must.NoError(t, h.proofs.remove(s.ID))
+	must.ErrorIs(t, h.Remove(t.Context(), s.ID), errForeign)
+	must.ErrorIs(t, h.Define(t.Context(), s), errForeign)
+	must.ErrorIs(t, h.Start(t.Context(), s.ID), errForeign)
+	f.on(id, func(d *fakeDomain) { must.Eq(t, "foreign", d.text) })
+}
+
+// TestForeignDomain_LostElement: somebody edited the definition of a VM of Norca. It
+// is still that VM.
+func TestForeignDomain_LostElement(t *testing.T) {
+	f, h, _ := testHypervisor(t)
+	s, id := startVM(t, h)
+	f.on(id, func(d *fakeDomain) { d.meta = "" })
+	must.NoError(t, h.PowerOff(t.Context(), s.ID))
+	must.NoError(t, h.Remove(t.Context(), s.ID))
+}
