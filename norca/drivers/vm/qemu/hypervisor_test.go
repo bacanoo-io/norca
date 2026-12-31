@@ -182,6 +182,38 @@ func TestState_OldAnswer(t *testing.T) {
 	mustEnd(t, h, s.ID, virt.ReasonShutdown)
 }
 
+// TestState_RunningWithoutQEMU: QEMU was killed while the daemon was away. The daemon
+// says "running" once more before it looks.
+func TestState_RunningWithoutQEMU(t *testing.T) {
+	for name, change := range map[string]func(*Hypervisor, virt.VMID) error{
+		"known":            func(*Hypervisor, virt.VMID) error { return nil },
+		"nothing written":  func(h *Hypervisor, id virt.VMID) error { return h.proofs.remove(id) },
+		"start not seen":   func(h *Hypervisor, id virt.VMID) error { return h.change(id, func(p *proof) { p.PID = 0 }) },
+		"process not seen": func(h *Hypervisor, id virt.VMID) error { return h.change(id, func(p *proof) { p.PID = pidUnseen }) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, h, _ := testHypervisor(t)
+			s, id := startVM(t, h)
+			must.NoError(t, change(h, s.ID))
+			f.on(id, func(d *fakeDomain) { f.remove(fmt.Sprintf("/proc/%d", d.pid)) })
+			state, err := h.State(t.Context(), s.ID)
+			must.NoError(t, err)
+			must.Eq(t, virt.State{}, state)
+			infos, err := h.List(t.Context())
+			must.NoError(t, err)
+			must.Eq(t, []virt.Info{{ID: s.ID, Owner: s.Owner}}, infos)
+			must.ErrorIs(t, h.Start(t.Context(), s.ID), errRuns)
+			must.ErrorIs(t, h.Remove(t.Context(), s.ID), errRuns)
+
+			f.on(id, func(d *fakeDomain) { f.end(d, golibvirt.DomainShutoffCrashed, 0) })
+			state, err = h.State(t.Context(), s.ID)
+			must.NoError(t, err)
+			must.Eq(t, virt.PhaseEnded, state.Phase)
+			must.NoError(t, h.Start(t.Context(), s.ID))
+		})
+	}
+}
+
 // TestReason_EndWithoutDaemon: a guest that shuts down while the daemon is away keeps its
 // QEMU until the daemon is back. The daemon ends it before it answers anybody. The driver
 // must not take that for an end that nobody can explain.

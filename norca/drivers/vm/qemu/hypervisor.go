@@ -575,14 +575,16 @@ func (h *Hypervisor) find(id virt.VMID, a *answer, before *proof) (state virt.St
 	state, lost := judge(a, evidence{boot: boot, proof: p, alive: pid > 0 || unread != nil, starting: h.starting[id] > 0})
 	switch state.Phase {
 	case virt.PhaseRunning, virt.PhasePaused, virt.PhaseNoSpace:
+		if unread == nil && pid == 0 {
+			// It ended after this answer, or while the daemon was away. Then a new daemon
+			// says once more that it runs before it looks.
+			return virt.State{}, false, nil
+		}
 		if p == nil || !p.Ended && (p.PID == pid || unread != nil) {
 			break
 		}
 		if unread != nil {
 			return virt.State{}, true, unread
-		}
-		if pid == 0 {
-			return virt.State{}, false, nil // it ended after this answer
 		}
 		// A start that was given up, or one that somebody else made.
 		h.warn(id, h.changeLocked(id, func(p *proof) {
