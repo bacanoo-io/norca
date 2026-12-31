@@ -477,3 +477,6 @@ type VMImageSource struct {
 	URL    string
 	Format string
 }
+
+// ValidVMPoolName reports whether a job can name a pool like this.
+func ValidVMPoolName(name string) bool { return validCustomObjectName.MatchString(name) }

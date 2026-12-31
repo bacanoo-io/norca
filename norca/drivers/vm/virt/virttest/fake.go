@@ -27,6 +27,7 @@ var (
 	_ virt.Consoler   = (*Fake)(nil)
 	_ virt.GuestAgent = (*Fake)(nil)
 	_ virt.CPUSetter  = (*Fake)(nil)
+	_ virt.OtherNodes = (*Fake)(nil)
 )
 
 // errAway is the answer while the daemon is away.
@@ -47,6 +48,7 @@ type Fake struct {
 	capabilities *virt.Capabilities
 	vms          map[virt.VMID]*machine
 	readers      map[*reader]bool
+	others       []virt.Info
 }
 
 type machine struct {
@@ -70,7 +72,8 @@ type reader struct {
 func New() *Fake {
 	return &Fake{
 		faults: newFaults(reflect.TypeFor[virt.Hypervisor](), reflect.TypeFor[virt.Meter](),
-			reflect.TypeFor[virt.Consoler](), reflect.TypeFor[virt.GuestAgent](), reflect.TypeFor[virt.CPUSetter]()),
+			reflect.TypeFor[virt.Consoler](), reflect.TypeFor[virt.GuestAgent](), reflect.TypeFor[virt.CPUSetter](),
+			reflect.TypeFor[virt.OtherNodes]()),
 		capabilities: &virt.Capabilities{
 			Version:    "2.0",
 			Healthy:    true,
@@ -258,6 +261,17 @@ func (f *Fake) List(ctx context.Context) ([]virt.Info, error) {
 		slices.SortFunc(infos, func(a, b virt.Info) int { return cmp.Compare(a.ID, b.ID) })
 		return infos, nil
 	})
+}
+
+// SetOthers sets the VMs of another node ID on this host.
+func (f *Fake) SetOthers(vms ...virt.Info) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.others = vms
+}
+
+func (f *Fake) ListOthers(ctx context.Context) ([]virt.Info, error) {
+	return locked(ctx, f, "ListOthers", func() ([]virt.Info, error) { return slices.Clone(f.others), nil })
 }
 
 func (f *Fake) State(ctx context.Context, id virt.VMID) (virt.State, error) {

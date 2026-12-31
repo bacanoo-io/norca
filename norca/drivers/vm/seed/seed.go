@@ -22,6 +22,7 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"net/netip"
 	"path"
 	"slices"
 	"time"
@@ -61,12 +62,17 @@ type Content struct {
 	UserData []byte
 }
 
-// CardConfig is a network card, which gets its address by DHCP.
+// CardConfig is a network card, which gets its IPv4 address by DHCP.
 type CardConfig struct {
 	Name string // in the guest, at most 15 characters
 	MAC  string
 	// Primary is a card that the start of the guest waits for.
 	Primary bool
+
+	// IPv6 are its addresses, because nothing in the network tells the guest them, and
+	// IPv6Gateway is its router, or the zero Addr. The router can be outside of these networks.
+	IPv6        []netip.Prefix
+	IPv6Gateway netip.Addr
 }
 
 // File is a file or, with fs.ModeDir, an empty directory. The directories on the

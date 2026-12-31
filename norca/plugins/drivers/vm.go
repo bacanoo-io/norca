@@ -98,6 +98,10 @@ type NodeVM struct {
 // NetworkStatus is the network of an allocation as a driver finds it in the namespace of
 // NetworkIsolationSpec.
 type NetworkStatus struct {
+	// Mode is the network mode of the group, for example "bridge" or "cni/lan". External
+	// plugins do not get it, like the rest of NetworkStatus.
+	Mode string
+
 	// Interface is the one with the addresses.
 	Interface string
 

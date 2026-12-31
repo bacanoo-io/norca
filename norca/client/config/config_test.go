@@ -695,6 +695,7 @@ func TestRetryConfig_ToConsulTemplate(t *testing.T) {
 
 func TestConfig_NomadPluginConfig_NodeID(t *testing.T) {
 	ci.Parallel(t)
+	require.Equal(t, "/state", (&Config{StateDir: "/state"}).NomadPluginConfig().Driver.StateDir)
 	require.Equal(t, "n1", (&Config{Node: &structs.Node{ID: "n1"}}).NomadPluginConfig().Driver.NodeID)
 	require.Equal(t, "", (&Config{}).NomadPluginConfig().Driver.NodeID)
 }

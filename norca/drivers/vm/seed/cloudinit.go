@@ -215,11 +215,19 @@ func networkConfig(cards []CardConfig) ([]byte, error) {
 	type match struct {
 		MAC string `yaml:"macaddress"`
 	}
+	type route struct {
+		To     string `yaml:"to"`
+		Via    string `yaml:"via"`
+		OnLink bool   `yaml:"on-link"`
+	}
 	type ethernet struct {
-		Match    match  `yaml:"match"`
-		SetName  string `yaml:"set-name"`
-		DHCP4    bool   `yaml:"dhcp4"`
-		Optional bool   `yaml:"optional,omitempty"`
+		Match     match    `yaml:"match"`
+		SetName   string   `yaml:"set-name"`
+		DHCP4     bool     `yaml:"dhcp4"`
+		AcceptRA  *bool    `yaml:"accept-ra,omitempty"`
+		Addresses []string `yaml:"addresses,omitempty"`
+		Routes    []route  `yaml:"routes,omitempty"`
+		Optional  bool     `yaml:"optional,omitempty"`
 	}
 	ethernets, names := map[string]ethernet{}, map[string]string{}
 	for _, card := range cards {
@@ -237,7 +245,23 @@ func networkConfig(cards []CardConfig) ([]byte, error) {
 			return nil, fmt.Errorf("the network cards %q and %q have the same MAC address", other, card.Name)
 		}
 		names[mac.String()] = card.Name
-		ethernets[card.Name] = ethernet{Match: match{mac.String()}, SetName: card.Name, DHCP4: true, Optional: !card.Primary}
+		e := ethernet{Match: match{mac.String()}, SetName: card.Name, DHCP4: true, Optional: !card.Primary}
+		for _, address := range card.IPv6 {
+			if !address.IsValid() || !address.Addr().Is6() || address.Addr().Is4In6() {
+				return nil, fmt.Errorf("the network card %q has an IPv6 address that is none", card.Name)
+			}
+			e.Addresses = append(e.Addresses, address.String())
+		}
+		if len(card.IPv6) > 0 {
+			e.AcceptRA = new(false) // no answer of a router reaches the guest
+		}
+		if via := card.IPv6Gateway; via.IsValid() {
+			if len(card.IPv6) == 0 || !via.Is6() || via.Is4In6() || via.Zone() != "" {
+				return nil, fmt.Errorf("the network card %q cannot have the IPv6 router %s", card.Name, via)
+			}
+			e.Routes = []route{{To: "::/0", Via: via.String(), OnLink: true}}
+		}
+		ethernets[card.Name] = e
 	}
 	return toYAML(struct {
 		Version   int                 `yaml:"version"`

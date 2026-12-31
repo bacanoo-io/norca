@@ -75,6 +75,11 @@ type ClientDriverConfig struct {
 
 	// NodeID is the ID of the node. As Compute, only internal drivers receive it.
 	NodeID string
+
+	// StateDir is the directory where the client keeps its state. It outlives a restart of
+	// the host. As Compute, only internal drivers receive it. A driver uses a directory of
+	// its own in it.
+	StateDir string
 }
 
 // Compute returns the CPU capacity of the node, or the zero value when the
