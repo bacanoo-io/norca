@@ -759,6 +759,33 @@ func TestVMStoreImage_SameWorkIfNotAllowed(t *testing.T) {
 	must.InDelta(t, asDefault, find("debian-13"), few)
 }
 
+// Every start of a VM asks for its image, so the other images of the source must cost
+// nothing. The allocations show it without a clock. Not parallel, as AllocsPerRun asks.
+func TestVMStoreImage_SameWorkForManyImages(t *testing.T) {
+	store := state.TestStateStore(t)
+	must.NoError(t, store.UpsertObjectKind(structs.MsgTypeTestSetup, 10, vmStoreKinds()[0]))
+	for i, name := range []string{"small", "large"} {
+		obj := vmStoreObject(name, func(spec map[string]any) {
+			images := spec["image"].(map[string]any)
+			for j := range i * 1000 {
+				images[fmt.Sprintf("image-%d", j)] = images["debian-13"]
+			}
+		})
+		obj.ID, obj.Generation = uuid.Generate(), 1
+		must.NoError(t, store.UpsertCustomObject(structs.MsgTypeTestSetup, uint64(11+i), obj, 0))
+	}
+	snap, err := store.Snapshot()
+	must.NoError(t, err)
+	find := func(name string) float64 {
+		return testing.AllocsPerRun(20, func() {
+			if _, _, _, err := vmStoreImage(snap, "default", name); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	must.InDelta(t, find("small/debian-13"), find("large/debian-13"), 20)
+}
+
 // The image of a name: from the source that the name gives, or from the
 // default source, and only for a namespace that the source allows.
 func TestVMStoreImage(t *testing.T) {
@@ -785,7 +812,7 @@ func TestVMStoreImage(t *testing.T) {
 
 	noDefault := refusal(404, "prod", "debian-13")
 	must.StrContains(t, noDefault, "default")
-	notThere := refusal(403, "other", "company/debian-13")
+	notThere := refusal(structs.VMImageNoSourceCode, "other", "company/debian-13")
 
 	_, err := c.applyObject(vmStoreObject("company", func(spec map[string]any) {
 		spec["namespaces"], spec["default"] = []any{"prod", "ci"}, true
@@ -810,9 +837,9 @@ func TestVMStoreImage(t *testing.T) {
 	// A namespace that the source does not allow gets the answer of a source
 	// that is not there, by its name and as the default source, for an image
 	// that the source has and for one that it has not.
-	must.Eq(t, notThere, refusal(403, "other", "company/debian-13"))
-	must.Eq(t, strings.ReplaceAll(notThere, "debian-13", "none"), refusal(403, "other", "company/none"))
-	must.Eq(t, strings.ReplaceAll(notThere, "company", "missing"), refusal(403, "other", "missing/debian-13"))
+	must.Eq(t, notThere, refusal(structs.VMImageNoSourceCode, "other", "company/debian-13"))
+	must.Eq(t, strings.ReplaceAll(notThere, "debian-13", "none"), refusal(structs.VMImageNoSourceCode, "other", "company/none"))
+	must.Eq(t, strings.ReplaceAll(notThere, "company", "missing"), refusal(structs.VMImageNoSourceCode, "other", "missing/debian-13"))
 	must.Eq(t, strings.ReplaceAll(noDefault, "prod", "other"), refusal(404, "other", "debian-13"))
 	must.Eq(t, strings.ReplaceAll(noDefault, "prod", "other"), refusal(404, "other", "none"))
 
