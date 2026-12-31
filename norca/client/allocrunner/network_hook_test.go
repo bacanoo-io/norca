@@ -225,6 +225,9 @@ func TestNetworkHook_StatusReachesTheTask(t *testing.T) {
 
 			must.NoError(t, hook.Prerun())
 			must.NotNil(t, task.spec)
+			if tc.want != nil {
+				tc.want.Mode = mode
+			}
 			must.Eq(t, tc.want, task.spec.NetworkStatus)
 		})
 	}

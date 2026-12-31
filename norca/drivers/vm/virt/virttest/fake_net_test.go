@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -126,6 +127,7 @@ func newNetworkHost(n *Network, client virt.HostNetwork, mode virt.CardMode) *Ne
 		},
 		EndNetwork:   end,
 		RenewNetwork: end,
+		IPv6:         func(_ testing.TB, c *virt.CardConfig) ([]netip.Prefix, netip.Addr) { return IPv6Of(c) },
 	}
 }
 
@@ -200,6 +202,26 @@ var wrongNetworks = []struct {
 	foundBy string
 	make    func(w *wrongNetwork)
 }{
+	{"ipv6_not_told", "ipv6", func(w *wrongNetwork) {
+		changeConnection(w, func(c *virt.Connection) { c.IPv6 = nil })
+	}},
+	{"ipv6_without_all_addresses", "ipv6", func(w *wrongNetwork) {
+		changeConnection(w, func(c *virt.Connection) { c.IPv6 = c.IPv6[:1] })
+	}},
+	{"ipv6_without_the_length", "ipv6", func(w *wrongNetwork) {
+		changeConnection(w, func(c *virt.Connection) { c.IPv6 = []netip.Prefix{netip.PrefixFrom(c.IPv6[0].Addr(), 128), c.IPv6[1]} })
+	}},
+	{"ipv6_without_a_gateway", "ipv6", func(w *wrongNetwork) {
+		changeConnection(w, func(c *virt.Connection) { c.IPv6Gateway = netip.Addr{} })
+	}},
+	{"ipv6_only_the_first_time", "ipv6", func(w *wrongNetwork) {
+		times := 0
+		changeConnection(w, func(c *virt.Connection) {
+			if times++; times > 1 {
+				c.IPv6, c.IPv6Gateway = nil, netip.Addr{}
+			}
+		})
+	}},
 	{"cards_all_count", "cards_of_no_network", func(w *wrongNetwork) {
 		changeCards(w, func(c *virt.KnownCard) bool { c.Counts = true; return true })
 	}},
@@ -321,11 +343,15 @@ func TestWrongNetworks(t *testing.T) {
 		useful[wrong.foundBy] = true
 		t.Run(wrong.name, func(t *testing.T) {
 			must.MapContainsKey(t, tests, wrong.foundBy)
+			mode := virt.CardTranslated
+			if wrong.foundBy == "ipv6" {
+				mode = virt.CardDirect // the other one has none
+			}
 			run := func(change func(w *wrongNetwork)) []string {
 				n := NewNetwork()
 				w := newWrongNetwork(n)
 				change(w)
-				h := newNetworkHost(n, w, virt.CardTranslated)
+				h := newNetworkHost(n, w, mode)
 				failures, _ := record(time.Minute, func(t testing.TB) { tests[wrong.foundBy].run(t, h) }).result()
 				return failures
 			}

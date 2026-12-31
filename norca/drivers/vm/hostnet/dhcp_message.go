@@ -37,6 +37,7 @@ const (
 	optKind      = 53
 	optServer    = 54
 	optSearch    = 119
+	optRoutes    = 121 // RFC 3442
 	optEnd       = 255
 
 	etherLen   = 14
@@ -64,18 +65,18 @@ type mac [6]byte
 
 // lease is what one guest is told, always the same.
 type lease struct {
-	guest      mac
-	gatewayMAC mac
-	addr       netip.Prefix
-	gateway    netip.Addr // answers too
-	life       []byte
-	options    []byte
+	guest     mac
+	serverMAC mac
+	server    netip.Addr // who answers
+	addr      netip.Prefix
+	life      []byte
+	options   []byte
 }
 
 // newLease returns the lease of a guest, and what is not in it, because no guest can
 // use it or because it does not fit into the 576 bytes that every client takes.
-func newLease(guest, gatewayMAC mac, addr netip.Prefix, gateway netip.Addr, mtu int, c *virt.CardConfig) (*lease, []string) {
-	l := &lease{guest: guest, gatewayMAC: gatewayMAC, addr: addr, gateway: gateway,
+func newLease(guest, serverMAC mac, server netip.Addr, g *guestNetwork, mtu int, c *virt.CardConfig) (*lease, []string) {
+	l := &lease{guest: guest, serverMAC: serverMAC, server: server, addr: g.addr,
 		// A lease without an end: the guest goes on while nobody is here to answer.
 		life: []byte{optLife, 4, 0xff, 0xff, 0xff, 0xff}}
 	var left []string
@@ -88,10 +89,26 @@ func newLease(guest, gatewayMAC mac, addr netip.Prefix, gateway netip.Addr, mtu 
 		return true
 	}
 
-	mask := ^uint32(0) << (32 - addr.Bits())
+	mask := ^uint32(0) << (32 - g.addr.Bits())
 	add(optMask, binary.BigEndian.AppendUint32(nil, mask))
-	add(optRouter, gateway.AsSlice())
+	add(optRouter, g.gateway.AsSlice())
 	add(optMTU, binary.BigEndian.AppendUint16(nil, uint16(min(mtu, 0xffff))))
+	for _, a := range g.own {
+		if a.Is4() && a != g.addr.Addr() { // Connect returns those of IPv6
+			left = append(left, "address "+a.String())
+		}
+	}
+	left = append(left, g.lost...)
+	var routes []byte
+	for _, r := range g.classless() {
+		route := classlessRoute(r)
+		if 2+len(routes)+len(route) > min(room(), 0xff) {
+			left = append(left, "route to "+r.dest.String())
+			continue
+		}
+		routes = append(routes, route...)
+	}
+	add(optRoutes, routes)
 
 	var servers []byte
 	for _, s := range c.DNS {
@@ -118,6 +135,17 @@ func newLease(guest, gatewayMAC mac, addr netip.Prefix, gateway netip.Addr, mtu 
 	}
 	add(optSearch, domains)
 	return l, left
+}
+
+// classlessRoute returns a route as RFC 3442 writes it: of the target only the bytes that
+// its length covers, and the gateway 0.0.0.0 if there is none.
+func classlessRoute(r guestRoute) []byte {
+	out := append([]byte{byte(r.dest.Bits())}, r.dest.Addr().AsSlice()[:(r.dest.Bits()+7)/8]...)
+	via := r.via
+	if !via.IsValid() {
+		via = netip.IPv4Unspecified()
+	}
+	return append(out, via.AsSlice()...)
 }
 
 // domainName returns a name as the DNS writes it, with the length before each part.
@@ -227,8 +255,12 @@ func (r *request) parseOptions(o []byte) bool {
 // that is no request of this guest to this server.
 func reply(req []byte, l *lease) ([]byte, bool) {
 	r, ok := parseRequest(req)
-	if !ok || r.from != l.guest || r.client != l.guest ||
-		(r.to != broadcast && r.to != l.gatewayMAC) || (r.dest != allHosts && r.dest != l.gateway) {
+	if !ok || r.from != l.guest || r.client != l.guest {
+		return nil, false
+	}
+	// A guest can have a gateway of its own on the way to the server, and so send to the
+	// MAC of that one.
+	if r.dest != l.server && (r.dest != allHosts || r.to != broadcast && r.to != l.serverMAC) {
 		return nil, false
 	}
 	own := l.addr.Addr()
@@ -242,7 +274,7 @@ func reply(req []byte, l *lease) ([]byte, bool) {
 	case kindDiscover:
 		a.kind = kindOffer
 	case kindRequest:
-		if r.server.IsValid() && r.server != l.gateway {
+		if r.server.IsValid() && r.server != l.server {
 			return nil, false // it took the offer of another one
 		}
 		a.kind = kindAck
@@ -284,7 +316,7 @@ func (a *answer) frame(r *request, l *lease) []byte {
 	copy(m[28:], l.guest[:])
 	copy(m[236:], magic[:])
 	f = append(f, optKind, 1, a.kind, optServer, 4)
-	f = append(f, l.gateway.AsSlice()...)
+	f = append(f, l.server.AsSlice()...)
 	f = append(append(f, a.life...), a.options...)
 	f = append(f, optEnd)
 	if short := start + leastLen - len(f); short > 0 {
@@ -292,13 +324,13 @@ func (a *answer) frame(r *request, l *lease) []byte {
 	}
 
 	copy(f, l.guest[:])
-	copy(f[6:], l.gatewayMAC[:])
+	copy(f[6:], l.serverMAC[:])
 	binary.BigEndian.PutUint16(f[12:], etherIPv4)
 
 	ip := f[etherLen:]
 	ip[0], ip[8], ip[9] = 0x45, 64, protoUDP
 	binary.BigEndian.PutUint16(ip[2:], uint16(len(ip)))
-	copy(ip[12:], l.gateway.AsSlice())
+	copy(ip[12:], l.server.AsSlice())
 	copy(ip[16:], a.to.AsSlice())
 	binary.BigEndian.PutUint16(ip[10:], checksum(0, ip[:ipLen]))
 

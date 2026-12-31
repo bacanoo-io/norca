@@ -9,10 +9,16 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net/url"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
+
+	"github.com/dustin/go-humanize"
+	"github.com/hashicorp/go-multierror"
 )
 
 // The built-in VM driver (design/vm-runtime.md): the sources of its images,
@@ -37,6 +43,17 @@ const (
 	// An image without a format is a qcow2 image.
 	VMImageFormatQCOW2 = "qcow2"
 	VMImageFormatRaw   = "raw"
+
+	// VMDriver is the name of the task driver that runs a VM.
+	VMDriver = "vm"
+
+	// VMHypervisorQEMU is the only hypervisor.
+	VMHypervisorQEMU = "qemu"
+
+	// VMFirmwareUEFI and VMFirmwareBIOS are what starts the guest. A VM
+	// starts with UEFI if the job does not say it.
+	VMFirmwareUEFI = "uefi"
+	VMFirmwareBIOS = "bios"
 )
 
 var (
@@ -47,6 +64,15 @@ var (
 
 	// validVMImageDigest is the checksum of an image.
 	validVMImageDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+	// validVMMachine is a machine type of QEMU with its version, as
+	// "pc-q35-7.2" or "pc-q35-rhel9.4.0". A name without a version, as "q35",
+	// is other hardware on each host. The name becomes a part of a constraint.
+	validVMMachine = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*-[a-z]*[0-9]+(\.[0-9]+)+[a-z0-9._-]*$`)
+
+	// plainConfigKey is a key that an error can repeat. Everything else can be
+	// a value in the wrong place.
+	plainConfigKey = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 )
 
 // VMStoreSpec is the spec of a VMStore object.
@@ -199,6 +225,234 @@ func ParseVMImageName(name string) (store, image string, err error) {
 	return store, image, nil
 }
 
+// VMTaskConfig is what the servers read in the config of a task with the
+// driver "vm". The driver has more keys, see vmTaskKeys.
+type VMTaskConfig struct {
+	// Image is "<source>/<image>" in a stored job, and can be "<image>" in one
+	// that somebody submits.
+	Image string
+
+	// ImageDigest is the digest that all instances of a version of the job
+	// start. The servers fill it in when the job is submitted.
+	ImageDigest string
+
+	// RootSize is the size of the root disk in bytes.
+	RootSize int64
+
+	// VCPUs is the number of processors of the guest, 0 if the job does not
+	// say it.
+	VCPUs int
+
+	Firmware   string
+	Agent      bool
+	Hypervisor string
+
+	// QEMUMachine is the machine type of QEMU, "" for the newest one of the
+	// host.
+	QEMUMachine string
+}
+
+// vmTaskKeys are the keys that the config of a VM can have, and vmQEMUKeys
+// those of its block qemu.
+var (
+	vmTaskKeys = []string{"image", "image_digest", "root_size", "vcpus", "firmware", "agent", "hypervisor", "pool",
+		"user_data", "console_log", "qemu"}
+	vmQEMUKeys = []string{"machine"}
+)
+
+// ParseVMTaskConfig reads the config of a task with the driver "vm". The error
+// is a *multierror.Error with all faults, and the config is there with it too:
+// it has what could be read.
+//
+// Any value can have a password in it, such as an address that was written as
+// the image, or the user data itself instead of its file. So an error names the
+// key and never repeats the value.
+//
+// No text can have a variable: the client replaces them later, and the driver
+// would get something else than what was checked here.
+func ParseVMTaskConfig(config map[string]any) (*VMTaskConfig, error) {
+	r := &vmConfigReader{config: config, prefix: "config"}
+	c := &VMTaskConfig{Firmware: VMFirmwareUEFI, Hypervisor: VMHypervisorQEMU}
+
+	var ok bool
+	if c.Image, ok = r.text("image"); !ok {
+		r.required("image", `the name of an image, "<source>/<image>"`)
+	} else if _, _, err := ParseVMImageName(c.Image); err != nil {
+		r.fail("config.image: %w", err)
+	}
+	if c.ImageDigest, ok = r.text("image_digest"); ok && !validVMImageDigest.MatchString(c.ImageDigest) {
+		r.fail(`config.image_digest must be "sha256:" and 64 hexadecimal digits in lower case: leave it out, and the servers fill it in`)
+	}
+	if size, ok := r.text("root_size"); !ok {
+		r.required("root_size", `the size of the root disk, for example "20GiB"`)
+	} else if c.RootSize, ok = vmDiskSize(size); !ok {
+		r.fail(`config.root_size must be a size with its unit, for example "20GiB"`)
+	}
+	if value, ok := r.value("vcpus"); ok {
+		if c.VCPUs, ok = positiveInt(value); !ok {
+			r.fail("config.vcpus must be a whole number from 1 on, and not a variable or a text")
+		}
+	}
+	if firmware, ok := r.text("firmware"); ok {
+		if c.Firmware = firmware; firmware != VMFirmwareUEFI && firmware != VMFirmwareBIOS {
+			r.fail("config.firmware must be %q or %q", VMFirmwareUEFI, VMFirmwareBIOS)
+		}
+	}
+	c.Agent = r.flag("agent")
+	if hypervisor, ok := r.text("hypervisor"); ok {
+		if c.Hypervisor = hypervisor; hypervisor != VMHypervisorQEMU {
+			r.fail("config.hypervisor must be %q: there is no other one yet", VMHypervisorQEMU)
+		}
+	}
+	if pool, ok := r.text("pool"); ok && !validCustomObjectName.MatchString(pool) {
+		r.fail("config.pool must be the name of a pool in the config of the clients, and not a path or a variable")
+	}
+	if file, ok := r.text("user_data"); ok && !isTaskFile(file) {
+		r.fail(`config.user_data must be the path of a file of the task below "local/" or "secrets/", without a variable, ` +
+			`for example "local/user-data" as the destination of a template, and not the data itself`)
+	}
+	r.flag("console_log")
+	r.unknownKeys(vmTaskKeys)
+
+	if value, ok := r.value("qemu"); ok {
+		block, ok := singleBlock(value)
+		if !ok {
+			r.fail("config.qemu must be one block")
+		}
+		qemu := &vmConfigReader{config: block, prefix: "config.qemu"}
+		if c.QEMUMachine, ok = qemu.text("machine"); ok && (len(c.QEMUMachine) > 64 || !validVMMachine.MatchString(c.QEMUMachine)) {
+			qemu.fail(`config.qemu.machine must have a number, for example "pc-q35-7.2": a name without one is other hardware on each host`)
+		}
+		qemu.unknownKeys(vmQEMUKeys)
+		r.errs = multierror.Append(r.errs, qemu.errs.WrappedErrors()...)
+	}
+	return c, r.errs.ErrorOrNil()
+}
+
+// vmConfigReader reads the keys of a block of a config, and collects the
+// faults. A key with null is not there, as for the drivers.
+type vmConfigReader struct {
+	config map[string]any
+	prefix string
+	errs   *multierror.Error
+}
+
+func (r *vmConfigReader) fail(format string, args ...any) {
+	r.errs = multierror.Append(r.errs, fmt.Errorf(format, args...))
+}
+
+func (r *vmConfigReader) value(key string) (any, bool) {
+	value := r.config[key]
+	return value, value != nil
+}
+
+// required reports a key that is not there. One with a wrong type was reported
+// before.
+func (r *vmConfigReader) required(key, what string) {
+	if _, ok := r.value(key); !ok {
+		r.fail("%s.%s is required: %s", r.prefix, key, what)
+	}
+}
+
+func (r *vmConfigReader) text(key string) (string, bool) {
+	value, ok := r.value(key)
+	if !ok {
+		return "", false
+	}
+	text, ok := value.(string)
+	if !ok {
+		r.fail("%s.%s must be a string", r.prefix, key)
+	}
+	return text, ok
+}
+
+func (r *vmConfigReader) flag(key string) bool {
+	value, ok := r.value(key)
+	if !ok {
+		return false
+	}
+	flag, ok := value.(bool)
+	if !ok {
+		r.fail("%s.%s must be true or false", r.prefix, key)
+	}
+	return flag
+}
+
+func (r *vmConfigReader) unknownKeys(known []string) {
+	for _, key := range slices.Sorted(maps.Keys(r.config)) {
+		if slices.Contains(known, key) {
+			continue
+		}
+		name := "a key"
+		if plainConfigKey.MatchString(key) {
+			name = fmt.Sprintf("the key %q", key)
+		}
+		r.fail("%s: %s is unknown, there are %s", r.prefix, name, strings.Join(known, ", "))
+	}
+}
+
+// vmDiskSize reads the size of a disk. A number without a unit would mean bytes,
+// which nobody wants for a disk.
+func vmDiskSize(text string) (int64, bool) {
+	if !strings.ContainsFunc(text, unicode.IsLetter) {
+		return 0, false
+	}
+	size, err := humanize.ParseBytes(text)
+	if err != nil || size < humanize.MiByte || size > 1<<62 {
+		return 0, false
+	}
+	return int64(size), true
+}
+
+// positiveInt reads a whole number from 1 on. The type of a number in a config
+// depends on the way to the servers.
+func positiveInt(value any) (int, bool) {
+	var n float64
+	switch v := value.(type) {
+	case int:
+		n = float64(v)
+	case int64:
+		n = float64(v)
+	case uint64:
+		n = float64(v)
+	case float64:
+		n = v
+	}
+	if n < 1 || n > math.MaxInt32 || n != math.Trunc(n) {
+		return 0, false
+	}
+	return int(n), true
+}
+
+// isTaskFile reports whether the path is one of a file of the task that comes
+// into the guest. The client replaces variables and directives in a config
+// before the driver gets it, and what they stand for can lead out of the
+// directory of the task. Somebody who may only dispatch a job can choose it.
+func isTaskFile(file string) bool {
+	return (strings.HasPrefix(file, "local/") || strings.HasPrefix(file, "secrets/")) &&
+		path.Clean(file) == file && !strings.ContainsAny(file, "\r\n") &&
+		!strings.Contains(file, "${") && !strings.Contains(file, "%{")
+}
+
+// singleBlock returns the block of a config that can be there once: a list with
+// one map from a job file, and also the map alone in JSON.
+func singleBlock(value any) (map[string]any, bool) {
+	switch v := value.(type) {
+	case map[string]any:
+		return v, true
+	case []map[string]any:
+		if len(v) == 1 {
+			return v[0], true
+		}
+	case []any:
+		if len(v) == 1 {
+			block, ok := v[0].(map[string]any)
+			return block, ok
+		}
+	}
+	return nil, false
+}
+
 // VMImageSourceRequest asks for the source of the image of a task. A node
 // asks for its own allocations only.
 type VMImageSourceRequest struct {
@@ -223,3 +477,6 @@ type VMImageSource struct {
 	URL    string
 	Format string
 }
+
+// ValidVMPoolName reports whether a job can name a pool like this.
+func ValidVMPoolName(name string) bool { return validCustomObjectName.MatchString(name) }

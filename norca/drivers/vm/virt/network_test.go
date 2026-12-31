@@ -30,7 +30,9 @@ func TestConnection_InTheHandle(t *testing.T) {
 			Search:    []string{"example.com"},
 			Hostname:  "runner-0",
 		},
-		Restore: map[string]string{"route": "default"},
+		IPv6:        []netip.Prefix{netip.MustParsePrefix("fd00::7/64"), netip.MustParsePrefix("2001:db8::7/128")},
+		IPv6Gateway: netip.MustParseAddr("fe80::1"),
+		Restore:     map[string]string{"route": "default"},
 	}
 
 	for name, conn := range map[string]virt.Connection{
@@ -43,6 +45,8 @@ func TestConnection_InTheHandle(t *testing.T) {
 			var got virt.Connection
 			must.NoError(t, handle.GetDriverState(&got))
 			must.Eq(t, conn.Card, got.Card)
+			must.SliceEqOp(t, conn.IPv6, got.IPv6)
+			must.EqOp(t, conn.IPv6Gateway, got.IPv6Gateway)
 			must.Eq(t, conn.Restore, got.Restore)
 			must.Eq(t, conn.Config.ID, got.Config.ID)
 			must.Eq(t, conn.Config.Mode, got.Config.Mode)

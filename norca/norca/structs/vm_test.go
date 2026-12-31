@@ -187,3 +187,159 @@ func TestParseVMImageName(t *testing.T) {
 		must.Eq(t, "", store+image)
 	}
 }
+
+func TestParseVMTaskConfig(t *testing.T) {
+	ci.Parallel(t)
+
+	digest := "sha256:" + strings.Repeat("0a", 32)
+
+	// The config of the design, and what is there if the job says nothing.
+	config, err := ParseVMTaskConfig(map[string]any{
+		"image": "public/debian-13", "root_size": "20GiB", "vcpus": 2, "firmware": "uefi", "agent": true,
+	})
+	must.NoError(t, err)
+	must.Eq(t, &VMTaskConfig{Image: "public/debian-13", RootSize: 20 << 30, VCPUs: 2, Firmware: "uefi", Agent: true, Hypervisor: "qemu"}, config)
+
+	config, err = ParseVMTaskConfig(map[string]any{"image": "debian-13", "root_size": "20GiB", "firmware": nil, "qemu": nil})
+	must.NoError(t, err)
+	must.Eq(t, &VMTaskConfig{Image: "debian-13", RootSize: 20 << 30, Firmware: "uefi", Hypervisor: "qemu"}, config)
+
+	// Every key, with a block and numbers as each way to the servers makes them.
+	machine := map[string]any{"machine": "pc-q35-7.2"}
+	for name, form := range map[string]struct{ vcpus, qemu any }{
+		"job file":        {4, []map[string]any{machine}},
+		"JSON":            {float64(4), []any{machine}},
+		"JSON, an object": {float64(4), machine},
+		"wire":            {int64(4), []any{machine}},
+		"wire, unsigned":  {uint64(4), []any{machine}},
+	} {
+		config, err := ParseVMTaskConfig(map[string]any{
+			"image": "company/debian-13", "image_digest": digest, "root_size": "100GiB", "vcpus": form.vcpus, "firmware": "bios",
+			"agent": false, "hypervisor": "qemu", "pool": "fast", "user_data": "local/user-data", "console_log": false, "qemu": form.qemu,
+		})
+		must.NoError(t, err, must.Sprint(name))
+		must.Eq(t, &VMTaskConfig{Image: "company/debian-13", ImageDigest: digest, RootSize: 100 << 30, VCPUs: 4,
+			Firmware: "bios", Hypervisor: "qemu", QEMUMachine: "pc-q35-7.2"}, config, must.Sprint(name))
+	}
+	config, err = ParseVMTaskConfig(map[string]any{"image": "d", "root_size": "1GiB", "user_data": "secrets/user-data"})
+	must.NoError(t, err)
+	must.NotNil(t, config)
+	for _, name := range []string{"pc-i440fx-7.2", "pc-q35-rhel9.4.0", "virt-8.2", "pc-q35-6.2-hpb"} {
+		config, err := ParseVMTaskConfig(map[string]any{"image": "d", "root_size": "1GiB", "qemu": map[string]any{"machine": name}})
+		must.NoError(t, err, must.Sprint(name))
+		must.Eq(t, name, config.QEMUMachine)
+	}
+}
+
+// Each error names the key and says what to write. None repeats a value: any of
+// them can be an address or a file with a password in it.
+func TestParseVMTaskConfig_Refuses(t *testing.T) {
+	ci.Parallel(t)
+
+	const secret = "https://user:s3cret@images.example.com/d.qcow2?t=s3cret"
+	block := func(machine any) any { return []map[string]any{{"machine": machine}} }
+	tests := []struct {
+		name string
+		key  string
+		val  any
+		errs []string
+	}{
+		{"no image", "image", nil, []string{"config.image is required"}},
+		{"image is an address", "image", secret, []string{"config.image: invalid name of an image", "<source>/<image>"}},
+		{"image is a variable", "image", "${meta.s3cret}", []string{"config.image: invalid name"}},
+		{"image is a path", "image", "/etc/s3cret", []string{"config.image: invalid name"}},
+		{"image is a list", "image", []any{secret}, []string{"config.image must be a string"}},
+		{"digest", "image_digest", secret, []string{"config.image_digest must be", "sha256:", "leave it out"}},
+		{"digest in capitals", "image_digest", "sha256:" + strings.Repeat("0A", 32), []string{"config.image_digest must be"}},
+		{"no root_size", "root_size", nil, []string{"config.root_size is required", `"20GiB"`}},
+		{"root_size", "root_size", secret, []string{"config.root_size must be a size", `"20GiB"`}},
+		{"root_size without a unit", "root_size", "20", []string{"config.root_size must be a size"}},
+		{"root_size in bytes", "root_size", "21474836480", []string{"config.root_size must be a size with its unit", `"20GiB"`}},
+		{"root_size in bytes with commas", "root_size", "21,474,836,480 ", []string{"config.root_size must be a size with its unit"}},
+		{"root_size is a number", "root_size", 20, []string{"config.root_size must be a string"}},
+		{"root_size too large", "root_size", "8000PiB", []string{"config.root_size must be a size"}},
+		{"vcpus is a text", "vcpus", "${meta.s3cret}", []string{"config.vcpus must be a whole number"}},
+		{"vcpus is no whole number", "vcpus", 1.5, []string{"config.vcpus must be a whole number"}},
+		{"vcpus is none", "vcpus", 0, []string{"config.vcpus must be a whole number"}},
+		{"vcpus is negative", "vcpus", -1, []string{"config.vcpus must be a whole number"}},
+		{"vcpus is too many", "vcpus", uint64(1) << 63, []string{"config.vcpus must be a whole number"}},
+		{"firmware", "firmware", secret, []string{`config.firmware must be "uefi" or "bios"`}},
+		{"agent", "agent", secret, []string{"config.agent must be true or false"}},
+		{"console_log", "console_log", secret, []string{"config.console_log must be true or false"}},
+		{"hypervisor", "hypervisor", "s3cret", []string{`config.hypervisor must be "qemu"`}},
+		{"pool", "pool", 5, []string{"config.pool must be a string"}},
+		{"pool is a path", "pool", "../s3cret", []string{"config.pool must be the name of a pool"}},
+		{"pool is a path of the host", "pool", "/s3cret", []string{"config.pool must be the name of a pool"}},
+		{"pool is a variable", "pool", "${meta.s3cret}", []string{"config.pool must be the name of a pool"}},
+		{"pool is empty", "pool", "", []string{"config.pool must be the name of a pool"}},
+		{"user_data has a variable", "user_data", "local/${NORCA_META_s3cret}", []string{"config.user_data must be the path", "without a variable"}},
+		{"user_data has a directive", "user_data", "secrets/%{ if true }s3cret%{ endif }", []string{"config.user_data must be the path", "without a variable"}},
+		{"user_data is the data itself", "user_data", "#cloud-config\npassword: s3cret", []string{"config.user_data must be the path", `"local/user-data"`}},
+		{"user_data of the host", "user_data", "/etc/s3cret", []string{"config.user_data must be the path"}},
+		{"user_data out of the task", "user_data", "local/../../s3cret", []string{"config.user_data must be the path"}},
+		{"user_data with more lines", "user_data", "local/s3cret\nmore", []string{"config.user_data must be the path"}},
+		{"user_data is a directory", "user_data", "local/", []string{"config.user_data must be the path"}},
+		{"machine without a number", "qemu", block("q35"), []string{"config.qemu.machine must have a number", `"pc-q35-7.2"`}},
+		{"machine of one distribution", "qemu", block("pc-q35-jammy"), []string{"config.qemu.machine must have a number"}},
+		{"machine closes the constraint", "qemu", block("pc-q35-7.2} ${meta.s3cret"), []string{"config.qemu.machine must have a number"}},
+		{"machine is long", "qemu", block("pc-7.2" + strings.Repeat("s3cret", 20)), []string{"config.qemu.machine must have a number"}},
+		{"machine is a number", "qemu", block(7), []string{"config.qemu.machine must be a string"}},
+		{"unknown key in qemu", "qemu", []any{map[string]any{"args": secret}}, []string{`config.qemu: the key "args" is unknown`, "machine"}},
+		{"qemu two times", "qemu", []map[string]any{{}, {}}, []string{"config.qemu must be one block"}},
+		{"qemu two times in JSON", "qemu", []any{map[string]any{}, map[string]any{}}, []string{"config.qemu must be one block"}},
+		{"qemu is a text", "qemu", secret, []string{"config.qemu must be one block"}},
+		{"unknown key", "imge", secret, []string{`config: the key "imge" is unknown`, "root_size", "user_data"}},
+		{"a key in capitals", "Image", secret, []string{"config: a key is unknown", "root_size"}},
+		{"an address as a key", secret, "x", []string{"config: a key is unknown", "root_size"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := map[string]any{"image": "debian-13", "root_size": "20GiB", "vcpus": 2}
+			raw[tc.key] = tc.val
+			_, err := ParseVMTaskConfig(raw)
+			for _, text := range tc.errs {
+				must.ErrorContains(t, err, text)
+			}
+			must.StrNotContains(t, err.Error(), "s3cret")
+		})
+	}
+
+	// The client replaces variables in each text of the config before the driver
+	// gets it. So none can have one, or what was checked here is not what the
+	// driver reads.
+	for _, variable := range []string{"${meta.x}", "%{ if true }x%{ endif }"} {
+		for key, form := range map[string]func(string) any{
+			"image":        func(s string) any { return "company/" + s },
+			"image_digest": func(s string) any { return "sha256:" + s },
+			"root_size":    func(s string) any { return s + "GiB" },
+			"vcpus":        func(s string) any { return s },
+			"firmware":     func(s string) any { return s },
+			"agent":        func(s string) any { return s },
+			"hypervisor":   func(s string) any { return s },
+			"pool":         func(s string) any { return "fast" + s },
+			"user_data":    func(s string) any { return "local/" + s },
+			"console_log":  func(s string) any { return s },
+			"qemu":         func(s string) any { return block("pc-q35-7.2" + s) },
+		} {
+			must.SliceContains(t, vmTaskKeys, key)
+			raw := map[string]any{"image": "debian-13", "root_size": "20GiB", "vcpus": 2}
+			raw[key] = form(variable)
+			_, err := ParseVMTaskConfig(raw)
+			must.ErrorContains(t, err, "config."+key, must.Sprint(variable))
+		}
+	}
+
+	// All faults at once, always in the same order, with what could be read.
+	config, err := ParseVMTaskConfig(map[string]any{"image": secret, "vcpus": 3, "firmware": "x", "b": 1, "a": 1})
+	must.Eq(t, 3, config.VCPUs)
+	merr, ok := err.(interface{ WrappedErrors() []error })
+	must.True(t, ok)
+	must.Len(t, 5, merr.WrappedErrors())
+	text := err.Error()
+	must.Less(t, strings.Index(text, `key "b"`), strings.Index(text, `key "a"`))
+	_, again := ParseVMTaskConfig(map[string]any{"image": secret, "vcpus": 3, "firmware": "x", "b": 1, "a": 1})
+	must.EqError(t, again, text)
+
+	_, err = ParseVMTaskConfig(nil)
+	must.ErrorContains(t, err, "config.image is required")
+}

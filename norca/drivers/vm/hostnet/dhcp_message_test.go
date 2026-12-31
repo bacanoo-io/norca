@@ -30,10 +30,11 @@ var (
 	testGuest   = mac{0x52, 0x54, 0, 1, 2, 3}
 	testGateway = mac{2, 0, 0, 0, 0, 1}
 	toAll       = mac{0xff, 0xff, 0xff, 0xff, 0xff, 0xff}
+	testNetwork = &guestNetwork{addr: netip.MustParsePrefix("192.0.0.2/29"), gateway: netip.MustParseAddr("192.0.0.1")}
 )
 
 func testLease() *lease {
-	l, _ := newLease(testGuest, testGateway, netip.MustParsePrefix("192.0.0.2/29"), netip.MustParseAddr("192.0.0.1"), 1450, &virt.CardConfig{
+	l, _ := newLease(testGuest, testGateway, testNetwork.gateway, testNetwork, 1450, &virt.CardConfig{
 		DNS:      []netip.Addr{netip.MustParseAddr("10.0.0.53"), netip.MustParseAddr("10.0.0.54")},
 		Search:   []string{"example.com", "corp.example.com."},
 		Hostname: "web-0",
@@ -329,7 +330,7 @@ func TestReply_Memory(t *testing.T) {
 func TestNewLease(t *testing.T) {
 	options := func(t *testing.T, mtu int, c *virt.CardConfig) (map[byte][]byte, []string) {
 		t.Helper()
-		l, left := newLease(testGuest, testGateway, netip.MustParsePrefix("192.0.0.2/29"), netip.MustParseAddr("192.0.0.1"), mtu, c)
+		l, left := newLease(testGuest, testGateway, testNetwork.gateway, testNetwork, mtu, c)
 		f, ok := reply(newRequest(discover).frame(), l)
 		must.True(t, ok)
 		return readAnswer(t, f).options, left

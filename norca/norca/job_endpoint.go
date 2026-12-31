@@ -103,6 +103,7 @@ func NewJobEndpoints(s *Server, ctx *RPCContext) *Job {
 		logger: s.logger.Named("job"),
 		mutators: append(jobBuiltinMutators(s),
 			admissionWebhookMutator{srv: s},
+			jobVMHook{srv: s},                // after the webhooks, which may choose the image
 			jobDiscoveryDefaultsHook{srv: s}, // after the webhooks, which may add services
 			jobQuotaMutatingHook{srv: s},
 		),
@@ -121,6 +122,7 @@ func NewJobEndpoints(s *Server, ctx *RPCContext) *Job {
 			jobScalingHook{srv: s},
 			jobNetworkPolicyHook{srv: s},
 			jobSecretsHook{srv: s},
+			jobVMHook{srv: s},
 			jobReservedMetaHook{},
 			&jobValidate{srv: s},
 			&memoryOversubscriptionValidate{srv: s},

@@ -66,9 +66,42 @@ type ReadinessReporter interface {
 	TaskReady(taskID string) (bool, error)
 }
 
+// StrayStopper is a driver whose tasks can outlive all that the client knows of them, such as
+// VMs. The client asks it once after each of its starts, and has it stop those whose allocation
+// is gone. It is no part of the protocol of external driver plugins.
+type StrayStopper interface {
+	// NodeVMs returns every VM of this node on the host, also one that does not run and one
+	// that the client does not know. If the driver cannot see all of them, for example
+	// because the host does not answer, it returns an error, and the client asks again. A
+	// driver that is turned off returns none, and no error.
+	NodeVMs(ctx context.Context) ([]NodeVM, error)
+
+	// StopStray shuts the VM down and removes its definition. Its disks stay. It returns
+	// when the VM is gone, or soon after ctx ends. It is no error if there is none.
+	//
+	// It stops only the start vm.StartID. If the task was started again in the meantime,
+	// that VM goes on.
+	//
+	// why is for the log of the driver. The error goes into the log of the client, so it
+	// holds nothing of what is in the VM.
+	StopStray(ctx context.Context, vm NodeVM, why string) error
+}
+
+// NodeVM is a VM that a driver has on this host. The driver keeps all of it with the VM when it
+// defines it, so that it is there after the client lost its state.
+type NodeVM struct {
+	AllocID, Task string
+	StartID       string // TaskConfig.ID
+	Cluster       string // TaskConfig.Cluster
+}
+
 // NetworkStatus is the network of an allocation as a driver finds it in the namespace of
 // NetworkIsolationSpec.
 type NetworkStatus struct {
+	// Mode is the network mode of the group, for example "bridge" or "cni/lan". External
+	// plugins do not get it, like the rest of NetworkStatus.
+	Mode string
+
 	// Interface is the one with the addresses.
 	Interface string
 

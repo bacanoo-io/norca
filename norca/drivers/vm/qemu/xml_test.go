@@ -21,7 +21,7 @@ var update = flag.Bool("update", false, "write the files of the golden tests")
 func goldenSpec() *virt.Spec {
 	return &virt.Spec{
 		ID:    "norca-0a1b2c3d-0000-4000-8000-000000000001-web",
-		Owner: virt.Owner{NodeID: "node-1", Namespace: "default", JobID: "shop", AllocID: "0a1b2c3d-0000-4000-8000-000000000001", Task: "web", Start: "0a1b2c3d/web/1"},
+		Owner: virt.Owner{Cluster: "c0ffee00-0000-4000-8000-000000000001", NodeID: "node-1", Namespace: "default", JobID: "shop", AllocID: "0a1b2c3d-0000-4000-8000-000000000001", Task: "web", Start: "0a1b2c3d/web/1"},
 		VCPUs: 2, CPU: virt.CPU{Weight: 250},
 		MemoryBytes: 512 << 20, LimitBytes: 712 << 20,
 		Firmware: virt.FirmwareUEFI,

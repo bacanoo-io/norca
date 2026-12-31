@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -29,9 +30,13 @@ func TestConnect_Refuses(t *testing.T) {
 		{func(c *virt.CardConfig) {}, "failed to open the network"},
 		{func(c *virt.CardConfig) { c.ID = "" }, "needs the ID"},
 		{func(c *virt.CardConfig) { c.Name = "" }, "needs the ID"},
-		{func(c *virt.CardConfig) { c.Mode = virt.CardDirect }, `network mode "cni"`},
+		{func(c *virt.CardConfig) { c.Mode = "macvtap" }, `network mode "macvtap"`},
 		{func(c *virt.CardConfig) { c.Interface = "" }, "interface"},
 		{func(c *virt.CardConfig) { c.Interface = "vm0" }, "interface"},
+		{func(c *virt.CardConfig) { c.Interface = "vm0br" }, "interface"},
+		// The MAC of the config is not the one of a guest in a network of the operator.
+		{func(c *virt.CardConfig) { c.Mode, c.MAC = virt.CardDirect, "" }, "failed to open the network"},
+		{func(c *virt.CardConfig) { c.Mode, c.Addresses = virt.CardDirect, nil }, "no IPv4 address"},
 		{func(c *virt.CardConfig) { c.Addresses = c.Addresses[:1] }, "no IPv4 address"},
 		{func(c *virt.CardConfig) { c.MAC = "" }, "MAC"},
 		{func(c *virt.CardConfig) { c.MAC = "00:00:00:00:00:00" }, "MAC"},
@@ -140,7 +145,7 @@ func TestCheck_MissingModule(t *testing.T) {
 	write(filepath.Join(n.proc, "sys/kernel/osrelease"), "6.1.0-test\n")
 	list := func(leaveOut string) {
 		var text strings.Builder
-		for _, name := range neededModules {
+		for _, name := range slices.Concat(neededModules, directModules) {
 			if name != leaveOut {
 				text.WriteString("kernel/net/" + name + ".ko.xz:\n")
 			}
@@ -155,10 +160,12 @@ func TestCheck_MissingModule(t *testing.T) {
 	}
 
 	// With all of them it is another part of the host that decides.
-	list("")
-	if features, err := n.Check(t.Context()); err == nil {
-		must.Eq(t, map[string]bool{"bridge": true}, features)
-	} else {
-		must.StrNotContains(t, err.Error(), "modules")
+	for _, name := range append([]string{""}, directModules...) {
+		list(name)
+		if features, err := n.Check(t.Context()); err == nil {
+			must.Eq(t, map[string]bool{"bridge": true, "cni": name == ""}, features)
+		} else {
+			must.StrNotContains(t, err.Error(), "modules")
+		}
 	}
 }

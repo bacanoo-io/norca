@@ -2,7 +2,7 @@
   <name>norca-0a1b2c3d-0000-4000-8000-000000000001-web</name>
   <uuid>13131313-1313-4313-8313-131313131313</uuid>
   <metadata>
-    <vm xmlns="https://norca.io/vm/1">{&#34;Owner&#34;:{&#34;NodeID&#34;:&#34;node-1&#34;,&#34;Namespace&#34;:&#34;default&#34;,&#34;JobID&#34;:&#34;shop&#34;,&#34;AllocID&#34;:&#34;0a1b2c3d-0000-4000-8000-000000000001&#34;,&#34;Task&#34;:&#34;web&#34;,&#34;Start&#34;:&#34;0a1b2c3d/web/1&#34;},&#34;Boot&#34;:&#34;boot-1&#34;}</vm>
+    <vm xmlns="https://norca.io/vm/1">{&#34;Owner&#34;:{&#34;Cluster&#34;:&#34;c0ffee00-0000-4000-8000-000000000001&#34;,&#34;NodeID&#34;:&#34;node-1&#34;,&#34;Namespace&#34;:&#34;default&#34;,&#34;JobID&#34;:&#34;shop&#34;,&#34;AllocID&#34;:&#34;0a1b2c3d-0000-4000-8000-000000000001&#34;,&#34;Task&#34;:&#34;web&#34;,&#34;Start&#34;:&#34;0a1b2c3d/web/1&#34;},&#34;Boot&#34;:&#34;boot-1&#34;}</vm>
   </metadata>
   <memory unit="b">536870912</memory>
   <memtune>

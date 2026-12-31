@@ -78,7 +78,9 @@ const (
 	// network mode "bridge" of a job.
 	CardTranslated CardMode = "bridge"
 	// CardDirect gives the guest the address of the allocation itself. This is
-	// the network mode "cni/<name>" of a job.
+	// the network mode "cni/<name>" of a job. The guest gets the IPv4 address by
+	// DHCP. It may also use the IPv6 addresses in the Connection, but nothing in the
+	// network tells it them.
 	CardDirect CardMode = "cni"
 )
 
@@ -112,6 +114,16 @@ type CardConfig struct {
 type Connection struct {
 	Card   Card
 	Config CardConfig
+
+	// IPv6 are the addresses of the allocation that the guest has to be told by its
+	// seed, without those that it makes itself (fe80::) and those that are good for a
+	// time only, because nobody gives the guest more time. The length is 128 if the
+	// guest reaches its neighbors only by the gateway. IPv6Gateway can be in none of
+	// these networks, so the guest has to know that it is on the link. It is the zero
+	// Addr if there is none, or if IPv6 is empty. Only CardDirect has these two.
+	IPv6        []netip.Prefix
+	IPv6Gateway netip.Addr
+
 	// Restore is a copy of what Connect wrote down about the network before its
 	// changes. Only the implementation reads it.
 	Restore map[string]string

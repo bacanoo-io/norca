@@ -36,6 +36,7 @@ type Spec struct {
 // Owner says to whom a VM belongs. The hypervisor keeps it with the VM, so a
 // client that lost its state can still tell whose VM this is.
 type Owner struct {
+	Cluster   string // the history of the cluster (drivers.TaskConfig.Cluster), can be empty
 	NodeID    string
 	Namespace string
 	JobID     string

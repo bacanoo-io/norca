@@ -123,6 +123,14 @@ func (l *toolLimits) run(ctx context.Context, program string, c toolCall) ([]byt
 		// The usual end of a program that gets no memory.
 		err = fmt.Errorf("%w (it may use %s of memory)", err, humanize.IBytes(l.memory))
 	}
+	// Only the text says this, and the caller has to know it: another pool can have
+	// space. The program has no language of the host, see Env.
+	switch said := bytes.ToLower(stderr.buf.Bytes()); {
+	case bytes.Contains(said, []byte("no space left on device")):
+		err = fmt.Errorf("%w (%w)", err, unix.ENOSPC)
+	case bytes.Contains(said, []byte("quota exceeded")):
+		err = fmt.Errorf("%w (%w)", err, unix.EDQUOT)
+	}
 	if text := toolText(stderr.buf.Bytes()); text != "" {
 		return nil, fmt.Errorf("qemu-img %s: %w: %s", c.args[0], err, text)
 	}

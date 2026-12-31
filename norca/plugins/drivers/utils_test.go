@@ -196,13 +196,16 @@ func TestTaskConfig_RoundTrip(t *testing.T) {
 			Mode: NetIsolationModeGroup, Path: "/ns", Labels: map[string]string{"c": "3"},
 			HostsConfig: &HostsConfig{Hostname: "h", Address: "10.0.0.2"},
 		},
-		DNS: &DNSConfig{Servers: []string{"1.1.1.1"}, Searches: []string{"x"}, Options: []string{"y"}},
+		DNS:     &DNSConfig{Servers: []string{"1.1.1.1"}, Searches: []string{"x"}, Options: []string{"y"}},
+		Cluster: "history",
 	}
 	v := reflect.ValueOf(*config)
 	for i := range v.NumField() {
 		must.False(t, v.Field(i).IsZero(), must.Sprintf("the test has no value for %s", v.Type().Field(i).Name))
 	}
-	must.Eq(t, config, taskConfigFromProto(taskConfigToProto(config)))
+	got := taskConfigFromProto(taskConfigToProto(config))
+	config.Cluster = "" // only for drivers in the client
+	must.Eq(t, config, got)
 }
 
 // A driver measures the memory of a task alone, or nothing.
@@ -232,7 +235,7 @@ func TestNetworkStatus_NotInTheProtocol(t *testing.T) {
 			Mode: NetIsolationModeGroup, Path: "/ns", NetworkStatus: status,
 		}}
 	}
-	with := config(&NetworkStatus{Interface: "eth0", Addresses: []string{"172.26.64.9", "fd00::9"}})
+	with := config(&NetworkStatus{Mode: "bridge", Interface: "eth0", Addresses: []string{"172.26.64.9", "fd00::9"}})
 	without := config(nil)
 	must.Eq(t, taskConfigToProto(without).String(), taskConfigToProto(with).String())
 	must.Eq(t, without.NetworkIsolation, taskConfigFromProto(taskConfigToProto(with)).NetworkIsolation)

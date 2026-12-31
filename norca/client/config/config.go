@@ -1087,6 +1087,7 @@ func (c *Config) NomadPluginConfig() *base.AgentConfig {
 		Driver: &base.ClientDriverConfig{
 			ClientMinPort: c.ClientMinPort,
 			ClientMaxPort: c.ClientMaxPort,
+			StateDir:      c.StateDir,
 		},
 	}
 	if c.Node != nil {

@@ -9,6 +9,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -156,11 +157,40 @@ ethernets:
         dhcp4: true
 `, string(data))
 
+	// The router can be outside of all networks of the card, so it is on the link.
+	data, err = networkConfig([]CardConfig{{Name: "main", MAC: "52:54:00:12:34:56", Primary: true,
+		IPv6:        []netip.Prefix{netip.MustParsePrefix("2001:db8::5/64"), netip.MustParsePrefix("fd00::5/128")},
+		IPv6Gateway: netip.MustParseAddr("fe80::1"),
+	}})
+	must.NoError(t, err)
+	must.Eq(t, `version: 2
+ethernets:
+    main:
+        match:
+            macaddress: "52:54:00:12:34:56"
+        set-name: main
+        dhcp4: true
+        accept-ra: false
+        addresses:
+            - 2001:db8::5/64
+            - fd00::5/128
+        routes:
+            - to: ::/0
+              via: fe80::1
+              on-link: true
+`, string(data))
+
+	data, err = networkConfig([]CardConfig{{Name: "main", MAC: "02:00:00:00:00:02", Primary: true,
+		IPv6: []netip.Prefix{netip.MustParsePrefix("2001:db8::5/64")}}})
+	must.NoError(t, err)
+	must.StrNotContains(t, string(data), "routes")
+
 	data, err = networkConfig(nil)
 	must.NoError(t, err)
 	must.Eq(t, "version: 2\nethernets: {}\n", string(data))
 
 	const mac, other = "02:00:00:00:00:02", "02:00:00:00:00:03"
+	v6 := []netip.Prefix{netip.MustParsePrefix("2001:db8::5/64")}
 	for name, cards := range map[string][]CardConfig{
 		"no name":      {{MAC: mac}},
 		"long name":    {{Name: "sixteen-letters-", MAC: mac}},
@@ -172,6 +202,11 @@ ethernets:
 		"no address":   {{Name: "a"}},
 		"long address": {{Name: "a", MAC: "02:00:00:00:00:00:00:01"}},
 		"same name":    {{Name: "a", MAC: mac}, {Name: "a", MAC: other}},
+		"IPv4 as IPv6": {{Name: "a", MAC: mac, IPv6: []netip.Prefix{netip.MustParsePrefix("192.0.2.1/24")}}},
+		"empty IPv6":   {{Name: "a", MAC: mac, IPv6: make([]netip.Prefix, 1)}},
+		"zone":         {{Name: "a", MAC: mac, IPv6: v6, IPv6Gateway: netip.MustParseAddr("fe80::1%eth0")}},
+		"IPv4 router":  {{Name: "a", MAC: mac, IPv6: v6, IPv6Gateway: netip.MustParseAddr("192.0.2.1")}},
+		"only router":  {{Name: "a", MAC: mac, IPv6Gateway: netip.MustParseAddr("fe80::1")}},
 		"same address": {{Name: "a", MAC: mac}, {Name: "b", MAC: strings.ReplaceAll(mac, ":", "-")}},
 	} {
 		_, err := networkConfig(cards)
