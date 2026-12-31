@@ -84,7 +84,7 @@ func (b *bench) process(env ...string) *process {
 func (b *bench) task() *vmTask {
 	b.t.Helper()
 	b.allocs++
-	v := &vmTask{AllocID: uuid.Generate(), RootSize: "1GiB", Firmware: "bios", VCPUs: 1, CPU: 500, MemoryMB: 320, Mode: "bridge",
+	v := &vmTask{AllocID: uuid.Generate(), Format: "qcow2", RootSize: "1GiB", Firmware: "bios", VCPUs: 1, CPU: 500, MemoryMB: 320, Mode: "bridge",
 		URL: b.images.url + "/cirros.qcow2", Digest: b.images.digests["cirros.qcow2"],
 		Env: map[string][]byte{"NORCA_ALLOC_INDEX": []byte(strconv.Itoa(b.allocs))}}
 	v.again()

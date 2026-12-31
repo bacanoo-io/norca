@@ -52,6 +52,7 @@ type settings struct{ NodeID, StateDir, Pool string }
 type vmTask struct {
 	AllocID, StartID string
 	URL, Digest      string
+	Format           string // of the image
 	RootSize         string
 	Firmware         string
 	Agent            bool
@@ -189,12 +190,12 @@ func (s *driverProcess) do(ctx context.Context, o *order) (*answer, error) {
 			}
 		}
 		return nil, errors.New("the driver is not healthy: " + last)
-	case "start":
+	case "start", "prepare":
 		err := s.d.PrepareImage(limited, &drivers.ImageRequest{AllocID: o.Task.AllocID, Task: "vm", Config: o.Task.driverConfig(),
 			Source: func(context.Context) (*structs.VMImageSource, error) {
-				return &structs.VMImageSource{Name: "tests/image", Digest: o.Task.Digest, URL: o.Task.URL, Format: "qcow2"}, nil
+				return &structs.VMImageSource{Name: "tests/image", Digest: o.Task.Digest, URL: o.Task.URL, Format: o.Task.Format}, nil
 			}, Progress: func(string) {}})
-		if err != nil {
+		if err != nil || o.Do == "prepare" {
 			return nil, err
 		}
 		cfg, err := o.Task.config(s.with.NodeID)

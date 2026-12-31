@@ -18,7 +18,7 @@ drivers/vm/hosttest/run.sh machine 192.0.2.10
 ```
 
 `machine` needs root over ssh. `NORCA_VM_TEST_SSH` has more options for ssh, such as `-i KEY`.
-The host must have libvirt, QEMU, `virsh`, `ip` and `nft`, and no other work: the tests stop,
+The host must have libvirt, QEMU, `virsh` and `ip`, and no other work: the tests stop,
 kill and restart the daemon of libvirt.
 
 | Variable | Value | Without it |

@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -26,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/nftables"
 	"github.com/shoenig/test/must"
 
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
@@ -140,8 +142,12 @@ func look(t testing.TB) []string {
 			add("link", name)
 		}
 	}
-	for _, line := range strings.Split(command(t, "nft", "list", "tables"), "\n") {
-		add("rules", line)
+	rules, err := nftables.New()
+	must.NoError(t, err)
+	tables, err := rules.ListTables()
+	must.NoError(t, err)
+	for _, table := range tables {
+		add("rules", fmt.Sprintf("table %d %s", table.Family, table.Name))
 	}
 	for _, dir := range []string{"/run/netns", "/etc/apparmor.d/libvirt", "/var/log/libvirt/qemu", "/run/libvirt/qemu",
 		"/var/lib/libvirt/qemu", "/run/norca/vm", "/run/norca/vm/qemu", "/run/norca/vm/network"} {

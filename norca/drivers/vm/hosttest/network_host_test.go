@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/nftables"
 	"github.com/shoenig/test/must"
 	"golang.org/x/sys/unix"
 
@@ -74,6 +75,21 @@ func listen(t testing.TB, card, mac, address string) (stop func() int) {
 	return func() int { close(done); return <-result }
 }
 
+// wrongSender returns how many frames of the guest had a sender that is not its own.
+func wrongSender(t *testing.T, namespace string) uint64 {
+	t.Helper()
+	network, err := os.Open(namespace)
+	must.NoError(t, err)
+	defer network.Close()
+	rules, err := nftables.New(nftables.WithNetNSFd(int(network.Fd())))
+	must.NoError(t, err)
+	counter, err := rules.GetObject(&nftables.CounterObj{
+		Table: &nftables.Table{Name: "norca_vm", Family: nftables.TableFamilyNetdev}, Name: "wrong_sender",
+	})
+	must.NoError(t, err)
+	return counter.(*nftables.CounterObj).Packets
+}
+
 // A real guest gets its address and its default route by DHCP, and reaches the network. With
 // another address or another MAC it gets nowhere.
 func TestHost_NetworkOfCirros(t *testing.T) {
@@ -126,13 +142,7 @@ sudo sh -c "nohup sh /tmp/try.sh >/tmp/try 2>&1 &"`, benchGateway, via, foreignA
 		must.StrContains(t, out, "back=yes")
 		must.StrNotContains(t, out, "no way")
 		// The guest did send such frames, and it was the filter that took them.
-		counters := command(t, "ip", "netns", "exec", filepath.Base(v.Namespace), "nft", "list", "ruleset")
-		var dropped int
-		_, after, found := strings.Cut(counters, "counter wrong_sender {")
-		must.True(t, found, must.Sprint(counters))
-		_, err := fmt.Sscanf(strings.TrimSpace(after), "packets %d", &dropped)
-		must.NoError(t, err)
-		must.Greater(t, 5, dropped)
+		must.Greater(t, 5, wrongSender(t, v.Namespace))
 		must.Zero(t, stop(), must.Sprint("frames with a foreign sender on the host"))
 		p.end(v)
 	}

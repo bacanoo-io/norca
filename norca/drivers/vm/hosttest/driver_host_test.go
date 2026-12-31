@@ -7,7 +7,10 @@ package hosttest
 
 import (
 	"bytes"
+	"crypto/rand"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,6 +23,7 @@ import (
 	"github.com/shoenig/test/must"
 
 	"github.com/bacanoo-io/norca/norca/drivers/vm/virt"
+	"github.com/bacanoo-io/norca/norca/helper/uuid"
 )
 
 func TestHost_Life(t *testing.T) {
@@ -204,28 +208,26 @@ nohup sh /tmp/run.sh >/dev/null 2>&1 &`)
 	must.Greater(t, 25, last)
 }
 
+// base returns the file of the cache with an image.
+func (b *bench) base(image string) string {
+	return filepath.Join(b.with.Pool, "images", strings.TrimPrefix(b.images.digests[image], "sha256:")+".qcow2")
+}
+
 // The base image of two VMs belongs to the agent as before, whichever VM ends or starts.
 func TestHost_OneBase(t *testing.T) {
 	b := onlyCirros(t)
 	p := b.process()
+	file := b.base("cirros.qcow2")
 	base := func() string {
-		found, err := filepath.Glob(filepath.Join(b.with.Pool, "images", "*"))
-		must.NoError(t, err)
-		must.SliceLen(t, 1, found)
-		info, err := os.Stat(found[0])
-		must.NoError(t, err)
-		if info.IsDir() {
-			found, err = filepath.Glob(filepath.Join(found[0], "*.qcow2"))
-			must.NoError(t, err)
-			must.SliceLen(t, 1, found)
-		}
-		return strings.TrimSpace(command(t, "stat", "-c", "%U:%G %a", found[0]))
+		label := make([]byte, 256)
+		n, _ := syscall.Getxattr(file, "security.selinux", label) // none without SELinux
+		return strings.TrimSpace(command(t, "stat", "-c", "%U:%G %a", file)) + " " + strings.Trim(string(label[:max(n, 0)]), "\x00")
 	}
 	one, two := b.task(), b.task()
 	p.start(one)
 	first := base()
 	t.Logf("the base while one VM runs: %s", first)
-	must.True(t, strings.HasPrefix(first, "root:") && strings.HasSuffix(first, " 640"), must.Sprint(first))
+	must.True(t, strings.HasPrefix(first, "root:") && strings.Contains(first, " 640 "), must.Sprint(first))
 	p.start(two)
 	for _, v := range []*vmTask{one, two} {
 		must.StrContains(t, v.ssh(t, "sudo dd if=/dev/vda of=/dev/null bs=1M count=100 2>&1 && dmesg | grep -ci 'i/o error' || true"), "0\n")
@@ -241,6 +243,41 @@ func TestHost_OneBase(t *testing.T) {
 	p.end(two)
 	p.end(one)
 	must.Eq(t, first, base())
+}
+
+// The file of a full disk is larger than the disk, and a file that is packed well needs a
+// second try. Neither must end at the limit that the driver gives to qemu-img.
+func TestHost_FullImages(t *testing.T) {
+	dir := newDir(t)
+	files := map[string]string{}
+	for _, size := range []int64{512, 64 << 10, 1 << 20, 10<<20 + 512, 100 << 20, 700 << 20} {
+		name := fmt.Sprintf("full-%d.raw", size)
+		files[name] = filepath.Join(dir, name)
+		f, err := os.Create(files[name])
+		must.NoError(t, err)
+		_, err = io.CopyN(f, rand.Reader, size)
+		must.NoError(t, errors.Join(err, f.Close()))
+	}
+	// 300 MiB with a text that repeats, in a file of a few MiB.
+	plain := filepath.Join(dir, "plain")
+	must.NoError(t, os.WriteFile(plain, bytes.Repeat([]byte("sixteen letters\n"), 300<<20/16), 0o600))
+	files["packed.qcow2"] = filepath.Join(dir, "packed.qcow2")
+	command(t, "qemu-img", "convert", "-c", "-f", "raw", "-O", "qcow2", plain, files["packed.qcow2"])
+
+	b := newBench(t, files)
+	p := b.process()
+	for name, file := range files {
+		_, format, _ := strings.Cut(name, ".")
+		v := &vmTask{AllocID: uuid.Generate(), URL: b.images.url + "/" + name, Digest: b.images.digests[name], Format: format,
+			RootSize: "1GiB", Firmware: "bios", VCPUs: 1}
+		p.must(&order{Do: "prepare", Task: v})
+		made := b.base(name)
+		info, err := os.Stat(made)
+		must.NoError(t, err)
+		t.Logf("%s: the disk of the cache has %d bytes", name, info.Size())
+		must.StrContains(t, command(t, "qemu-img", "compare", "-f", format, "-F", "qcow2", file, made), "Images are identical")
+		must.StrContains(t, command(t, "qemu-img", "check", made), "No errors")
+	}
 }
 
 // A guest with cloud-init gets the environment and the files, and the user data wins.
