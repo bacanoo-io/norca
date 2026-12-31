@@ -45,8 +45,10 @@ export default class ExecSocketXtermAdapter {
       // Why the agent has ended the session, or refused it. A reason can have
       // a name from a job in it, so no control characters go to the terminal.
       if (event?.reason) {
-        // eslint-disable-next-line no-control-regex
-        this.terminal.writeln(event.reason.replace(/[\x00-\x1f\x7f-\x9f]/g, ' '));
+        this.terminal.writeln(
+          // eslint-disable-next-line no-control-regex
+          event.reason.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ')
+        );
       }
       // Issue to add interpretation of close events: https://github.com/hashicorp/nomad/issues/7464
     };
