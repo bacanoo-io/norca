@@ -104,6 +104,42 @@ func TestFingerprint(t *testing.T) {
 	})
 }
 
+// A program for the disks can be installed or removed while the agent runs.
+func TestFingerprint_NoDiskProgram(t *testing.T) {
+	ci.Parallel(t)
+	bubble(t, func(t *testing.T, h *host) {
+		h.format.Fail("Check", errors.New("qemu-img is missing: install it"))
+		a := newAgent(t, h)
+		found, err := a.Fingerprint(a.ctx)
+		must.NoError(t, err)
+		var fp *drivers.Fingerprint
+		for range 3 {
+			fp, _ = next(t, found)
+			must.Eq(t, drivers.HealthStateUnhealthy, fp.Health)
+			must.Eq(t, "no VM can have a disk here: qemu-img is missing: install it", fp.HealthDescription)
+		}
+
+		h.format.Fail("Check", nil)
+		begin := time.Now()
+		fp, first := next(t, found)
+		must.Eq(t, drivers.HealthStateHealthy, fp.Health)
+		must.Eq(t, "Healthy", fp.HealthDescription)
+		must.LessEq(t, a.times.list, time.Since(begin))
+
+		h.format.Fail("Check", errors.New("qemu-img is missing: install it"))
+		fp, attributes := next(t, found)
+		must.Eq(t, drivers.HealthStateUnhealthy, fp.Health)
+		must.Eq(t, first, attributes)
+
+		// A program that hangs does not hold up the fingerprint.
+		h.format.Fail("Check", nil)
+		defer h.format.Hang("Check")()
+		fp, _ = next(t, found)
+		must.Eq(t, drivers.HealthStateUnhealthy, fp.Health)
+		must.StrContains(t, fp.HealthDescription, context.DeadlineExceeded.Error())
+	})
+}
+
 // One pool that is away does not stop the VMs of the others.
 func TestFingerprint_Pools(t *testing.T) {
 	ci.Parallel(t)
@@ -283,7 +319,7 @@ func TestDriver_HostOpensLater(t *testing.T) {
 					if !works || time.Since(begin) < time.Minute {
 						return nil, errTest
 					}
-					return &Host{Hypervisor: h.Fake, Network: h.net, RunDir: h.runDir, Group: h.group}, nil
+					return &Host{Hypervisor: h.Fake, Disks: h.format, Network: h.net, RunDir: h.runDir, Group: h.group}, nil
 				})
 				d.openDisks = func(*Config, *Host, int, hclog.Logger) (disks, error) { return h.disks, nil }
 				config := &base.Config{AgentConfig: &base.AgentConfig{Driver: &base.ClientDriverConfig{NodeID: "node", StateDir: "/state"}}}

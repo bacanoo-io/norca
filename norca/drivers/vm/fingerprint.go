@@ -145,6 +145,9 @@ func (d *Driver) attributes(ctx context.Context) (map[string]string, []string, e
 	if err != nil {
 		return nil, nil, fmt.Errorf("no VM can have a network here: %w", err)
 	}
+	if err := host.Disks.Check(limited); err != nil {
+		return nil, nil, fmt.Errorf("no VM can have a disk here: %w", err)
+	}
 	if disks == nil {
 		if problem == nil {
 			problem = errors.New("the pools are being opened")

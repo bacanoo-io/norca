@@ -651,6 +651,31 @@ func TestRun_NotInstalled(t *testing.T) {
 	must.ErrorIs(t, err, fs.ErrNotExist)
 }
 
+// The program can be installed or removed while the agent runs.
+func TestCheck_NotInstalled(t *testing.T) {
+	images := NewImages("qemu-img")
+	f := newFakeTool(t, `args "$@"`)
+	t.Setenv("PATH", t.TempDir())
+	for range 2 {
+		must.EqError(t, images.Check(t.Context()),
+			"qemu-img is missing: install the package qemu-utils on Debian, or qemu-img on Red Hat and Alpine")
+	}
+	t.Setenv("PATH", filepath.Dir(f.program))
+	must.NoError(t, images.Check(t.Context()))
+	must.Eq(t, []string{"<--version> "}, f.said(t))
+
+	must.NoError(t, os.Remove(f.program))
+	must.ErrorContains(t, images.Check(t.Context()), "qemu-img is missing")
+}
+
+// A program that is there can still be of no use, for example without one of its libraries.
+func TestCheck_DoesNotRun(t *testing.T) {
+	f := newFakeTool(t, `echo "cannot open libaio.so.1" >&2; exit 127`)
+	err := f.Check(t.Context())
+	must.ErrorContains(t, err, "qemu-img does not run")
+	must.ErrorContains(t, err, "cannot open libaio.so.1")
+}
+
 // The program has no own guard when the agent is killed, so the kernel ends it.
 func TestRun_AgentIsKilled(t *testing.T) {
 	const variable = "NORCA_TEST_IMAGE_AGENT"

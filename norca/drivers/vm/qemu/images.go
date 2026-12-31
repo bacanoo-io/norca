@@ -43,6 +43,19 @@ func NewImages(qemuImg string) *Images {
 
 func (m *Images) Name() string { return formatQcow2 }
 
+// Check runs qemu-img as the other calls do. So it also finds one that cannot start, for
+// example because of a library or of the limits.
+func (m *Images) Check(ctx context.Context) error {
+	_, err := m.run(ctx, toolCall{dir: "/", args: []string{"--version"}, time: m.limits.short})
+	switch {
+	case errors.Is(err, exec.ErrNotFound):
+		return errors.New("qemu-img is missing: install the package qemu-utils on Debian, or qemu-img on Red Hat and Alpine")
+	case err != nil:
+		return fmt.Errorf("qemu-img does not run: %w", err)
+	}
+	return nil
+}
+
 func (m *Images) Inspect(ctx context.Context, path, format string) (int64, error) {
 	path, err := filepath.Abs(path)
 	if err != nil {
