@@ -52,7 +52,7 @@ type Content struct {
 	Hostname   string
 	Cards      []CardConfig
 
-	// Env is written to /etc/norca/env. EnvLeftOut names what cannot be there.
+	// Env is written to /etc/norca/env. LeftOut names what cannot be there.
 	Env map[string]string
 
 	// Files go to the paths that they have here, below /etc/norca.

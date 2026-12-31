@@ -473,12 +473,8 @@ func (s *start) seedContent() (*seed.Content, error) {
 	if err := seed.CheckUserData(c.UserData); err != nil {
 		return nil, err
 	}
-	if left := seed.EnvLeftOut(c.Env); len(left) > 0 {
-		names := make([]string, len(left))
-		for i, name := range left {
-			names[i] = strconv.Quote(name)
-		}
-		s.d.tell(s.cfg, "The guest does not get these variables, because a shell or systemd cannot take them: "+strings.Join(names, ", "))
+	if left := seed.LeftOut(c.Env); left != "" {
+		s.d.tell(s.cfg, "The guest does not get these variables, because a shell or systemd cannot take them: "+left)
 	}
 	return c, nil
 }

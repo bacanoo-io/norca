@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -251,7 +252,7 @@ func TestEnv_Quoting(t *testing.T) {
 		must.NoError(t, err)
 		must.Eq(t, want, string(out), must.Sprint(name))
 	}
-	must.SliceEmpty(t, EnvLeftOut(env))
+	must.Eq(t, "", LeftOut(env))
 }
 
 // The file of the environment is also for EnvironmentFile= of systemd. After a
@@ -280,10 +281,40 @@ func TestEnv_LeavesOut(t *testing.T) {
 		bad = append(bad, name)
 		env[name] = value
 	}
-	must.Eq(t, "GOOD='1'\nLONG='"+longest+"'\n", string(envFile(env)))
-	left := EnvLeftOut(env)
-	must.SliceContainsAll(t, bad, left)
-	must.True(t, len(left) == len(bad))
+	left := strings.Split(LeftOut(env), ", ")
+	must.Len(t, len(bad), left)
+	for _, name := range bad {
+		must.SliceContains(t, left, strconv.Quote(name))
+	}
+	must.Eq(t, "# Norca left out: "+LeftOut(env)+"\nGOOD='1'\nLONG='"+longest+"'\n", string(envFile(env)))
+}
+
+// A name is the choice of the user of the job. In the comment it must not become a line of
+// its own, for a shell, for systemd or for a reader.
+func TestEnv_LeftOutIsOneComment(t *testing.T) {
+	ci.Parallel(t)
+	sh := shell(t)
+	for _, name := range []string{
+		"a\nBAD=1\n", "a\r\nBAD=1", "a\rBAD=1", "a\u0085BAD=1", "a\u2028BAD=1", "a\x1b[2KBAD=1", "a\xffb", "a\ufffe", `a"`, `a\`,
+		"a\\\nBAD=1", "'\nBAD=1\n'", "$(exit 3)", "`exit 3`", strings.Repeat("a ", 100_000),
+	} {
+		file := string(envFile(map[string]string{name: "s3cret", "GOOD": "1"}))
+		comment, rest, _ := strings.Cut(file, "\n")
+		must.Eq(t, "GOOD='1'\n", rest)
+		must.True(t, strings.HasPrefix(comment, `# Norca left out: "`) && strings.HasSuffix(comment, `"`), must.Sprint(comment))
+		must.Less(t, 1000, len(comment))
+		must.StrNotContains(t, comment, "s3cret")
+		for _, r := range comment {
+			must.True(t, strconv.IsPrint(r), must.Sprintf("%q", comment))
+		}
+		dir := t.TempDir()
+		must.NoError(t, os.WriteFile(filepath.Join(dir, "env"), []byte(file), 0o600))
+		cmd := exec.Command(sh, "-c", `. ./env; printf %s "$GOOD$BAD"`)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		must.NoError(t, err)
+		must.Eq(t, "1", string(out))
+	}
 }
 
 func TestVendorData_HasNoWriteFilesNorRuncmd(t *testing.T) {

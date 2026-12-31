@@ -218,7 +218,11 @@ func TestState_RunningWithoutQEMU(t *testing.T) {
 // QEMU until the daemon is back. The daemon ends it before it answers anybody. The driver
 // must not take that for an end that nobody can explain.
 func TestReason_EndWithoutDaemon(t *testing.T) {
-	const signal = "qemu-kvm: terminating on signal 15 from pid 78 (/usr/sbin/libvirtd)\n"
+	const (
+		signal  = "qemu-kvm: terminating on signal 15 from pid 78 (/usr/sbin/libvirtd)\n"
+		foreign = "qemu-kvm: terminating on signal 15 from pid 1 (systemd)\n"
+	)
+	powerOff := virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonPowerOff}
 	for name, tc := range map[string]struct {
 		log string
 		exp virt.State
@@ -231,7 +235,8 @@ func TestReason_EndWithoutDaemon(t *testing.T) {
 		"cut signal":    {"qemu-kvm: terminating on signal 15 from pid 7", virt.State{Phase: virt.PhaseEnded}},
 		"another word":  {signal + said("saved"), virt.State{}},
 		"another run":   {signal + said("shutdown") + "2026-01-02 03:06:00.000+0000: starting up libvirt version: 9\n", virt.State{Phase: virt.PhaseEnded}},
-		"another cause": {"qemu-kvm: terminating on signal 15 from pid 1 (systemd)\n", virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonPowerOff}},
+		"long ago":      {foreign + strings.Repeat("a disk with an error\n", 10_000) + said("shutdown"), powerOff},
+		"another cause": {foreign, powerOff},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, h, _ := testHypervisor(t)
