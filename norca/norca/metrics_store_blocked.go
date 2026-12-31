@@ -337,7 +337,8 @@ const computedClassIneligible = "computed class ineligible"
 // ${node.class} that the demand checks against the class of each group, and
 // the computed class of a node skipped after another of its class failed. A
 // network policy is one only beside a distinct_*: some nodes can enforce it, and
-// ineligibleNodeGroups names the groups that cannot. Any
+// ineligibleNodeGroups names the groups that cannot. So is a constraint on a value in which
+// equal machines differ, such as the frequency of the CPU. Any
 // other reason (an attribute or meta, a driver, a device, a host volume, a CSI
 // volume or plugin, a network, a colocate or separate rule, a quota) would
 // stop a new node the same way.
@@ -345,10 +346,14 @@ func filteredForNewNodes(job *structs.Job, tg *structs.TaskGroup, metric *struct
 	if metric.NodesEvaluated == 0 || metric.NodesExhausted > 0 {
 		return ""
 	}
-	classes := map[string]bool{}
+	classes, differing := map[string]bool{}, map[string]bool{}
 	for _, c := range constraintsOf(job, tg) {
 		if c.LTarget == "${node.class}" {
 			classes[c.String()] = true
+		}
+		switch max(structs.TargetScope(c.LTarget), structs.TargetScope(c.RTarget)) {
+		case structs.NodeValueMeasured, structs.NodeValueOfMachine:
+			differing[c.String()] = true
 		}
 	}
 	reasons := make([]string, 0, len(metric.ConstraintFiltered))
@@ -363,8 +368,8 @@ func filteredForNewNodes(job *structs.Job, tg *structs.TaskGroup, metric *struct
 	for _, reason := range reasons {
 		switch {
 		case isDistinct(reason), reason == computedClassIneligible, classes[reason],
-			// The nodes that a distinct_* filters have passed the network policies
-			hasDistinct && structs.NetworkPolicyFiltered(reason):
+			// The nodes that a distinct_* filters have passed the network policies and the constraints
+			hasDistinct && (structs.NetworkPolicyFiltered(reason) || differing[reason]):
 			continue
 		}
 		return "every node was filtered out for a reason a new node would have too: " + reason

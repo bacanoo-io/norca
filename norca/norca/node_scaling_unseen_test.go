@@ -177,6 +177,25 @@ func TestFleet_OutsideClass(t *testing.T) {
 	}
 }
 
+// TestFleet_OutsideClassDistinct: some of the equal machines have the frequency that the job asks
+// for (all but each fourth and fifth), and each of them takes one allocation. So a new node can
+// take the next one. When one comes that does not, the group is given up as documented: it does
+// not grow until it has the machines by luck.
+func TestFleet_OutsideClassDistinct(t *testing.T) {
+	for _, tc := range []struct{ count, unhelped, atMost int }{{3, 0, 4}, {8, 1, 12}} {
+		t.Run(fmt.Sprint(tc.count), func(t *testing.T) {
+			job := fleetJob("web", tc.count, 500, 500, func(j *simtest.JobSpec) {
+				j.Constraints = []simtest.ConstraintSpec{{Op: "distinct_hosts"}, {L: "${attr.cpu.frequency}", Op: ">=", R: "2002"}}
+			})
+			f := runFleet(t, 1, nil, []*fleetGroup{{name: "a", node: fleetNode("dc1"), start: 2, min: 1, max: 50}}, []simtest.JobSpec{job}, 2*hour)
+			t.Logf("made %d, scales %s, waiting %q, unhelped %q, reasons %q", f.made, f.scales(), f.waiting, f.unhelped, f.reasons)
+			must.SliceEmpty(t, f.waiting)
+			must.Len(t, tc.unhelped, f.unhelped)
+			must.LessEq(t, tc.atMost, f.made)
+		})
+	}
+}
+
 // TestFleet_StaticRefusesDistinct: which value of an attribute the next node has is not known
 // either once an own node is there. So it is the only one, and stays for what runs on it.
 func TestFleet_StaticRefusesDistinct(t *testing.T) {

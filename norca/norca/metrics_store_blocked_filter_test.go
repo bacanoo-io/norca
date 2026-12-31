@@ -26,7 +26,9 @@ func TestFilteredForNewNodes(t *testing.T) {
 
 	job := mock.Job()
 	tg := job.TaskGroups[0]
-	tg.Constraints = append(tg.Constraints, &structs.Constraint{LTarget: "${node.class}", Operand: "=", RTarget: "gpu"})
+	tg.Constraints = append(tg.Constraints, &structs.Constraint{LTarget: "${node.class}", Operand: "=", RTarget: "gpu"},
+		&structs.Constraint{LTarget: "${attr.cpu.frequency}", Operand: ">=", RTarget: "2002"},
+		&structs.Constraint{LTarget: "${attr.unique.hostname}", Operand: "regexp", RTarget: "^a"})
 	_, noNftables := structs.NetworkPolicyNodeCanEnforce(&structs.Node{}, "bridge")
 
 	cases := []struct {
@@ -67,6 +69,15 @@ func TestFilteredForNewNodes(t *testing.T) {
 			NodesEvaluated: 3, NodesFiltered: 3, ConstraintFiltered: map[string]int{noNftables: 2,
 				"distinct_property: ${meta.rack}=r1 used by 1 allocs": 1},
 		}, ""},
+		{"a measured value", structs.AllocMetric{
+			NodesEvaluated: 3, NodesFiltered: 3, ConstraintFiltered: map[string]int{"${attr.cpu.frequency} >= 2002": 3},
+		}, "${attr.cpu.frequency} >= 2002"},
+		{"a measured value, and distinct_hosts on a node that has it", structs.AllocMetric{
+			NodesEvaluated: 3, NodesFiltered: 3, ConstraintFiltered: map[string]int{"${attr.cpu.frequency} >= 2002": 2, structs.ConstraintDistinctHosts: 1},
+		}, ""},
+		{"a unique value next to distinct_hosts", structs.AllocMetric{
+			NodesEvaluated: 3, NodesFiltered: 3, ConstraintFiltered: map[string]int{"${attr.unique.hostname} regexp ^a": 2, structs.ConstraintDistinctHosts: 1},
+		}, "${attr.unique.hostname} regexp ^a"},
 		{"missing devices", structs.AllocMetric{
 			NodesEvaluated: 1, NodesFiltered: 1, ConstraintFiltered: map[string]int{"missing devices": 1},
 		}, "missing devices"},

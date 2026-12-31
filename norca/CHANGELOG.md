@@ -422,6 +422,8 @@ BUG FIXES:
 
 * autoscaler: A node group gets no new node for work with a constraint that names one node or one machine (such as `${node.unique.name}` or `${meta.norca.instance}` with `=`), also when that node is there and has no room. Until now the group got nodes that the work could not use, until it was given up for the work.
 
+* autoscaler: Work with `distinct_hosts` or `distinct_property` and a constraint on a value in which equal machines differ, such as `cpu.frequency`, gets nodes when some nodes of the group meet the constraint. Until now it could be held for work that no new node takes.
+
 * scheduler: A job that waits for the end of a network policy is placed when the policy is deleted, also when a part of its allocations was placed before. Until now it could wait until something else ran its evaluation again.
 
 * autoscaler: A node group is not left out any more because its first node lacks the host volume that a job asks for, when another node of the group has it.
