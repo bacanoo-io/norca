@@ -17,6 +17,10 @@ type ImagePreparer interface {
 	// calls it before each start, but not when it attaches to a task that runs. It returns
 	// soon after ctx ends: the client waits for it when the task is killed.
 	//
+	// The image stays on the host for at least 10 minutes then, also if no task uses it: the
+	// client can ask the servers once more before it starts the task. If that takes too long,
+	// it calls PrepareImage again.
+	//
 	// After an error the restart policy of the task decides, unless the error says that a
 	// new try cannot help (structs.NewRecoverableError with false). So an error of Source is
 	// passed on with %w.

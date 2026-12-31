@@ -40,6 +40,10 @@ const (
 	// askAgainAfter is how old an answer of the servers can be at the start of the VM. An
 	// image that is on the host is ready well before.
 	askAgainAfter = time.Second
+
+	// prepareAgainAfter is how long the servers can take for their second answer before the
+	// image is prepared again. A driver keeps it for 10 minutes (drivers.ImagePreparer).
+	prepareAgainAfter = 5 * time.Minute
 )
 
 var _ interfaces.TaskPrestartHook = (*vmImageHook)(nil)
@@ -69,22 +73,51 @@ func (h *vmImageHook) Prestart(ctx context.Context, req *interfaces.TaskPrestart
 	}
 
 	source, err := h.ask(ctx, req.Alloc, req.Task.Name)
-	switch {
-	case ctx.Err() != nil:
-		return nil // as after the load
-	case err != nil:
-		return refusedStart(err)
-	}
+	for {
+		// If ctx ends, the task is killed or the client shuts down. The task runner looks at
+		// that after the hooks and does not start the task. An error would count as a failed
+		// start.
+		switch {
+		case ctx.Err() != nil:
+			return nil
+		case err != nil:
+			return refusedStart(err)
+		}
 
+		begin := time.Now()
+		err = h.prepare(ctx, req, source)
+		duration := time.Since(begin)
+		switch {
+		case ctx.Err() != nil:
+			return nil
+		case err != nil:
+			return err
+		}
+		h.logger.Debug("the image is on the host", "duration", duration)
+		if duration <= askAgainAfter {
+			return nil
+		}
+
+		// There is a next round only if the load and this answer both took long.
+		begin = time.Now()
+		source, err = h.ask(ctx, req.Alloc, req.Task.Name)
+		if err == nil && time.Since(begin) <= prepareAgainAfter {
+			return nil
+		}
+	}
+}
+
+// prepare has the driver prepare the image, and makes events of its progress.
+func (h *vmImageHook) prepare(ctx context.Context, req *interfaces.TaskPrestartRequest,
+	source func(context.Context) (*structs.VMImageSource, error)) error {
 	hidden := &addressFilter{}
 	if image, err := source(ctx); err == nil {
 		hidden.add(image.URL)
 	}
 	progress := &imageProgress{event: h.event}
-	begin := time.Now()
 	returned := make(chan struct{})
 	go h.warnOfLongEnd(ctx, returned, req.Task)
-	err = h.driver.PrepareImage(ctx, &drivers.ImageRequest{
+	err := h.driver.PrepareImage(ctx, &drivers.ImageRequest{
 		AllocID:  req.Alloc.ID,
 		Task:     req.Task.Name,
 		Config:   req.Task.Config,
@@ -94,21 +127,8 @@ func (h *vmImageHook) Prestart(ctx context.Context, req *interfaces.TaskPrestart
 	close(returned)
 	progress.close()
 
-	switch {
-	case ctx.Err() != nil:
-		// The task is killed or the client shuts down. The task runner looks at that after
-		// the hooks and does not start the task. An error would count as a failed start.
-		return nil
-	case err != nil:
+	if err != nil {
 		return imageError(fmt.Errorf("failed to load the image: %w", err), hidden)
-	}
-	duration := time.Since(begin)
-	h.logger.Debug("the image is on the host", "duration", duration)
-
-	if duration > askAgainAfter {
-		if _, err := h.ask(ctx, req.Alloc, req.Task.Name); err != nil && ctx.Err() == nil {
-			return refusedStart(err)
-		}
 	}
 	return nil
 }
