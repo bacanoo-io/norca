@@ -60,9 +60,9 @@ type newDisk struct {
 	digest string
 	size   int64
 
-	// done is closed when all is over, and then path or err is set.
+	// done is closed when all is over, and then made or err is set.
 	done chan struct{}
-	path string
+	made RootDisk
 	err  error
 
 	// These need s.mu.
@@ -70,45 +70,55 @@ type newDisk struct {
 	givenUp bool // nobody waits for it any more
 }
 
-// NewRootDisk makes the root disk of a VM from an image that is in the cache, and
-// returns its path. Without a name the pool is that of the cache. A VM has one root
+// RootDisk is where the root disk of a VM is.
+type RootDisk struct {
+	Path string
+
+	// Base is the image in the cache if the disk is only a layer above it, and empty if
+	// the disk needs no other file. The VM has to read both. The image stays as long as
+	// the disk.
+	Base string
+}
+
+// NewRootDisk makes the root disk of a VM from an image that is in the cache.
+// Without a name the pool is that of the cache. A VM has one root
 // disk, and an old one has to be removed before.
 //
 // The file belongs to the agent, and only the agent can read it.
-func (s *Store) NewRootDisk(ctx context.Context, owner, digest, pool string, size int64) (string, error) {
+func (s *Store) NewRootDisk(ctx context.Context, owner, digest, pool string, size int64) (RootDisk, error) {
 	if err := checkOwner(owner); err != nil {
-		return "", err
+		return RootDisk{}, err
 	}
 	sum, err := parseDigest(digest)
 	if err != nil {
-		return "", err
+		return RootDisk{}, err
 	}
 	p, err := s.poolNamed(pool)
 	if err != nil {
-		return "", err
+		return RootDisk{}, err
 	}
 	if size <= 0 {
-		return "", errors.New("root_size has to be above 0")
+		return RootDisk{}, errors.New("root_size has to be above 0")
 	}
 	end := s.keepHold(owner)
-	path, err := s.newRootDisk(ctx, owner, &newDisk{pool: p, digest: sum, size: size, done: make(chan struct{})})
+	made, err := s.newRootDisk(ctx, owner, &newDisk{pool: p, digest: sum, size: size, done: make(chan struct{})})
 	end(err != nil) // a VM with a disk is destroyed at its end, and that calls Release
 	if err != nil {
-		return "", fmt.Errorf("the root disk of %s: %w", owner, p.ifFull(err))
+		return RootDisk{}, fmt.Errorf("the root disk of %s: %w", owner, p.ifFull(err))
 	}
-	return path, nil
+	return made, nil
 }
 
-func (s *Store) newRootDisk(ctx context.Context, owner string, d *newDisk) (string, error) {
+func (s *Store) newRootDisk(ctx context.Context, owner string, d *newDisk) (RootDisk, error) {
 	if err := s.awaitGivenUp(ctx, owner); err != nil {
-		return "", err
+		return RootDisk{}, err
 	}
 	// The work ends with ctx too, but it cannot leave a pool that hangs.
 	work, cancel := context.WithCancel(ctx)
 	defer cancel()
 	err := s.whenSpace(work, func(string) {}, func() error { return s.beginDisk(work, owner, d) })
 	if err != nil {
-		return "", err
+		return RootDisk{}, err
 	}
 
 	err = s.await(work, d.pool, d.done)
@@ -116,10 +126,10 @@ func (s *Store) newRootDisk(ctx context.Context, owner string, d *newDisk) (stri
 	defer s.mu.Unlock()
 	select {
 	case <-d.done:
-		return d.path, d.err
+		return d.made, d.err
 	default:
 		d.givenUp = true
-		return "", err
+		return RootDisk{}, err
 	}
 }
 
@@ -177,7 +187,7 @@ func (s *Store) reserveOwner(owner string, d *newDisk) error {
 func (s *Store) runDisk(ctx context.Context, owner, image string, d *newDisk) {
 	dir := s.tmpName(d.pool, "disk")
 	place := filepath.Join(d.pool.dir(vmsDir), owner)
-	path, err := s.makeDisk(ctx, d.pool, owner, image, dir, place,
+	made, err := s.makeDisk(ctx, d.pool, owner, image, dir, place,
 		&diskRecord{VM: owner, Digest: digestPrefix + d.digest, Size: d.size})
 	if err != nil && ctx.Err() != nil {
 		err = context.Cause(ctx)
@@ -186,7 +196,7 @@ func (s *Store) runDisk(ctx context.Context, owner, image string, d *newDisk) {
 
 	s.mu.Lock()
 	if err != nil || !d.givenUp {
-		d.path, d.err = path, err
+		d.made, d.err = made, err
 		s.endDisk(owner, d)
 		s.mu.Unlock()
 		return
@@ -214,20 +224,20 @@ func (s *Store) endDisk(owner string, d *newDisk) {
 
 // makeDisk makes a directory with the disk and its record in tmp/, and moves it to
 // its place as a whole.
-func (s *Store) makeDisk(ctx context.Context, p *pool, owner, image, dir, place string, r *diskRecord) (_ string, err error) {
+func (s *Store) makeDisk(ctx context.Context, p *pool, owner, image, dir, place string, r *diskRecord) (_ RootDisk, err error) {
 	if err := os.Mkdir(dir, 0o700); err != nil {
-		return "", err
+		return RootDisk{}, err
 	}
 	if err := s.sys.step("disk-made"); err != nil {
-		return "", err
+		return RootDisk{}, err
 	}
 
 	name := rootName + "." + s.format.Name()
 	if r.Shared, err = s.format.Clone(ctx, image, filepath.Join(dir, name), r.Size); err != nil {
-		return "", err
+		return RootDisk{}, err
 	}
 	if err := s.sys.step("disk-cloned"); err != nil {
-		return "", err
+		return RootDisk{}, err
 	}
 
 	if r.Shared {
@@ -235,20 +245,20 @@ func (s *Store) makeDisk(ctx context.Context, p *pool, owner, image, dir, place 
 	}
 	text, err := json.Marshal(r)
 	if err != nil {
-		return "", err
+		return RootDisk{}, err
 	}
 	if err := writeSynced(filepath.Join(dir, recordName), text); err != nil {
-		return "", err
+		return RootDisk{}, err
 	}
 	if err := errors.Join(os.Chmod(dir, passMode), file.SyncDir(dir)); err != nil {
-		return "", err
+		return RootDisk{}, err
 	}
 	if err := s.sys.step("disk-recorded"); err != nil {
-		return "", err
+		return RootDisk{}, err
 	}
 
 	if ctx.Err() != nil {
-		return "", context.Cause(ctx)
+		return RootDisk{}, context.Cause(ctx)
 	}
 	// Not with ctx: this is over at once, or nobody knows if the disk has its place.
 	d := s.beingMade(owner)
@@ -260,7 +270,7 @@ func (s *Store) makeDisk(ctx context.Context, p *pool, owner, image, dir, place 
 		}
 	}
 	if err != nil {
-		return "", err
+		return RootDisk{}, err
 	}
 	err = file.SyncDir(filepath.Dir(place))
 	if err == nil {
@@ -269,9 +279,9 @@ func (s *Store) makeDisk(ctx context.Context, p *pool, owner, image, dir, place 
 	if err != nil {
 		// The caller learns no path, so nobody would remove the disk.
 		s.takeBack(owner, d)
-		return "", err
+		return RootDisk{}, err
 	}
-	return filepath.Join(place, name), nil
+	return RootDisk{Path: filepath.Join(place, name), Base: r.Base}, nil
 }
 
 func (s *Store) beingMade(owner string) *newDisk {

@@ -5,7 +5,9 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"math"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -106,6 +108,133 @@ func TestTurn_WithoutAChange(t *testing.T) {
 
 	s.sys.space = func(string) (fileSystem, error) { return fileSystem{}, os.ErrPermission }
 	must.ErrorIs(t, s.refresh(t.Context(), p), os.ErrPermission)
+}
+
+// endsLater is a context that ends when somebody asks for the nth time if it ended. So
+// it can end between a look that was good and the question after it.
+type endsLater struct {
+	context.Context
+	left int
+}
+
+func (c *endsLater) Err() error {
+	if c.left--; c.left < 0 {
+		return context.Canceled
+	}
+	return nil
+}
+
+func TestPool_CallEndsAfterALook(t *testing.T) {
+	parallel(t)
+	take := map[string]func(s *Store, ctx context.Context) error{
+		"disk": func(s *Store, ctx context.Context) error {
+			return s.admitDisk(ctx, s.cache, "vm", 1<<60, func() {}) // never enough, so all pools are asked
+		},
+		"image": func(s *Store, ctx context.Context) error {
+			return s.book(ctx, &booking{pool: s.cache, path: "x"}, 1, math.MaxInt64, 1)
+		},
+	}
+	for what, call := range take {
+		for _, isAway := range []bool{false, true} {
+			t.Run(fmt.Sprint(what, ", a pool was away: ", isAway), func(t *testing.T) {
+				ended := 0
+				for left := range 20 {
+					setup := newSetup(t)
+					far := setup.second(t, "far")
+					setup.space.fs[far] = setup.space.other
+					back := func() {}
+					if isAway {
+						must.NoError(t, setup.open(t).Close())
+						must.NoError(t, os.Rename(far, far+"-away"))
+						back = func() { must.NoError(t, os.Rename(far+"-away", far)) }
+					}
+					s := setup.open(t)
+					back()
+					ctx := &endsLater{t.Context(), left}
+					err := call(s, ctx)
+					if ctx.left < 0 {
+						ended++
+						must.ErrorIs(t, err, context.Canceled)
+					} else {
+						must.False(t, errors.Is(err, context.Canceled))
+					}
+				}
+				must.Between(t, 3, ended, 19)
+			})
+		}
+	}
+}
+
+// A new image is in the place of a foreign one, and the look after it still goes on.
+// Another call needs space then, and knows only the old one, which no VM holds.
+func TestCache_NewImageStays(t *testing.T) {
+	parallel(t)
+	setup := newSetup(t)
+	s := setup.open(t)
+	src := setup.web.file("/a", content("a", MiB))
+	cacheImage(t, s, src)
+	old := evictable(t, s)[0]
+	s.cache.opened.foreign[old.digest] = true
+	before, err := os.Stat(old.path)
+	must.NoError(t, err)
+
+	space, chosen := s.sys.space, []*image{}
+	s.sys.space = func(dir string) (fileSystem, error) {
+		if now, err := os.Stat(old.path); err == nil && !os.SameFile(before, now) && len(chosen) == 0 {
+			_, _, i, err := s.answer(&question{pool: s.cache, least: 1, enough: math.MaxInt64, room: func(*view) int64 { return 1 }})
+			test.NoError(t, err)
+			chosen = append(chosen, i)
+		}
+		return space(dir)
+	}
+	must.NoError(t, s.Image(t.Context(), request("vm", src, GiB)))
+	must.Len(t, 1, chosen)
+	must.NotNil(t, chosen[0])
+	must.NoError(t, s.evict(t.Context(), chosen[0]))
+	must.FileExists(t, old.path)
+	_, err = s.NewRootDisk(t.Context(), "vm", src.Digest, "", GiB)
+	must.NoError(t, err)
+}
+
+// A disk is on its way out, and its pool is busy. Until it is moved, it counts as a disk,
+// and after that as a removal, but never as both.
+func TestPool_RemovedDiskCountsOnce(t *testing.T) {
+	bubble(t, func(t *testing.T, setup *setup) {
+		s := setup.open(t)
+		src := setup.web.file("/a", content("a", MiB))
+		cacheImage(t, s, src)
+		left := func() int64 {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			return s.view().unpromised(s.cache)
+		}
+		before := left()
+		_, err := s.NewRootDisk(t.Context(), "vm", src.Digest, "", GiB)
+		must.NoError(t, err)
+		must.Eq(t, before-GiB, left())
+
+		space := s.sys.space
+		s.sys.space = func(dir string) (fileSystem, error) {
+			time.Sleep(time.Second)
+			return space(dir)
+		}
+		var isMoved, goOn = make(chan struct{}), make(chan struct{})
+		s.sys.step = func(name string) error {
+			if name == "disk-gone" {
+				close(isMoved)
+				<-goOn
+			}
+			return nil
+		}
+		removed := inBackground(func() error { return s.RemoveRootDisk("vm") })
+		synctest.Wait()
+		must.Eq(t, before-GiB, left()) // the pool is still busy
+		<-isMoved
+		must.Eq(t, before-GiB, left()) // its files are still there
+		close(goOn)
+		must.NoError(t, result(t, removed))
+		must.Eq(t, before, left())
+	})
 }
 
 // A pool was away at the start, and is there again. Nobody looked at it since then, and
@@ -313,10 +442,10 @@ func anyOrder(t *testing.T, setup *setup, seed int64) {
 				delete(has, owner)
 				mu.Unlock()
 				_ = call(func(ctx context.Context) error {
-					path, err := s.NewRootDisk(ctx, owner, src.Digest, pool, GiB)
+					made, err := s.NewRootDisk(ctx, owner, src.Digest, pool, GiB)
 					if err == nil {
 						mu.Lock()
-						has[owner] = path
+						has[owner] = made.Path
 						mu.Unlock()
 					}
 					return err

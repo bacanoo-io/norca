@@ -196,10 +196,10 @@ func TestRootDisk_Made(t *testing.T) {
 	must.ErrorContains(t, err, "is not in the image cache")
 
 	cacheImage(t, s, src)
-	path, err := s.NewRootDisk(t.Context(), "vm", src.Digest, "local", GiB)
+	made, err := s.NewRootDisk(t.Context(), "vm", src.Digest, "local", GiB)
 	must.NoError(t, err)
-	must.Eq(t, filepath.Join(setup.dir, "vms", "vm", "root.qcow2"), path)
-	size, err := setup.format.Inspect(t.Context(), path, "qcow2")
+	must.Eq(t, RootDisk{Path: filepath.Join(setup.dir, "vms", "vm", "root.qcow2")}, made)
+	size, err := setup.format.Inspect(t.Context(), made.Path, "qcow2")
 	must.NoError(t, err)
 	must.Eq(t, GiB, size)
 
@@ -239,8 +239,9 @@ func TestRootDisk_NamesTheBaseOfALayer(t *testing.T) {
 	unused := setup.web.file("/unused", []byte("unused"))
 	cacheImage(t, s, src)
 	cacheImage(t, s, unused)
-	_, err := s.NewRootDisk(t.Context(), "vm", src.Digest, "disks", GiB)
+	made, err := s.NewRootDisk(t.Context(), "vm", src.Digest, "disks", GiB)
 	must.NoError(t, err)
+	must.Eq(t, RootDisk{Path: filepath.Join(other, "vms", "vm", "root.qcow2"), Base: imagePath(setup.dir, src)}, made)
 	var record struct {
 		Shared bool
 		Base   string

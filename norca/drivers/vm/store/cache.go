@@ -542,15 +542,12 @@ func (s *Store) nameImage(l *load) error {
 	}
 	// Not with the context: this is over at once.
 	return s.turn(context.Background(), s.cache, func() error {
-		path := s.imagePath(l.digest)
-		s.mu.Lock()
-		delete(s.leaving, path) // that was the one before
-		s.mu.Unlock()
-		if err := os.Rename(l.made.path, path); err != nil {
+		if err := os.Rename(l.made.path, s.imagePath(l.digest)); err != nil {
 			return err
 		}
 		return s.cache.trust(l.digest)
 	}, func() {
+		delete(s.leaving, s.imagePath(l.digest)) // that was the one before
 		for w := range l.waiters {
 			s.holds[w.owner] = l.digest
 		}
