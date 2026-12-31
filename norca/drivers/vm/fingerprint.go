@@ -51,6 +51,12 @@ func (d *Driver) Fingerprint(ctx context.Context) (<-chan *drivers.Fingerprint, 
 		}
 		sent := map[string]string{}
 		for {
+			// This is asked before the look. The pools can open during it, and then the
+			// answer does not have them yet.
+			wait, opened := d.times.list, (<-chan struct{})(nil)
+			if !d.isOpen() {
+				wait, opened = d.times.again, d.allOpen
+			}
 			select {
 			case found <- d.fingerprint(ctx, sent):
 			case <-ctx.Done():
@@ -58,9 +64,11 @@ func (d *Driver) Fingerprint(ctx context.Context) (<-chan *drivers.Fingerprint, 
 			case <-d.ctx.Done():
 				return
 			}
-			next := time.NewTimer(d.untilNext())
+			next := time.NewTimer(wait)
 			select {
 			case <-next.C:
+			case <-opened: // from now on VMs can be placed here
+				next.Stop()
 			case <-ctx.Done():
 				next.Stop()
 				return
@@ -73,13 +81,12 @@ func (d *Driver) Fingerprint(ctx context.Context) (<-chan *drivers.Fingerprint, 
 	return found, nil
 }
 
-// untilNext is short until the pools are open: before that no VM is placed here.
-func (d *Driver) untilNext() time.Duration {
+func (d *Driver) isOpen() bool {
 	select {
 	case <-d.allOpen:
-		return d.times.list
+		return true
 	default:
-		return d.times.again
+		return false
 	}
 }
 

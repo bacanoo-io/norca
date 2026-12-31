@@ -172,6 +172,11 @@ type host struct {
 	cgroups string
 	group   func(context.Context) (int, error)
 	config  Config
+
+	// What the agents get in place of Fake and net. Agents read them all the time, so a test
+	// sets them before it starts one.
+	hypervisor virt.Hypervisor
+	network    virt.HostNetwork
 }
 
 func newHost(t *testing.T) *host {
@@ -185,6 +190,7 @@ func newHost(t *testing.T) *host {
 	}
 	must.NoError(t, os.Mkdir(h.disks.dir, 0o700))
 	h.disks.setSpace(store.PoolSpace{Name: "local", TotalBytes: 1000, FreeBytes: 500})
+	h.hypervisor, h.network = h.Fake, h.net
 	return h
 }
 
@@ -205,7 +211,7 @@ func newAgent(t *testing.T, h *host) *agent {
 	log := hclog.New(&hclog.LoggerOptions{Level: hclog.Trace, Output: h.log})
 	a := &agent{t: t, host: h}
 	a.Driver = New(ctx, log, func(*Config) (*Host, error) {
-		return &Host{Hypervisor: h.Fake, Disks: virttest.NewDisks(), Network: h.net, RunDir: h.runDir,
+		return &Host{Hypervisor: h.hypervisor, Disks: virttest.NewDisks(), Network: h.network, RunDir: h.runDir,
 			Group: func(ctx context.Context) (int, error) { return h.group(ctx) }}, nil
 	})
 	a.openDisks = func(*Config, *Host, int, hclog.Logger) (disks, error) { return h.disks, nil }

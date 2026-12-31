@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/drivers/vm/virt"
@@ -175,7 +176,11 @@ func (d *Driver) lock(ctx context.Context, id virt.VMID) (unlock func(), err err
 func (d *Driver) takeAway(r *remain) error {
 	d.mu.Lock()
 	if before := d.remains[r.id]; before != nil {
-		r.cards = append(r.cards, before.cards...)
+		for _, card := range before.cards { // r can be the one from before
+			if !slices.Contains(r.cards, card) {
+				r.cards = append(r.cards, card)
+			}
+		}
 		r.withDisk = r.withDisk || before.withDisk
 	}
 	d.mu.Unlock()

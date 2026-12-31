@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -126,26 +127,66 @@ func TestFingerprint_Pools(t *testing.T) {
 func TestFingerprint_NotOpen(t *testing.T) {
 	ci.Parallel(t)
 	bubble(t, func(t *testing.T, h *host) {
-		err := errTest
-		h.group = func(context.Context) (int, error) { return -1, err }
+		var works atomic.Bool
+		h.group = groupWhen(&works)
 		a := newAgent(t, h)
 		found, failed := a.Fingerprint(a.ctx)
 		must.NoError(t, failed)
+		begin := time.Now()
 		for range 20 {
 			fp, _ := next(t, found)
 			must.Eq(t, drivers.HealthStateUnhealthy, fp.Health)
 			must.StrContains(t, fp.HealthDescription, errTest.Error())
 			must.MapEmpty(t, fp.Attributes)
 		}
+		must.Eq(t, 19*a.times.again, time.Since(begin), must.Sprint("the reason at the node is an old one"))
 		must.Eq(t, 1, strings.Count(h.log.String(), errTest.Error()), must.Sprint("the log says it again and again"))
 
 		// A node that is ready does not wait for the next half minute.
-		err = nil
-		begin := time.Now()
+		works.Store(true)
+		begin = time.Now()
 		for fp, _ := next(t, found); fp.Health != drivers.HealthStateHealthy; fp, _ = next(t, found) {
 		}
-		must.LessEq(t, 3*a.times.again, time.Since(begin))
+		must.LessEq(t, a.times.again, time.Since(begin))
 	})
+}
+
+// The pools open while the host is looked at, and the look does not have them. The next one
+// comes at once.
+func TestFingerprint_OpensDuringALook(t *testing.T) {
+	ci.Parallel(t)
+	bubble(t, func(t *testing.T, h *host) {
+		var works atomic.Bool
+		h.group = groupWhen(&works)
+		a := newAgent(t, h)
+		release := h.Hang("Capabilities")
+		found, err := a.Fingerprint(a.ctx)
+		must.NoError(t, err)
+		synctest.Wait()
+		works.Store(true)
+		<-a.allOpen
+		release()
+		fp, _ := next(t, found)
+		must.Eq(t, drivers.HealthStateUnhealthy, fp.Health)
+		begin := time.Now()
+		fp, _ = next(t, found)
+		must.Eq(t, drivers.HealthStateHealthy, fp.Health)
+		must.Zero(t, time.Since(begin))
+
+		// After that it is every half minute again.
+		_, _ = next(t, found)
+		must.Eq(t, a.times.list, time.Since(begin))
+	})
+}
+
+// groupWhen is a host that does not know the group of the VMs until works is set.
+func groupWhen(works *atomic.Bool) func(context.Context) (int, error) {
+	return func(context.Context) (int, error) {
+		if works.Load() {
+			return -1, nil
+		}
+		return 0, errTest
+	}
 }
 
 // A client whose state was lost has a new node ID, and nobody else sees its old VMs.
@@ -347,10 +388,10 @@ func TestTaskStats(t *testing.T) {
 func TestTaskStats_Values(t *testing.T) {
 	ci.Parallel(t)
 	bubble(t, func(t *testing.T, h *host) {
+		h.hypervisor = &meter{Fake: h.Fake}
 		a := newAgent(t, h)
 		cfg := newConfig(t, h)
 		a.start(cfg)
-		a.opened().Hypervisor = &meter{Fake: h.Fake}
 		usages, err := a.TaskStats(t.Context(), cfg.ID, 10*time.Second)
 		must.NoError(t, err)
 		<-usages

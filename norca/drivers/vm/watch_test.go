@@ -420,9 +420,9 @@ func TestDisconnect_WithTheStoredConnection(t *testing.T) {
 		want := h.net.Connections()[0]
 		first.stop()
 
-		a := newAgent(t, h)
 		var got []*virt.Connection
-		a.opened().Network = recorder{h.net, func(c *virt.Connection) { got = append(got, c) }}
+		h.network = recorder{h.net, func(c *virt.Connection) { got = append(got, c) }}
+		a := newAgent(t, h)
 		must.NoError(t, a.RecoverTask(&drivers.TaskHandle{Version: handle.Version, DriverState: handle.DriverState, Config: cfg}))
 		must.NoError(t, a.StopTask(cfg.ID, time.Minute, ""))
 		must.SliceEmpty(t, got)
@@ -543,13 +543,39 @@ func TestCores_FollowTheSharedSet(t *testing.T) {
 	})
 }
 
+// Each try does the same as the one before it, however many there are.
+func TestDestroy_TriesStaySmall(t *testing.T) {
+	ci.Parallel(t)
+	bubble(t, func(t *testing.T, h *host) {
+		a := newAgent(t, h)
+		cfg := newConfig(t, h)
+		a.start(cfg)
+		h.net.Fail("Disconnect", errTest)
+		must.Error(t, a.DestroyTask(cfg.ID, true))
+		tries := func() int {
+			before := h.net.Calls("Disconnect")
+			time.Sleep(a.times.list)
+			synctest.Wait()
+			return h.net.Calls("Disconnect") - before
+		}
+		first := tries()
+		must.Positive(t, first)
+		for range 8 {
+			must.Eq(t, first, tries())
+		}
+		h.net.Fail("Disconnect", nil)
+		tries()
+		h.mustBeClean(t)
+	})
+}
+
 // What is left of a VM is taken away by the next start, and never again after that.
 func TestDestroy_ThenStart(t *testing.T) {
 	ci.Parallel(t)
 	bubble(t, func(t *testing.T, h *host) {
-		a := newAgent(t, h)
 		var got []*virt.Connection
-		a.opened().Network = recorder{h.net, func(c *virt.Connection) { got = append(got, c) }}
+		h.network = recorder{h.net, func(c *virt.Connection) { got = append(got, c) }}
+		a := newAgent(t, h)
 		cfg := newConfig(t, h)
 		a.start(cfg)
 		card := h.net.Connections()[0]
