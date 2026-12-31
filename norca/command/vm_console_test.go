@@ -4,13 +4,16 @@
 package command
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 	"github.com/mitchellh/cli"
@@ -30,10 +33,14 @@ type consoleServer struct {
 	tasks []*api.Task
 	typed chan string // all that was typed, at the end of a session
 	query chan string
+
+	// silent is a path at which the agent takes a request and does not answer it.
+	silent string
+	asked  chan struct{} // has an element for each request at silent
 }
 
 func newConsoleServer(t *testing.T, tasks ...*api.Task) *consoleServer {
-	s := &consoleServer{tasks: tasks, typed: make(chan string, 1), query: make(chan string, 1)}
+	s := &consoleServer{tasks: tasks, typed: make(chan string, 1), query: make(chan string, 1), asked: make(chan struct{}, 10)}
 	mux := http.NewServeMux()
 	alloc := api.Allocation{ID: consoleAllocID, Namespace: "prod", NodeID: "node", TaskGroup: "vm",
 		Job: &api.Job{ID: pointer.Of("job"), TaskGroups: []*api.TaskGroup{{Name: pointer.Of("vm"), Tasks: tasks}}}}
@@ -78,8 +85,17 @@ func newConsoleServer(t *testing.T, tasks ...*api.Task) *consoleServer {
 			}
 		}
 	})
-	srv := httptest.NewServer(mux)
+	done := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.silent != "" && strings.HasPrefix(r.URL.Path, s.silent) {
+			s.asked <- struct{}{}
+			<-done
+			return
+		}
+		mux.ServeHTTP(w, r)
+	}))
 	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(done) }) // before srv.Close
 	s.url = srv.URL
 	return s
 }
@@ -178,6 +194,127 @@ func TestConsoleKeys(t *testing.T) {
 	}
 }
 
+// While the command connects the terminal is as it was, so that Ctrl+C is a signal and ends the
+// command at once.
+func TestVMConsoleCommand_Connecting(t *testing.T) {
+	ci.Parallel(t)
+	for name, silent := range map[string]string{
+		"the node is looked up":   "/v1/node/",
+		"the connection is asked": "/v1/client/allocation/",
+	} {
+		t.Run(name, func(t *testing.T) {
+			ci.Parallel(t)
+			s := newConsoleServer(t, vmTask("vm"))
+			s.silent = silent
+			raws, reads := 0, 0
+			ctx, interrupt := context.WithCancel(t.Context())
+			defer interrupt()
+			ui := cli.NewMockUi()
+			cmd := &VMConsoleCommand{Meta: Meta{Ui: ui}, Stdout: io.Discard,
+				Stdin: readerFunc(func([]byte) (int, error) { reads++; return 0, io.EOF }),
+				rawTerminal: func(io.Reader, io.Writer) (func(), error) {
+					raws++
+					return func() {}, nil
+				},
+				signals: func(context.Context) (context.Context, context.CancelFunc) { return ctx, interrupt }}
+			code := make(chan int, 1)
+			go func() { code <- cmd.Run([]string{"-address=" + s.url, consoleAllocID}) }()
+			<-s.asked
+			interrupt()
+			select {
+			case got := <-code:
+				must.One(t, got)
+			case <-time.After(10 * time.Second):
+				t.Fatal("the command does not end")
+			}
+			must.Zero(t, raws)
+			must.Zero(t, reads)
+			must.StrContains(t, ui.ErrorWriter.String(), "Ctrl+C")
+			must.StrNotContains(t, ui.ErrorWriter.String(), "Ctrl+]")
+			must.StrContains(t, ui.ErrorWriter.String(), "The command was stopped")
+			must.StrNotContains(t, ui.ErrorWriter.String(), "canceled")
+		})
+	}
+}
+
+// When the session is open, the terminal changes before the first output is on it.
+func TestVMConsoleCommand_RawFirst(t *testing.T) {
+	ci.Parallel(t)
+	s := newConsoleServer(t, vmTask("vm"))
+	var mu sync.Mutex
+	var events []string
+	happens := func(event string) {
+		mu.Lock()
+		defer mu.Unlock()
+		events = append(events, event)
+	}
+	answered := make(chan struct{})
+	typed := false
+	ui := cli.NewMockUi()
+	cmd := &VMConsoleCommand{Meta: Meta{Ui: ui},
+		Stdin: readerFunc(func(p []byte) (int, error) {
+			if !typed {
+				typed = true
+				happens("read")
+				return copy(p, "x"), nil
+			}
+			<-answered
+			return copy(p, "\x1d"), nil
+		}),
+		Stdout: writerFunc(func(p []byte) (int, error) {
+			happens("write")
+			close(answered)
+			return len(p), nil
+		}),
+		rawTerminal: func(io.Reader, io.Writer) (func(), error) {
+			happens("raw")
+			return func() { happens("restore") }, nil
+		}}
+	must.Zero(t, cmd.Run([]string{"-address=" + s.url, consoleAllocID}))
+	must.Eq(t, []string{"raw", "read", "write", "restore"}, events)
+	must.StrContains(t, ui.ErrorWriter.String(), "Ctrl+]")
+}
+
+// Reading and writing begin at the same time. The first of them opens the terminal, and after the
+// end nobody does.
+func TestConsoleTerminal(t *testing.T) {
+	ci.Parallel(t)
+	for name, tc := range map[string]struct {
+		use  func(*consoleTerminal)
+		want int
+	}{
+		"output first": {func(c *consoleTerminal) { _, _ = c.Write([]byte("x")); _, _ = c.Read(make([]byte, 1)) }, 1},
+		"keys first":   {func(c *consoleTerminal) { _, _ = c.Read(make([]byte, 1)); _, _ = c.Write([]byte("x")) }, 1},
+		"after the end": {func(c *consoleTerminal) {
+			must.NoError(t, c.close())
+			_, _ = c.Write([]byte("x"))
+			_, _ = c.Read(make([]byte, 1))
+		}, 0},
+	} {
+		raws, restores := 0, 0
+		c := &consoleTerminal{keys: &consoleKeys{in: strings.NewReader("ab"), left: make(chan struct{})}, setRaw: func() (func(), error) {
+			raws++
+			return func() { restores++ }, nil
+		}}
+		c.stdout = writerFunc(func(p []byte) (int, error) {
+			must.Eq(t, tc.want, raws, must.Sprint(name))
+			return len(p), nil
+		})
+		tc.use(c)
+		must.NoError(t, c.close())
+		must.Eq(t, tc.want, raws, must.Sprint(name))
+		must.Eq(t, tc.want, restores, must.Sprint(name))
+	}
+}
+
+type readerFunc func(p []byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
+
+type writerFunc func(p []byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
 // Another end is told with its reason, and the terminal is as before.
 func TestVMConsoleCommand_End(t *testing.T) {
 	ci.Parallel(t)
@@ -228,7 +365,7 @@ func TestVMConsoleCommand_Fails(t *testing.T) {
 	cmd := &VMConsoleCommand{Meta: Meta{Ui: ui}, Stdin: strings.NewReader(""), Stdout: io.Discard,
 		rawTerminal: func(io.Reader, io.Writer) (func(), error) { return nil, errors.New("no such mode") }}
 	must.One(t, cmd.Run([]string{"-address=" + s.url, consoleAllocID}))
-	must.StrContains(t, ui.ErrorWriter.String(), "no such mode")
+	must.StrContains(t, ui.ErrorWriter.String(), "The session has ended: the terminal cannot be used: no such mode")
 }
 
 // What is no terminal stays as it is.

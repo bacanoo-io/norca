@@ -6,6 +6,7 @@ package command
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -31,6 +32,7 @@ type VMConsoleCommand struct {
 	Stdin       io.Reader
 	Stdout      io.Writer
 	rawTerminal func(stdin io.Reader, stdout io.Writer) (restore func(), err error)
+	signals     func(ctx context.Context) (context.Context, context.CancelFunc)
 }
 
 func (c *VMConsoleCommand) Name() string { return "vm console" }
@@ -46,7 +48,8 @@ Usage: norca vm console [options] <allocation>
   you see the last output of the console, up to 64 KiB. If you see no prompt,
   press Enter.
 
-  Press Ctrl+] to end the session. All other keys, also Ctrl+C, go to the VM.
+  While the command connects, Ctrl+C stops it. After that, press Ctrl+] to end
+  the session. All other keys, also Ctrl+C, go to the VM.
   The VM continues to run when the session ends. Log out in the VM before you
   end the session: the VM does not notice the end, and the next user of the
   console continues where you stopped.
@@ -131,12 +134,16 @@ func (c *VMConsoleCommand) Run(args []string) int {
 		return 1
 	}
 
-	c.Ui.Warn(fmt.Sprintf("The console of task %q in allocation %q. Press Ctrl+] to end the session.",
+	c.Ui.Warn(fmt.Sprintf("Connecting to the console of task %q in allocation %q. Press Ctrl+C to stop.",
 		task, limit(alloc.ID, shortId)))
 	hasLeft, err := c.connect(client, alloc, task, takeOver)
 	if hasLeft {
 		c.Ui.Warn("\nThe session has ended. The VM goes on.")
 		return 0
+	}
+	if errors.Is(err, context.Canceled) {
+		c.Ui.Error("\nThe command was stopped")
+		return 1
 	}
 	c.Ui.Error(fmt.Sprintf("\nThe session has ended: %v", err))
 	if strings.Contains(err.Error(), "the console is in use") {
@@ -148,7 +155,7 @@ func (c *VMConsoleCommand) Run(args []string) int {
 // connect returns when the session has ended, and true if the user has ended it. The terminal is
 // as before then.
 func (c *VMConsoleCommand) connect(client *api.Client, alloc *api.Allocation, task string, takeOver bool) (hasLeft bool, err error) {
-	stdin, stdout, raw := c.Stdin, c.Stdout, c.rawTerminal
+	stdin, stdout, raw, signals := c.Stdin, c.Stdout, c.rawTerminal, c.signals
 	if stdin == nil {
 		stdin = os.Stdin
 	}
@@ -158,17 +165,20 @@ func (c *VMConsoleCommand) connect(client *api.Client, alloc *api.Allocation, ta
 	if raw == nil {
 		raw = rawTerminal
 	}
-
-	// In raw mode Ctrl+C is a key like the others, and no signal.
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
-	defer cancel()
-	restore, err := raw(stdin, stdout)
-	if err != nil {
-		return false, fmt.Errorf("the terminal cannot be used: %w", err)
+	if signals == nil {
+		signals = func(ctx context.Context) (context.Context, context.CancelFunc) {
+			return signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+		}
 	}
-	defer restore()
 
+	// In raw mode Ctrl+C is a key like the others, and no signal. Before that it ends the command.
+	ctx, cancel := signals(context.Background())
+	defer cancel()
 	keys := &consoleKeys{in: stdin, left: make(chan struct{})}
+	terminal := &consoleTerminal{keys: keys, stdout: stdout, setRaw: func() (func(), error) {
+		c.Ui.Warn("Press Ctrl+] to end the session.")
+		return raw(stdin, stdout)
+	}}
 	go func() {
 		select {
 		case <-keys.left:
@@ -176,14 +186,59 @@ func (c *VMConsoleCommand) connect(client *api.Client, alloc *api.Allocation, ta
 		case <-ctx.Done():
 		}
 	}()
-	err = client.Allocations().Console(ctx, alloc, task, takeOver, keys, stdout,
+	err = client.Allocations().Console(ctx, alloc, task, takeOver, terminal, terminal,
 		&api.QueryOptions{Namespace: alloc.Namespace})
+	if fault := terminal.close(); fault != nil {
+		return false, fmt.Errorf("the terminal cannot be used: %w", fault)
+	}
 	select {
 	case <-keys.left:
 		return true, nil
 	default:
 		return false, err
 	}
+}
+
+// consoleTerminal is the terminal of a session. It becomes raw when the session is open: that is
+// when its keys are read or something is written for the first time. While the command connects,
+// which can take long, nobody reads the keys, and Ctrl+C has to be a signal.
+type consoleTerminal struct {
+	keys   *consoleKeys
+	stdout io.Writer
+	setRaw func() (restore func(), err error)
+
+	once    sync.Once
+	restore func() // nil unless the terminal is raw
+	err     error  // of setRaw
+}
+
+func (t *consoleTerminal) open() error {
+	t.once.Do(func() { t.restore, t.err = t.setRaw() })
+	return t.err
+}
+
+func (t *consoleTerminal) Read(p []byte) (int, error) {
+	if err := t.open(); err != nil {
+		return 0, err
+	}
+	return t.keys.Read(p)
+}
+
+func (t *consoleTerminal) Write(p []byte) (int, error) {
+	if err := t.open(); err != nil {
+		return 0, err
+	}
+	return t.stdout.Write(p)
+}
+
+// close makes the terminal as it was, and lets nobody change it any more. The error says why it
+// could not become raw.
+func (t *consoleTerminal) close() error {
+	t.once.Do(func() {})
+	if t.restore != nil {
+		t.restore()
+	}
+	return t.err
 }
 
 // consoleKeys is what the user types, until Ctrl+].

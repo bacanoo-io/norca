@@ -18,7 +18,8 @@ import (
 //
 // Console returns when the session ends, and always with an error: that of ctx
 // if ctx is done, else one whose text says why it ended, for example that the
-// VM has ended. The end of stdin does not end the session.
+// VM has ended. The end of stdin does not end the session. A session ends when
+// more than 1 MiB of input waits for the VM, so do not send a large file.
 //
 // As with Exec, a read of stdin that waits goes on after Console has returned.
 func (a *Allocations) Console(ctx context.Context, alloc *Allocation, task string, takeOver bool,
