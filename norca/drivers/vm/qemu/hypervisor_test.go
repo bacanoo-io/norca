@@ -860,3 +860,28 @@ func TestStart_MakesThePartition(t *testing.T) {
 	_, err = os.Stat(group)
 	must.NoError(t, err)
 }
+
+// TestEvents_OtherNode: a guest of another node ID stands still. Its own client may
+// be there, so nobody else lets it go on.
+func TestEvents_OtherNode(t *testing.T) {
+	f, h, _ := testHypervisor(t)
+	events, err := h.Events(t.Context())
+	must.NoError(t, err)
+	s := testSpec(t)
+	s.Owner.NodeID = "node-2"
+	must.NoError(t, h.Define(t.Context(), s))
+	must.NoError(t, h.Start(t.Context(), s.ID))
+	must.Eq(t, virt.PhaseRunning, (<-events).State.Phase)
+	f.on(string(s.ID), func(d *fakeDomain) {
+		f.free = enoughSpace
+		d.state, d.reason = golibvirt.DomainPaused, int32(golibvirt.DomainPausedIoerror)
+		f.emitFor(d.dom, int32(golibvirt.DomainEventSuspended), int32(golibvirt.DomainEventSuspendedIoerror))
+	})
+	must.Eq(t, virt.PhaseNoSpace, (<-events).State.Phase)
+	waitFor(t, func() bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return len(h.waiting) == 0
+	})
+	must.SliceEmpty(t, f.got(proc(callResume)))
+}

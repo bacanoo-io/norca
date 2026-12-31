@@ -43,7 +43,10 @@ func (h *Hypervisor) awaitSpace(id virt.VMID) {
 				if err != nil {
 					return err
 				}
-				if phaseOf(a.state, a.reason) != virt.PhaseNoSpace {
+				// Events come for the VMs of all node IDs, and another client may look after
+				// this one.
+				isOwn := a.meta != nil && a.meta.Owner.NodeID == h.nodeID
+				if !isOwn || phaseOf(a.state, a.reason) != virt.PhaseNoSpace {
 					waits <- false
 					return nil
 				}
