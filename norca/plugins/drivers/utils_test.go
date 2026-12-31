@@ -232,7 +232,7 @@ func TestNetworkStatus_NotInTheProtocol(t *testing.T) {
 			Mode: NetIsolationModeGroup, Path: "/ns", NetworkStatus: status,
 		}}
 	}
-	with := config(&NetworkStatus{Interface: "eth0", Addresses: []string{"172.26.64.9", "fd00::9"}})
+	with := config(&NetworkStatus{Mode: "bridge", Interface: "eth0", Addresses: []string{"172.26.64.9", "fd00::9"}})
 	without := config(nil)
 	must.Eq(t, taskConfigToProto(without).String(), taskConfigToProto(with).String())
 	must.Eq(t, without.NetworkIsolation, taskConfigFromProto(taskConfigToProto(with)).NetworkIsolation)
