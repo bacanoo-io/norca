@@ -412,7 +412,7 @@ BUG FIXES:
 
 * ui: A condition of an object that the UI does not know, such as one that your own controller sets, is shown neutral. Before, it was green when it was `True` and red when it was `False`, so a problem such as `DiskPressure` looked good.
 
-* ui: After a sign-out or a sign-in in one tab of the browser, the other tabs with the UI load their page again with the token of that tab, or show the sign-in page. After the next sign-in each tab comes back to its own page. Before, they went on with the old token until they were loaded again. A text that is not saved in another tab is lost.
+* ui: After a sign-out or a sign-in in one tab of the browser, the other tabs with the UI load their page again with the token of that tab, or show the sign-in page. After the next sign-in each tab comes back to its own page. Before, they went on with the old token until they were loaded again. This ends a shell in the window of exec too, without a question, because no session of the old token goes on after a sign-out. A text that is not saved in another tab is lost.
 
 * ui: A dialog that asks for a confirmation stays open while its request runs. Before, the Escape key, the cross and a click beside the dialog closed it, and an error of the request was not seen. The first focus is on Cancel, or on the field to type in, and no longer on the cross.
 

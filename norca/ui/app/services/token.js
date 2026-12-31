@@ -43,7 +43,8 @@ export default class TokenService extends Service {
 
   // A sign-in or a sign-out in another tab: the browser has one token for all
   // of them. The page starts again with it, as what it shows, and its open
-  // streams, belong to the token before. (No key: the storage was emptied.)
+  // streams, belong to the token before. So does a shell in the window of exec:
+  // it ends too, without a question. (No key: the storage was emptied.)
   storageChanged({ key }) {
     if (key !== null && key !== 'nomadTokenSecret') return;
     if (this.secret === window.localStorage.nomadTokenSecret) return;
