@@ -20,7 +20,7 @@ func TestHost_Refuses(t *testing.T) {
 		exp    []string // the reason, and what to do
 	}{
 		"QEMU as root": {func(f *fakeHost) {
-			f.capabilities = strings.ReplaceAll(f.capabilities, "+64055:+64055", "+0:+0")
+			f.capabilities = strings.ReplaceAll(f.capabilities, "+64055:+64055", "+0:+64055")
 		}, []string{"runs as root", "set user and group"}},
 		"QEMU with the group of root": {func(f *fakeHost) {
 			f.capabilities = strings.ReplaceAll(f.capabilities, "+64055:+64055", "+64055:+0")

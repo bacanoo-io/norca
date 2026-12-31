@@ -957,6 +957,19 @@ func TestQEMU_CannotBeRead(t *testing.T) {
 	}
 }
 
+// TestQEMU_CannotBeReadAndNoNumber: libvirt has no file about the QEMU any more. What the
+// agent wrote down is enough to know that nothing is known.
+func TestQEMU_CannotBeReadAndNoNumber(t *testing.T) {
+	f, h, _ := testHypervisor(t)
+	s, id := startVM(t, h)
+	f.remove("/run/libvirt/qemu/" + id + ".pid")
+	f.unreadable(fmt.Sprintf("/proc/%d/stat", f.pidOf(id)))
+	f.stop()
+	state, err := h.State(t.Context(), s.ID)
+	must.Error(t, err)
+	must.Eq(t, virt.State{}, state)
+}
+
 // otherNode returns the driver of another node ID on the same host.
 func (f *fakeHost) otherNode(t *testing.T) *Hypervisor {
 	h := f.hypervisor(testRunDir(t))
