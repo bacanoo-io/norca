@@ -4,6 +4,7 @@
 package command
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/http/httputil"
 	neturl "net/url"
 	"strings"
@@ -276,8 +278,9 @@ func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { re
 
 func TestRefusedTransport(t *testing.T) {
 	ci.Parallel(t)
-	answer := func(status int, header ...string) func() (*http.Response, error) {
-		return func() (*http.Response, error) {
+	type answers []func(*http.Request) (*http.Response, error) // the last one again and again
+	answer := func(status int, header ...string) func(*http.Request) (*http.Response, error) {
+		return func(*http.Request) (*http.Response, error) {
 			resp := &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("text"))}
 			if len(header) > 0 {
 				resp.Header.Set("Retry-After", header[0])
@@ -285,11 +288,20 @@ func TestRefusedTransport(t *testing.T) {
 			return resp, nil
 		}
 	}
-	fail := func(err error) func() (*http.Response, error) {
-		return func() (*http.Response, error) { return nil, fmt.Errorf("read: %w", err) }
+	fail := func(sent string) func(*http.Request) (*http.Response, error) {
+		return func(req *http.Request) (*http.Response, error) {
+			client, server := net.Pipe()
+			defer client.Close()
+			go func() { _, _ = io.Copy(io.Discard, server) }()
+			conn := &countedConn{Conn: client}
+			_, _ = io.WriteString(conn, "an earlier request")
+			httptrace.ContextClientTrace(req.Context()).GotConn(httptrace.GotConnInfo{Conn: conn})
+			_, _ = io.WriteString(conn, sent)
+			return nil, fmt.Errorf("read: %w", io.EOF)
+		}
 	}
-	ok, refused, closed := answer(200), answer(429), fail(io.EOF)
-	type answers []func() (*http.Response, error) // the last one again and again
+	ok, refused, closed, closedEarly := answer(200), answer(429), fail("GET"), fail("")
+	noAgent := func(*http.Request) (*http.Response, error) { return nil, errors.New("connection refused") }
 	for _, tc := range []struct {
 		name      string
 		path      string
@@ -310,8 +322,9 @@ func TestRefusedTransport(t *testing.T) {
 			refused, refused, refused, ok}, tries: 13, status: 200, from: 12 * time.Second, to: 24 * time.Second},
 		{name: "closed for good", answers: answers{closed}, from: 8 * time.Second, to: 10 * time.Second, mustBeEOF: true},
 		{name: "a restart in place that may be done", path: "/v1/client/allocation/a/restart", answers: answers{closed, ok}, tries: 1, mustBeEOF: true},
+		{name: "a restart in place that was not sent", path: "/v1/client/allocation/a/restart", answers: answers{closedEarly, ok}, tries: 2, status: 200, from: time.Second, to: 2 * time.Second},
 		{name: "a refused restart in place", path: "/v1/client/allocation/a/restart", answers: answers{refused, ok}, tries: 2, status: 200, from: time.Second, to: 2 * time.Second},
-		{name: "nobody listens", answers: answers{fail(errors.New("connection refused")), ok}, tries: 1},
+		{name: "nobody listens", answers: answers{noAgent, ok}, tries: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -324,7 +337,7 @@ func TestRefusedTransport(t *testing.T) {
 						must.Eq(t, "body", string(body))
 						answer := tc.answers[min(tries, len(tc.answers)-1)]
 						tries++
-						return answer()
+						return answer(req)
 					})}
 				path := tc.path
 				if path == "" {
@@ -353,12 +366,80 @@ func TestRefusedTransport(t *testing.T) {
 	t.Run("the request is canceled", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		transport := &refusedTransport{pause: time.Hour, patience: 10 * time.Hour, notify: cancel,
-			next: roundTripFunc(func(*http.Request) (*http.Response, error) { return refused() })}
+			next: roundTripFunc(refused)}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://agent.test/v1/jobs", nil)
 		must.NoError(t, err)
 		_, err = transport.RoundTrip(req)
 		must.ErrorIs(t, err, context.Canceled)
 	})
+}
+
+// An agent can refuse a connection before the request is there, with 429 or by closing it. Go's
+// client then has an error and no answer. Nothing of the request was sent, so each request is
+// repeated, also a restart in place, and the agent gets it once.
+func TestJobRestartCommand_newClient_refusedBeforeRequest(t *testing.T) {
+	ci.Parallel(t)
+	for _, tc := range []struct{ name, method, path, early string }{
+		{"a query", http.MethodGet, "/v1/allocation/a", "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"},
+		{"a stop", http.MethodPut, "/v1/allocation/a/stop", "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"},
+		{"a restart in place", http.MethodPut, "/v1/client/allocation/a/restart", "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"},
+		{"a restart in place, closed", http.MethodPut, "/v1/client/allocation/a/restart", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ci.Parallel(t)
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			must.NoError(t, err)
+			defer listener.Close()
+
+			const refusals = 2
+			gaveUp, requests := make(chan struct{}, refusals), make(chan string, 10)
+			go func() {
+				for i := 0; ; i++ {
+					conn, err := listener.Accept()
+					if err != nil {
+						return
+					}
+					if i < refusals {
+						_, _ = io.WriteString(conn, tc.early)
+						_ = conn.(*net.TCPConn).CloseWrite()
+						_, _ = io.Copy(io.Discard, conn) // until the client closes it
+						_ = conn.Close()
+						gaveUp <- struct{}{}
+						continue
+					}
+					if req, err := http.ReadRequest(bufio.NewReader(conn)); err == nil {
+						requests <- req.Method + " " + req.URL.Path
+						_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+					}
+					_ = conn.Close()
+				}
+			}()
+
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			conns := 0
+			ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) {
+				// The request goes on when the client has met what came too early
+				if conns++; conns <= refusals {
+					<-gaveUp
+				}
+			}})
+			cmd := &JobRestartCommand{Meta: Meta{Ui: cli.NewMockUi(), flagAddress: "http://" + listener.Addr().String()},
+				refusedPause: 10 * time.Millisecond}
+			client, err := cmd.newClient()
+			must.NoError(t, err)
+			var out map[string]any
+			if tc.method == http.MethodGet {
+				_, err = client.Raw().Query(tc.path, &out, (&api.QueryOptions{}).WithContext(ctx))
+			} else {
+				_, err = client.Raw().Write(tc.path, map[string]string{"a": "b"}, &out, (&api.WriteOptions{}).WithContext(ctx))
+			}
+			must.NoError(t, err)
+			must.Eq(t, refusals+1, conns)
+			must.Eq(t, tc.method+" "+tc.path, <-requests)
+			must.Eq(t, 0, len(requests))
+		})
+	}
 }
 
 // All that wait share one request, and each gets an answer that is newer than what it knows.

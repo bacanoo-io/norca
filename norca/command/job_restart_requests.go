@@ -6,15 +6,17 @@ package command
 import (
 	"cmp"
 	"context"
-	"errors"
+	"crypto/tls"
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"net"
 	"net/http"
+	"net/http/httptrace"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
+	"sync/atomic"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/api"
@@ -70,6 +72,17 @@ func (c *JobRestartCommand) newClient() (*api.Client, error) {
 	// One that is closed can still count at the agent, so all of them are kept
 	transport.DisableKeepAlives, transport.ForceAttemptHTTP2 = false, false
 	transport.MaxConnsPerHost, transport.MaxIdleConnsPerHost = conns, conns
+	dial := transport.DialContext
+	if dial == nil {
+		dial = new(net.Dialer).DialContext
+	}
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := dial(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		return &countedConn{Conn: conn}, nil
+	}
 	config.HttpClient.Transport = &refusedTransport{
 		next:       transport,
 		pause:      cmp.Or(c.refusedPause, time.Second),
@@ -86,7 +99,7 @@ func (c *JobRestartCommand) newClient() (*api.Client, error) {
 }
 
 // refusedTransport repeats a request that the agent refused with 429, which it does before it
-// looks at the request.
+// looks at the request. The connections of next are countedConns.
 type refusedTransport struct {
 	next http.RoundTripper
 
@@ -102,7 +115,9 @@ type refusedTransport struct {
 func (t *refusedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	start, patience := time.Now(), t.unanswered
 	for {
-		resp, err := t.next.RoundTrip(req)
+		var sent sentRequest
+		resp, err := t.next.RoundTrip(req.WithContext(httptrace.WithClientTrace(req.Context(),
+			&httptrace.ClientTrace{GotConn: sent.gotConn})))
 		pause := t.pause + rand.N(t.pause)
 		switch {
 		case err == nil && resp.StatusCode == http.StatusTooManyRequests:
@@ -110,9 +125,10 @@ func (t *refusedTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 			if seconds, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && seconds > 0 {
 				pause = max(pause, min(time.Duration(seconds)*time.Second, time.Minute))
 			}
-		case err != nil && closedUnanswered(err) && !strings.HasSuffix(req.URL.Path, "/restart"):
-			// An agent with many refused connections closes them without an answer.
-			// It could also have had the request: that is no harm, except for a
+		case err != nil && sent.connected && (!strings.HasSuffix(req.URL.Path, "/restart") || sent.nothing()):
+			// An agent with many refused connections closes them without an answer,
+			// and an answer that comes before the request is an error here too. The
+			// agent could also have had the request: that is no harm, except for a
 			// restart in place, which would be done twice.
 		default:
 			return resp, err
@@ -153,15 +169,40 @@ func (t *refusedTransport) tell() {
 	}
 }
 
-// closedUnanswered returns whether the agent closed the connection instead of an answer.
-func closedUnanswered(err error) bool {
-	const windowsConnAborted, windowsConnReset = syscall.Errno(10053), syscall.Errno(10054)
-	for _, closed := range []error{io.EOF, syscall.ECONNRESET, syscall.EPIPE, windowsConnAborted, windowsConnReset} {
-		if errors.Is(err, closed) {
-			return true
-		}
+// countedConn is a connection that knows how much was written to it.
+type countedConn struct {
+	net.Conn
+	written atomic.Int64
+}
+
+func (c *countedConn) Write(b []byte) (int, error) {
+	n, err := c.Conn.Write(b)
+	c.written.Add(int64(n))
+	return n, err
+}
+
+// sentRequest tells how far a request has come that ended with an error.
+type sentRequest struct {
+	connected bool
+	conn      *countedConn
+	before    int64 // written before the request
+}
+
+func (s *sentRequest) gotConn(info httptrace.GotConnInfo) {
+	conn := info.Conn
+	if tlsConn, ok := conn.(*tls.Conn); ok {
+		conn = tlsConn.NetConn()
 	}
-	return false
+	s.connected = true
+	if s.conn, _ = conn.(*countedConn); s.conn != nil {
+		s.before = s.conn.written.Load()
+	}
+}
+
+// nothing returns whether surely nothing of the request was sent. It is never sure with TLS,
+// where the end of the connection is written too.
+func (s *sentRequest) nothing() bool {
+	return s.conn != nil && s.conn.written.Load() == s.before
 }
 
 // allocWaits lets a few requests at a time wait for changes of allocations. The zero value is
