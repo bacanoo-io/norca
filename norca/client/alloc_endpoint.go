@@ -217,7 +217,7 @@ func (a *Allocations) execImpl(encoder *codec.Encoder, decoder *codec.Decoder, e
 	}
 	alloc := ar.Alloc()
 
-	aclObj, ident, err := a.c.resolveTokenAndACL(req.QueryOptions.AuthToken)
+	aclObj, ident, err := a.c.resolveTokenAndACL(req.QueryOptions.AuthToken, cacheFirst)
 	{
 		// log access
 		logArgs := []any{

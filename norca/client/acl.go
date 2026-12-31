@@ -61,27 +61,42 @@ func (c *clientACLResolver) init() {
 	c.roleCache = structs.NewACLCache[*structs.ACLRole](roleCacheSize)
 }
 
+// aclSource says where a lookup of a token, its roles and its policies may
+// take what it needs.
+type aclSource bool
+
+const (
+	// cacheFirst takes what is cached and not too old, and also what is too
+	// old when no server answers.
+	cacheFirst aclSource = false
+
+	// askServers takes nothing from the cache, and asks the leader: another
+	// server can be behind, as after its start, and not know a token yet.
+	// Without an answer there is an error.
+	askServers aclSource = true
+)
+
 // ResolveToken is used to translate an ACL Token Secret ID or workload
 // identity into an ACL object, nil if ACLs are disabled, or an error.
 func (c *Client) ResolveToken(bearerToken string) (*acl.ACL, error) {
-	a, _, err := c.resolveTokenAndACL(bearerToken)
+	a, _, err := c.resolveTokenAndACL(bearerToken, cacheFirst)
 	return a, err
 }
 
-func (c *Client) resolveTokenAndACL(bearerToken string) (*acl.ACL, *structs.AuthenticatedIdentity, error) {
+func (c *Client) resolveTokenAndACL(bearerToken string, from aclSource) (*acl.ACL, *structs.AuthenticatedIdentity, error) {
 	// Fast-path if ACLs are disabled
 	if !c.GetConfig().ACLEnabled {
 		return nil, nil, nil
 	}
 	defer metrics.MeasureSince([]string{"client", "acl", "resolve_token"}, time.Now())
 
-	aclObj, ident, err := c.resolveTokenFromCache(bearerToken)
+	aclObj, ident, err := c.resolveTokenFrom(bearerToken, from)
 	var stale *staleTokenError
 	if errors.As(err, &stale) {
 		// What the refused lookup asked for came from the cache, and the
 		// token or a role of it has changed since. Nothing of it is cached
 		// any more, so the servers say what the token is now.
-		aclObj, ident, err = c.resolveTokenFromCache(bearerToken)
+		aclObj, ident, err = c.resolveTokenFrom(bearerToken, from)
 	}
 	return aclObj, ident, err
 }
@@ -129,11 +144,11 @@ func (c *Client) noServerDecided(err error) bool {
 		strings.Contains(err.Error(), structs.ErrNotReadyForConsistentReads.Error())
 }
 
-// resolveTokenFromCache resolves a token with what is cached of it, and asks
-// the servers for the rest.
-func (c *Client) resolveTokenFromCache(bearerToken string) (*acl.ACL, *structs.AuthenticatedIdentity, error) {
+// resolveTokenFrom resolves a token with what from allows to take from the
+// cache, and asks the servers for the rest.
+func (c *Client) resolveTokenFrom(bearerToken string, from aclSource) (*acl.ACL, *structs.AuthenticatedIdentity, error) {
 	// Resolve the token value
-	ident, err := c.resolveTokenValue(bearerToken)
+	ident, err := c.resolveTokenValue(bearerToken, from)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -159,7 +174,7 @@ func (c *Client) resolveTokenFromCache(bearerToken string) (*acl.ACL, *structs.A
 		}
 
 		// Resolve the policy links within the token ACL roles.
-		policyNames, err := c.resolveTokenACLRoles(bearerToken, token.Roles)
+		policyNames, err := c.resolveTokenACLRoles(bearerToken, token.Roles, from)
 		if err != nil {
 			if !c.noServerDecided(err) {
 				err = c.forgetToken(bearerToken, token.Roles, err)
@@ -172,7 +187,7 @@ func (c *Client) resolveTokenFromCache(bearerToken string) (*acl.ACL, *structs.A
 		policyNames = append(policyNames, token.Policies...)
 
 		// Resolve ACL token policies
-		if policies, err = c.resolvePolicies(token.SecretID, policyNames); err != nil {
+		if policies, err = c.resolvePolicies(token.SecretID, policyNames, from); err != nil {
 			if !c.noServerDecided(err) {
 				err = c.forgetToken(bearerToken, token.Roles, err)
 			}
@@ -214,7 +229,7 @@ func (c *Client) resolveTokenFromCache(bearerToken string) (*acl.ACL, *structs.A
 // cache up to the TTL limit, and then resolve via a server. If we cannot
 // reach a server, but have a cached value we extend the TTL to gracefully handle outages.
 // A token that a server refuses leaves the cache.
-func (c *Client) resolveTokenValue(bearerToken string) (*structs.AuthenticatedIdentity, error) {
+func (c *Client) resolveTokenValue(bearerToken string, from aclSource) (*structs.AuthenticatedIdentity, error) {
 	// Hot-path the anonymous token
 	if bearerToken == "" {
 		return &structs.AuthenticatedIdentity{ACLToken: structs.AnonymousACLToken}, nil
@@ -222,6 +237,7 @@ func (c *Client) resolveTokenValue(bearerToken string) (*structs.AuthenticatedId
 
 	// Lookup the token entry in the cache
 	entry, ok := c.tokenCache.Get(bearerToken)
+	ok = ok && from == cacheFirst
 	if ok {
 		if entry.Age() <= c.GetConfig().ACLTokenTTL {
 			return entry.Get(), nil
@@ -233,7 +249,7 @@ func (c *Client) resolveTokenValue(bearerToken string) (*structs.AuthenticatedId
 		QueryOptions: structs.QueryOptions{
 			AuthToken:  bearerToken,
 			Region:     c.Region(),
-			AllowStale: true,
+			AllowStale: from == cacheFirst,
 		},
 	}
 	var resp structs.ACLWhoAmIResponse
@@ -263,7 +279,7 @@ func (c *Client) resolveTokenValue(bearerToken string) (*structs.AuthenticatedId
 // An entry without a policy says that the servers have none of that name. It
 // is asked for each time, and only without an answer it counts: what is gone
 // gives no rights then, and keeps no token from resolving.
-func (c *Client) resolvePolicies(secretID string, policies []string) ([]*structs.ACLPolicy, error) {
+func (c *Client) resolvePolicies(secretID string, policies []string, from aclSource) ([]*structs.ACLPolicy, error) {
 	var out []*structs.ACLPolicy
 	var expired []*structs.ACLPolicy
 	var fetch []string
@@ -273,7 +289,7 @@ func (c *Client) resolvePolicies(secretID string, policies []string) ([]*structs
 	for _, policyName := range policies {
 		// Lookup the policy in the cache
 		entry, ok := c.policyCache.Get(policyName)
-		if !ok {
+		if !ok || from == askServers {
 			fetch = append(fetch, policyName)
 			allCached = false
 			continue
@@ -302,7 +318,7 @@ func (c *Client) resolvePolicies(secretID string, policies []string) ([]*structs
 		QueryOptions: structs.QueryOptions{
 			Region:     c.Region(),
 			AuthToken:  secretID,
-			AllowStale: true,
+			AllowStale: from == cacheFirst,
 		},
 	}
 	var resp structs.ACLPolicySetResponse
@@ -337,7 +353,7 @@ func (c *Client) resolvePolicies(secretID string, policies []string) ([]*structs
 // expired cache version. This can only occur if we can fully resolve the role
 // via the cache, and no server answered. An entry without a role says that the
 // servers have none of that ID, as for the policies.
-func (c *Client) resolveTokenACLRoles(secretID string, roleLinks []*structs.ACLTokenRoleLink) ([]string, error) {
+func (c *Client) resolveTokenACLRoles(secretID string, roleLinks []*structs.ACLTokenRoleLink, from aclSource) ([]string, error) {
 
 	var (
 		// missingRoleIDs are the roles linked which are not found within our
@@ -366,7 +382,7 @@ func (c *Client) resolveTokenACLRoles(secretID string, roleLinks []*structs.ACLT
 		// do not find it, add the ID to our tracking, so we look this up via
 		// RPC.
 		entry, ok := c.roleCache.Get(roleLink.ID)
-		if !ok {
+		if !ok || from == askServers {
 			missingRoleIDs = append(missingRoleIDs, roleLink.ID)
 			continue
 		}
@@ -408,7 +424,7 @@ func (c *Client) resolveTokenACLRoles(secretID string, roleLinks []*structs.ACLT
 		QueryOptions: structs.QueryOptions{
 			Region:     c.Region(),
 			AuthToken:  secretID,
-			AllowStale: true,
+			AllowStale: from == cacheFirst,
 		},
 	}
 

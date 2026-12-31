@@ -131,7 +131,7 @@ func (a *Allocations) checkConsole(req *cstructs.AllocConsoleRequest) (
 	who *structs.AuthenticatedIdentity, open consoleOpener, code *int64, err error) {
 
 	badRequest := pointer.Of(int64(http.StatusBadRequest))
-	aclObj, who, aclErr := a.c.resolveTokenAndACL(req.QueryOptions.AuthToken)
+	aclObj, who, aclErr := a.c.resolveTokenAndACL(req.QueryOptions.AuthToken, cacheFirst)
 	if a.c.GetConfig().DisableRemoteExec {
 		return who, nil, nil, structs.ErrPermissionDenied
 	}
