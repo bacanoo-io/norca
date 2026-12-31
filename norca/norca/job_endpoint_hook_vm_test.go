@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -518,6 +519,11 @@ func TestJobVM_Refuses(t *testing.T) {
 		{"vcpus is not cores", func(_ *structs.TaskGroup, task *structs.Task) {
 			task.Resources.CPU, task.Resources.Cores = 0, 4
 		}, "config.vcpus must be the number of resources.cores, or be left out"},
+		{"vcpus that would take all memory of the client", set("vcpus", math.MaxInt32), "config.vcpus must be a whole number from 1 to 1024"},
+		{"too many cores", func(_ *structs.TaskGroup, task *structs.Task) {
+			task.Resources.CPU, task.Resources.Cores = 0, 1025
+			delete(task.Config, "vcpus")
+		}, "resources.cores can be at most 1024 with a VM"},
 		{"memory_max", func(_ *structs.TaskGroup, task *structs.Task) { task.Resources.MemoryMaxMB = 8192 }, "resources.memory_max"},
 		{"memory", func(_ *structs.TaskGroup, task *structs.Task) { task.Resources.MemoryMB = 255 }, "resources.memory must be at least 256"},
 		{"memory for a large disk", func(_ *structs.TaskGroup, task *structs.Task) {

@@ -298,7 +298,9 @@ func (s *start) makeSpec() error {
 		return fmt.Errorf("resources.memory: %w", err)
 	}
 	vcpus := s.config.VCPUs
-	if cores := len(res.NomadResources.Cpu.ReservedCores); cores > 0 {
+	if cores := len(res.NomadResources.Cpu.ReservedCores); cores > structs.MaxVMVCPUs {
+		return fmt.Errorf("resources.cores can be at most %d with a VM", structs.MaxVMVCPUs)
+	} else if cores > 0 {
 		if vcpus != 0 && vcpus != cores {
 			return errors.New("config.vcpus must be the number of resources.cores")
 		}

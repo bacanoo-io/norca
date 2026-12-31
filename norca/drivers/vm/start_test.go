@@ -332,15 +332,19 @@ func TestStart_WrongTask(t *testing.T) {
 		change change
 		want   string
 	}{
-		"no digest":        {func(_ *drivers.TaskConfig, c *TaskConfig) { c.ImageDigest = "" }, "image_digest"},
-		"no such file":     {func(_ *drivers.TaskConfig, c *TaskConfig) { c.UserData = "local/hidden" }, "config.user_data"},
-		"path outside":     {func(_ *drivers.TaskConfig, c *TaskConfig) { c.UserData = "local/../../hidden" }, "config.user_data"},
-		"no network":       {func(c *drivers.TaskConfig, _ *TaskConfig) { c.NetworkIsolation = nil }, "network"},
-		"no address":       {func(c *drivers.TaskConfig, _ *TaskConfig) { c.NetworkIsolation.NetworkStatus = nil }, "network"},
-		"network of host":  {func(c *drivers.TaskConfig, _ *TaskConfig) { c.NetworkIsolation.NetworkStatus.Mode = "host" }, `"host"`},
-		"resolver":         {func(c *drivers.TaskConfig, _ *TaskConfig) { c.DNS = &drivers.DNSConfig{Servers: []string{"hidden"}} }, "network.dns"},
-		"little memory":    {func(c *drivers.TaskConfig, _ *TaskConfig) { c.Resources.NomadResources.Memory.MemoryMB = 64 }, "resources.memory"},
-		"no processors":    {func(_ *drivers.TaskConfig, c *TaskConfig) { c.VCPUs = 0 }, "config.vcpus"},
+		"no digest":       {func(_ *drivers.TaskConfig, c *TaskConfig) { c.ImageDigest = "" }, "image_digest"},
+		"no such file":    {func(_ *drivers.TaskConfig, c *TaskConfig) { c.UserData = "local/hidden" }, "config.user_data"},
+		"path outside":    {func(_ *drivers.TaskConfig, c *TaskConfig) { c.UserData = "local/../../hidden" }, "config.user_data"},
+		"no network":      {func(c *drivers.TaskConfig, _ *TaskConfig) { c.NetworkIsolation = nil }, "network"},
+		"no address":      {func(c *drivers.TaskConfig, _ *TaskConfig) { c.NetworkIsolation.NetworkStatus = nil }, "network"},
+		"network of host": {func(c *drivers.TaskConfig, _ *TaskConfig) { c.NetworkIsolation.NetworkStatus.Mode = "host" }, `"host"`},
+		"resolver":        {func(c *drivers.TaskConfig, _ *TaskConfig) { c.DNS = &drivers.DNSConfig{Servers: []string{"hidden"}} }, "network.dns"},
+		"little memory":   {func(c *drivers.TaskConfig, _ *TaskConfig) { c.Resources.NomadResources.Memory.MemoryMB = 64 }, "resources.memory"},
+		"no processors":   {func(_ *drivers.TaskConfig, c *TaskConfig) { c.VCPUs = 0 }, "config.vcpus"},
+		"many processors": {func(_ *drivers.TaskConfig, c *TaskConfig) { c.VCPUs = 1025 }, "config.vcpus must be a whole number from 1 to 1024"},
+		"many cores": {func(c *drivers.TaskConfig, own *TaskConfig) {
+			own.VCPUs, c.Resources.NomadResources.Cpu.ReservedCores = 0, make([]uint16, 1025)
+		}, "resources.cores can be at most 1024 with a VM"},
 		"other processors": {func(c *drivers.TaskConfig, _ *TaskConfig) { c.Resources.NomadResources.Cpu.ReservedCores = []uint16{1} }, "resources.cores"},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -61,6 +61,11 @@ const (
 	// does not start the VM, also if it has the image.
 	VMImageBlockedCode = http.StatusLocked
 
+	// MaxVMVCPUs is the most processors that a VM can have. The definition of a VM
+	// has an element for each one, so without a limit a job could take all memory of
+	// a client. QEMU can have a lower limit of its own.
+	MaxVMVCPUs = 1024
+
 	// maxVMBlockedImages is the most digests that one source can block.
 	maxVMBlockedImages = 1000
 )
@@ -347,8 +352,8 @@ func ParseVMTaskConfig(config map[string]any) (*VMTaskConfig, error) {
 		r.fail(`config.root_size must be a size with its unit, for example "20GiB"`)
 	}
 	if value, ok := r.value("vcpus"); ok {
-		if c.VCPUs, ok = positiveInt(value); !ok {
-			r.fail("config.vcpus must be a whole number from 1 on, and not a variable or a text")
+		if c.VCPUs, ok = wholeNumber(value, MaxVMVCPUs); !ok {
+			r.fail("config.vcpus must be a whole number from 1 to %d, and not a variable or a text", MaxVMVCPUs)
 		}
 	}
 	if firmware, ok := r.text("firmware"); ok {
@@ -462,9 +467,9 @@ func vmDiskSize(text string) (int64, bool) {
 	return int64(size), true
 }
 
-// positiveInt reads a whole number from 1 on. The type of a number in a config
+// wholeNumber reads a whole number from 1 to most. The type of a number in a config
 // depends on the way to the servers.
-func positiveInt(value any) (int, bool) {
+func wholeNumber(value any, most int) (int, bool) {
 	var n float64
 	switch v := value.(type) {
 	case int:
@@ -476,7 +481,7 @@ func positiveInt(value any) (int, bool) {
 	case float64:
 		n = v
 	}
-	if n < 1 || n > math.MaxInt32 || n != math.Trunc(n) {
+	if n < 1 || n > float64(most) || n != math.Trunc(n) {
 		return 0, false
 	}
 	return int(n), true

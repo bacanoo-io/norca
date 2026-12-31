@@ -378,6 +378,8 @@ func checkVMResources(task *structs.Task, config *structs.VMTaskConfig) (errs []
 	fail := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
 
 	switch {
+	case resources.Cores > structs.MaxVMVCPUs:
+		fail("resources.cores can be at most %d with a VM", structs.MaxVMVCPUs)
 	case resources.Cores > 0:
 		if config.VCPUs != 0 && config.VCPUs != resources.Cores {
 			fail("config.vcpus must be the number of resources.cores, or be left out: each processor of the guest gets a core of its own")
