@@ -41,8 +41,6 @@ func TestRiggerArgs(t *testing.T) {
 	}
 }
 
-// TestRun_RiggerCommandHelp: -h after a command of Rigger prints the help of
-// that command, not the help of "norca rigger".
 // What a server sends without a request can repeat the token of an earlier one, so
 // no command shows it.
 func TestRun_StandardLog(t *testing.T) {
@@ -73,6 +71,8 @@ func TestRun_StandardLog(t *testing.T) {
 	}
 }
 
+// TestRun_RiggerCommandHelp: -h after a command of Rigger prints the help of
+// that command, not the help of "norca rigger".
 func TestRun_RiggerCommandHelp(t *testing.T) {
 	setCompLine(t, "")
 
