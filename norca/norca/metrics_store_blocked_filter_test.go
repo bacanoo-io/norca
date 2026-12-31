@@ -460,6 +460,55 @@ func TestIneligibleNodeGroups_OutsideClass(t *testing.T) {
 	}
 }
 
+// Work that names a node waits for that one: no new node takes it, also when the node is there
+// and has no room.
+func TestCollectBlocked_NamesNode(t *testing.T) {
+	ci.Parallel(t)
+	for name, tc := range map[string]struct {
+		constraint *structs.Constraint
+		isDemand   bool
+	}{
+		"the instance":     {&structs.Constraint{LTarget: "${meta.norca.instance}", RTarget: "workers-1", Operand: "="}, false},
+		"one of instances": {&structs.Constraint{LTarget: "workers-1,workers-2", RTarget: "${meta.norca.instance}", Operand: structs.ConstraintSetContains}, false},
+		"the name":         {&structs.Constraint{LTarget: "${node.unique.name}", RTarget: "workers-1", Operand: "="}, false},
+		"another instance": {&structs.Constraint{LTarget: "${meta.norca.instance}", RTarget: "workers-2", Operand: "!="}, true},
+		"the memory":       {&structs.Constraint{LTarget: "${attr.memory.totalbytes}", RTarget: "8000", Operand: ">="}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ci.Parallel(t)
+			w := newWaitServer(t)
+			w.apply(structs.NodeUpdateEligibilityRequestType, &structs.NodeUpdateEligibilityRequest{NodeID: w.node.ID,
+				Eligibility: structs.NodeSchedulingIneligible})
+			for i := range 2 {
+				node := mock.Node()
+				node.Name = fmt.Sprint("workers-", 1+i)
+				node.Meta[structs.NodeMetaNodeGroup], node.Meta[structs.NodeMetaInstance] = "workers", node.Name
+				node.Attributes["memory.totalbytes"] = fmt.Sprint(8000 - i)
+				must.NoError(t, node.ComputeClass())
+				w.apply(structs.NodeRegisterRequestType, &structs.NodeRegisterRequest{Node: node})
+			}
+			job := affJob("web")
+			tg := job.TaskGroups[0]
+			tg.Tasks[0].Resources.CPU = 3000
+			tg.Count, tg.Constraints = 3, []*structs.Constraint{tc.constraint}
+			w.register(job)
+			w.blocked()
+
+			snap, err := w.s.State().Snapshot()
+			must.NoError(t, err)
+			for _, u := range collectBlocked(snap, w.s.blockedEvals.Evals())[[2]string{"dc1", "default"}].unplacedOf(job.ID) {
+				must.Eq(t, tc.isDemand, u.Unverifiable == "", must.Sprint(u.Unverifiable))
+				must.Eq(t, !tc.isDemand, u.NoNewNode)
+				if tc.isDemand {
+					must.SliceEmpty(t, u.IneligibleGroups)
+				}
+				return
+			}
+			t.Fatal("no blocked work")
+		})
+	}
+}
+
 // The nodes of a computed class can differ in their host volumes, so one of them does not speak for
 // the others.
 func TestNodeGroupNodes_HostVolumes(t *testing.T) {

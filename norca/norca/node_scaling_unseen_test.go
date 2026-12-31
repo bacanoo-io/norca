@@ -141,6 +141,42 @@ func TestFleet_StaticRefuses(t *testing.T) {
 	}
 }
 
+// TestFleet_OutsideClass: work with a constraint on what differs between the equal machines of a
+// group. The group has one node, which takes one of the allocations if the constraint allows it,
+// and gets nodes only for work that they take: never for work that names a machine.
+func TestFleet_OutsideClass(t *testing.T) {
+	const memory, instance = "${attr.memory.totalbytes}", "${meta.norca.instance}"
+	for _, tc := range []struct {
+		name     string
+		l, op, r string
+		made     int
+	}{
+		{"enough memory", memory, ">=", "4000000000", 4},
+		{"too much memory", memory, ">=", "9000000000", 1},
+		{"frequency", "${attr.cpu.frequency}", ">=", "2000", 4},
+		{"too high a frequency", "4000", "<=", "${attr.cpu.frequency}", 1},
+		{"compute", "${attr.cpu.totalcompute}", "<", "9000", 4},
+		{"the instance that is there", instance, "=", "a-1", 1},
+		{"an instance to come", instance, "=", "a-2", 1},
+		{"another instance", instance, "!=", "a-9", 4},
+		// No node passes, which is all that the demand sees, as with the name of the node
+		{"not the only one", instance, "!=", "a-1", 1},
+		{"no instance", instance, "is_not_set", "", 1},
+		{"any instance", instance, "is_set", "", 4},
+		{"a request", "request-1", "=", "${meta.norca.request}", 1},
+		{"made since", "${meta.norca.created_at}", ">", "1999-01-01T00:00:00Z", 4},
+		{"made before", "${meta.norca.created_at}", "<", "1999-01-01T00:00:00Z", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := runFleet(t, 1, nil, []*fleetGroup{{name: "a", node: fleetNode("dc1"), start: 1, min: 1, max: 20}},
+				[]simtest.JobSpec{fleetJob("web", 4, 3000, 500, constrained(tc.l, tc.op, tc.r))}, 2*hour)
+			t.Logf("made %d, scales %s, waiting %q, unhelped %q, reasons %q", f.made, f.scales(), f.waiting, f.unhelped, f.reasons)
+			must.Eq(t, tc.made, f.made)
+			must.Eq(t, tc.made < 4, len(f.waiting)+len(f.unhelped) > 0)
+		})
+	}
+}
+
 // TestFleet_StaticRefusesDistinct: which value of an attribute the next node has is not known
 // either once an own node is there. So it is the only one, and stays for what runs on it.
 func TestFleet_StaticRefusesDistinct(t *testing.T) {

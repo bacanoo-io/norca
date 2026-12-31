@@ -80,6 +80,9 @@ func collectBlocked(snap *state.StateSnapshot, evals []*structs.Evaluation) map[
 			if u.Unverifiable == "" {
 				u.Unverifiable = filteredForNewNodes(job, tg, metric)
 			}
+			if c := namingNode(job, tg); c != nil && u.Unverifiable == "" {
+				u.Unverifiable = c.String() // the node that it waits for has no room, or is not there
+			}
 			u.NoNewNode = u.Unverifiable != "" && noNewNodeHelps(job, tg, metric)
 			u.IneligibleGroups = ineligibleNodeGroups(eval, job, tg, groupNodes, scheduler.NodeEnforcesPolicies(snap, job, tg))
 			// Tasks that never run together share the CPU and the memory, as
