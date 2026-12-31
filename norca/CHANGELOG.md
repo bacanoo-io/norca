@@ -418,7 +418,7 @@ BUG FIXES:
 
 * ui: The terminal of exec shows a character that comes in two parts, such as an accented letter or a line of a frame in a large output. Before, it showed two or more replacement characters instead. The same is true for a log or a file that is followed.
 
-* ui: The page of an object asks the servers only for the objects that the object owns: at once after a change that you make on the page, and at most every ten seconds for the changes of others. Before, it read all objects of all kinds in all namespaces after each event of the object, which was slow in a region with many objects.
+* ui: The page of an object asks the servers only for the objects that the object owns: at once after a change that you make on the page, and after an event of the object at most every ten seconds. Before, it read all objects of all kinds in all namespaces after each event of the object, which was slow in a region with many objects.
 
 * ui: The counts and the scaling events in the tab "Scaling" of a job follow the changes without a reload of the page. Before, they stayed as they were when the tab was opened.
 
