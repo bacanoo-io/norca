@@ -239,6 +239,7 @@ func (s *GenericScheduler) Process(eval *structs.Evaluation) (err error) {
 			// blocked eval to retry once resources become available.
 			var mErr multierror.Error
 			if err := s.createBlockedEval(true); err != nil {
+				s.logger.Error("failed to make blocked eval", "error", err)
 				mErr.Errors = append(mErr.Errors, err)
 			}
 			if err := setStatus(s.logger, s.planner, s.eval, nil, s.blocked,
@@ -263,6 +264,21 @@ func (s *GenericScheduler) Process(eval *structs.Evaluation) (err error) {
 		newEval.QuotaLimitReached = e.QuotaLimitReached()
 		newEval.FailedTGAllocs = s.failedTGAllocs
 		return s.planner.ReblockEval(newEval)
+	}
+
+	// If there are failed allocations, we need to create a blocked evaluation
+	// to place the failed allocations when resources become available.
+	// (Norca) Also next to a delayed rescheduling: that may be hours away, and
+	// room may come before. It is written after the last plan: a try before it saw
+	// another state, and what it says of the nodes does not hold for the groups that
+	// failed since. The index of the evaluation is that of the first try, so
+	// what happened meanwhile wakes it.
+	if len(s.failedTGAllocs) != 0 {
+		if err := s.createBlockedEval(false); err != nil {
+			s.logger.Error("failed to make blocked eval", "error", err)
+			return err
+		}
+		s.logger.Debug("failed to place all allocations, blocked eval created", "blocked_eval_id", s.blocked.ID)
 	}
 
 	// Update the status to complete
@@ -291,8 +307,8 @@ func (s *GenericScheduler) savedDeploymentID() string {
 	return latest.ID
 }
 
-// createBlockedEval creates a blocked eval and submits it to the planner. If
-// failure is set to true, the eval's trigger reason reflects that.
+// createBlockedEval creates a blocked eval from the last try and submits it to the
+// planner. If failure is set to true, the eval's trigger reason reflects that.
 func (s *GenericScheduler) createBlockedEval(planFailure bool) error {
 	e := s.ctx.Eligibility()
 	escaped := e.HasEscaped()
@@ -307,6 +323,9 @@ func (s *GenericScheduler) createBlockedEval(planFailure bool) error {
 	s.blocked.DeviceShortClasses = e.DeviceShortClasses()
 	s.blocked.WaitsForVolumes = slices.Sorted(maps.Keys(s.waitsForVolumes))
 	if planFailure {
+		// The last plan was refused. What it placed did not fail, and the try did not
+		// look at all nodes for it: each change of any class may help.
+		s.blocked.ClassEligibility, s.blocked.DeviceShortClasses = nil, nil
 		s.blocked.TriggeredBy = structs.EvalTriggerMaxPlans
 		s.blocked.StatusDescription = blockedEvalMaxPlanDesc
 	} else {
@@ -370,19 +389,6 @@ func (s *GenericScheduler) process() (bool, error) {
 	if err != nil {
 		s.logger.Error("failed to compute job allocations", "error", err)
 		return false, err
-	}
-
-	// If there are failed allocations, we need to create a blocked evaluation
-	// to place the failed allocations when resources become available. If the
-	// current evaluation is already a blocked eval, we reuse it. If not, submit
-	// a new eval to the planner in createBlockedEval. (Norca) Also next to a
-	// delayed rescheduling: that may be hours away, and room may come before.
-	if s.eval.Status != structs.EvalStatusBlocked && len(s.failedTGAllocs) != 0 && s.blocked == nil {
-		if err := s.createBlockedEval(false); err != nil {
-			s.logger.Error("failed to make blocked eval", "error", err)
-			return false, err
-		}
-		s.logger.Debug("failed to place all allocations, blocked eval created", "blocked_eval_id", s.blocked.ID)
 	}
 
 	// If the plan is a no-op, we can bail. If AnnotatePlan is set submit the plan

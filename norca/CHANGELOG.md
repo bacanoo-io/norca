@@ -424,6 +424,8 @@ BUG FIXES:
 
 * autoscaler: Work with `distinct_hosts` or `distinct_property` and a constraint on a value in which equal machines differ, such as `cpu.frequency`, gets nodes when some nodes of the group meet the constraint. Until now it could be held for work that no new node takes.
 
+* scheduler: A job of which a part waits for room is placed when there is room, also when the first plan of its evaluation was refused because other work had taken the nodes. The blocked evaluation was written before the plan, with what the first try had found, and stayed so when a later try failed for another reason. So the end of an allocation could leave the job waiting until a node changed. It is written after the last try now, and none is left when the last try places everything. An evaluation that ran out of tries is woken by a change in any class.
+
 * scheduler: A job that waits for the end of a network policy is placed when the policy is deleted, also when a part of its allocations was placed before. Until now it could wait until something else ran its evaluation again.
 
 * autoscaler: A node group is not left out any more because its first node lacks the host volume that a job asks for, when another node of the group has it.
