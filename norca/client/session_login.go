@@ -22,23 +22,21 @@ const (
 	// clocks of the node and of the servers differ.
 	loginExpiryLeeway = 2 * time.Second
 
-	// maxOpenLoginChecks is how many checks of one session can be open. More than one is open only
-	// while a server is alive and stuck.
+	// maxOpenLoginChecks is how many checks of one session can wait for an answer. More begin only
+	// each loginCheckStuck then, as a call to a server that hangs cannot be taken back.
 	maxOpenLoginChecks = 3
+	loginCheckStuck    = 10 * time.Minute
 )
 
 // loginTimes are the times of the checks of the login of an open session.
 type loginTimes struct {
-	interval time.Duration // the longest time from a check to the next one
-	answer   time.Duration // how long a check waits for its answer
+	interval time.Duration // the longest time from the begin of a check to the begin of the next one
 	again    time.Duration // from a refusal to the check that confirms it
 }
 
-// defaultLoginTimes end a session within a minute after the token of its user is gone.
-var defaultLoginTimes = loginTimes{interval: 35 * time.Second, answer: 10 * time.Second, again: 5 * time.Second}
-
-// errLoginNoAnswer is no reason to end a session.
-var errLoginNoAnswer = errors.New("no answer in time")
+// defaultLoginTimes end a session within a minute after the token of its user is gone, if the
+// servers take 12 seconds at most for each check.
+var defaultLoginTimes = loginTimes{interval: 30 * time.Second, again: 5 * time.Second}
 
 // loginEnd is the reason why a session ends that was in order when it began.
 type loginEnd struct{ reason string }
@@ -103,82 +101,94 @@ type loginWatch struct {
 }
 
 // run calls end once, or not at all if ctx is done first. The expiry needs no answer.
+//
+// A server that has just started can refuse a good token, so a refusal ends the session only when
+// a check that began after it is refused too. Only a yes of such a check takes it back. An answer
+// counts whenever it comes: servers that are always slow must not keep a session open.
 func (w *loginWatch) run(ctx context.Context) {
-	open := make(chan struct{}, maxOpenLoginChecks)
-	refused := false
-	for {
-		// The time is another one for each session, so that many do not ask the servers at once
-		wait := w.interval/2 + helper.RandomStagger(w.interval/2)
-		if refused {
-			wait = w.again
-		}
-		err := w.await(ctx, wait, nil)
-		if errors.Is(err, errLoginNoAnswer) {
-			err = w.ask(ctx, open)
-		}
-		if ctx.Err() != nil {
-			return
-		}
-		// A server that has just started can refuse a good token, so a refusal needs a second one
-		// right after it. Only the expiry of a token is final.
-		var why *loginEnd
-		isRefusal := errors.As(err, &why)
-		if isRefusal && (refused || why == errLoginExpired) {
-			w.end(why)
-			return
-		}
-		if err != nil && !isRefusal {
-			w.logger.Debug("the login of an open session could not be checked, the session goes on", "error", err)
-		}
-		refused = isRefusal
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type loginAnswer struct {
+		check int
+		err   error
 	}
-}
-
-// ask makes one check. A call to a server cannot be taken back: one without an answer stays open,
-// and its answer does not count any more.
-func (w *loginWatch) ask(ctx context.Context, open chan struct{}) error {
-	select {
-	case open <- struct{}{}:
-	default:
-		return errLoginNoAnswer
-	}
-	answer := make(chan error, 1)
-	go func() {
-		defer func() { <-open }()
-		answer <- w.check()
-	}()
-	return w.await(ctx, w.answer, answer)
-}
-
-// await returns the answer, errLoginNoAnswer if there is none after the time, or errLoginExpired
-// once the token has expired.
-func (w *loginWatch) await(ctx context.Context, most time.Duration, answer <-chan error) error {
-	timeout := time.After(most)
-	late := false
-	for {
+	answers := make(chan loginAnswer)
+	var (
+		began     int       // number of the newest check
+		beganAt   time.Time // when it began
+		answered  int       // number of the newest check with an answer, older ones are given up
+		confirmBy int       // number of the first check that can confirm a refusal, 0 without one
+		warned    bool
+	)
+	next := time.NewTimer(w.pause())
+	defer next.Stop()
+	for !w.expired() {
 		var expiry <-chan time.Time
 		if w.expires != nil {
-			// The clock of the wall counts (Round takes the other one away): it can be set, and a
-			// timer can stand still while the machine sleeps.
-			left := w.expires.Add(loginExpiryLeeway).Round(0).Sub(w.now())
-			if left <= 0 {
-				return errLoginExpired
-			}
-			expiry = time.After(left)
-		}
-		if late {
-			return errLoginNoAnswer
+			expiry = time.After(w.untilExpiry())
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
-		case err := <-answer:
-			return err
-		case <-timeout:
-			late = true
+			return
 		case <-expiry:
+		case <-next.C:
+			next.Reset(w.pause())
+			switch {
+			case w.expired(): // nothing to check any more
+			case began-answered < maxOpenLoginChecks || time.Since(beganAt) >= loginCheckStuck:
+				began++
+				beganAt = time.Now()
+				go func(check int) {
+					err := w.check()
+					select {
+					case answers <- loginAnswer{check, err}:
+					case <-ctx.Done():
+					}
+				}(began)
+			case !warned:
+				warned = true
+				w.logger.Warn("the servers do not answer whether the login of an open session is still good, the session goes on")
+			}
+		case answer := <-answers: // none comes after the end of ctx
+			answered = max(answered, answer.check)
+			confirms := confirmBy > 0 && answer.check >= confirmBy
+			var why *loginEnd
+			switch {
+			case errors.As(answer.err, &why):
+				// Neither an expiry nor the end of an allocation is ever taken back
+				if confirms || why == errLoginExpired {
+					w.end(why)
+					return
+				}
+				if confirmBy == 0 {
+					confirmBy = began + 1
+					next.Reset(w.again)
+				}
+			case answer.err != nil:
+				w.logger.Debug("the login of an open session could not be checked, the session goes on", "error", answer.err)
+			case confirms:
+				confirmBy = 0
+			}
 		}
 	}
+	if ctx.Err() == nil {
+		w.end(errLoginExpired)
+	}
+}
+
+// pause is another time for each session, so that many do not ask the servers at once.
+func (w *loginWatch) pause() time.Duration {
+	return w.interval/2 + helper.RandomStagger(w.interval/2)
+}
+
+// untilExpiry follows the clock of the wall (Round takes the other one away): it can be set, and a
+// timer can stand still while the machine sleeps.
+func (w *loginWatch) untilExpiry() time.Duration {
+	return w.expires.Add(loginExpiryLeeway).Round(0).Sub(w.now())
+}
+
+func (w *loginWatch) expired() bool {
+	return w.expires != nil && w.untilExpiry() <= 0
 }
 
 // checkLogin checks with the servers what the start of the session has checked, and returns a

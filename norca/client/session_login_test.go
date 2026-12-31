@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -142,10 +143,13 @@ func (s *staleCalls) RPC(method string, args, reply any) error {
 	return s.RPCHandler.RPC(method, args, reply)
 }
 
+// maxLoginAnswer is how long the servers can take for each check of a session that ends within a minute.
+const maxLoginAnswer = 12 * time.Second
+
 func TestDefaultLoginTimes(t *testing.T) {
 	ci.Parallel(t)
 	times := defaultLoginTimes
-	must.LessEq(t, time.Minute, times.interval+times.answer+times.again+times.answer)
+	must.LessEq(t, time.Minute, times.interval+maxLoginAnswer+times.again+maxLoginAnswer)
 }
 
 // loginAnswers is what the checks of a test answer, one after the other, and the last one again.
@@ -209,7 +213,7 @@ func TestLoginWatch(t *testing.T) {
 		}
 	})
 
-	// A refusal ends the session only if the next answer is one too.
+	// A refusal ends the session only if another one comes before a yes.
 	noAnswer := errors.New("no server")
 	for _, tc := range []struct {
 		name    string
@@ -218,9 +222,10 @@ func TestLoginWatch(t *testing.T) {
 	}{
 		{"refused", []error{nil, nil, refusal}, 4},
 		{"refused once", []error{nil, refusal, nil}, 0},
+		{"refused once now and then", []error{refusal, nil, refusal, nil}, 0},
 		{"refused once after no answer", []error{noAnswer, noAnswer, refusal, nil}, 0},
 		{"refused after no answer", []error{noAnswer, noAnswer, refusal}, 4},
-		{"refused, no answer, refused once", []error{refusal, noAnswer, refusal, nil}, 0},
+		{"no answer takes no refusal back", []error{refusal, noAnswer, noAnswer, refusal, nil}, 4},
 		{"no answer", []error{noAnswer}, 0},
 		{"expired", []error{nil, errLoginExpired}, 2},
 	} {
@@ -235,7 +240,7 @@ func TestLoginWatch(t *testing.T) {
 				return
 			}
 			must.Eq(t, 1, len(ended))
-			must.ErrorIs(t, <-ended, tc.answers[len(tc.answers)-1])
+			must.ErrorIs(t, <-ended, tc.answers[min(int(tc.checks), len(tc.answers))-1])
 			must.Eq(t, tc.checks, answers.asked.Load())
 		})
 	}
@@ -248,32 +253,131 @@ func TestLoginWatch(t *testing.T) {
 		must.Eq(t, times.again, (<-checks).Sub(first))
 	})
 
-	run("a check without an answer does not hold up the next ones", func(t *testing.T, ctx context.Context, w *loginWatch, ended chan error) {
-		stuck := make(chan error)
-		var asked atomic.Int64
-		w.check = func() error {
-			if asked.Add(1) < maxOpenLoginChecks {
-				return <-stuck
+	// The first check has its answer only after the refusal of the second one, and before the third one.
+	for _, tc := range []struct {
+		name         string
+		first, third error
+		sessionEnds  bool
+	}{
+		{"an old yes takes no refusal back", nil, refusal, true},
+		{"an old refusal does not confirm a new one", refusal, nil, false},
+	} {
+		run(tc.name, func(t *testing.T, ctx context.Context, w *loginWatch, ended chan error) {
+			var asked atomic.Int64
+			release := make(chan struct{})
+			w.check = func() error {
+				switch asked.Add(1) {
+				case 1:
+					<-release
+					return tc.first
+				case 2:
+					time.AfterFunc(times.again/2, func() { close(release) })
+					return refusal
+				case 3:
+					return tc.third
+				}
+				return nil
 			}
-			return refusal
-		}
-		start := time.Now()
-		go w.run(ctx)
-		must.ErrorIs(t, <-ended, refusal)
-		must.LessEq(t, 3*time.Minute, time.Since(start))
-		close(stuck)
-	})
-	run("few checks are open", func(t *testing.T, ctx context.Context, w *loginWatch, ended chan error) {
-		stuck := make(chan error)
+			go w.run(ctx)
+			time.Sleep(time.Hour)
+			must.Eq(t, tc.sessionEnds, len(ended) == 1)
+			must.Eq(t, tc.sessionEnds, asked.Load() == 3)
+		})
+	}
+
+	run("a check that began before the refusal does not confirm it", func(t *testing.T, ctx context.Context, w *loginWatch, ended chan error) {
 		var asked atomic.Int64
-		w.check = func() error { asked.Add(1); return <-stuck }
+		second := make(chan struct{})
+		w.check = func() error {
+			switch asked.Add(1) {
+			case 1:
+				<-second
+				return refusal
+			case 2:
+				close(second)
+				time.Sleep(times.again / 2)
+				return refusal
+			}
+			return nil
+		}
 		go w.run(ctx)
 		time.Sleep(time.Hour)
-		must.Eq(t, maxOpenLoginChecks, asked.Load())
-		close(stuck) // they have said yes
-		time.Sleep(time.Hour)
-		must.Greater(t, 60, asked.Load())
 		must.Eq(t, 0, len(ended))
+		must.Greater(t, 60, asked.Load())
+	})
+
+	// The token is deleted at another time for each session. A check sees what was so at its begin.
+	for _, tc := range []struct{ answer, most time.Duration }{
+		{time.Second, time.Minute}, {9 * time.Second, time.Minute}, {11 * time.Second, time.Minute}, {maxLoginAnswer, time.Minute},
+		{40 * time.Second, times.interval + times.again + 80*time.Second},
+		{time.Minute, 4 * time.Minute},
+	} {
+		run(fmt.Sprintf("each answer takes %v", tc.answer), func(t *testing.T, ctx context.Context, w *loginWatch, ended chan error) {
+			const sessions = 200
+			lives := make(chan time.Duration, sessions)
+			for i := range sessions {
+				deleted := time.Now().Add(5*time.Minute + time.Duration(i)*time.Second)
+				w := *w
+				w.check = func() error {
+					gone := !time.Now().Before(deleted)
+					time.Sleep(tc.answer)
+					if gone {
+						return refusal
+					}
+					return nil
+				}
+				w.end = func(error) { lives <- time.Since(deleted) }
+				go w.run(ctx)
+			}
+			go w.run(ctx) // its token is good
+			time.Sleep(time.Hour)
+			must.Eq(t, sessions, len(lives))
+			for range sessions {
+				must.Between(t, 0, <-lives, tc.most)
+			}
+			must.Eq(t, 0, len(ended))
+		})
+	}
+
+	run("calls that hang for ever", func(t *testing.T, ctx context.Context, w *loginWatch, ended chan error) {
+		var log bytes.Buffer
+		w.logger = hclog.New(&hclog.LoggerOptions{Level: hclog.Warn, Output: &log})
+		hung := make(chan error)
+		answerAll := sync.OnceFunc(func() { close(hung) })
+		defer answerAll()
+		var asked atomic.Int64
+		var well, deleted atomic.Bool
+		w.check = func() error {
+			asked.Add(1)
+			switch {
+			case !well.Load():
+				return <-hung
+			case deleted.Load():
+				return refusal
+			}
+			return nil
+		}
+		go w.run(ctx)
+		time.Sleep(loginCheckStuck / 2)
+		must.Eq(t, maxOpenLoginChecks, asked.Load())
+		time.Sleep(10 * loginCheckStuck)
+		must.Between(t, maxOpenLoginChecks+8, asked.Load(), maxOpenLoginChecks+10)
+		must.Eq(t, 1, strings.Count(log.String(), "\n"), must.Sprint(log.String()))
+
+		// The servers are well again: after one answer all is as before, although the old calls still hang
+		well.Store(true)
+		time.Sleep(2 * loginCheckStuck)
+		before := asked.Load()
+		time.Sleep(time.Hour)
+		must.Greater(t, before+60, asked.Load())
+		must.Eq(t, 0, len(ended))
+
+		answerAll() // the old answers come late
+		time.Sleep(time.Second)
+		deleted.Store(true)
+		start := time.Now()
+		must.ErrorIs(t, <-ended, refusal)
+		must.LessEq(t, time.Minute, time.Since(start))
 	})
 
 	run("expiry while no server answers", func(t *testing.T, ctx context.Context, w *loginWatch, ended chan error) {
@@ -323,13 +427,44 @@ func TestLoginWatch(t *testing.T) {
 	run("an answer that comes after the session", func(t *testing.T, _ context.Context, w *loginWatch, ended chan error) {
 		ctx, cancel := context.WithCancel(t.Context())
 		answer := make(chan error)
-		w.check = func() error { return <-answer }
-		w.answer = time.Hour
+		w.check = func() error { <-answer; return errLoginExpired }
 		go w.run(ctx)
 		time.Sleep(time.Minute)
 		cancel()
-		answer <- errLoginExpired
+		close(answer)
 		synctest.Wait()
+		must.Eq(t, 0, len(ended))
+	})
+	run("an answer that comes with the end of the session", func(t *testing.T, _ context.Context, w *loginWatch, ended chan error) {
+		for range 100 { // which one is seen first is by chance
+			ctx, cancel := context.WithCancel(t.Context())
+			w := *w
+			expiresIn(&w, time.Hour)
+			var asked atomic.Bool
+			w.check = func() error { asked.Store(true); return errLoginExpired }
+			w.now = func() time.Time {
+				if asked.Load() {
+					cancel() // the answer waits already
+				}
+				time.Sleep(time.Millisecond)
+				return time.Now()
+			}
+			go w.run(ctx)
+		}
+		time.Sleep(2 * time.Hour)
+		must.Eq(t, 0, len(ended))
+	})
+	run("the expiry comes with the end of the session", func(t *testing.T, _ context.Context, w *loginWatch, ended chan error) {
+		ctx, cancel := context.WithCancel(t.Context())
+		expiresIn(w, time.Hour)
+		w.now = func() time.Time {
+			now := time.Now()
+			if !now.Before(w.expires.Add(loginExpiryLeeway)) {
+				cancel()
+			}
+			return now
+		}
+		w.run(ctx)
 		must.Eq(t, 0, len(ended))
 	})
 	run("no expiry after the session", func(t *testing.T, _ context.Context, w *loginWatch, ended chan error) {
@@ -438,7 +573,7 @@ func TestSession_EndsWithItsLogin(t *testing.T) {
 			servers := &loginServers{RPCHandler: b.server}
 			b.client.UpdateConfig(func(c *config.Config) { c.RPCHandler = servers })
 			b.client.endpoints.Allocations.loginTimes = loginTimes{
-				interval: 100 * time.Millisecond, answer: 10 * time.Second, again: 50 * time.Millisecond}
+				interval: 100 * time.Millisecond, again: 50 * time.Millisecond}
 			handler, err := b.client.StreamingRpcHandler(tc.name)
 			must.NoError(t, err)
 			store := b.server.State()
