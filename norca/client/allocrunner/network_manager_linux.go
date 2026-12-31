@@ -142,6 +142,9 @@ func (*defaultNetworkManager) CreateNetwork(allocID string, _ *drivers.NetworkCr
 		}
 		return nil, false, err
 	}
+	// The mount keeps the namespace. An open file would only make it busy, and then
+	// DestroyNetwork could not take it away.
+	defer netns.Close()
 
 	spec := &drivers.NetworkIsolationSpec{
 		Mode:   drivers.NetIsolationModeGroup,
