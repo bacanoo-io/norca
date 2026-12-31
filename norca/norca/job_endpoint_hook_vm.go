@@ -322,7 +322,17 @@ func checkVMGroup(tg *structs.TaskGroup, vm *structs.Task) (errs []error) {
 		if service.MTLS != nil {
 			fail("service %q: mtls is not possible beside a VM: use certificates in the guest", service.Name)
 		}
+		// The services of the other tasks name their task.
+		usesVM := func(task string) bool { return task == vm.Name || task == "" }
+		const noDriverAddress = `address_mode = "driver" is not possible with a VM, because its driver has no address: ` +
+			`leave address_mode out, or use "host"`
+		if service.AddressMode == structs.AddressModeDriver && usesVM(service.TaskName) {
+			fail("service %q: "+noDriverAddress, service.Name)
+		}
 		for _, check := range service.Checks {
+			if check.AddressMode == structs.AddressModeDriver && usesVM(check.TaskName) {
+				fail("check %q of the service %q: "+noDriverAddress, check.Name, service.Name)
+			}
 			if check.Type == structs.ServiceCheckScript && check.TaskName == vm.Name {
 				fail(`check %q of the service %q: the type "script" is not possible with a VM: use "tcp", "http" or "grpc"`, check.Name, service.Name)
 			}

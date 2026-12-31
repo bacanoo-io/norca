@@ -560,6 +560,17 @@ func TestJobVM_Refuses(t *testing.T) {
 		{"script check by the task of the service", func(tg *structs.TaskGroup, _ *structs.Task) {
 			service(tg).TaskName, service(tg).Checks = "vm", []*structs.ServiceCheck{script.Copy()}
 		}, `check "disk" of the service "ci-runner": the type "script"`},
+		{"address of the driver for a service", func(_ *structs.TaskGroup, task *structs.Task) {
+			task.Services = []*structs.Service{{Name: "s", Provider: "nomad", PortLabel: "ssh", AddressMode: "driver"}}
+		}, `service "s": address_mode = "driver" is not possible with a VM`},
+		{"address of the driver for a check", func(tg *structs.TaskGroup, task *structs.Task) {
+			tg.Services = nil
+			task.Services = []*structs.Service{{Name: "s", Provider: "consul", PortLabel: "ssh", Checks: []*structs.ServiceCheck{
+				{Name: "ssh", Type: "tcp", AddressMode: "driver", PortLabel: "22", Interval: 10 * time.Second, Timeout: 2 * time.Second}}}}
+		}, `check "ssh" of the service "s": address_mode = "driver" is not possible with a VM`},
+		{"address of the driver for a check of the group", func(tg *structs.TaskGroup, _ *structs.Task) {
+			service(tg).Provider, service(tg).Checks[0].AddressMode = "consul", "driver"
+		}, `check "ssh" of the service "ci-runner": address_mode = "driver" is not possible with a VM`},
 		{"stop_after_client_disconnect", func(tg *structs.TaskGroup, _ *structs.Task) {
 			tg.StopAfterClientDisconnect = pointer.Of(time.Minute)
 		}, "stop_after_client_disconnect"},
@@ -732,6 +743,8 @@ func TestJobVM_Allows(t *testing.T) {
 			tg.Services[0].Provider = "consul" // the built-in one has no script checks
 			tg.Services[0].Checks = append(tg.Services[0].Checks, &structs.ServiceCheck{Name: "s", Type: "script", Command: "x",
 				TaskName: "logs", Interval: 10 * time.Second, Timeout: 2 * time.Second})
+			other.Services = []*structs.Service{{Name: "s", Provider: "consul", PortLabel: "8080", AddressMode: "driver", Checks: []*structs.ServiceCheck{
+				{Name: "c", Type: "tcp", AddressMode: "driver", Interval: 10 * time.Second, Timeout: 2 * time.Second}}}}
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
