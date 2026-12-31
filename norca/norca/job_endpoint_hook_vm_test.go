@@ -560,9 +560,48 @@ func TestJobVM_Refuses(t *testing.T) {
 		{"script check by the task of the service", func(tg *structs.TaskGroup, _ *structs.Task) {
 			service(tg).TaskName, service(tg).Checks = "vm", []*structs.ServiceCheck{script.Copy()}
 		}, `check "disk" of the service "ci-runner": the type "script"`},
+		{"address of the driver for a service", func(_ *structs.TaskGroup, task *structs.Task) {
+			task.Services = []*structs.Service{{Name: "s", Provider: "nomad", PortLabel: "ssh", AddressMode: "driver"}}
+		}, `service "s": address_mode = "driver" is not possible with a VM`},
+		{"address of the driver for a check", func(tg *structs.TaskGroup, task *structs.Task) {
+			tg.Services = nil
+			task.Services = []*structs.Service{{Name: "s", Provider: "consul", PortLabel: "ssh", Checks: []*structs.ServiceCheck{
+				{Name: "ssh", Type: "tcp", AddressMode: "driver", PortLabel: "22", Interval: 10 * time.Second, Timeout: 2 * time.Second}}}}
+		}, `check "ssh" of the service "s": address_mode = "driver" is not possible with a VM`},
+		{"address of the driver for a check of the group", func(tg *structs.TaskGroup, _ *structs.Task) {
+			service(tg).Provider, service(tg).Checks[0].AddressMode = "consul", "driver"
+		}, `check "ssh" of the service "ci-runner": address_mode = "driver" is not possible with a VM`},
 		{"stop_after_client_disconnect", func(tg *structs.TaskGroup, _ *structs.Task) {
 			tg.StopAfterClientDisconnect = pointer.Of(time.Minute)
 		}, "stop_after_client_disconnect"},
+		{"kill_signal", func(_ *structs.TaskGroup, task *structs.Task) { task.KillSignal = "SIGTERM" }, "kill_signal is not possible"},
+		{"kill_exit_done", func(tg *structs.TaskGroup, task *structs.Task) {
+			task.KillExitDone, tg.Update, tg.Migrate = true, nil, nil
+		}, "kill_exit_done is not possible"},
+		{"file beside the directories of the guest", func(_ *structs.TaskGroup, task *structs.Task) {
+			task.Templates = []*structs.Template{
+				{EmbeddedTmpl: "a", DestPath: "local/a", ChangeMode: "noop"},
+				{EmbeddedTmpl: "a", DestPath: "etc/s3cret", ChangeMode: "noop"},
+			}
+		}, `template 2: destination must be below "local/" or "secrets/"`},
+		{"artifact for the shared directory", func(_ *structs.TaskGroup, task *structs.Task) {
+			task.Artifacts = []*structs.TaskArtifact{{GetterSource: "https://h/s3cret", RelativeDest: "${NORCA_ALLOC_DIR}/s3cret"}}
+		}, `artifact 1: destination must be below "local/" or "secrets/"`},
+		{"owner of a file", func(_ *structs.TaskGroup, task *structs.Task) {
+			task.Templates = []*structs.Template{{EmbeddedTmpl: "a", DestPath: "local/a", ChangeMode: "noop", Uid: pointer.Of(1000)}}
+		}, "template 1: uid and gid are not possible"},
+		{"group of a file", func(_ *structs.TaskGroup, task *structs.Task) {
+			task.Templates = []*structs.Template{{EmbeddedTmpl: "a", DestPath: "local/a", ChangeMode: "noop", Gid: pointer.Of(1000)}}
+		}, "template 1: uid and gid are not possible"},
+		{"volume that nothing can mount", func(tg *structs.TaskGroup, _ *structs.Task) {
+			tg.Volumes = map[string]*structs.VolumeRequest{"data": {Name: "data", Type: "host", Source: "data", ReadOnly: true}}
+		}, "volume is not possible"},
+		{"sticky disk", func(tg *structs.TaskGroup, _ *structs.Task) {
+			tg.EphemeralDisk = &structs.EphemeralDisk{SizeMB: 300, Sticky: true}
+		}, "ephemeral_disk.sticky and migrate are not possible"},
+		{"disk that moves", func(tg *structs.TaskGroup, _ *structs.Task) {
+			tg.EphemeralDisk = &structs.EphemeralDisk{SizeMB: 300, Migrate: true}
+		}, "ephemeral_disk.sticky and migrate are not possible"},
 		{"user", func(_ *structs.TaskGroup, task *structs.Task) { task.User = "s3cret" }, "user is not possible"},
 		{"device", func(_ *structs.TaskGroup, task *structs.Task) {
 			task.Resources.Devices = structs.ResourceDevices{{Name: "nvidia/gpu", Count: 1}}
@@ -602,6 +641,9 @@ func TestJobVM_Refuses(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			job := vmJob(tc.change)
+			if job.TaskGroups[0].Tasks[0].KillExitDone {
+				job.Type, job.TaskGroups[0].Migrate = structs.JobTypeBatch, nil
+			}
 			resp := c.validateJob(job)
 			ours := slices.DeleteFunc(slices.Clone(resp.ValidationErrors), func(text string) bool {
 				return !strings.HasPrefix(text, `group "vm", task "vm": `)
@@ -720,9 +762,15 @@ func TestJobVM_Allows(t *testing.T) {
 			task.Templates = []*structs.Template{{EmbeddedTmpl: "a", DestPath: "local/user-data", ChangeMode: "restart"}}
 			task.Config["user_data"] = "local/user-data"
 		},
-		"what another task has": func(tg *structs.TaskGroup, _ *structs.Task) {
+		"variables from a file": func(_ *structs.TaskGroup, task *structs.Task) {
+			task.Templates = []*structs.Template{{EmbeddedTmpl: "A=a", DestPath: "env", Envvars: true, ChangeMode: "noop"}}
+		},
+		"what another task has": func(tg *structs.TaskGroup, vm *structs.Task) {
 			other := otherTask("logs")
 			other.User = "nobody"
+			other.KillSignal = "SIGHUP"
+			tg.EphemeralDisk = &structs.EphemeralDisk{SizeMB: 300, Sticky: true, Migrate: true}
+			vm.Templates = []*structs.Template{{EmbeddedTmpl: "a", DestPath: "${NORCA_ALLOC_DIR}/b", ChangeMode: "noop"}}
 			other.Resources.MemoryMaxMB = 128
 			other.Resources.MemoryMB = 64
 			tg.Volumes = map[string]*structs.VolumeRequest{"data": {Name: "data", Type: "host", Source: "data", ReadOnly: true}}
@@ -732,11 +780,45 @@ func TestJobVM_Allows(t *testing.T) {
 			tg.Services[0].Provider = "consul" // the built-in one has no script checks
 			tg.Services[0].Checks = append(tg.Services[0].Checks, &structs.ServiceCheck{Name: "s", Type: "script", Command: "x",
 				TaskName: "logs", Interval: 10 * time.Second, Timeout: 2 * time.Second})
+			other.Services = []*structs.Service{{Name: "s", Provider: "consul", PortLabel: "8080", AddressMode: "driver", Checks: []*structs.ServiceCheck{
+				{Name: "c", Type: "tcp", AddressMode: "driver", Interval: 10 * time.Second, Timeout: 2 * time.Second}}}}
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			must.Eq(t, "", c.validateJob(vmJob(change)).Error)
 		})
+	}
+}
+
+// The guest gets the files below two directories of the task.
+func TestReachesGuest(t *testing.T) {
+	ci.Parallel(t)
+	const always, never, forOthers = "always", "never", "for others"
+	for destination, want := range map[string]string{
+		"local":                      always,
+		"local/":                     always,
+		"local/a/b":                  always,
+		"/local/a":                   always,
+		"./secrets/a":                always,
+		"etc/../secrets/a":           always,
+		"${NORCA_TASK_DIR}/a":        always,
+		"${NORCA_SECRETS_DIR}/a":     always,
+		".":                          always, // an archive can have both directories
+		"${meta.directory}/a":        always, // only the node knows it
+		"${NORCA_META_directory}/a":  always,
+		"etc/a":                      never,
+		"/etc/a":                     never,
+		"a":                          never,
+		"localhost/a":                never,
+		"local/../etc/a":             never,
+		"${NORCA_TASK_DIR}/../etc/a": never,
+		"etc/${meta.name}":           never,
+		"alloc/a":                    never,
+		"../alloc/a":                 forOthers,
+		"${NORCA_ALLOC_DIR}/a":       forOthers,
+	} {
+		must.Eq(t, want != never, reachesGuest(destination, true), must.Sprint(destination))
+		must.Eq(t, want == always, reachesGuest(destination, false), must.Sprint(destination))
 	}
 }
 

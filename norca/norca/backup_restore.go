@@ -440,12 +440,20 @@ func (r *backupRestorer) restoreJob(item *structs.BackupRestoreItem, result *str
 		result.Description = fmt.Sprintf("register version %d of the backup as a new version of job %q (current version %d)",
 			job.Version, item.ID, current.Version)
 	}
+	job = job.Copy()
+	leftOut, err := r.leaveOutOldVMDigests(job)
+	if err != nil {
+		return err
+	}
+	for _, text := range leftOut {
+		result.Description += "; " + text
+	}
 	if r.args.DryRun {
 		return nil
 	}
 
 	req := &structs.JobRegisterRequest{
-		Job:          job.Copy(),
+		Job:          job,
 		WriteRequest: r.writeRequest(item.Namespace),
 	}
 	var resp structs.JobRegisterResponse
@@ -457,6 +465,38 @@ func (r *backupRestorer) restoreJob(item *structs.BackupRestoreItem, result *str
 		result.Description += "; warnings: " + strings.TrimSpace(resp.Warnings)
 	}
 	return nil
+}
+
+// leaveOutOldVMDigests takes the digest of an image out of the job where Job.Register
+// would refuse it, because the source has another image with the name by now. The servers
+// fill in the digest of that one. It returns a text for each such VM. All else that is
+// wrong with an image stays, and Job.Register says it.
+func (r *backupRestorer) leaveOutOldVMDigests(job *structs.Job) (texts []string, err error) {
+	if !jobHasVM(job) {
+		return nil, nil
+	}
+	snap, err := r.b.srv.State().Snapshot()
+	if err != nil {
+		return nil, err
+	}
+	for _, tg := range job.TaskGroups {
+		for _, task := range tg.Tasks {
+			if !isVMTask(task) {
+				continue
+			}
+			config, err := structs.ParseVMTaskConfig(task.Config)
+			if err != nil {
+				continue
+			}
+			if _, err := checkVMImage(snap, job, config); !errors.Is(err, errOldVMImageDigest) {
+				continue
+			}
+			delete(task.Config, "image_digest")
+			texts = append(texts, vmError(tg.Name, task.Name, fmt.Errorf("the source has another image with the name %q now: "+
+				"config.image_digest is left out, and the servers fill in the digest of today", config.Image)).Error())
+		}
+	}
+	return texts, nil
 }
 
 func (r *backupRestorer) restoreVariable(item *structs.BackupRestoreItem, result *structs.BackupRestoreItemResult) error {
