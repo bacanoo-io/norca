@@ -1547,6 +1547,7 @@ func TestRunning(t *testing.T) {
 
 // whileLooking lets do run once, while the driver looks why a VM ended.
 func whileLooking(h *Hypervisor, do func()) {
+	h.cluesLimit = time.Minute // do can be slow on a busy computer
 	var once atomic.Bool
 	read := h.kernelLog
 	h.kernelLog = func(each func(string)) error {
@@ -1623,10 +1624,10 @@ func TestReason_LogHangs(t *testing.T) {
 // The VM was started again while the files of its earlier run hang.
 func TestReason_LogOfEarlierRunHangs(t *testing.T) {
 	f, h, _ := testHypervisor(t)
-	h.cluesLimit = 100 * time.Millisecond
 	s, id := startVM(t, h)
 	goOn := make(chan struct{})
 	whileLooking(h, func() { <-goOn })
+	h.cluesLimit = 100 * time.Millisecond
 	f.on(id, func(d *fakeDomain) { f.end(d, golibvirt.DomainShutoffShutdown, golibvirt.DomainEventStoppedShutdown) })
 	_, err := h.State(t.Context(), s.ID)
 	must.ErrorIs(t, err, errSlowClues)
