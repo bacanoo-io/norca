@@ -5,13 +5,16 @@ package vm
 
 import (
 	"context"
+	"fmt"
 	"io/fs"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/hashicorp/go-hclog"
 	"github.com/shoenig/test/must"
@@ -265,6 +268,27 @@ func instanceID(t *testing.T, seed []byte) string {
 	return rest[:36]
 }
 
+// The event goes into the state of the servers, so it does not grow with the environment.
+func TestStart_ManyVariablesLeftOut(t *testing.T) {
+	ci.Parallel(t)
+	bubble(t, func(t *testing.T, h *host) {
+		a := newAgent(t, h)
+		a.start(newConfig(t, h, func(cfg *drivers.TaskConfig, _ *TaskConfig) {
+			cfg.Env["A-"+strings.Repeat("\u00e9", 1000)] = "a"
+			for i := range 100 {
+				cfg.Env[fmt.Sprintf("B-%d", i)] = "b"
+			}
+		}))
+		told := a.told()
+		at := slices.IndexFunc(told, func(text string) bool { return strings.Contains(text, "variables") })
+		must.NonNegative(t, at)
+		must.StrContains(t, told[at], `"B-0"`)
+		must.StrContains(t, told[at], "and 91 more")
+		must.Less(t, 1000, len(told[at]))
+		must.True(t, utf8.ValidString(told[at]))
+	})
+}
+
 func TestStart_DoesNotLogContent(t *testing.T) {
 	ci.Parallel(t)
 	bubble(t, func(t *testing.T, h *host) {
@@ -345,6 +369,11 @@ func TestStart_WrongTask(t *testing.T) {
 		"many cores": {func(c *drivers.TaskConfig, own *TaskConfig) {
 			own.VCPUs, c.Resources.NomadResources.Cpu.ReservedCores = 0, make([]uint16, 1025)
 		}, "resources.cores can be at most 1024 with a VM"},
+		"large environment": {func(c *drivers.TaskConfig, _ *TaskConfig) {
+			for i := range 30 {
+				c.Env[fmt.Sprintf("HIDDEN_%d", i)] = strings.Repeat("hidden", 20<<10)
+			}
+		}, "environment"},
 		"other processors": {func(c *drivers.TaskConfig, _ *TaskConfig) { c.Resources.NomadResources.Cpu.ReservedCores = []uint16{1} }, "resources.cores"},
 	} {
 		t.Run(name, func(t *testing.T) {

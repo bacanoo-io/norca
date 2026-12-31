@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -37,6 +38,13 @@ var userDataKinds = []struct {
 	{"#part-handler", 0},
 	{"## template: jinja", 0},
 }
+
+// maxYAML is the most YAML that is read. In memory it takes up to a hundred times as much,
+// and packed it can be tiny.
+const maxYAML = 1 << 20
+
+// yamlTurn lets one start after the other read its YAML, also when many begin together.
+var yamlTurn sync.Mutex
 
 const mimeSearch = 4096 // cloud-init looks for the header of a MIME message in so many bytes
 
@@ -97,6 +105,12 @@ var yamlVersion = regexp.MustCompile(`(?m)^%YAML +1\.[0-9]+`)
 const templateHint = `was a template such as "{{ name }}" not filled in?`
 
 func checkYAML(data []byte, root yaml.Kind) error {
+	if len(data) > maxYAML {
+		return fmt.Errorf("user data: it has more than %d MiB of YAML: put large files below %s/ or %s/ of the task, and the guest gets them in %s",
+			maxYAML>>20, localDir, secretsDir, GuestDir)
+	}
+	yamlTurn.Lock()
+	defer yamlTurn.Unlock()
 	data = yamlVersion.ReplaceAllLiteral(data, []byte("%YAML 1.1"))
 	// A node is the text as it is. No alias is replaced, so a small text stays small.
 	var doc, next yaml.Node
@@ -298,6 +312,24 @@ var readOnlyNames = []string{"BASHOPTS", "BASH_VERSINFO", "EUID", "PPID", "SHELL
 // longestEnv is the longest "name=value" with which Linux starts a program, without the
 // zero byte at its end.
 const longestEnv = 128<<10 - 1
+
+// maxEnv is the most that all variables have together, with a "=" in each. Linux gives a
+// program no more than that with the usual size of its stack.
+const maxEnv = 2 << 20
+
+// CheckEnv returns an error for an environment that is too large for a guest.
+func CheckEnv(env map[string]string) error {
+	size := 0
+	for name, value := range env {
+		if envFits(name, value) {
+			size += len(name) + len("=") + len(value)
+		}
+	}
+	if size > maxEnv {
+		return fmt.Errorf("the environment of the task has more than %d MiB, and no program of the guest could be started with it", maxEnv>>20)
+	}
+	return nil
+}
 
 // envFits says if the file can have a variable. One that does not fit would take the others
 // away: systemd refuses the whole file for a character that is none, and starts nothing with

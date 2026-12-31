@@ -56,6 +56,8 @@ func TestCheckUserData(t *testing.T) {
 		"part handler":    "#part-handler\n",
 		"packed":          zip("#cloud-config\npackages: [git]\n"),
 		"packed script":   zip("#!/bin/sh\n"),
+		"longest YAML":    "#cloud-config\n" + strings.Repeat("#", maxYAML-14),
+		"long script":     "#!/bin/sh\n" + strings.Repeat("#", maxYAML),
 	} {
 		must.NoError(t, CheckUserData([]byte(data)), must.Sprint(name))
 	}
@@ -78,6 +80,8 @@ func TestCheckUserData(t *testing.T) {
 		"packed and bad":      {zip("#cloud-config\n- " + secret + "\n"), "map"},
 		"packed and cut":      {zip("#cloud-config\na: " + secret + "\n")[:20], "unpack"},
 		"packed too much":     {zip("#cloud-config\n" + strings.Repeat("#"+secret+"\n", MaxFiles/8+1)), "16 MiB"},
+		"long YAML":           {"#cloud-config\n" + strings.Repeat("#", maxYAML-13), "1 MiB"},
+		"packed long YAML":    {zip("#cloud-config-archive\n[" + strings.Repeat("a,", maxYAML/2) + "]"), "1 MiB"},
 	} {
 		err := CheckUserData([]byte(c.data))
 		must.Error(t, err, must.Sprint(name))
