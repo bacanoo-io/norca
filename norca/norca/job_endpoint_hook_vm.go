@@ -143,6 +143,9 @@ func vmConstraints(tg *structs.TaskGroup, config *structs.VMTaskConfig) []*struc
 	if config.QEMUMachine != "" {
 		attributes = append(attributes, "qemu.machine."+config.QEMUMachine)
 	}
+	if config.Pool != "" {
+		attributes = append(attributes, "pool."+config.Pool)
+	}
 	if len(tg.Networks) > 0 && isCNIMode(tg.Networks[0].Mode) {
 		attributes = append(attributes, "network.cni")
 	}

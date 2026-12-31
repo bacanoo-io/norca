@@ -305,6 +305,9 @@ type VMTaskConfig struct {
 	Agent      bool
 	Hypervisor string
 
+	// Pool is the pool of the root disk, "" for the default of the node.
+	Pool string
+
 	// QEMUMachine is the machine type of QEMU, "" for the newest one of the
 	// host.
 	QEMUMachine string
@@ -362,7 +365,7 @@ func ParseVMTaskConfig(config map[string]any) (*VMTaskConfig, error) {
 			r.fail("config.hypervisor must be %q: there is no other one yet", VMHypervisorQEMU)
 		}
 	}
-	if pool, ok := r.text("pool"); ok && !validCustomObjectName.MatchString(pool) {
+	if c.Pool, ok = r.text("pool"); ok && !validCustomObjectName.MatchString(c.Pool) {
 		r.fail("config.pool must be the name of a pool in the config of the clients, and not a path or a variable")
 	}
 	if file, ok := r.text("user_data"); ok && !isTaskFile(file) {

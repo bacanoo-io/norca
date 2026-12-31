@@ -177,6 +177,9 @@ func (d *Driver) attributes(ctx context.Context) (map[string]string, []string, e
 			continue
 		}
 		isUsable = true
+		// The servers ask for this one if a job names the pool. It is not unique and says
+		// nothing of the size, so that nodes with the same pools are of the same class.
+		all[attrPrefix+"pool."+pool.Name] = "1"
 		all[spaceAttribute(pool.Name, "total")] = strconv.FormatInt(pool.TotalBytes, 10)
 		all[spaceAttribute(pool.Name, "free")] = strconv.FormatInt(pool.FreeBytes, 10)
 	}

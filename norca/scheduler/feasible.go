@@ -980,6 +980,11 @@ func (iter *DistinctPropertyIterator) Reset() {
 type ConstraintChecker struct {
 	ctx         Context
 	constraints []*structs.Constraint
+
+	// inPlace says that an allocation is updated in place. The constraints on
+	// what the driver of VMs says of the node are not checked then, see
+	// onVMAttribute.
+	inPlace bool
 }
 
 // NewConstraintChecker creates a ConstraintChecker for a set of constraints
@@ -997,12 +1002,35 @@ func (c *ConstraintChecker) SetConstraints(constraints []*structs.Constraint) {
 func (c *ConstraintChecker) Feasible(option *structs.Node) bool {
 	// Use this node if possible
 	for _, constraint := range c.constraints {
+		if c.inPlace && onVMAttribute(constraint) {
+			continue
+		}
 		if !c.meetsConstraint(constraint, option) {
 			c.ctx.Metrics().FilterNode(option, constraint.String())
 			return false
 		}
 	}
 	return true
+}
+
+// leavesOut returns whether Feasible does not check all constraints. Its answer for
+// a node is then not that for the class of the node.
+func (c *ConstraintChecker) leavesOut() bool {
+	return c.inPlace && slices.ContainsFunc(c.constraints, onVMAttribute)
+}
+
+// onVMAttribute returns whether a constraint is on an attribute of the driver of VMs.
+// A node has none of them for a while after a start of its agent, until the driver
+// has opened the hypervisor and the pools. A VM that runs there goes on, and it met
+// the constraint when it was placed: an update with another config of the VM is not
+// one in place.
+func onVMAttribute(constraint *structs.Constraint) bool {
+	for _, target := range []string{constraint.LTarget, constraint.RTarget} {
+		if strings.HasPrefix(target, "${attr.driver.vm.") || strings.HasPrefix(target, "${attr.unique.driver.vm.") {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *ConstraintChecker) meetsConstraint(constraint *structs.Constraint, option *structs.Node) bool {
@@ -1344,9 +1372,11 @@ type FeasibilityWrapper struct {
 	tgAvailable []FeasibilityChecker
 	tg          string
 
-	// held says that the group is updated in place and has its devices. The answer
-	// for a node is then not that for its class: it is neither read nor stored.
-	held bool
+	// held says that the group is updated in place, and that not all is asked of
+	// the node, because the allocation has it: its devices, or what a VM needs. The
+	// answer for a node is then not that for its class: it is neither read nor
+	// stored. jobHeld says the same of the job.
+	held, jobHeld bool
 }
 
 // NewFeasibilityWrapper returns a FeasibleIterator based on the passed source
@@ -1386,7 +1416,11 @@ OUTER:
 
 		// Check if the job has been marked as eligible or ineligible.
 		jobEscaped, jobUnknown := false, false
-		switch evalElig.JobStatus(option.ComputedClass) {
+		jobStatus := EvalComputedClassEscaped
+		if !w.jobHeld {
+			jobStatus = evalElig.JobStatus(option.ComputedClass)
+		}
+		switch jobStatus {
 		case EvalComputedClassIneligible:
 			// Fast path the ineligible case
 			metrics.FilterNode(option, filteredByClass)
