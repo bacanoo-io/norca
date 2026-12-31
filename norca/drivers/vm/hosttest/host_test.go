@@ -33,6 +33,9 @@ import (
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 )
 
+// guestTime is long, because a guest boots very slowly on a host that is a VM itself.
+const guestTime = 8 * time.Minute
+
 const (
 	// All that the tests make has a name with this, or one that begins with the ID of an
 	// allocation of the test. Only that goes away again.

@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -80,7 +81,7 @@ func TestHost_AgentEndsAtEachStep(t *testing.T) {
 			v := b.task()
 			p := b.process("NORCA_VM_WAIT_AT=" + step)
 			answer := p.ask(&order{Do: "start", Task: v})
-			await(t, "the start is at "+step, 2*time.Minute, func() (bool, any) {
+			await(t, "the start is at "+step, guestTime, func() (bool, any) {
 				select {
 				case a := <-answer:
 					t.Fatalf("%s: the start has ended: %s", step, a.Error)
@@ -307,7 +308,7 @@ runcmd:
 	begin := time.Now()
 	p.start(v)
 	if strings.Contains(v.inCloud(t, "ls /usr/bin/qemu-ga /usr/sbin/qemu-ga /usr/libexec/qemu-ga 2>/dev/null || true"), "qemu-ga") {
-		await(t, "the agent of the guest answers", 4*time.Minute, func() (bool, any) {
+		await(t, "the agent of the guest answers", guestTime, func() (bool, any) {
 			_, err := p.do(&order{Do: "ready", StartID: v.StartID})
 			return err == nil, err
 		})
@@ -336,6 +337,53 @@ runcmd:
 	}
 }
 
+// group returns the directory of the control group that systemd made for the VM.
+func (v *vmTask) group(t testing.TB) string {
+	t.Helper()
+	line := command(t, "cat", fmt.Sprintf("/proc/%d/cgroup", qemuOf(t, v.AllocID)))
+	group := filepath.Join("/sys/fs/cgroup", strings.TrimPrefix(strings.TrimSpace(line), "0::"))
+	for !strings.HasSuffix(group, ".scope") && len(group) > len("/sys/fs/cgroup") {
+		group = filepath.Dir(group)
+	}
+	return group
+}
+
+// numbers reads a file of a control group that has a name and a number in each line.
+func numbers(t testing.TB, file string) map[string]int64 {
+	t.Helper()
+	all := map[string]int64{}
+	for _, line := range strings.Split(command(t, "cat", file), "\n") {
+		if fields := strings.Fields(line); len(fields) == 2 {
+			all[fields[0]], _ = strconv.ParseInt(fields[1], 10, 64)
+		}
+	}
+	return all
+}
+
+// Two VMs that want all processors get them in the relation of their reservations.
+func TestHost_WeightsUnderLoad(t *testing.T) {
+	b := onlyCirros(t)
+	p := b.process()
+	small, large := b.task(), b.task()
+	small.CPU, large.CPU = 500, 1500
+	for _, v := range []*vmTask{small, large} {
+		v.VCPUs = runtime.NumCPU()
+		p.start(v)
+		v.ssh(t, "true")
+	}
+	for _, v := range []*vmTask{small, large} {
+		v.ssh(t, "for i in $(seq "+strconv.Itoa(v.VCPUs)+"); do nohup sh -c 'while :; do :; done' >/dev/null 2>&1 & done")
+	}
+	used := func(v *vmTask) int64 { return numbers(t, filepath.Join(v.group(t), "cpu.stat"))["usage_usec"] }
+	time.Sleep(5 * time.Second) // both are at work now
+	before, beforeLarge := used(small), used(large)
+	time.Sleep(30 * time.Second)
+	usedSmall, usedLarge := used(small)-before, used(large)-beforeLarge
+	ratio := float64(usedLarge) / float64(usedSmall)
+	t.Logf("in 30 s on %d processors: %d ms and %d ms, %.2f times as much", runtime.NumCPU(), usedSmall/1000, usedLarge/1000, ratio)
+	must.Between(t, 2.2, ratio, 4)
+}
+
 // All that QEMU takes itself stays below what the formula keeps for it.
 func TestHost_MemoryFormula(t *testing.T) {
 	b := onlyCirros(t)
@@ -347,17 +395,8 @@ func TestHost_MemoryFormula(t *testing.T) {
 		// The guest writes all of its memory, and reads and writes its disk.
 		v.ssh(t, `sudo sh -c 'mount -o remount,size=95% /dev/shm; dd if=/dev/zero of=/dev/shm/x bs=1M 2>/dev/null; rm /dev/shm/x
 dd if=/dev/zero of=/fill bs=1M count=300 2>/dev/null; sync; dd if=/dev/vda of=/dev/null bs=1M 2>/dev/null; true'`)
-		line := command(t, "cat", fmt.Sprintf("/proc/%d/cgroup", qemuOf(t, v.AllocID)))
-		group := filepath.Join("/sys/fs/cgroup", strings.TrimPrefix(strings.TrimSpace(line), "0::"))
-		for !strings.HasSuffix(group, ".scope") && len(group) > len("/sys/fs/cgroup") {
-			group = filepath.Dir(group)
-		}
-		stat := map[string]int64{}
-		for _, line := range strings.Split(command(t, "cat", filepath.Join(group, "memory.stat")), "\n") {
-			if fields := strings.Fields(line); len(fields) == 2 {
-				stat[fields[0]], _ = strconv.ParseInt(fields[1], 10, 64)
-			}
-		}
+		group := v.group(t)
+		stat := numbers(t, filepath.Join(group, "memory.stat"))
 		// libvirt sets the limit in a group of its own below that of systemd.
 		limit, err := strconv.ParseInt(strings.TrimSpace(command(t, "cat", filepath.Join(group, "libvirt", "memory.max"))), 10, 64)
 		must.NoError(t, err)

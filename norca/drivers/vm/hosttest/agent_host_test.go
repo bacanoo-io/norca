@@ -204,7 +204,7 @@ func (n *node) clean() {
 		_, _, err := n.api.Jobs().Deregister(job.ID, true, nil)
 		must.NoError(n.t, err)
 	}
-	await(n.t, "no allocation is left", 2*time.Minute, func() (bool, any) {
+	await(n.t, "no allocation is left", guestTime, func() (bool, any) {
 		if err := n.api.System().GarbageCollect(); err != nil {
 			return false, err
 		}
@@ -395,7 +395,7 @@ func events(alloc *api.Allocation) string {
 func (n *node) running(name string, version uint64, count int) []*api.Allocation {
 	n.t.Helper()
 	var allocs []*api.Allocation
-	await(n.t, fmt.Sprintf("version %d of %s runs", version, name), 4*time.Minute, func() (bool, any) {
+	await(n.t, fmt.Sprintf("version %d of %s runs", version, name), guestTime, func() (bool, any) {
 		allocs = n.allocs(name)
 		var seen []string
 		runs := 0
@@ -468,7 +468,7 @@ func sh(address, user, password, command string) (string, error) {
 func inCirros(t testing.TB, alloc *api.Allocation, command string) string {
 	t.Helper()
 	var out string
-	await(t, "the guest answers", 2*time.Minute, func() (bool, any) {
+	await(t, "the guest answers", guestTime, func() (bool, any) {
 		var err error
 		out, err = sh(sshTo(t, alloc), "cirros", "gocubsgo", command)
 		return err == nil, fmt.Sprint(err, out)
@@ -522,7 +522,7 @@ func (n *node) console(alloc *api.Allocation, args ...string) *terminal {
 // until waits for a text that comes after what the last call has found.
 func (c *terminal) until(text string) {
 	c.t.Helper()
-	await(c.t, fmt.Sprintf("%q on the console", text), 2*time.Minute, func() (bool, any) {
+	await(c.t, fmt.Sprintf("%q on the console", text), guestTime, func() (bool, any) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		seen := c.text.String()
@@ -658,7 +658,7 @@ func TestAgent_Batch(t *testing.T) {
 		c.away()
 		time.Sleep(45 * time.Second)
 		c.back()
-		await(t, j.name+" ends", 2*time.Minute, func() (bool, any) {
+		await(t, j.name+" ends", guestTime, func() (bool, any) {
 			alloc = n.alloc(alloc.ID)
 			return alloc.ClientStatus == "complete" || alloc.ClientStatus == "failed", events(alloc)
 		})

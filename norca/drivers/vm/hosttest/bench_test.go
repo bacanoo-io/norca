@@ -124,7 +124,7 @@ func (v *vmTask) write(t testing.TB, name, text string) {
 func (v *vmTask) ssh(t testing.TB, script string) string {
 	t.Helper()
 	var out string
-	await(t, "the guest answers", 2*time.Minute, func() (bool, any) {
+	await(t, "the guest answers", guestTime, func() (bool, any) {
 		var err error
 		out, err = sh(v.address(22), "cirros", "gocubsgo", script)
 		return err == nil, fmt.Sprint(err, " ", out)
@@ -162,7 +162,7 @@ func (p *process) recover(v *vmTask, state []byte) {
 // end takes the VM away, also if it has gone before.
 func (p *process) end(v *vmTask) {
 	p.t.Helper()
-	await(p.t, "the VM is taken away", 2*time.Minute, func() (bool, any) {
+	await(p.t, "the VM is taken away", guestTime, func() (bool, any) {
 		_, err := p.do(&order{Do: "destroy", StartID: v.StartID})
 		return err == nil || strings.Contains(err.Error(), "task not found"), err
 	})
@@ -226,7 +226,7 @@ ssh_pwauth: true
 func (v *vmTask) inCloud(t testing.TB, script string) string {
 	t.Helper()
 	var out string
-	await(t, "the guest answers", 4*time.Minute, func() (bool, any) {
+	await(t, "the guest answers", guestTime, func() (bool, any) {
 		var err error
 		out, err = sh(v.address(22), "tester", "tester", "sudo sh -c '"+script+"'")
 		return err == nil, fmt.Sprint(err, " ", out)

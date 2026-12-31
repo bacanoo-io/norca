@@ -131,7 +131,7 @@ try back
 echo end
 S
 sudo sh -c "nohup sh /tmp/try.sh >/tmp/try 2>&1 &"`, benchGateway, via, foreignAddress, foreignMAC))
-		await(t, "the guest has tried other senders", 2*time.Minute, func() (bool, any) {
+		await(t, "the guest has tried other senders", guestTime, func() (bool, any) {
 			out, _ = sh(v.address(22), "cirros", "gocubsgo", "sudo cat /tmp/try")
 			return strings.Contains(out, "end"), out
 		})
