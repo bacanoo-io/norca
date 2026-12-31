@@ -1,0 +1,96 @@
+<domain type="kvm">
+  <name>norca-0a1b2c3d-0000-4000-8000-000000000001-web</name>
+  <uuid>13131313-1313-4313-8313-131313131313</uuid>
+  <metadata>
+    <vm xmlns="https://norca.io/vm/1">{&#34;Owner&#34;:{&#34;Cluster&#34;:&#34;c0ffee00-0000-4000-8000-000000000001&#34;,&#34;NodeID&#34;:&#34;node-1&#34;,&#34;Namespace&#34;:&#34;default&#34;,&#34;JobID&#34;:&#34;shop&#34;,&#34;AllocID&#34;:&#34;0a1b2c3d-0000-4000-8000-000000000001&#34;,&#34;Task&#34;:&#34;web&#34;,&#34;Start&#34;:&#34;0a1b2c3d/web/1&#34;},&#34;Boot&#34;:&#34;boot-1&#34;}</vm>
+  </metadata>
+  <memory unit="b">536870912</memory>
+  <memtune>
+    <hard_limit unit="b">746586112</hard_limit>
+    <swap_hard_limit unit="b">0</swap_hard_limit>
+  </memtune>
+  <vcpu placement="static">2</vcpu>
+  <cputune>
+    <shares>250</shares>
+  </cputune>
+  <resource>
+    <partition>/norcavm</partition>
+  </resource>
+  <os firmware="efi">
+    <type arch="x86_64" machine="pc-q35-9.0">hvm</type>
+    <firmware>
+      <feature enabled="no" name="secure-boot"></feature>
+    </firmware>
+  </os>
+  <features>
+    <acpi></acpi>
+    <apic></apic>
+  </features>
+  <cpu mode="host-model"></cpu>
+  <clock offset="utc"></clock>
+  <on_poweroff>destroy</on_poweroff>
+  <on_reboot>restart</on_reboot>
+  <on_crash>destroy</on_crash>
+  <pm>
+    <suspend-to-mem enabled="no"></suspend-to-mem>
+    <suspend-to-disk enabled="no"></suspend-to-disk>
+  </pm>
+  <devices>
+    <disk type="file" device="disk">
+      <driver name="qemu" type="qcow2" cache="none" discard="unmap" error_policy="enospace"></driver>
+      <source file="/pool/disks/web/root.qcow2"></source>
+      <backingStore type="file">
+        <format type="qcow2"></format>
+        <source file="/pool/images/abc.qcow2">
+          <seclabel model="dac" relabel="no"></seclabel>
+        </source>
+        <backingStore></backingStore>
+      </backingStore>
+      <target dev="vda" bus="virtio"></target>
+      <serial>root</serial>
+      <boot order="1"></boot>
+    </disk>
+    <disk type="file" device="disk">
+      <driver name="qemu" type="raw" cache="none" discard="unmap" error_policy="enospace"></driver>
+      <source file="/pool/disks/web/data.raw"></source>
+      <backingStore></backingStore>
+      <target dev="vdb" bus="virtio"></target>
+      <serial>data</serial>
+    </disk>
+    <disk type="file" device="disk">
+      <driver name="qemu" type="raw" error_policy="enospace"></driver>
+      <source file="/run/seed/web.iso">
+        <seclabel model="dac" relabel="no"></seclabel>
+      </source>
+      <backingStore></backingStore>
+      <target dev="vdc" bus="virtio"></target>
+      <readonly></readonly>
+      <serial>seed</serial>
+    </disk>
+    <controller type="usb" model="none"></controller>
+    <interface type="ethernet">
+      <mac address="52:54:00:12:34:56"></mac>
+      <target dev="tap0a1b2c3d" managed="no"></target>
+      <model type="virtio"></model>
+      <mtu size="1400"></mtu>
+    </interface>
+    <serial type="unix">
+      <source mode="bind" path="/run/norca/vm/0123456789abcdef"></source>
+      <target port="0"></target>
+    </serial>
+    <channel type="unix">
+      <target type="virtio" name="org.qemu.guest_agent.0"></target>
+    </channel>
+    <video>
+      <model type="none"></model>
+    </video>
+    <memballoon model="virtio">
+      <stats period="10"></stats>
+    </memballoon>
+    <rng model="virtio">
+      <backend model="random">/dev/urandom</backend>
+    </rng>
+    <panic model="isa"></panic>
+  </devices>
+  <seclabel type="dynamic" model="apparmor" relabel="yes"></seclabel>
+</domain>

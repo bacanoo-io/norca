@@ -1,0 +1,107 @@
+<capabilities>
+  <host>
+    <cpu>
+      <arch>x86_64</arch>
+    </cpu>
+    <secmodel>
+      <model>apparmor</model>
+      <doi>0</doi>
+    </secmodel>
+    <secmodel>
+      <model>dac</model>
+      <doi>0</doi>
+      <baselabel type='kvm'>+64055:+64055</baselabel>
+      <baselabel type='qemu'>+64055:+64055</baselabel>
+    </secmodel>
+  </host>
+  <guest>
+    <os_type>hvm</os_type>
+    <arch name='i686'>
+      <wordsize>32</wordsize>
+      <emulator>/usr/bin/qemu-system-i386</emulator>
+      <machine maxCpus='255'>pc-i440fx-7.2</machine>
+      <machine canonical='pc-i440fx-7.2' maxCpus='255'>pc</machine>
+      <machine maxCpus='288'>pc-q35-5.2</machine>
+      <machine maxCpus='255'>pc-i440fx-2.12</machine>
+      <machine maxCpus='288'>pc-q35-4.2</machine>
+      <machine maxCpus='255'>pc-q35-2.7</machine>
+      <machine maxCpus='288'>pc-q35-7.1</machine>
+      <machine maxCpus='288'>pc-q35-6.1</machine>
+      <machine maxCpus='255'>pc-q35-2.4</machine>
+      <machine maxCpus='288'>pc-q35-2.10</machine>
+      <machine maxCpus='288'>pc-q35-5.1</machine>
+      <machine maxCpus='288'>pc-q35-2.9</machine>
+      <machine maxCpus='288'>pc-q35-3.1</machine>
+      <machine maxCpus='288'>pc-q35-4.1</machine>
+      <machine maxCpus='255'>pc-q35-2.6</machine>
+      <machine maxCpus='288'>pc-q35-2.12</machine>
+      <machine maxCpus='288'>pc-q35-7.0</machine>
+      <machine maxCpus='288'>pc-q35-6.0</machine>
+      <machine maxCpus='288'>pc-q35-4.0.1</machine>
+      <machine maxCpus='288'>pc-q35-5.0</machine>
+      <machine maxCpus='288'>pc-q35-2.8</machine>
+      <machine maxCpus='288'>pc-q35-3.0</machine>
+      <machine maxCpus='288'>pc-q35-7.2</machine>
+      <machine canonical='pc-q35-7.2' maxCpus='288'>q35</machine>
+      <machine maxCpus='288'>pc-q35-4.0</machine>
+      <machine maxCpus='288'>pc-q35-6.2</machine>
+      <machine maxCpus='255'>pc-q35-2.5</machine>
+      <machine maxCpus='288'>pc-q35-2.11</machine>
+      <domain type='qemu'/>
+      <domain type='kvm'/>
+    </arch>
+    <features>
+      <pae/>
+      <nonpae/>
+      <acpi default='on' toggle='yes'/>
+      <apic default='on' toggle='no'/>
+      <cpuselection/>
+      <deviceboot/>
+      <disksnapshot default='on' toggle='no'/>
+    </features>
+  </guest>
+  <guest>
+    <os_type>hvm</os_type>
+    <arch name='x86_64'>
+      <wordsize>64</wordsize>
+      <emulator>/usr/bin/qemu-system-x86_64</emulator>
+      <machine maxCpus='255'>pc-i440fx-7.2</machine>
+      <machine canonical='pc-i440fx-7.2' maxCpus='255'>pc</machine>
+      <machine maxCpus='288'>pc-q35-5.2</machine>
+      <machine maxCpus='255'>pc-i440fx-2.12</machine>
+      <machine maxCpus='288'>pc-q35-4.2</machine>
+      <machine maxCpus='255'>pc-q35-2.7</machine>
+      <machine maxCpus='288'>pc-q35-7.1</machine>
+      <machine maxCpus='288'>pc-q35-6.1</machine>
+      <machine maxCpus='255'>pc-q35-2.4</machine>
+      <machine maxCpus='288'>pc-q35-2.10</machine>
+      <machine maxCpus='288'>pc-q35-5.1</machine>
+      <machine maxCpus='288'>pc-q35-2.9</machine>
+      <machine maxCpus='288'>pc-q35-3.1</machine>
+      <machine maxCpus='288'>pc-q35-4.1</machine>
+      <machine maxCpus='255'>pc-q35-2.6</machine>
+      <machine maxCpus='288'>pc-q35-2.12</machine>
+      <machine maxCpus='288'>pc-q35-7.0</machine>
+      <machine maxCpus='288'>pc-q35-6.0</machine>
+      <machine maxCpus='288'>pc-q35-4.0.1</machine>
+      <machine maxCpus='288'>pc-q35-5.0</machine>
+      <machine maxCpus='288'>pc-q35-2.8</machine>
+      <machine maxCpus='288'>pc-q35-3.0</machine>
+      <machine maxCpus='288'>pc-q35-7.2</machine>
+      <machine canonical='pc-q35-7.2' maxCpus='288'>q35</machine>
+      <machine maxCpus='288'>pc-q35-4.0</machine>
+      <machine maxCpus='288'>pc-q35-6.2</machine>
+      <machine maxCpus='255'>pc-q35-2.5</machine>
+      <machine maxCpus='288'>pc-q35-2.11</machine>
+      <domain type='qemu'/>
+      <domain type='kvm'/>
+    </arch>
+    <features>
+      <acpi default='on' toggle='yes'/>
+      <apic default='on' toggle='no'/>
+      <cpuselection/>
+      <deviceboot/>
+      <disksnapshot default='on' toggle='no'/>
+    </features>
+  </guest>
+</capabilities>
