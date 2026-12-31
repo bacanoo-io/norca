@@ -544,3 +544,14 @@ func TestIfUnused(t *testing.T) {
 		must.True(t, called(other))
 	})
 }
+
+// The files of a VM can go away between the look at the directories and the look into one,
+// because its task ends at that moment. That is no fault to warn of.
+func TestRemoveFiles_AreGone(t *testing.T) {
+	ci.Parallel(t)
+	bubble(t, func(t *testing.T, h *host) {
+		a := newAgent(t, h)
+		a.removeFiles(t.Context(), allocDir(a.opened(), "3f1c7d50-7f2b-4a07-9f0e-9a2d0c3b1e55"))
+		must.StrNotContains(t, h.log.String(), "[WARN]")
+	})
+}

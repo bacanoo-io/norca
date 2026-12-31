@@ -47,7 +47,22 @@ func (s system) logPath(id virt.VMID, end string) string {
 // lastRun returns what the log of a VM has about its last run. The first line
 // has the time of the start.
 func (s system) lastRun(id virt.VMID) string {
-	file, err := os.OpenFile(s.logPath(id, ".log"), os.O_RDONLY|openPlain, 0)
+	run := s.readLog(id, ".log")
+	if runStarted.MatchString(run) {
+		return run
+	}
+	// The log went on in a new file in the middle of this run, unless the older one has
+	// the end of its run already.
+	if older := s.readLog(id, ".log.0"); run == "" || !runEnded.MatchString(older) {
+		return older + run
+	}
+	return run
+}
+
+// readLog returns the end of one part of a log, from the last start of a run on if there
+// is one.
+func (s system) readLog(id virt.VMID, end string) string {
+	file, err := os.OpenFile(s.logPath(id, end), os.O_RDONLY|openPlain, 0)
 	if err != nil {
 		return ""
 	}

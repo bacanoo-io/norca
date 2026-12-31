@@ -6,6 +6,7 @@ package seed
 import (
 	"bytes"
 	"compress/gzip"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -195,14 +197,24 @@ func target(n *yaml.Node) *yaml.Node {
 func isMap(n *yaml.Node) bool   { return target(n).Kind == yaml.MappingNode }
 func isNoMap(n *yaml.Node) bool { return !isMap(n) }
 
+// metaData returns the ID of the instance and the name of the host as JSON. cloud-init reads
+// it as YAML, and JSON is YAML too. Cirros reads only JSON here, and without this file it
+// leaves out the whole disk and waits minutes for a server.
 func metaData(c *Content) ([]byte, error) {
 	if c.InstanceID == "" {
 		return nil, errors.New("the instance has no ID")
 	}
-	return toYAML(struct {
-		InstanceID string `yaml:"instance-id"`
-		Hostname   string `yaml:"local-hostname,omitempty"`
+	var buf bytes.Buffer
+	encoder := json.NewEncoder(&buf)
+	encoder.SetEscapeHTML(false)
+	err := encoder.Encode(struct {
+		InstanceID string `json:"instance-id"`
+		Hostname   string `json:"local-hostname,omitempty"`
 	}{c.InstanceID, c.Hostname})
+	if err != nil {
+		return nil, fmt.Errorf("the settings for cloud-init: %w", err)
+	}
+	return buf.Bytes(), nil
 }
 
 // cardName is what Linux takes as the name of a card, without the characters that
@@ -283,12 +295,24 @@ var envNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 // script that reads the file, and the variables after it are lost.
 var readOnlyNames = []string{"BASHOPTS", "BASH_VERSINFO", "EUID", "PPID", "SHELLOPTS", "UID"}
 
+// longestEnv is the longest "name=value" with which Linux starts a program, without the
+// zero byte at its end.
+const longestEnv = 128<<10 - 1
+
+// envFits says if the file can have a variable. One that does not fit would take the others
+// away: systemd refuses the whole file for a character that is none, and starts nothing with
+// a variable that is too long.
 func envFits(name, value string) bool {
-	return envNamePattern.MatchString(name) && !slices.Contains(readOnlyNames, name) && !strings.ContainsRune(value, 0)
+	return envNamePattern.MatchString(name) && !slices.Contains(readOnlyNames, name) &&
+		len(name)+len("=")+len(value) <= longestEnv && utf8.ValidString(value) && !strings.ContainsFunc(value, isNoCharacter)
 }
 
+// isNoCharacter is true for the zero byte, and for the numbers that Unicode never gives to a
+// character.
+func isNoCharacter(r rune) bool { return r == 0 || r&0xfffe == 0xfffe || r >= 0xfdd0 && r <= 0xfdef }
+
 // EnvLeftOut returns the sorted names of the variables that the file of the environment
-// cannot have: a shell does not take the name, or the value has a zero byte. The caller
+// cannot have, because a shell does not take the name, or systemd the value. The caller
 // tells the user about them. The names can have any characters, so they need quotes in
 // a message.
 func EnvLeftOut(env map[string]string) []string {

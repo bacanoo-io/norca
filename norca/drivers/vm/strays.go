@@ -200,6 +200,9 @@ func (d *Driver) removeUnowned() {
 // removeFiles removes the directory of an allocation whose VMs are gone.
 func (d *Driver) removeFiles(ctx context.Context, dir string) {
 	files, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return // its task ended meanwhile
+	}
 	if err != nil {
 		d.log.Warn("cannot look for the files of VMs that are gone", "error", err)
 		return

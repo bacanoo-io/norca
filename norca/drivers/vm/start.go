@@ -478,7 +478,7 @@ func (s *start) seedContent() (*seed.Content, error) {
 		for i, name := range left {
 			names[i] = strconv.Quote(name)
 		}
-		s.d.tell(s.cfg, "The guest does not get these variables, because a shell cannot take them: "+strings.Join(names, ", "))
+		s.d.tell(s.cfg, "The guest does not get these variables, because a shell or systemd cannot take them: "+strings.Join(names, ", "))
 	}
 	return c, nil
 }

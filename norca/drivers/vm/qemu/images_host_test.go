@@ -84,6 +84,7 @@ func makeHostImages(t *testing.T) []hostImage {
 
 func TestHostImages_FromImageToDisk(t *testing.T) {
 	disks := NewImages("qemu-img")
+	must.NoError(t, disks.Check(t.Context()))
 	for _, image := range makeHostImages(t) {
 		t.Run(image.name, func(t *testing.T) {
 			ctx, dir := t.Context(), t.TempDir()

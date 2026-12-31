@@ -275,7 +275,9 @@ func (d *Driver) follow(t *task) {
 				cardAgain = time.Now().Add(d.times.again)
 			}
 		}
-		d.askReady(host, t)
+		if free == nil { // a guest that hangs would make this miss its turn
+			d.askReady(host, t)
+		}
 		if !isNoted && t.isReady() {
 			isNoted = ifFree(func() { d.noteReady(host, t) })
 		}

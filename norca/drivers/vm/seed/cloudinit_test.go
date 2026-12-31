@@ -124,11 +124,15 @@ func TestMetaData(t *testing.T) {
 		{InstanceID: "1234", Hostname: "yes"},
 		{InstanceID: "12:30:45", Hostname: "a: b\nuser-data: c"},
 		{InstanceID: "0x10", Hostname: "- 'x' \"y\" #z"},
+		{InstanceID: `a\b`, Hostname: "tab\t é <&> \u2028 end"},
 	} {
 		data, err := metaData(c)
 		must.NoError(t, err)
 		var got map[string]any
 		must.NoError(t, yaml.Unmarshal(data, &got))
+		must.Eq(t, map[string]any{"instance-id": c.InstanceID, "local-hostname": c.Hostname}, got)
+		got = nil
+		must.NoError(t, json.Unmarshal(data, &got)) // cirros reads only this
 		must.Eq(t, map[string]any{"instance-id": c.InstanceID, "local-hostname": c.Hostname}, got)
 	}
 }
@@ -233,7 +237,10 @@ func TestEnv_Quoting(t *testing.T) {
 	env := map[string]string{
 		"QUOTE": "a'b", "QUOTES": "''", "DOUBLE": `a"b`, "DOLLAR": "$x $(id) `id` ${HOME}", "LINES": "one\ntwo\n\nend\n\n",
 		"INJECT": "'; exit 7; '", "BACKSLASH": `\n \\ \`, "EMPTY": "", "DASH": "-n", "SPACES": "  a  b\t", "HASH": "#no",
-		"UTF8": "ő", "BYTES": "\xff\x01", "_x1": "lower", "GLOB": "* ? ~ !!", "A": "A=B",
+		"UTF8": "ő", "CONTROL": "\x01\x1b\x7f", "SEPARATORS": "\u0085\u2028\ufeff", "_x1": "lower", "GLOB": "* ? ~ !!", "A": "A=B",
+	}
+	if runtime.GOOS != "windows" { // the shell of Git for Windows drops a carriage return
+		env["RETURN"] = "a\rb\r"
 	}
 	dir := t.TempDir()
 	must.NoError(t, os.WriteFile(filepath.Join(dir, "env"), envFile(env), 0o600))
@@ -257,17 +264,26 @@ func TestEnv_Format(t *testing.T) {
 
 func TestEnv_LeavesOut(t *testing.T) {
 	ci.Parallel(t)
-	env := map[string]string{"GOOD": "1", "ZERO": "a\x00b"}
+	longest := strings.Repeat("x", 128<<10-len("LONG=")-1)
+	env := map[string]string{"GOOD": "1", "LONG": longest}
 	bad := []string{"", "-n", "1a", "a b", "a-b", "a.b", "a;id", "a\nexit 7\nb", "a'b", "a=b", "é", "a\n"}
 	// A shell stops at these, and the rest of the file is lost.
 	bad = append(bad, "UID", "EUID", "PPID", "SHELLOPTS", "BASHOPTS", "BASH_VERSINFO")
 	for _, name := range bad {
 		env[name] = "x"
 	}
-	must.Eq(t, "GOOD='1'\n", string(envFile(env)))
+	// And systemd does not take a file, or starts nothing with it, that has one of these.
+	for name, value := range map[string]string{
+		"ZERO": "a\x00b", "NO_UTF8": "a\xffb", "SURROGATE": "\xed\xa0\x80", "HALF": "\xc3", "LOnG": longest + "x",
+		"NO_CHARACTER": "a\ufffe", "NO_CHARACTER_2": "\ufdd0", "NO_CHARACTER_3": "\U0010ffff",
+	} {
+		bad = append(bad, name)
+		env[name] = value
+	}
+	must.Eq(t, "GOOD='1'\nLONG='"+longest+"'\n", string(envFile(env)))
 	left := EnvLeftOut(env)
-	must.SliceContainsAll(t, append(bad, "ZERO"), left)
-	must.True(t, len(left) == len(bad)+1)
+	must.SliceContainsAll(t, bad, left)
+	must.True(t, len(left) == len(bad))
 }
 
 func TestVendorData_HasNoWriteFilesNorRuncmd(t *testing.T) {
