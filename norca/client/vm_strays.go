@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"sync"
@@ -32,11 +33,15 @@ import (
 //     use the same host, also with the same node ID, and after a restore of an old backup into a
 //     new cluster the servers do not know what ran since.
 //   - The client has no runner for the allocation, or one whose tasks have all ended.
-//   - The leader says twice that the allocation has ended, or that there is none. A lost one
-//     counts only if the servers stopped it: until then its node can bring it back. Between the
-//     two answers the leader confirmed the history in a heartbeat, which it does only when it
-//     has caught up and no restore is on its way.
+//   - The leader says twice that the allocation has ended, or that there is none. Between
+//     the two answers the leader confirmed the history in a heartbeat, which it does only when
+//     it has caught up and no restore is on its way.
 //   - The answers have every allocation that runs here. So an empty or an old list stops nothing.
+//   - The last answer is new.
+//
+// An allocation that is lost, but that the servers did not stop, has not ended for this. That
+// holds only until the client gets it: without the state of the allocation it makes a runner that
+// starts nothing and reports it as complete, and then the VM is stopped.
 //
 // Everything else is left, or looked at again.
 
@@ -45,6 +50,9 @@ const (
 	// did not answer or is not decided yet.
 	strayRetry    = 5 * time.Second
 	strayRetryMax = time.Minute
+
+	// strayAnswerMax is how old an answer of the servers can be when a VM is stopped.
+	strayAnswerMax = time.Minute
 
 	// strayNamesInEvent is how many VMs the event about those that were left names.
 	strayNamesInEvent = 5
@@ -186,15 +194,16 @@ func (s *strays) look(ctx context.Context) (bool, error) {
 		return done, errs
 	}
 
-	// No heartbeat is on its way now, so the next answer is to one that was sent later
-	s.c.originLock.Lock()
-	count := s.c.history.replies()
-	s.c.originLock.Unlock()
-
 	first, err := s.ask(ctx, unowned)
 	if err != nil {
 		return false, errors.Join(errs, err)
 	}
+
+	// No heartbeat is on its way now, so the next answer is to one that was sent after the first
+	// question was answered
+	s.c.originLock.Lock()
+	count := s.c.history.replies()
+	s.c.originLock.Unlock()
 	lineage, err := s.c.history.after(ctx, count)
 	if err != nil {
 		return false, err
@@ -204,6 +213,9 @@ func (s *strays) look(ctx context.Context) (bool, error) {
 		return false, errors.Join(errs, err)
 	}
 
+	answered := time.Now()
+	// In another order each time, so that one that cannot be stopped does not hold the others up
+	rand.Shuffle(len(unowned), func(i, j int) { unowned[i], unowned[j] = unowned[j], unowned[i] })
 	for _, vm := range unowned {
 		answer := second[vm.AllocID]
 		switch {
@@ -213,6 +225,8 @@ func (s *strays) look(ctx context.Context) (bool, error) {
 			left[vm.NodeVM] = answer.left
 		case answer.gone == "" || first[vm.AllocID].gone == "":
 			done = false // the client will get it, or has not told its end yet
+		case time.Since(answered) > strayAnswerMax:
+			done = false // the VMs before it took long to stop
 		default:
 			errs = errors.Join(errs, s.stop(ctx, vm, answer.gone))
 		}
@@ -313,7 +327,7 @@ func (s *strays) ask(ctx context.Context, vms []foundVM) (map[string]strayAnswer
 		case !here:
 			answers[vm.AllocID] = strayAnswer{left: "the servers have its allocation on another node"}
 		case alloc.ClientStatus == structs.AllocClientStatusLost && !alloc.ServerTerminalStatus():
-			// The VM can be the only one, and a node that comes back can still report it as running
+			// The VM can be the only one. Once the client has the allocation, its runner decides.
 			answers[vm.AllocID] = strayAnswer{left: "its allocation is lost, but the servers did not stop it"}
 		case alloc.ClientTerminalStatus():
 			answers[vm.AllocID] = strayAnswer{gone: fmt.Sprintf("the allocation has ended (%s)", alloc.ClientStatus)}
