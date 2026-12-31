@@ -257,3 +257,10 @@ type Capabilities struct {
 	// first.
 	Options map[string][]string
 }
+
+// OtherNodes finds VMs that Norca made on this host under another node ID. A client gets a
+// new ID when its state is lost, and List does not have its old VMs then. Nobody would ever
+// see them.
+type OtherNodes interface {
+	ListOthers(ctx context.Context) ([]Info, error)
+}
