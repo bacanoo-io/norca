@@ -72,10 +72,12 @@ type Hypervisor struct {
 	free      func(path string) (uint64, error)
 
 	spacePause time.Duration
+	cluesLimit time.Duration
 
 	mu       sync.Mutex // also guards the files of proofs
 	starting map[virt.VMID]int
 	waiting  map[virt.VMID]bool // for space, true if somebody asked since the last look
+	readings map[virt.VMID]*reading
 	warned   bool
 }
 
@@ -99,8 +101,10 @@ func New(cfg Config, log hclog.Logger) (*Hypervisor, error) {
 		nodeID: cfg.NodeID, partition: partition, log: log, pool: p, proofs: proofs{cfg.RunDir},
 		sys: sys, boot: sys.bootID, kernelLog: kernelLog, free: freeBytes,
 		spacePause: spacePause,
+		cluesLimit: cluesLimit,
 		starting:   map[virt.VMID]int{},
 		waiting:    map[virt.VMID]bool{},
+		readings:   map[virt.VMID]*reading{},
 	}, nil
 }
 
@@ -516,6 +520,9 @@ func (h *Hypervisor) Remove(ctx context.Context, id virt.VMID) error {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if r := h.readings[id]; r != nil && isClosed(r.done) {
+		delete(h.readings, id)
+	}
 	return named("removing", id, errors.Join(err, h.proofs.remove(id)))
 }
 
@@ -654,7 +661,10 @@ func (h *Hypervisor) find(id virt.VMID, a *answer, before *proof) (state virt.St
 		// Before that, it is the reason of an earlier run.
 		reason = golibvirt.DomainShutoffReason(a.reason)
 	}
-	c := h.clues(id, p)
+	c, err := h.clues(id, p)
+	if err != nil {
+		return virt.State{}, true, err
+	}
 	if c.said == golibvirt.DomainShutoffShutdown && (p == nil || a != nil && a.uuid != p.UUID) {
 		// The log can be of an earlier VM, so it does not say alone that all went well.
 		c.said = golibvirt.DomainShutoffUnknown
@@ -691,12 +701,81 @@ func sameRun(a, b *proof) bool {
 	return a.UUID == b.UUID && a.Owner == b.Owner && a.Boot == b.Boot && a.Started == b.Started && a.PID == b.PID && a.PIDStart == b.PIDStart
 }
 
-func (h *Hypervisor) clues(id virt.VMID, p *proof) clues {
-	c := h.sys.lastEnd(id, p)
-	if p != nil && p.PID > 0 {
-		c.forMemory = killedForMemory(p.PID, h.kernelLog)
+// cluesLimit is how long a question waits for the files that say why a VM ended.
+const cluesLimit = 5 * time.Second
+
+var errSlowClues = errors.New("the VM ended, and the logs of the host that can say why do not answer")
+
+// reading is one look at these files. It can hang with them.
+type reading struct {
+	p     proof // of the run that it is about, empty if there is none
+	done  chan struct{}
+	clues clues // after done
+	late  bool  // somebody waited for it in vain. Guarded by h.mu
+}
+
+// clues looks why the QEMU of a VM ended. After the limit nobody guesses: the error says
+// that the reason is not known yet. The look goes on, and its result is for the next
+// question about the same run. So the list and the events of all VMs do not hang with the
+// files of one, and there is one look at a time for each VM.
+func (h *Hypervisor) clues(id virt.VMID, p *proof) (clues, error) {
+	var about proof
+	if p != nil {
+		about = *p
 	}
-	return c
+	h.mu.Lock()
+	r := h.readings[id]
+	if r != nil && isClosed(r.done) && (p == nil || r.p != about) {
+		r = nil // it is about another run, or nobody can say about which
+	}
+	if r == nil {
+		r = &reading{p: about, done: make(chan struct{})}
+		h.readings[id] = r
+		go func() {
+			defer close(r.done)
+			var of *proof
+			if p != nil {
+				of = &about
+			}
+			r.clues = h.sys.lastEnd(id, of)
+			if about.PID > 0 {
+				r.clues.forMemory = killedForMemory(about.PID, h.kernelLog)
+			}
+		}()
+	}
+	late := r.late
+	h.mu.Unlock()
+
+	if !late {
+		limit := time.NewTimer(h.cluesLimit)
+		defer limit.Stop()
+		select {
+		case <-r.done:
+		case <-limit.C:
+		}
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !isClosed(r.done) {
+		r.late = true
+		return clues{}, errSlowClues
+	}
+	if h.readings[id] == r {
+		delete(h.readings, id)
+	}
+	if r.p != about || late && p == nil {
+		return clues{}, errSlowClues // the next question looks at the files of this run
+	}
+	return r.clues, nil
+}
+
+func isClosed(c <-chan struct{}) bool {
+	select {
+	case <-c:
+		return true
+	default:
+		return false
+	}
 }
 
 func (h *Hypervisor) List(ctx context.Context) ([]virt.Info, error) {
@@ -926,7 +1005,11 @@ func (h *Hypervisor) stopped(id virt.VMID, uuid string, detail golibvirt.DomainE
 	}
 	reason := p.Reason
 	if !p.Ended {
-		reason = endReason(stoppedReasons[detail], h.clues(id, p))
+		c, err := h.clues(id, p)
+		if err != nil {
+			return virt.State{} // the reader asks for the state
+		}
+		reason = endReason(stoppedReasons[detail], c)
 		if !h.note(id, p, func(now *proof) {
 			if now.Ended {
 				reason = now.Reason
