@@ -496,3 +496,19 @@ func TestCreateIn_WhileTheDirectoryGoes(t *testing.T) {
 		must.NoError(t, os.Remove(file.Name()))
 	}
 }
+
+// The user is told which variables the guest does not get, and never what is in them.
+func TestStart_TellsWhatIsLeftOut(t *testing.T) {
+	bubble(t, func(t *testing.T, h *host) {
+		a := newAgent(t, h)
+		a.start(newConfig(t, h, func(c *drivers.TaskConfig, _ *TaskConfig) {
+			c.Env["KEYSTORE"] = "s3cret\xff"
+			c.Env["a.b\nx"] = "s3cret"
+			c.Env["BIG"] = strings.Repeat("s3cret", 128<<10)
+		}))
+		told := strings.Join(a.told(), "\n")
+		must.StrContains(t, told, `systemd cannot take them: "BIG", "KEYSTORE", "a.b\nx"`)
+		must.StrNotContains(t, told, "RUNNER_POOL")
+		must.StrNotContains(t, told+h.log.String(), "s3cret")
+	})
+}

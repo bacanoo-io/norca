@@ -233,15 +233,21 @@ func (s *images) loaded(name string) int {
 	return s.loads[name]
 }
 
-// libvirt stops or starts the daemon with its sockets, which would start it again.
-func libvirt(t testing.TB, what string) {
+// stopLibvirt stops the daemon with its sockets, which would start it again. Only what was
+// on comes back.
+func stopLibvirt(t testing.TB) (start func()) {
 	t.Helper()
-	name := daemonName()
-	units := []string{name + ".socket", name + "-ro.socket", name + "-admin.socket", name + ".service"}
-	if what == "stop" {
-		t.Cleanup(func() { command(t, "systemctl", append([]string{"start"}, units...)...) })
+	var on []string
+	for _, suffix := range []string{".socket", "-ro.socket", "-admin.socket", ".service"} {
+		if unit := daemonName() + suffix; exec.Command("systemctl", "-q", "is-active", unit).Run() == nil {
+			on = append(on, unit)
+		}
 	}
-	command(t, "systemctl", append([]string{what}, units...)...)
+	must.SliceNotEmpty(t, on)
+	start = func() { command(t, "systemctl", append([]string{"start"}, on...)...) }
+	t.Cleanup(start)
+	command(t, "systemctl", append([]string{"stop"}, on...)...)
+	return start
 }
 
 // daemonName is that of the daemon for QEMU, which some systems have split off.

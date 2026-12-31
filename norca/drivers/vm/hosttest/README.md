@@ -13,13 +13,14 @@ These tests start real VMs with QEMU and libvirt. They have the build tag `vmhos
 
 ```sh
 export NORCA_VM_TEST_IMAGE=/path/to/cirros-0.6.2-x86_64-disk.img
-drivers/vm/hosttest/run.sh container TestContract_Host
-drivers/vm/hosttest/run.sh machine 192.0.2.10
+drivers/vm/hosttest/run.sh 192.0.2.10
+drivers/vm/hosttest/run.sh 192.0.2.10 TestContract_Host
 ```
 
-`machine` needs root over ssh. `NORCA_VM_TEST_SSH` has more options for ssh, such as `-i KEY`.
-The host must have libvirt, QEMU, `virsh` and `ip`, and no other work: the tests stop,
-kill and restart the daemon of libvirt.
+`run.sh` needs root over ssh. `NORCA_VM_TEST_SSH` has more options for ssh, such as `-i KEY`.
+The host must have systemd, control groups v2, libvirt, QEMU, `virsh` and `ip`, and **no other work**: the
+tests stop, kill and freeze the daemon of libvirt, and take all processors for a time. Only one
+run at a time can use a host.
 
 | Variable | Value | Without it |
 | --- | --- | --- |
@@ -28,27 +29,43 @@ kill and restart the daemon of libvirt.
 | `NORCA_VM_TEST_AGENT` | The program `norca`, built for the host | `TestAgent*` are skipped |
 | `NORCA_VM_TEST_CNI` | A directory with the CNI plugins | `TestAgent*` are skipped |
 | `NORCA_VM_TEST_LOGS` | A directory of the host that keeps the logs of the agent and of the driver | The logs go away with the test |
+| `NORCA_VM_TEST_OTHER_VMS` | `yes` runs the tests on a host that has VMs. These go on, but their tools fail while the daemon is away, and the start of a VM can fail. Do not do it if an agent of Norca on this host has VMs | A host with VMs is refused |
 | `NORCA_VM_TEST_CHANGE_CONFIG` | `yes` allows a test to change `/etc/libvirt/qemu.conf` and to put it back | `TestHost_QEMUAsRoot` is skipped |
 
 Images are not in the repository. Compare the checksum of a downloaded image with the one that its
 publisher gives.
 
-## What the container needs, and what it cannot show
+## What a run leaves
 
-The container host must have `/dev/kvm` and control groups v2. With v1 the driver refuses to start
-a VM, so `run.sh container` ends at once and says it. It turns IPv6 on in the container.
+Each test compares the domains, processes, network cards, network namespaces, nftables tables and files of
+the host before and after it, and fails if something of its own is left.
 
-- It has no systemd. The tests that stop or kill the daemon of libvirt, and all that depends on
-  slices and scopes, need a machine.
-- It has no AppArmor and no SELinux, so a file that QEMU must not open is not noticed.
-- Its kernel is that of the container host. If it has no `act_mirred` or `cls_matchall`, the
-  network of a VM does not work.
+You can stop a run with Ctrl+C. `run.sh` then waits until the host is as before, which can take some minutes.
+The script `start.sh` does this on the host itself, so it also works if the connection is lost: then the run goes on to
+its end first. It ends the agent and the VMs of the run, wakes up the daemon of libvirt and turns on the units that were on.
+If a test could change `/etc/libvirt/qemu.conf`, it writes the old file back.
 
-So the container is for the life of a VM, the disks and the console. A machine counts for the rest.
+These things stay after each run with `TestAgent*`, because an agent of this host can use them too:
 
-## What a test leaves
+- The chains of the CNI plugins in `iptables` (`CNI-*`, `NOMAD-ADMIN`), without a rule of the tests.
+- `/var/lib/cni/networks/nomad`, with the file `lock` and the last address that was given.
+- `net.ipv4.ip_forward = 1`, until the next start of the host.
+- `/run/norca/vm` and `norcavm.slice`, both empty.
 
-Nothing of its own. Each test compares the domains, processes, network cards, nftables tables and files of
-the host before and after it, and fails if something is left. Only the empty chains stay that the CNI plugins make once on a host
-for `iptables`. The names of the tests begin with
-`norca-t19-` or `nt19`. If a test program was killed, look for these names.
+If `start.sh` itself was killed, or the host lost its power, look for this:
+
+- `/etc/libvirt/qemu.conf.norca-t19` is the old `qemu.conf`. While it is there, **QEMU may run as root or
+  without AppArmor and SELinux.** Write it back, restart the daemon and delete it. No new run starts before.
+
+  ```sh
+  cat /etc/libvirt/qemu.conf.norca-t19 >/etc/libvirt/qemu.conf
+  systemctl restart libvirtd.service # or virtqemud.service
+  rm /etc/libvirt/qemu.conf.norca-t19
+  ```
+
+- If `virsh list` does not answer, the daemon is frozen or off: `systemctl kill -s CONT libvirtd.service`, and
+  `systemctl start libvirtd.socket libvirtd-ro.socket libvirtd-admin.socket libvirtd.service`. On some systems the
+  name is `virtqemud`.
+- `pgrep -af norca-vmtest-` shows the test programs and the agent, which listens on 127.0.0.1:14646. End them.
+- Names with `norca-t19-` and `norca-t13-` in `/var/lib`, `/var/lib/libvirt/images`, `/run` and `/run/netns`, links with
+  `nt19`, and the VMs whose disk is in such a directory (`virsh dumpxml NAME`).

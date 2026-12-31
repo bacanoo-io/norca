@@ -14,6 +14,7 @@ import (
 	"net"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -311,24 +312,34 @@ func envFits(name, value string) bool {
 // character.
 func isNoCharacter(r rune) bool { return r == 0 || r&0xfffe == 0xfffe || r >= 0xfdd0 && r <= 0xfdef }
 
-// EnvLeftOut returns the sorted names of the variables that the file of the environment
-// cannot have, because a shell does not take the name, or systemd the value. The caller
-// tells the user about them. The names can have any characters, so they need quotes in
-// a message.
-func EnvLeftOut(env map[string]string) []string {
+// longestName is so much of a name that the user is told.
+const longestName = 100
+
+// LeftOut names the variables that the file of the environment cannot have, because a shell
+// does not take the name, or systemd the value. It is empty if there is none. A name can
+// have any characters, so each one is in quotes, and all of it is one line that can be printed.
+func LeftOut(env map[string]string) string {
 	var names []string
 	for _, name := range slices.Sorted(maps.Keys(env)) {
-		if !envFits(name, env[name]) {
-			names = append(names, name)
+		if envFits(name, env[name]) {
+			continue
 		}
+		if len(name) > longestName {
+			name = name[:longestName] + "..."
+		}
+		names = append(names, strconv.Quote(name))
 	}
-	return names
+	return strings.Join(names, ", ")
 }
 
 // envFile returns the environment as a file that a shell can read with ".", and systemd
-// with EnvironmentFile=.
+// with EnvironmentFile=. Its first line is a comment if something was left out. The comment
+// ends with a quote, so nothing in a name goes on in the next line.
 func envFile(env map[string]string) []byte {
 	var buf bytes.Buffer
+	if left := LeftOut(env); left != "" {
+		buf.WriteString("# Norca left out: " + left + "\n")
+	}
 	for _, name := range slices.Sorted(maps.Keys(env)) {
 		if !envFits(name, env[name]) {
 			continue

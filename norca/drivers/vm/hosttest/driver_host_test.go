@@ -155,8 +155,7 @@ func TestHost_LibvirtEndsAtEachStep(t *testing.T) {
 func disturb(t testing.TB, way string) (back func()) {
 	t.Helper()
 	if way == "stop" {
-		libvirt(t, "stop")
-		return func() { libvirt(t, "start") }
+		return stopLibvirt(t)
 	}
 	pid, err := strconv.Atoi(strings.TrimSpace(command(t, "systemctl", "show", "-p", "MainPID", "--value", daemonName()+".service")))
 	must.NoError(t, err)
@@ -303,6 +302,7 @@ runcmd:
 		"LONGEST": bytes.Repeat([]byte("x"), 128<<10-len("LONGEST=")-1),
 		// With one of these, systemd would start nothing.
 		"NOT_UTF8": []byte("a\xffb"), "NO_CHARACTER": []byte("\uffff"), "TOO_LONG": bytes.Repeat([]byte("x"), 128<<10),
+		"a\\\nBAD=1": []byte("x"),
 	})
 	v.write(t, "local/greeting", "hello from the job\n")
 	begin := time.Now()
@@ -320,6 +320,7 @@ runcmd:
 	must.Eq(t, "from-the-user\n", v.inCloud(t, "hostname"))
 	must.Eq(t, "hello from the job\n", v.inCloud(t, "cat /etc/norca/local/greeting"))
 	must.StrContains(t, v.inCloud(t, ". /etc/norca/env; echo \"$WORD\"; echo \"$LINES\""), "two words, a 'quote' and a $dollar\none\ntwo\n")
+	must.Eq(t, "# Norca left out: \"NOT_UTF8\", \"NO_CHARACTER\", \"TOO_LONG\", \"a\\\\\\nBAD=1\"\n", v.inCloud(t, "head -n 1 /etc/norca/env"))
 	t.Logf("SELinux and the files:\n%s", v.inCloud(t, "getenforce 2>/dev/null; ls -laZ /etc/norca; cloud-init status --long; ausearch -m avc 2>/dev/null | tail -5"))
 	// Both come from meta-data.
 	id := strings.TrimSpace(v.inCloud(t, "cat /var/lib/cloud/data/instance-id"))
@@ -332,7 +333,7 @@ runcmd:
 	must.StrContains(t, unit, "WORD=two words, a 'quote' and a $dollar")
 	must.StrContains(t, unit, "CONTROL=a\x01\r\x7fb")
 	must.StrContains(t, unit, "LONGEST=xxx")
-	for _, name := range []string{"NOT_UTF8", "NO_CHARACTER", "TOO_LONG"} {
+	for _, name := range []string{"NOT_UTF8", "NO_CHARACTER", "TOO_LONG", "BAD"} {
 		must.StrNotContains(t, unit, name)
 	}
 }
