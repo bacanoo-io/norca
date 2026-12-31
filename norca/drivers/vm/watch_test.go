@@ -898,3 +898,79 @@ func TestFollow_CallOutlivesTheVM(t *testing.T) {
 		must.True(t, a.ifCurrentNow(current, func() {}))
 	})
 }
+
+// After a restart of the agent a call for the network card hangs and has the lock of the VM. The
+// guest is asked after that, and then has its whole time.
+func TestStop_TimeBeginsWithTheLock(t *testing.T) {
+	ci.Parallel(t)
+	const timeout = 5 * time.Second
+	for name, tc := range map[string]struct{ hasAgent, isDeaf, agentFails bool }{
+		"agent":             {hasAgent: true},
+		"no agent":          {},
+		"agent fails":       {hasAgent: true, agentFails: true},
+		"deaf with agent":   {hasAgent: true, isDeaf: true},
+		"deaf and no agent": {isDeaf: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bubble(t, func(t *testing.T, h *host) {
+				first := newAgent(t, h)
+				cfg := newConfig(t, h, func(_ *drivers.TaskConfig, c *TaskConfig) { c.Agent = tc.hasAgent })
+				handle := first.start(cfg)
+				first.stop()
+
+				h.net.Hang("Resume")
+				if tc.agentFails {
+					h.Fail("ShutdownGuest", errTest)
+				}
+				if tc.isDeaf {
+					h.IgnoreShutdown()
+				}
+				a := newAgent(t, h)
+				must.NoError(t, a.RecoverTask(handle))
+				result := a.wait(cfg.ID)
+				time.Sleep(1500 * time.Millisecond) // the first Resume hangs
+				must.Eq(t, 1, h.net.Calls("Resume"))
+				begin := time.Now()
+				must.NoError(t, a.StopTask(cfg.ID, timeout, ""))
+				took := time.Since(begin)
+				must.Eq(t, !tc.isDeaf, mustEnd(t, result).Successful())
+				must.Positive(t, h.Calls("ShutdownGuest")+h.Calls("Shutdown"))
+				// A second one can hang before the VM is turned off.
+				must.LessEq(t, 2*a.times.call+timeout, took)
+				if tc.isDeaf {
+					must.Greater(t, timeout+8*time.Second, took, must.Sprint("the guest did not have its whole time"))
+				}
+			})
+		})
+	}
+}
+
+// Another call can get the lock as soon as the first question has it no more. So the power
+// button belongs to the first question.
+func TestAskToEnd_FirstQuestion(t *testing.T) {
+	ci.Parallel(t)
+	bubble(t, func(t *testing.T, h *host) {
+		a := newAgent(t, h)
+		cfg := newConfig(t, h)
+		a.start(cfg)
+		h.IgnoreShutdown()
+		h.Fail("ShutdownGuest", errTest)
+		for _, tc := range []struct {
+			timeout time.Duration
+			want    int
+		}{{3 * time.Second, 1}, {0, 0}} {
+			agent, button := h.Calls("ShutdownGuest"), h.Calls("Shutdown")
+			asked := false
+			once := func(_ context.Context, call func()) {
+				if !asked {
+					asked = true
+					call()
+				}
+			}
+			_, hasEnded := a.askToEnd(t.Context(), a.opened(), vmOf(cfg), true, tc.timeout, once, nil)
+			must.False(t, hasEnded)
+			must.Eq(t, tc.want, h.Calls("ShutdownGuest")-agent)
+			must.Eq(t, tc.want, h.Calls("Shutdown")-button)
+		}
+	})
+}
