@@ -6,6 +6,7 @@ package virttest
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/drivers/vm/virt"
@@ -27,6 +28,11 @@ type NetworkHost struct {
 	// same name, for which Connect has other things to write down in Restore.
 	EndNetwork   func(t testing.TB, network string)
 	RenewNetwork func(t testing.TB, network string)
+
+	// IPv6 returns the addresses that the guest of a card is to be told, and its
+	// gateway. They are empty if the guest has a private address. A card with CardDirect
+	// needs some, or nothing is tested.
+	IPv6 func(t testing.TB, c *virt.CardConfig) ([]netip.Prefix, netip.Addr)
 }
 
 // RunNetworkTests checks what virt.HostNetwork promises, as RunHypervisorTests does
@@ -45,6 +51,7 @@ type networkTest struct {
 // networkTests take a testing.TB, so that TestWrongNetworks can see them fail.
 var networkTests = []networkTest{
 	{"connect_twice", testConnectTwice},
+	{"ipv6", testIPv6},
 	{"cards", testCards},
 	{"cards_of_one_vm", testCardsOfOneVM},
 	{"cards_of_no_network", testCardsOfNoNetwork},
@@ -112,6 +119,22 @@ func testConnectTwice(t testing.TB, h *NetworkHost) {
 		must.NoError(t, n.Disconnect(t.Context(), second))
 	}
 	must.ErrorIs(t, n.Resume(t.Context(), second), virt.ErrCardGone)
+}
+
+// testIPv6: the driver learns what the guest has to be told, also if it connects again
+// because it lost the first answer.
+func testIPv6(t testing.TB, h *NetworkHost) {
+	c := h.NewConfig(t)
+	addresses, gateway := h.IPv6(t, c)
+	must.Eq(t, c.Mode == virt.CardDirect, len(addresses) > 0)
+	for range 2 {
+		n := h.Client(t)
+		conn := mustConnect(t, n, c)
+		must.NoError(t, n.Resume(t.Context(), conn))
+		must.SliceEqOp(t, addresses, conn.IPv6)
+		must.EqOp(t, gateway, conn.IPv6Gateway)
+	}
+	must.NoError(t, h.Client(t).Disconnect(t.Context(), onlyID(c)))
 }
 
 // testCards: a client that lost all that it knew finds the cards and takes away

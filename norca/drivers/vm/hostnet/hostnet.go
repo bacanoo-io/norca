@@ -22,6 +22,9 @@
 // The namespace translates between this address and the one of the allocation, and all
 // ports of the allocation lead to the guest. It checks who the guest says it is, and
 // forwards nothing else.
+//
+// In a network of the operator ("cni/<name>") the guest has the address of the
+// allocation itself. There a bridge in the namespace joins vm0 and eth0, see direct.go.
 package hostnet
 
 import (
@@ -29,9 +32,9 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"maps"
 	"net"
 	"net/netip"
+	"slices"
 
 	"github.com/bacanoo-io/norca/norca/drivers/vm/virt"
 	"github.com/containernetworking/plugins/pkg/ns"
@@ -67,6 +70,8 @@ type Network struct {
 	proc string   // where /proc is
 	sys  string   // and /sys
 	lib  string   // and /lib/modules
+
+	now func() (uint32, error) // in seconds since the start of the host
 }
 
 // New returns the network of this host. dir is a directory for what Connect writes
@@ -81,6 +86,7 @@ func New(log hclog.Logger, dir string) *Network {
 		proc:    "/proc",
 		sys:     "/sys",
 		lib:     "/lib/modules",
+		now:     secondsSinceStart,
 	}
 }
 
@@ -130,16 +136,20 @@ func (n *Network) Connect(ctx context.Context, c *virt.CardConfig) (*virt.Connec
 			return err
 		}
 		defer k.network.Close()
-		if err := n.disconnect(c.ID, c.Name, c.Network); err != nil {
+		if err := n.disconnect(c.ID, c.Name, c.Network, nil); err != nil {
 			return fmt.Errorf("failed to take away what is left of an earlier card: %w", err)
 		}
 		if err := k.connect(ctx); err != nil {
-			return errors.Join(err, n.disconnectOwn(c.ID, c.Name, c.Network))
+			return errors.Join(err, n.disconnectOwn(c.ID, c.Name, c.Network, nil))
 		}
-		conn = &virt.Connection{Card: k.card(), Config: *c, Restore: maps.Clone(k.before)}
+		restore, err := k.rec.restore()
+		if err != nil {
+			return errors.Join(err, n.disconnectOwn(c.ID, c.Name, c.Network, nil))
+		}
+		conn = &virt.Connection{Card: k.card(), Config: *c, IPv6: k.lan.own6, IPv6Gateway: k.lan.gateway6, Restore: restore}
 		return nil
 	}, func() {
-		if err := n.disconnectOwn(c.ID, c.Name, c.Network); err != nil {
+		if err := n.disconnectOwn(c.ID, c.Name, c.Network, nil); err != nil {
 			n.log.Warn("failed to take away a card that nobody waited for", "vm", c.ID, "error", err)
 		}
 	})
@@ -168,7 +178,25 @@ func (n *Network) Resume(ctx context.Context, c *virt.Connection) error {
 		if err := k.isThere(); err != nil {
 			return err
 		}
-		return errors.Join(k.addRules(), k.serve())
+		if !k.direct {
+			return errors.Join(k.addRules(), k.serve())
+		}
+		if err := k.isJoined(); err != nil {
+			return err
+		}
+		// The interface does not say any more what it was.
+		rec, err := copyOf(c)
+		if err != nil {
+			return err
+		}
+		if rec.Interface == nil {
+			return errors.New("the connection does not say how the interface of the allocation was")
+		}
+		if err := k.takeOver(rec.Interface); err != nil {
+			return err
+		}
+		// The module br_netfilter can have come meanwhile.
+		return errors.Join(k.addRules(), k.changeSettings(), k.serve())
 	}, nil)
 }
 
@@ -180,7 +208,7 @@ func (n *Network) Disconnect(ctx context.Context, c *virt.Connection) error {
 	}
 	return n.do(ctx, func() error {
 		if card != "" {
-			return n.disconnectOwn(id, card, network)
+			return n.disconnectOwn(id, card, network, c)
 		}
 		recs, damaged, err := n.records.all(id)
 		if err != nil {
@@ -189,7 +217,7 @@ func (n *Network) Disconnect(ctx context.Context, c *virt.Connection) error {
 		n.warnOf(damaged)
 		var errs []error
 		for _, rec := range recs {
-			errs = append(errs, n.disconnectOwn(id, rec.Card, rec.Network))
+			errs = append(errs, n.disconnectOwn(id, rec.Card, rec.Network, nil))
 		}
 		return errors.Join(errs...)
 	}, nil)
@@ -229,8 +257,8 @@ func (n *Network) warnOf(damaged []error) {
 
 // disconnectOwn is disconnect for a caller to whom it is all the same if somebody else
 // has the names of the card or its network. Then this card has nothing there.
-func (n *Network) disconnectOwn(id virt.VMID, card, network string) error {
-	err := n.disconnect(id, card, network)
+func (n *Network) disconnectOwn(id virt.VMID, card, network string, conn *virt.Connection) error {
+	err := n.disconnect(id, card, network, conn)
 	if errors.Is(err, errForeign) || errors.Is(err, errTaken) {
 		return nil
 	}
@@ -251,9 +279,15 @@ type card struct {
 
 	tap, pair string
 	guest     mac
-	addr      netip.Addr // of the allocation
+	addr      netip.Addr    // of the allocation
+	lan       *guestNetwork // of the guest
 	mtu       int
-	before    map[string]string
+	rec       *record // of this Connect, nil before it is written
+
+	// direct says that the guest takes over the interface of the allocation, and state
+	// how that was before. guest and lan are known only when it was read.
+	direct bool
+	state  *linkState
 }
 
 // newCard checks what the card needs, and changes nothing. The caller closes its
@@ -262,20 +296,23 @@ func (n *Network) newCard(c *virt.CardConfig) (*card, error) {
 	if c.ID == "" || c.Name == "" {
 		return nil, errors.New("a card needs the ID of its VM and a name")
 	}
-	if c.Mode != virt.CardTranslated {
+	if c.Mode != virt.CardTranslated && c.Mode != virt.CardDirect {
 		return nil, fmt.Errorf("a card cannot have the network mode %q", c.Mode)
 	}
-	if c.Interface == "" || c.Interface == guestInterface {
+	if c.Interface == "" || c.Interface == guestInterface || c.Interface == bridgeInterface {
 		return nil, fmt.Errorf("%q cannot be the interface of an allocation", c.Interface)
 	}
-	k := &card{Network: n, config: c}
+	k := &card{Network: n, config: c, direct: c.Mode == virt.CardDirect}
 	k.tap, k.pair = deviceNames(c.ID, c.Name)
 
-	hw, err := net.ParseMAC(c.MAC)
-	if err != nil || len(hw) != len(k.guest) || hw[0]&1 != 0 || mac(hw) == (mac{}) || mac(hw) == gatewayMAC {
-		return nil, fmt.Errorf("%q cannot be the MAC of a card", c.MAC)
+	if !k.direct { // else it has the MAC of the interface
+		hw, err := net.ParseMAC(c.MAC)
+		if err != nil || len(hw) != len(k.guest) || hw[0]&1 != 0 || mac(hw) == (mac{}) || mac(hw) == gatewayMAC {
+			return nil, fmt.Errorf("%q cannot be the MAC of a card", c.MAC)
+		}
+		k.guest = mac(hw)
+		k.lan = &guestNetwork{addr: guestAddr, own: []netip.Addr{guestAddr.Addr()}, gateway: gatewayAddr.Addr()}
 	}
-	k.guest = mac(hw)
 	for _, a := range c.Addresses {
 		if addr := a.Addr().Unmap(); addr.Is4() {
 			k.addr = addr
@@ -286,16 +323,20 @@ func (n *Network) newCard(c *virt.CardConfig) (*card, error) {
 		return nil, errors.New("the allocation has no IPv4 address")
 	}
 
-	k.network, err = ns.GetNS(c.Network)
+	network, err := ns.GetNS(c.Network)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open the network of the allocation: %w", err)
 	}
+	k.network = network
 	err = k.inside(func(h *netlink.Handle) error {
 		link, err := h.LinkByName(c.Interface)
 		if err != nil {
 			return fmt.Errorf("failed to find %s in the network of the allocation: %w", c.Interface, err)
 		}
 		k.mtu = link.Attrs().MTU
+		if k.direct {
+			return checkDirect(link)
+		}
 		return nil
 	})
 	if err != nil {
@@ -312,17 +353,24 @@ func (k *card) card() virt.Card {
 // steps returns the way to a card that works. The record comes first. The rules are
 // there before a frame can pass, and the guest is reached last.
 func (k *card) steps() []step {
-	return []step{
+	inside := []step{{"set up " + guestInterface, k.setUpInside}}
+	if k.direct {
+		inside = []step{
+			{"free the interface of the allocation", k.freeInterface},
+			{"join the guest to the network", k.joinInside},
+		}
+	}
+	return slices.Concat([]step{
 		{"write down how the network is", k.writeRecord},
 		{"make the tap", k.addTap},
 		{"make the pair of interfaces", k.addPair},
 		{"join the tap and the pair", k.redirect},
 		{"write the rules of the network", k.addRules},
 		{"change the settings of the network", k.changeSettings},
-		{"set up " + guestInterface, k.setUpInside},
+	}, inside, []step{
 		{"answer DHCP", k.serve},
 		{"set up the interfaces of the host", k.setUpOutside},
-	}
+	})
 }
 
 func (k *card) connect(ctx context.Context) error {
@@ -333,6 +381,9 @@ func (k *card) connect(ctx context.Context) error {
 		if err := s.do(); err != nil {
 			return fmt.Errorf("failed to %s: %w", s.name, err)
 		}
+	}
+	if err := k.waitUntilUp(ctx); err != nil {
+		return err
 	}
 	return ctx.Err() // nobody takes the card any more
 }
@@ -345,7 +396,7 @@ func (n *Network) disconnectSteps(id virt.VMID, card, network string, rec *recor
 		network = rec.Network
 	}
 	// Each step also works if it was done already.
-	return []step{
+	return slices.Concat([]step{
 		{"end the answers to DHCP", func() error {
 			if s, ok := n.servers[tap]; ok {
 				s.close() // it also keeps the namespace
@@ -354,19 +405,25 @@ func (n *Network) disconnectSteps(id virt.VMID, card, network string, rec *recor
 			return nil
 		}},
 		{"remove the interfaces", func() error { return n.removeLinks(pair, tap) }},
-		{"put the network of the allocation back", func() error { return n.putBack(network, rec) }},
+	}, n.putBackSteps(id, card, network, rec), []step{
 		{"remove the record", func() error { return n.records.remove(id, card) }},
-	}
+	})
 }
 
-// disconnect takes away what is there of a card.
-func (n *Network) disconnect(id virt.VMID, card, network string) error {
+// disconnect takes away what is there of a card. conn can be nil. It is only for a record
+// that nobody can read. If there is none, everything is as it was already.
+func (n *Network) disconnect(id virt.VMID, card, network string, conn *virt.Connection) error {
 	rec, err := n.records.read(id, card)
 	if errors.Is(err, errForeign) {
 		return err
 	}
+	if err != nil && conn != nil {
+		n.log.Warn("cannot read the record of a card, its connection can have a copy", "vm", id, "error", err)
+		rec, err = copyOf(conn)
+	}
 	if err != nil {
-		// The names are known without it. Only the settings stay as they are.
+		// The names are known without it. Only what the card changed in the network of the
+		// allocation stays as it is.
 		n.log.Warn("cannot read how the network of a VM was before", "vm", id, "error", err)
 	}
 	var taken error
@@ -383,10 +440,9 @@ func (n *Network) disconnect(id virt.VMID, card, network string) error {
 	return taken
 }
 
-// putBack removes the rules of a card from the network of its allocation, and gives the
-// settings the values that they had. It does nothing if the network is not there any
-// more, or if it is another one with the same path.
-func (n *Network) putBack(network string, rec *record) error {
+// inPlace calls f in the network of a card that is gone. It does not call it if that
+// network is not there any more, or if it is another one with the same path.
+func (n *Network) inPlace(network string, rec *record, f func(network ns.NetNS, h *netlink.Handle) error) error {
 	if network == "" {
 		return nil
 	}
@@ -409,13 +465,7 @@ func (n *Network) putBack(network string, rec *record) error {
 		if !isNotFound(err) {
 			return err
 		}
-		if err := removeRules(netNS); err != nil {
-			return err
-		}
-		if rec == nil {
-			return nil
-		}
-		return n.restoreSettings(rec.Before)
+		return f(netNS, h)
 	})
 }
 
@@ -481,15 +531,22 @@ func networkCookie() (uint64, error) {
 }
 
 func (k *card) writeRecord() error {
-	return k.inside(func(*netlink.Handle) error {
+	return k.inside(func(h *netlink.Handle) error {
 		where, err := k.place()
 		if err != nil {
 			return err
 		}
-		if k.before, err = k.readSettings(); err != nil {
+		before, err := k.readSettings()
+		if err != nil {
 			return err
 		}
-		return k.records.write(&record{ID: k.config.ID, Card: k.config.Name, Network: k.config.Network,
-			Where: where, Before: k.before})
+		if k.direct {
+			if err := k.readInterface(h); err != nil {
+				return err
+			}
+		}
+		k.rec = &record{ID: k.config.ID, Card: k.config.Name, Network: k.config.Network,
+			Where: where, Before: before, Interface: k.state}
+		return k.records.write(k.rec)
 	})
 }

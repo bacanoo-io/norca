@@ -18,12 +18,15 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// tableName is the name of both tables of a card.
+// tableName is the name of all tables of a card.
 const tableName = "norca_vm"
 
 var (
 	senderTable    = &nftables.Table{Name: tableName, Family: nftables.TableFamilyNetdev}
 	translateTable = &nftables.Table{Name: tableName, Family: nftables.TableFamilyINet}
+	bridgeTable    = &nftables.Table{Name: tableName, Family: nftables.TableFamilyBridge}
+
+	allTables = []*nftables.Table{senderTable, translateTable, bridgeTable}
 )
 
 // The names of the counters say what was dropped.
@@ -32,6 +35,11 @@ const (
 	counterNotIPv4      = "not_ipv4"
 	counterToNamespace  = "to_the_namespace"
 	counterNotForwarded = "not_forwarded"
+
+	// These are only in a network of the operator.
+	counterWrongIPv6   = "wrong_ipv6_sender"
+	counterAsRouter    = "as_a_router"
+	counterNotForGuest = "not_for_the_guest"
 )
 
 // addRules writes all rules of the card. Those that are there are replaced, in one
@@ -41,12 +49,20 @@ func (k *card) addRules() error {
 	if err != nil {
 		return err
 	}
-	for _, table := range []*nftables.Table{senderTable, translateTable} {
+	own := translateTable
+	if k.direct {
+		own = bridgeTable
+	}
+	for _, table := range []*nftables.Table{senderTable, own} {
 		conn.AddTable(table) // nothing if it is there, so that it can be removed
 		conn.DelTable(table)
 	}
 	k.addSenderCheck(conn)
-	k.addTranslation(conn)
+	if k.direct {
+		k.addBridgeRules(conn)
+	} else {
+		k.addTranslation(conn)
+	}
 	return conn.Flush()
 }
 
@@ -107,7 +123,7 @@ func rulesOf(network ns.NetNS) (*nftables.Conn, error) {
 	return nftables.New(nftables.WithNetNSFd(int(network.Fd())))
 }
 
-// removeRules removes both tables, if they are there.
+// removeRules removes the tables of a card, if they are there.
 func removeRules(network ns.NetNS) error {
 	conn, err := rulesOf(network)
 	if err != nil {
@@ -121,7 +137,7 @@ func removeRules(network ns.NetNS) error {
 		return fmt.Errorf("failed to list the nftables tables: %w", err)
 	}
 	found := false
-	for _, table := range []*nftables.Table{senderTable, translateTable} {
+	for _, table := range allTables {
 		if slices.ContainsFunc(tables, func(t *nftables.Table) bool { return t.Name == table.Name && t.Family == table.Family }) {
 			conn.DelTable(table)
 			found = true

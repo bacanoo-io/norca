@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/netip"
 	"reflect"
 	"slices"
 	"sync"
@@ -111,6 +112,7 @@ func (n *Network) Connect(ctx context.Context, c *virt.CardConfig) (*virt.Connec
 			conn.Restore = map[string]string{"network": network}
 			if c.Mode == virt.CardDirect {
 				conn.Restore["mac"] = pluginMAC(c, network)
+				conn.IPv6, conn.IPv6Gateway = IPv6Of(c)
 			}
 		}
 		conn.Card.MAC = c.MAC
@@ -121,6 +123,19 @@ func (n *Network) Connect(ctx context.Context, c *virt.CardConfig) (*virt.Connec
 		n.cards[key] = conn
 		return &conn, nil
 	})
+}
+
+// IPv6Of returns the IPv6 addresses that this network gives to a card with CardDirect,
+// and their gateway.
+func IPv6Of(c *virt.CardConfig) ([]netip.Prefix, netip.Addr) {
+	if c.Mode != virt.CardDirect {
+		return nil, netip.Addr{}
+	}
+	sum := sha256.Sum256([]byte(c.Network))
+	addr := func(first, last byte) netip.Addr {
+		return netip.AddrFrom16([16]byte{0: 0xfd, 1: first, 2: sum[0], 3: sum[1], 15: last})
+	}
+	return []netip.Prefix{netip.PrefixFrom(addr(0, 2), 64), netip.PrefixFrom(addr(1, 2), 128)}, addr(0, 1)
 }
 
 // pluginMAC is the MAC that the network of an operator gave to the allocation.

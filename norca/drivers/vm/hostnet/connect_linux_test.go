@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -40,6 +41,13 @@ func onlyID(c *virt.CardConfig) *virt.Connection {
 	return &virt.Connection{Config: virt.CardConfig{ID: c.ID}}
 }
 
+func settingsBefore(t *testing.T, conn *virt.Connection) map[string]string {
+	t.Helper()
+	rec, err := copyOf(conn)
+	must.NoError(t, err)
+	return rec.Before
+}
+
 // A guest can be reached and reaches others as a container does.
 func TestConnect_ReachAndReturn(t *testing.T) {
 	h := newTestHost(t)
@@ -50,9 +58,9 @@ func TestConnect_ReachAndReturn(t *testing.T) {
 
 	conn := mustConnect(t, h.network(t), a.config("a", macA))
 	must.Eq(t, virt.Card{Name: "main", Device: conn.Card.Device, MAC: "52:54:00:01:02:03", MTU: testMTU}, conn.Card)
-	must.Eq(t, allocSettings, conn.Restore)
+	must.Eq(t, allocSettings, settingsBefore(t, conn))
 	in(t, a, func(*netlink.Handle) error {
-		for _, s := range slices.Concat(guestSettings, changedSettings) {
+		for _, s := range slices.Concat(guestSettings, translatedSettings) {
 			got, err := os.ReadFile(filepath.Join(h.proc, "sys/net", s.name))
 			if os.IsNotExist(err) && strings.HasPrefix(s.name, "ipv6/") {
 				continue // the kernel has none
@@ -627,7 +635,9 @@ func TestDisconnect_NothingLeft(t *testing.T) {
 		must.Eq(t, before[2], h.files(t))
 		_ = os.Remove(path)
 		// This one could not be put back, so the test does it.
-		must.NoError(t, h.network(t).putBack(pathOf(a), nil))
+		for _, s := range h.network(t).putBackSteps(config.ID, config.Name, pathOf(a), nil) {
+			must.NoError(t, s.do())
+		}
 		h.set(t, a, allocSettings)
 	}
 	isAsBefore(t)
@@ -726,7 +736,7 @@ func TestConnect_NewNetworkWithTheSamePath(t *testing.T) {
 	replace(first)
 	lost := h.network(t)
 	conn := mustConnect(t, lost, config)
-	must.Eq(t, allocSettings, conn.Restore)
+	must.Eq(t, allocSettings, settingsBefore(t, conn))
 	die(lost)
 	replace(second)
 	must.ErrorIs(t, h.network(t).Resume(t.Context(), conn), virt.ErrCardGone)
@@ -741,7 +751,7 @@ func TestConnect_NewNetworkWithTheSamePath(t *testing.T) {
 	config.Addresses = second.config("a", macA).Addresses
 	n := h.network(t)
 	conn = mustConnect(t, n, config)
-	must.Eq(t, other, conn.Restore)
+	must.Eq(t, other, settingsBefore(t, conn))
 	h.guest(t, conn)
 	reaches(t, h.outside, fmt.Sprintf("%s:%d", hostAddr, second.hostPort), "a sees "+outsideAddr)
 	must.NoError(t, n.Disconnect(t.Context(), conn))
@@ -928,6 +938,7 @@ func TestContract(t *testing.T) {
 				h.set(t, a, map[string]string{"ipv4/ip_forward": "1", "ipv4/conf/all/send_redirects": "0", "ipv4/conf/all/accept_redirects": "1"})
 				must.NoError(t, os.Symlink(pathOf(a), network))
 			},
+			IPv6: func(testing.TB, *virt.CardConfig) ([]netip.Prefix, netip.Addr) { return nil, netip.Addr{} },
 		}
 	})
 }
@@ -1050,7 +1061,7 @@ func TestCheck(t *testing.T) {
 	requireRoot(t)
 	features, err := New(testLogger(t), t.TempDir()).Check(t.Context())
 	must.NoError(t, err)
-	must.Eq(t, map[string]bool{string(virt.CardTranslated): true}, features)
+	must.Eq(t, map[string]bool{string(virt.CardTranslated): true, string(virt.CardDirect): true}, features)
 	ended, cancel := context.WithCancel(t.Context())
 	cancel()
 	_, err = New(testLogger(t), t.TempDir()).Check(ended)
@@ -1059,11 +1070,12 @@ func TestCheck(t *testing.T) {
 
 // The names of the settings are those that the snapshots of the tests look at.
 func TestChangedSettings(t *testing.T) {
-	for _, s := range changedSettings {
+	for _, s := range translatedSettings {
 		must.MapContainsKey(t, allocSettings, s.name)
 		must.False(t, strings.HasPrefix(s.name, "/"))
 	}
 	// The kernel sets others with it.
-	must.Eq(t, "ipv4/ip_forward", changedSettings[0].name)
-	must.MapLen(t, len(changedSettings), allocSettings)
+	must.Eq(t, "ipv4/ip_forward", translatedSettings[0].name)
+	must.Eq(t, "ipv4/ip_forward", directSettings[0].name)
+	must.MapLen(t, len(translatedSettings), allocSettings)
 }
