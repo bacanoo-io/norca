@@ -212,12 +212,13 @@ func (c *ObjectApplyCommand) Run(args []string) int {
 		return 1
 	}
 
-	out, _, err := client.Objects().Apply(obj, &api.ObjectWriteOptions{CAS: cas, DryRun: dryRun}, nil)
+	out, meta, err := client.Objects().Apply(obj, &api.ObjectWriteOptions{CAS: cas, DryRun: dryRun}, nil)
 	if err != nil {
 		c.Ui.Error(fmt.Sprintf("Error applying object: %s", objectWriteErrorHint(err)))
 		return 1
 	}
 
+	c.warnOfObject(meta)
 	ref := out.KindRef() + "/" + out.Name
 	if dryRun {
 		c.Ui.Output(fmt.Sprintf("Object %q is valid (dry run, nothing was written):\n", ref))
@@ -227,6 +228,13 @@ func (c *ObjectApplyCommand) Run(args []string) int {
 	c.Ui.Output(fmt.Sprintf("Successfully applied object %q (generation %d, modify index %d)!",
 		ref, out.Generation, out.ModifyIndex))
 	return 0
+}
+
+// warnOfObject shows the warnings of the servers for the write of an object.
+func (m *Meta) warnOfObject(meta *api.WriteMeta) {
+	if meta != nil && len(meta.Warnings) > 0 {
+		m.Ui.Warn(m.FormatWarnings("Object", strings.Join(meta.Warnings, "\n")))
+	}
 }
 
 // ObjectListCommand lists the objects of a kind.
@@ -747,11 +755,12 @@ func (c *ObjectDeleteCommand) Run(args []string) int {
 	}
 
 	opts := &api.ObjectWriteOptions{CAS: cas, DryRun: dryRun, Propagation: propagation}
-	obj, _, err := client.Objects().Delete(group, kindName, args[1], opts, nil)
+	obj, meta, err := client.Objects().Delete(group, kindName, args[1], opts, nil)
 	if err != nil {
 		c.Ui.Error(fmt.Sprintf("Error deleting object: %s", objectWriteErrorHint(err)))
 		return 1
 	}
+	c.warnOfObject(meta)
 	ref := args[0] + "/" + args[1]
 	if dryRun {
 		c.Ui.Output(fmt.Sprintf("Object %q can be deleted (dry run, nothing was deleted)", ref))

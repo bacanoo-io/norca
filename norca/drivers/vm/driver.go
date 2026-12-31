@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	"github.com/hashicorp/go-hclog"
 
 	"github.com/bacanoo-io/norca/norca/client/lib/cpustats"
+	"github.com/bacanoo-io/norca/norca/client/lib/fifo"
 	"github.com/bacanoo-io/norca/norca/drivers/shared/eventer"
 	"github.com/bacanoo-io/norca/norca/drivers/vm/store"
 	"github.com/bacanoo-io/norca/norca/drivers/vm/virt"
@@ -57,6 +59,7 @@ var (
 	_ drivers.ReadinessReporter = (*Driver)(nil)
 	_ drivers.LeftoverStopper   = (*Driver)(nil)
 	_ drivers.StrayStopper      = (*Driver)(nil)
+	_ drivers.ConsoleOpener     = (*Driver)(nil)
 )
 
 // openFunc returns the host. It does not need a hypervisor that answers.
@@ -98,6 +101,8 @@ type times struct {
 	call      time.Duration // the limit of a call to the host that is quick
 	agent     time.Duration // the limit of a call to the guest agent
 	start     time.Duration // the limit of a step of a start
+	console   time.Duration // the limit of opening a console, which holds up a stop of the VM
+	output    time.Duration // how long the last output of a console may take to get into the log
 	clean     time.Duration // the limit of what follows a VM that ended
 	image     time.Duration // how long a start waits for the pools after the agent began
 	again     time.Duration // before something that failed is tried again
@@ -111,6 +116,8 @@ var defaultTimes = times{
 	call:      10 * time.Second,
 	agent:     3 * time.Second,
 	start:     2 * time.Minute,
+	console:   2 * time.Second,
+	output:    3 * time.Second,
 	clean:     30 * time.Second,
 	image:     time.Minute,
 	again:     5 * time.Second,
@@ -139,6 +146,7 @@ type Driver struct {
 	openDisks func(c *Config, h *Host, group int, log hclog.Logger) (disks, error)
 	resolvers func() (servers, search []string)
 	step      func(name string) error // called before each step of a start
+	openLog   func(path string) (io.WriteCloser, error)
 
 	work sync.WaitGroup // what runs until ctx ends
 	dirs sync.Mutex     // for making and removing the directory of an allocation
@@ -173,6 +181,7 @@ func New(ctx context.Context, log hclog.Logger, open openFunc) *Driver {
 		openDisks: openStore,
 		resolvers: hostResolvers,
 		step:      func(string) error { return nil },
+		openLog:   fifo.TryOpenWriter,
 		hostOpen:  make(chan struct{}),
 		allOpen:   make(chan struct{}),
 		tasks:     map[string]*task{},

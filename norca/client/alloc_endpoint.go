@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/acl"
+	"github.com/bacanoo-io/norca/norca/client/allocrunner/interfaces"
 	cstructs "github.com/bacanoo-io/norca/norca/client/structs"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
@@ -30,6 +31,7 @@ type Allocations struct {
 func NewAllocationsEndpoint(c *Client) *Allocations {
 	a := &Allocations{c: c}
 	a.c.streamingRpcs.Register("Allocations.Exec", a.exec)
+	a.c.streamingRpcs.Register("Allocations.Console", a.console)
 	a.c.streamingRpcs.Register(cstructs.AllocSnapshotRPCMethod, a.snapshot)
 	return a
 }
@@ -259,49 +261,9 @@ func (a *Allocations) execImpl(encoder *codec.Encoder, decoder *codec.Decoder, e
 		return pointer.Of(int64(400)), errors.New("command is not present")
 	}
 
-	capabilities, err := ar.GetTaskDriverCapabilities(req.Task)
-	if err != nil {
-		code := pointer.Of(int64(500))
-		if nstructs.IsErrUnknownAllocation(err) {
-			code = pointer.Of(int64(404))
-		}
-
+	if code, err := a.checkTaskLogin(ar, aclObj, req.Task, req.QueryOptions.AuthToken,
+		"Alloc.CheckExecBoundPolicies", "exec"); err != nil {
 		return code, err
-	}
-
-	// check node access
-	if aclObj != nil && capabilities.FSIsolation == drivers.FSIsolationNone {
-		exec := aclObj.AllowNsOp(alloc.Namespace, acl.NamespaceCapabilityAllocNodeExec)
-		if !exec {
-			return nil, nstructs.ErrPermissionDenied
-		}
-	}
-
-	// check the ACL policies bound to the allocation's job
-	if aclObj != nil && !aclObj.IsManagement() {
-		if code, err := a.checkExecBoundPolicies(alloc, req.QueryOptions.AuthToken); err != nil {
-			return code, err
-		}
-	}
-
-	allocState, err := a.c.GetAllocState(req.AllocID)
-	if err != nil {
-		code := pointer.Of(int64(500))
-		if nstructs.IsErrUnknownAllocation(err) {
-			code = pointer.Of(int64(404))
-		}
-
-		return code, err
-	}
-
-	// Check that the task is there
-	taskState := allocState.TaskStates[req.Task]
-	if taskState == nil {
-		return pointer.Of(int64(400)), fmt.Errorf("unknown task name %q", req.Task)
-	}
-
-	if taskState.StartedAt.IsZero() {
-		return pointer.Of(int64(404)), fmt.Errorf("task %q not started yet.", req.Task)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -324,18 +286,72 @@ func (a *Allocations) execImpl(encoder *codec.Encoder, decoder *codec.Decoder, e
 	return nil, nil
 }
 
-// checkExecBoundPolicies asks the servers whether the bearer token may exec
+// checkTaskLogin checks what exec and the console of a VM have in common, after
+// the right for them: a login at the task gives what the task has. method asks
+// the servers about the policies bound to the job, and login is what an error
+// calls the action. The code goes with the error.
+func (a *Allocations) checkTaskLogin(ar interfaces.AllocRunner, aclObj *acl.ACL, task, token, method, login string) (*int64, error) {
+	alloc := ar.Alloc()
+	capabilities, err := ar.GetTaskDriverCapabilities(task)
+	if err != nil {
+		code := pointer.Of(int64(500))
+		if nstructs.IsErrUnknownAllocation(err) {
+			code = pointer.Of(int64(404))
+		}
+
+		return code, err
+	}
+
+	// check node access
+	if aclObj != nil && capabilities.FSIsolation == drivers.FSIsolationNone {
+		exec := aclObj.AllowNsOp(alloc.Namespace, acl.NamespaceCapabilityAllocNodeExec)
+		if !exec {
+			return nil, nstructs.ErrPermissionDenied
+		}
+	}
+
+	// check the ACL policies bound to the allocation's job
+	if aclObj != nil && !aclObj.IsManagement() {
+		if code, err := a.checkBoundPolicies(alloc, token, method, login); err != nil {
+			return code, err
+		}
+	}
+
+	allocState, err := a.c.GetAllocState(alloc.ID)
+	if err != nil {
+		code := pointer.Of(int64(500))
+		if nstructs.IsErrUnknownAllocation(err) {
+			code = pointer.Of(int64(404))
+		}
+
+		return code, err
+	}
+
+	// Check that the task is there
+	taskState := allocState.TaskStates[task]
+	if taskState == nil {
+		return pointer.Of(int64(400)), fmt.Errorf("unknown task name %q", task)
+	}
+
+	if taskState.StartedAt.IsZero() {
+		return pointer.Of(int64(404)), fmt.Errorf("task %q not started yet.", task)
+	}
+	return nil, nil
+}
+
+// checkBoundPolicies asks the servers whether the bearer token may exec
 // into the allocation as far as the ACL policies bound to its job go (review
 // finding JOG-14). A command run in a task sees the task's environment and
 // secrets directory, and with them its workload identity token and the
 // policies bound to the job; only the servers know those policies and the
 // token's roles. So every exec with a token that isn't management asks
-// Alloc.CheckExecBoundPolicies, whichever way the exec reached the client,
+// Alloc.CheckExecBoundPolicies, whichever way the exec reached the client (the
+// console of a VM has a method of its own, for the same reason),
 // and nothing is cached: a policy bound or a role changed a moment ago
 // counts. When the servers can't answer, the exec is refused (fail closed),
 // even into an allocation whose job has no bound policies: the client
 // doesn't know which ones have.
-func (a *Allocations) checkExecBoundPolicies(alloc *nstructs.Allocation, bearerToken string) (*int64, error) {
+func (a *Allocations) checkBoundPolicies(alloc *nstructs.Allocation, bearerToken, method, login string) (*int64, error) {
 	args := nstructs.AllocSpecificRequest{
 		AllocID: alloc.ID,
 		QueryOptions: nstructs.QueryOptions{
@@ -345,7 +361,7 @@ func (a *Allocations) checkExecBoundPolicies(alloc *nstructs.Allocation, bearerT
 		},
 	}
 	var reply nstructs.GenericResponse
-	err := a.c.RPC("Alloc.CheckExecBoundPolicies", &args, &reply)
+	err := a.c.RPC(method, &args, &reply)
 
 	// Client.RPC returns nil without asking when the client shuts down.
 	select {
@@ -363,7 +379,7 @@ func (a *Allocations) checkExecBoundPolicies(alloc *nstructs.Allocation, bearerT
 	if nstructs.IsErrPermissionDenied(err) {
 		return pointer.Of(int64(403)), err
 	}
-	return nil, fmt.Errorf("exec needs the servers to check the ACL policies bound to the job of allocation %q, and they could not: %w", alloc.ID, err)
+	return nil, fmt.Errorf("%s needs the servers to check the ACL policies bound to the job of allocation %q, and they could not: %w", login, alloc.ID, err)
 }
 
 // newExecStream returns a new exec stream as expected by drivers that interpolate with RPC streaming format.

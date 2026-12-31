@@ -665,6 +665,46 @@ func (ai *AuthenticatedIdentity) String() string {
 	return ai.TLSName + ":" + ai.RemoteIP.String()
 }
 
+// AuditFields returns the key/value pairs of who made a call, for an audit
+// record.
+func (ai *AuthenticatedIdentity) AuditFields() []any {
+	kv := []any{"identity", ai.auditName()}
+	if ai == nil {
+		return kv
+	}
+	if tok := ai.ACLToken; tok != nil {
+		kv = append(kv, "accessor_id", tok.AccessorID, "token_name", tok.Name)
+	}
+	if c := ai.Claims; c != nil {
+		kv = append(kv, "alloc_id", c.AllocationID, "job_id", c.JobID, "namespace", c.Namespace, "task", c.TaskName)
+	}
+	if ai.RemoteIP != nil {
+		kv = append(kv, "remote_ip", ai.RemoteIP.String())
+	}
+	return kv
+}
+
+// auditName names the caller as AuthenticatedIdentity.String does,
+// except for an identity with neither a token, claims, a client ID, a TLS
+// name nor a remote address (an in-process call with ACLs disabled), which
+// String would render as ":<nil>": that caller is "anonymous", and one with
+// only part of the TLS name and address gets the part it has.
+func (ai *AuthenticatedIdentity) auditName() string {
+	if ai == nil || ai.ACLToken != nil || ai.Claims != nil || ai.ClientID != "" {
+		return ai.String()
+	}
+	switch {
+	case ai.TLSName != "" && ai.RemoteIP != nil:
+		return ai.String()
+	case ai.TLSName != "":
+		return "tls:" + ai.TLSName
+	case ai.RemoteIP != nil:
+		return "ip:" + ai.RemoteIP.String()
+	default:
+		return "anonymous"
+	}
+}
+
 func (ai *AuthenticatedIdentity) IsExpired(now time.Time) bool {
 	// Only ACLTokens currently support expiry so return unexpired if there isn't
 	// one.
@@ -6381,6 +6421,9 @@ type PeriodicLaunch struct {
 	ID        string    // ID of the periodic job.
 	Namespace string    // Namespace of the periodic job
 	Launch    time.Time // The last launch time.
+
+	// SkipReason is why the last launch was skipped (PeriodicLaunchSkipRequest.Reason).
+	SkipReason string
 
 	// Raft Indexes
 	CreateIndex uint64

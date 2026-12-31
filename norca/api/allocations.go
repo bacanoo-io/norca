@@ -6,10 +6,13 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -112,12 +115,20 @@ func (a *Allocations) Exec(ctx context.Context,
 		stderr = io.Discard
 	}
 
+	commandBytes, err := json.Marshal(command)
+	if err != nil {
+		return -2, fmt.Errorf("failed to marshal command: %w", err)
+	}
+
 	s := &execSession{
-		client:  a.client,
-		alloc:   alloc,
-		task:    task,
-		tty:     tty,
-		command: command,
+		client: a.client,
+		alloc:  alloc,
+		action: "exec",
+		params: map[string]string{
+			"tty":     strconv.FormatBool(tty),
+			"task":    task,
+			"command": string(commandBytes),
+		},
 
 		stdin:  stdin,
 		stdout: stdout,

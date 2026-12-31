@@ -156,6 +156,8 @@ type vmConfig struct {
 	*structs.VMTaskConfig
 	Pool     string
 	UserData string // the path of a file in the directory of the task
+
+	ConsoleLog bool // the output of the console goes to the log of the task
 }
 
 // readTaskConfig reads the config of a task that starts. The client has replaced its
@@ -194,5 +196,6 @@ func readJobConfig(raw map[string]any) (*vmConfig, error) {
 	c := &vmConfig{VMTaskConfig: parsed}
 	c.Pool, _ = raw["pool"].(string)
 	c.UserData, _ = raw["user_data"].(string)
+	c.ConsoleLog = raw["console_log"] != false // without the key it is on
 	return c, nil
 }

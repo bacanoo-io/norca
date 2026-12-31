@@ -108,6 +108,19 @@ func OpenWriter(path string) (io.WriteCloser, error) {
 	return f, nil
 }
 
+// TryOpenWriter is OpenWriter that returns an error if nobody reads, and does not
+// wait (Norca). Close ends a write that waits for the reader.
+func TryOpenWriter(path string) (io.WriteCloser, error) {
+	if path == os.DevNull {
+		return OpenWriter(path)
+	}
+	f, err := open(path, unix.O_WRONLY|unix.O_NONBLOCK)
+	if err != nil {
+		return nil, err
+	}
+	return f, nil
+}
+
 // ReleaseReader ends the wait of a reader for a writer that does not come: it opens
 // the fifo for writing and closes it again, so the reader gets what is left and then
 // the end (Norca). It does not wait, and returns an error when nobody reads. With

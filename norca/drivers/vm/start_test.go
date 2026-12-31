@@ -137,7 +137,7 @@ func TestStart_GivenUp(t *testing.T) {
 		release()
 		must.Eq(t, virt.PhaseRunning, (<-events).State.Phase)
 		h.Fail("Remove", nil)
-		time.Sleep(2 * a.times.list)
+		pass(2 * a.times.list)
 		h.mustBeClean(t)
 	})
 }
@@ -424,7 +424,7 @@ func TestStart_Queue(t *testing.T) {
 				done <- err
 			}()
 		}
-		time.Sleep(time.Second)
+		pass(time.Second)
 		must.Eq(t, before+2, h.Calls("Start"))
 		begin := time.Now()
 		must.NoError(t, a.StopTask(running.ID, time.Minute, ""))

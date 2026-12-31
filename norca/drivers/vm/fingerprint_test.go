@@ -198,7 +198,7 @@ func TestFingerprint_OtherNode(t *testing.T) {
 		must.NoError(t, err)
 		old := virt.Info{ID: "norca-old-vm", Owner: virt.Owner{NodeID: "old"}}
 		h.SetOthers(old, old, old, old, old)
-		time.Sleep(2 * a.times.list)
+		pass(2 * a.times.list)
 		fp := a.fingerprint(t.Context(), map[string]string{})
 		must.Eq(t, drivers.HealthStateHealthy, fp.Health)
 		must.StrContains(t, fp.HealthDescription, "norca-old-vm")
@@ -266,7 +266,7 @@ func TestSetConfig_Again(t *testing.T) {
 		config := &base.Config{AgentConfig: &base.AgentConfig{Driver: &base.ClientDriverConfig{NodeID: "node", StateDir: "/state"}}}
 		must.NoError(t, base.MsgPackEncode(&config.PluginConfig, &h.config))
 		must.NoError(t, a.SetConfig(config))
-		time.Sleep(time.Minute)
+		pass(time.Minute)
 	})
 }
 
@@ -291,7 +291,7 @@ func TestDriver_HostOpensLater(t *testing.T) {
 				must.NoError(t, d.SetConfig(config))
 				fp := d.fingerprint(ctx, map[string]string{})
 				must.Eq(t, drivers.HealthStateUnhealthy, fp.Health)
-				time.Sleep(2 * time.Minute)
+				pass(2 * time.Minute)
 				fp = d.fingerprint(ctx, map[string]string{})
 				must.Eq(t, works, fp.Health == drivers.HealthStateHealthy, must.Sprint(fp.HealthDescription))
 				cancel()
@@ -370,7 +370,7 @@ func TestTaskStats(t *testing.T) {
 
 		// A host that does not answer leaves a gap.
 		h.Fail("Usage", errTest)
-		time.Sleep(25 * time.Second)
+		pass(25 * time.Second)
 		h.Fail("Usage", nil)
 		begin := time.Now()
 		must.NotNil(t, <-usages)

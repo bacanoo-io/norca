@@ -108,6 +108,7 @@ func TestExcludeHTTP(t *testing.T) {
 		{"/v1/client/fs/stream/abc", "/v1/client/fs/", true},
 		{"/v1/client/fs/ls/abc", "/v1/client/fs/", false},
 		{"/v1/client/allocation/abc/exec", "/v1/client/allocation/", true},
+		{"/v1/client/allocation/abc/console?task=vm", "/v1/client/allocation/", true},
 		{"/v1/client/allocation/abc/stats", "/v1/client/allocation/", false},
 		{"/v1/jobs?index=12", "/v1/jobs", true},
 		{"/v1/jobs?index=0", "/v1/jobs", false},

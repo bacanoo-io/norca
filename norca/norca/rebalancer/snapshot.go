@@ -56,6 +56,7 @@ const (
 	pinCSISingle            = "a CSI volume with single-node or single-writer access"
 	pinCSIRequestedTopology = "a CSI volume with requested topologies only"
 	pinClientUnknown        = "client status unknown"
+	pinBlockedVMImage       = "the image of a VM is blocked, so it would not start again"
 )
 
 // singleNodeAccessMode is the prefix of the CSI access modes that allow a
@@ -251,6 +252,8 @@ type viewBuilder struct {
 	schedRead  bool
 	nodeGroups []nodeGroup
 	groupsRead bool
+
+	blockedImages map[string]bool // the digests that a VMStore blocks, nil before they are read
 }
 
 // nodeGroup is a NodeGroup object that covers its pool x datacenter.
@@ -668,10 +671,10 @@ func (b *viewBuilder) cooldownUntil(n *structs.Node) (time.Time, bool) {
 // pin returns the first thing that ties a to its node, "" for none: the
 // pins of its group in the version it runs, then in the current version,
 // then a client status of unknown. Within a version: RebalancePins, then
-// CSI volumes by volume name.
+// CSI volumes by volume name, then a blocked image of a VM.
 //
 // Only what the simulation cannot check is a pin: that data, or knowledge
-// about data, is on the node. Ports, devices, constraints and the separate
+// about data, is on the node, or that no node starts the replacement. Ports, devices, constraints and the separate
 // and colocate rules are checked on each target.
 func (b *viewBuilder) pin(a *Alloc) (string, error) {
 	current, err := b.job(a.Namespace, a.JobID)
@@ -696,11 +699,36 @@ func (b *viewBuilder) pin(a *Alloc) (string, error) {
 		if pin != "" {
 			return pin, nil
 		}
+		blocked, err := b.blockedVMImages()
+		if err != nil {
+			return "", err
+		}
+		if tg.HasVMImage(blocked) {
+			return pinBlockedVMImage, nil
+		}
 	}
 	if a.Raw.ClientStatus == structs.AllocClientStatusUnknown {
 		return pinClientUnknown, nil
 	}
 	return "", nil
+}
+
+// blockedVMImages returns the digests of the images that no VM may start from.
+func (b *viewBuilder) blockedVMImages() (map[string]bool, error) {
+	if b.blockedImages != nil {
+		return b.blockedImages, nil
+	}
+	iter, err := b.s.CustomObjects(nil, structs.VMGroup, structs.VMStoreKind, structs.AllNamespacesSentinel, state.SortDefault)
+	if err != nil {
+		return nil, fmt.Errorf("rebalancer: reading the blocked images: %w", err)
+	}
+	b.blockedImages = map[string]bool{}
+	for raw := iter.Next(); raw != nil; raw = iter.Next() {
+		for _, digest := range structs.BlockedVMImages(raw.(*structs.CustomObject)) {
+			b.blockedImages[digest] = true
+		}
+	}
+	return b.blockedImages, nil
 }
 
 // csiPin returns the pin of the CSI volumes of tg:

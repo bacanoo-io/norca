@@ -6,6 +6,7 @@
 package fifo
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/shoenig/test/must"
+	"github.com/shoenig/test/wait"
 	"golang.org/x/sys/unix"
 )
 
@@ -94,4 +96,56 @@ func TestOpenWriter_DevNull(t *testing.T) {
 	_, err = w.Write([]byte("x"))
 	must.NoError(t, err)
 	must.NoError(t, w.Close())
+}
+
+// TryOpenWriter waits for no reader, and Close ends a write that nobody takes.
+func TestTryOpenWriter(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "alloc", "logs", "web")
+	must.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	_, err := TryOpenWriter(path)
+	must.ErrorIs(t, err, os.ErrNotExist)
+	openReader, err := CreateAndRead(path)
+	must.NoError(t, err)
+	_, err = TryOpenWriter(path)
+	must.ErrorIs(t, err, unix.ENXIO)
+
+	readers := make(chan io.ReadCloser, 1)
+	go func() {
+		reader, err := openReader()
+		if err != nil {
+			t.Error(err)
+		}
+		readers <- reader
+	}()
+	var writer io.WriteCloser
+	must.Wait(t, wait.InitialSuccess(wait.ErrorFunc(func() (err error) {
+		writer, err = TryOpenWriter(path)
+		return err
+	}), wait.Timeout(10*time.Second), wait.Gap(time.Millisecond)))
+	reader := <-readers
+	defer reader.Close()
+	_, err = io.WriteString(writer, "text")
+	must.NoError(t, err)
+	got := make([]byte, 4)
+	_, err = io.ReadFull(reader, got)
+	must.NoError(t, err)
+	must.Eq(t, "text", string(got))
+
+	stuck := make(chan error, 1)
+	go func() {
+		_, err := writer.Write(make([]byte, 1024*1024)) // more than a fifo holds
+		stuck <- err
+	}()
+	time.Sleep(50 * time.Millisecond)
+	must.NoError(t, writer.Close())
+	select {
+	case err := <-stuck:
+		must.ErrorIs(t, err, os.ErrClosed)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the write does not end")
+	}
+
+	writer, err = TryOpenWriter(os.DevNull)
+	must.NoError(t, err)
+	must.NoError(t, writer.Close())
 }

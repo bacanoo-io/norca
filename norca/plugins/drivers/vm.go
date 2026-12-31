@@ -5,6 +5,8 @@ package drivers
 
 import (
 	"context"
+	"errors"
+	"io"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
@@ -16,6 +18,10 @@ type ImagePreparer interface {
 	// PrepareImage loads the image of the task if the host does not have it. The client
 	// calls it before each start, but not when it attaches to a task that runs. It returns
 	// soon after ctx ends: the client waits for it when the task is killed.
+	//
+	// The image stays on the host for at least 10 minutes then, also if no task uses it: the
+	// client can ask the servers once more before it starts the task. If that takes too long,
+	// it calls PrepareImage again.
 	//
 	// After an error the restart policy of the task decides, unless the error says that a
 	// new try cannot help (structs.NewRecoverableError with false). So an error of Source is
@@ -31,8 +37,10 @@ type ImageRequest struct {
 	// must not change it.
 	Config map[string]any
 
-	// Source asks the servers where the image is. A driver that has the image does not call
-	// it, so that a start needs no servers then. It can be called at any time and by many
+	// Source returns where the image is. The client has asked the servers for it before it
+	// called PrepareImage, so it returns at once. It has an error if they do not give the
+	// address of this image any more: a driver that has the image starts the task all the
+	// same, so it calls Source only to load. It can be called at any time and by many
 	// callers at once, also after PrepareImage returned.
 	//
 	// The address in the answer can hold a password. It must not get into an error, a
@@ -64,6 +72,39 @@ type ReadinessReporter interface {
 	// the task. If the time for a deployment runs out, the user reads it in an event, so it is
 	// short and holds nothing secret.
 	TaskReady(taskID string) (bool, error)
+}
+
+// The errors of a ConsoleOpener.
+var (
+	ErrNoConsole    = errors.New("only a VM has a console")
+	ErrConsoleInUse = errors.New("the console is in use")
+	ErrConsoleTaken = errors.New("another client has taken over the console")
+)
+
+// ConsoleOpener is a driver whose tasks have a console, at which a user can log in. It is no
+// part of the protocol of external driver plugins.
+type ConsoleOpener interface {
+	// OpenConsole returns the console of a task that runs. ctx is for the opening only. One
+	// client at a time has it. A second one gets ErrConsoleInUse, unless it takes over: then
+	// the first one gets ErrConsoleTaken when it reads.
+	//
+	// Reading begins with the last output of before. A reader that is slow misses a part of
+	// the output, and a line says so. It gets io.EOF when the VM has ended. Close ends each
+	// call that waits. What was read or written must not get into an error or a log.
+	//
+	// The error is ErrNoConsole if the task cannot have a console, and ErrTaskNotFound if it
+	// does not run.
+	OpenConsole(ctx context.Context, taskID string, takeOver bool) (Console, error)
+}
+
+// Console is what one client has of the console of a VM.
+type Console interface {
+	io.ReadWriteCloser
+
+	// Done is closed when nothing new comes any more, also if nobody reads. Err says why then,
+	// with the error that Read returns after the last output.
+	Done() <-chan struct{}
+	Err() error
 }
 
 // StrayStopper is a driver whose tasks can outlive all that the client knows of them, such as

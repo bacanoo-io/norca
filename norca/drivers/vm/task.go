@@ -29,6 +29,9 @@ type handleState struct {
 	Agent     bool // the guest has an agent, and is ready when that answers
 	Disk      store.RootDisk
 
+	// ConsoleLog says if the output of the console goes to the log of the task.
+	ConsoleLog bool
+
 	// Connection is a virt.Connection as JSON. It is what takes the card away again.
 	Connection []byte
 }
@@ -47,6 +50,9 @@ type task struct {
 	poke chan struct{}
 	done chan struct{} // closed when exit is set
 
+	console *console
+	logged  chan struct{} // closed when nothing more gets into the log
+
 	mu    sync.Mutex
 	state virt.State // the last one that was seen. Unknown is no end
 	ready bool       // the guest agent has answered once
@@ -60,7 +66,8 @@ type task struct {
 }
 
 func newTask(cfg *drivers.TaskConfig, vm handleState, card *virt.Connection) *task {
-	return &task{cfg: cfg, vm: vm, card: card, poke: make(chan struct{}, 1), done: make(chan struct{})}
+	return &task{cfg: cfg, vm: vm, card: card, poke: make(chan struct{}, 1), done: make(chan struct{}),
+		console: newConsole(vm.ConsoleLog && cfg.StdoutPath != ""), logged: make(chan struct{})}
 }
 
 // look lets follow ask for the state of the VM soon.
@@ -214,6 +221,7 @@ func (d *Driver) add(t *task) {
 	d.mu.Unlock()
 	t.look()
 	d.work.Go(func() { d.follow(t) })
+	d.work.Go(func() { d.serveConsole(t) })
 }
 
 // follow looks after one VM until it ends. All that it asks the host is one call after
@@ -233,8 +241,18 @@ func (d *Driver) follow(t *task) {
 	if t.cpu == nil && d.wasReady(host, t) {
 		t.setReady()
 	}
-	isServed, cpu := t.cpu != nil, t.cpu
+	isServed, isNoted, cpu := t.cpu != nil, false, t.cpu
 	var cardAgain, cpuAgain time.Time
+	// Others can have the lock at each tick, for example one that tries every second too. So what
+	// was left out gets its turn when the lock is free.
+	var free <-chan struct{}
+	ifFree := func(f func()) bool {
+		isDone, held := d.ifCurrentNow(t, f)
+		if held != nil {
+			free = held
+		}
+		return isDone
+	}
 	tick := time.NewTicker(d.times.look)
 	defer tick.Stop()
 	for {
@@ -247,18 +265,26 @@ func (d *Driver) follow(t *task) {
 			d.check(host, t)
 			continue
 		case <-tick.C:
+		case <-free:
 		}
+		free = nil
 		if !isServed && !time.Now().Before(cardAgain) {
-			isServed = d.serveCard(host, t)
-			cardAgain = time.Now().Add(d.times.again)
+			var err error
+			if ifFree(func() { err = d.resume(host, t) }) {
+				isServed = d.isServed(t, err)
+				cardAgain = time.Now().Add(d.times.again)
+			}
 		}
 		d.askReady(host, t)
+		if !isNoted && t.isReady() {
+			isNoted = ifFree(func() { d.noteReady(host, t) })
+		}
 		now, isKnown := d.cpuOf(t.cfg)
 		if !isKnown || cpu != nil && slices.Equal(now.Shared, cpu.Shared) || time.Now().Before(cpuAgain) || t.lastState().Phase == virt.PhaseUnknown {
 			continue
 		}
 		var err error
-		if !d.ifCurrentNow(t, func() { err = d.setCPUs(host, t, now) }) {
+		if !ifFree(func() { err = d.setCPUs(host, t, now) }) {
 			continue
 		}
 		if err != nil {
@@ -283,15 +309,15 @@ func (d *Driver) check(host *Host, t *task) {
 	}
 }
 
-// serveCard lets the network serve the card again. It returns true if there is no more to
-// do.
-func (d *Driver) serveCard(host *Host, t *task) bool {
+// resume lets the network serve the card again.
+func (d *Driver) resume(host *Host, t *task) error {
 	ctx, cancel := context.WithTimeout(d.ctx, d.times.call)
 	defer cancel()
-	var err error
-	if !d.ifCurrentNow(t, func() { err = host.Network.Resume(ctx, t.card) }) {
-		return false
-	}
+	return host.Network.Resume(ctx, t.card)
+}
+
+// isServed looks at what resume returned. It returns true if there is no more to do.
+func (d *Driver) isServed(t *task, err error) bool {
 	switch {
 	case err == nil:
 		return true
@@ -325,20 +351,29 @@ func (d *Driver) askReady(host *Host, t *task) {
 	if agent.PingGuest(ctx, t.vm.VMID) != nil {
 		return
 	}
-	// The answer can be that of the next start, if this task has ended since.
-	d.ifCurrentNow(t, func() {
-		// The client stores its handle only once, right after the start. So a file remembers it.
-		if err := writeFile(readyPath(host, t), []byte(t.cfg.ID)); err != nil {
-			d.log.Warn("cannot write down that a guest is ready", "vm", t.vm.VMID, "error", err)
-		}
-		t.setReady()
-	})
+	t.setReady()
 }
 
+// noteReady writes a file for the next agent: the client stores its handle only once, right
+// after the start.
+func (d *Driver) noteReady(host *Host, t *task) {
+	if err := writeFile(readyPath(host, t), []byte(t.cfg.ID)); err != nil {
+		d.log.Warn("cannot write down that a guest is ready", "vm", t.vm.VMID, "error", err)
+	}
+}
+
+// setReady takes the answer of the guest. If the task has ended since it was asked, it can be
+// that of the next start. A task that has not ended still has its VM.
 func (t *task) setReady() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.ready = true
+	t.ready = t.ready || t.exit == nil
+}
+
+func (t *task) isReady() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.ready
 }
 
 // setCPUs gives the VM the cores that it can use now.
@@ -375,7 +410,9 @@ func (d *Driver) TaskReady(id string) (bool, error) {
 	}
 }
 
-// WaitTask sends the end of the task. While nobody knows how the VM is, it has not ended.
+// WaitTask sends the end of the task. While nobody knows how the VM is, it has not ended. The
+// last output of the console gets a short time to come into the log: after the end the client
+// closes that.
 func (d *Driver) WaitTask(ctx context.Context, id string) (<-chan *drivers.ExitResult, error) {
 	t, err := d.taskOf(id)
 	if err != nil {
@@ -386,6 +423,11 @@ func (d *Driver) WaitTask(ctx context.Context, id string) (<-chan *drivers.ExitR
 		defer close(result)
 		select {
 		case <-t.done:
+			select {
+			case <-t.logged:
+			case <-time.After(d.times.output):
+			case <-ctx.Done():
+			}
 			result <- t.exit.Copy()
 		case <-ctx.Done():
 			result <- &drivers.ExitResult{Err: ctx.Err()}

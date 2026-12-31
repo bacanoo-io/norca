@@ -18,6 +18,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/acl"
 	cstructs "github.com/bacanoo-io/norca/norca/client/structs"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
+	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
@@ -34,6 +35,7 @@ func NewClientAllocationsEndpoint(srv *Server) *ClientAllocations {
 
 func (a *ClientAllocations) register() {
 	a.srv.streamingRpcs.Register("Allocations.Exec", a.exec)
+	a.srv.streamingRpcs.Register("Allocations.Console", a.console)
 	a.srv.streamingRpcs.Register(cstructs.AllocSnapshotRPCMethod, a.snapshot)
 }
 
@@ -385,39 +387,9 @@ func (a *ClientAllocations) exec(conn io.ReadWriteCloser) {
 		return
 	}
 
-	authErr := a.srv.Authenticate(nil, &args)
-
-	// Every region is its own cluster: a request for another is refused.
-	if r := args.RequestRegion(); r != a.srv.Region() {
-		handleStreamResultError(errors.New(structs.RegionNotServedMsg(r)), pointer.Of(int64(400)), encoder)
-		return
-	}
-	a.srv.MeasureRPCRate("client_allocations", structs.RateMetricWrite, &args)
-	if authErr != nil {
-		handleStreamResultError(structs.ErrPermissionDenied, nil, encoder)
-		return
-	}
-
-	// Verify the arguments.
-	if args.AllocID == "" {
-		handleStreamResultError(errors.New("missing AllocID"), pointer.Of(int64(400)), encoder)
-		return
-	}
-
-	// Retrieve the allocation
-	snap, err := a.srv.State().Snapshot()
+	snap, alloc, code, err := a.allocOfStream(&args, args.AllocID)
 	if err != nil {
-		handleStreamResultError(err, nil, encoder)
-		return
-	}
-
-	alloc, err := getAlloc(snap, args.AllocID)
-	if structs.IsErrUnknownAllocation(err) {
-		handleStreamResultError(err, pointer.Of(int64(404)), encoder)
-		return
-	}
-	if err != nil {
-		handleStreamResultError(err, nil, encoder)
+		handleStreamResultError(err, code, encoder)
 		return
 	}
 
@@ -439,7 +411,57 @@ func (a *ClientAllocations) exec(conn io.ReadWriteCloser) {
 		return
 	}
 
-	nodeID := alloc.NodeID
+	a.bridgeToNode(conn, encoder, snap, alloc.NodeID, "Allocations.Exec", args)
+}
+
+// streamRequest is the first message of a streaming RPC for an allocation.
+type streamRequest interface {
+	structs.RequestWithIdentity
+	RequestRegion() string
+}
+
+// allocOfStream finds out who sent the request and returns the allocation it is
+// for, with the state it is from. The caller checks the right for it. The code
+// goes with the error.
+func (a *ClientAllocations) allocOfStream(args streamRequest, allocID string) (
+	*state.StateSnapshot, *structs.Allocation, *int64, error) {
+
+	authErr := a.srv.Authenticate(nil, args)
+
+	// Every region is its own cluster: a request for another is refused.
+	if r := args.RequestRegion(); r != a.srv.Region() {
+		return nil, nil, pointer.Of(int64(400)), errors.New(structs.RegionNotServedMsg(r))
+	}
+	a.srv.MeasureRPCRate("client_allocations", structs.RateMetricWrite, args)
+	if authErr != nil {
+		return nil, nil, nil, structs.ErrPermissionDenied
+	}
+
+	// Verify the arguments.
+	if allocID == "" {
+		return nil, nil, pointer.Of(int64(400)), errors.New("missing AllocID")
+	}
+
+	// Retrieve the allocation
+	snap, err := a.srv.State().Snapshot()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	alloc, err := getAlloc(snap, allocID)
+	if structs.IsErrUnknownAllocation(err) {
+		return nil, nil, pointer.Of(int64(404)), err
+	}
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return snap, alloc, nil, nil
+}
+
+// bridgeToNode opens the same streaming RPC at the node, through another
+// server if that one has the connection to the node, sends args to it, and
+// connects both streams until one of them ends. An error goes to encoder.
+func (a *ClientAllocations) bridgeToNode(conn io.ReadWriteCloser, encoder *codec.Encoder,
+	snap *state.StateSnapshot, nodeID, method string, args any) {
 
 	// Make sure Node is valid and new enough to support RPC
 	node, err := snap.NodeByID(nil, nodeID)
@@ -476,7 +498,7 @@ func (a *ClientAllocations) exec(conn io.ReadWriteCloser) {
 		}
 
 		// Get a connection to the server
-		conn, err := a.srv.streamingRpc(srv, "Allocations.Exec")
+		conn, err := a.srv.streamingRpc(srv, method)
 		if err != nil {
 			handleStreamResultError(err, nil, encoder)
 			return
@@ -484,7 +506,7 @@ func (a *ClientAllocations) exec(conn io.ReadWriteCloser) {
 
 		clientConn = conn
 	} else {
-		stream, err := NodeStreamingRpc(state.Session, "Allocations.Exec")
+		stream, err := NodeStreamingRpc(state.Session, method)
 		if err != nil {
 			handleStreamResultError(err, nil, encoder)
 			return

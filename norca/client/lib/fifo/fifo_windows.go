@@ -126,6 +126,13 @@ func OpenWriter(path string) (io.WriteCloser, error) {
 	return winio.DialPipe(path, nil)
 }
 
+// TryOpenWriter is OpenWriter that does not wait long if nobody reads (Norca). Close
+// ends a write that waits for the reader.
+func TryOpenWriter(path string) (io.WriteCloser, error) {
+	timeout := time.Second
+	return winio.DialPipe(path, &timeout)
+}
+
 // ReleaseReader ends the wait of a reader for a writer that does not come: it connects
 // to the pipe and closes the connection, so the reader gets the end (Norca). It returns
 // an error when nobody waits for a writer.

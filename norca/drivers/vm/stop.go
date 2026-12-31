@@ -17,7 +17,7 @@ import (
 // stopOrder says that the VM of a task has to end.
 type stopOrder struct {
 	timeout time.Duration
-	waiting []chan<- error // who wants to know how the next try ends
+	waiting []chan<- error // who wants to know how the next try ends that begins
 }
 
 // StopTask shuts the guest down, and turns the VM off when the time is over. If that fails,
@@ -43,8 +43,10 @@ func (d *Driver) StopTask(id string, timeout time.Duration, _ string) error {
 	}
 }
 
-// orderStop lets the VM of a task end, whatever it takes. The result has the error of the next
-// try that fails. The time of the client counts more than that of the driver.
+// orderStop lets the VM of a task end, whatever it takes. The result has the error of the first
+// try that begins from now on, if it fails. One that goes on already says nothing about now. The
+// time of the client counts more than that of the driver, from the next try on: a shorter one
+// does not cut the try that goes on.
 func (d *Driver) orderStop(t *task, timeout time.Duration, isOfClient bool) <-chan error {
 	failed := make(chan error, 1)
 	t.mu.Lock()
@@ -65,16 +67,13 @@ func (d *Driver) carryOut(t *task) {
 	told := ""
 	for isAgain := false; !t.hasEnded(); isAgain = true {
 		t.mu.Lock()
-		timeout := t.order.timeout
+		timeout, waiting := t.order.timeout, t.order.waiting
+		t.order.waiting = nil
 		t.mu.Unlock()
 		err := d.stop(t, timeout, isAgain)
 		if err == nil {
-			return
+			return // they see that the task has ended
 		}
-		t.mu.Lock()
-		waiting := t.order.waiting
-		t.order.waiting = nil
-		t.mu.Unlock()
 		for _, failed := range waiting {
 			failed <- err
 		}
@@ -136,19 +135,19 @@ func (d *Driver) ifCurrent(ctx context.Context, t *task, f func()) bool {
 	return true
 }
 
-// ifCurrentNow is ifCurrent for work that can wait for its next turn. It does not wait for the
-// lock.
-func (d *Driver) ifCurrentNow(t *task, f func()) bool {
-	unlock, _ := d.tryLock(t.vm.VMID)
+// ifCurrentNow is ifCurrent for work that can wait for its next turn. If somebody has the lock,
+// it returns what is closed when that is over.
+func (d *Driver) ifCurrentNow(t *task, f func()) (isDone bool, held <-chan struct{}) {
+	unlock, held := d.tryLock(t.vm.VMID)
 	if unlock == nil {
-		return false
+		return false, held
 	}
 	defer unlock()
 	if t.hasEnded() {
-		return false
+		return false, nil
 	}
 	f()
-	return true
+	return true, nil
 }
 
 // shutDown ends a VM. Without an error the guest cannot write any more. The caller has the lock
@@ -169,29 +168,35 @@ func (d *Driver) shutDown(ctx context.Context, host *Host, id virt.VMID, timeout
 //
 // The guest can miss the button while it boots, so it is pressed again. A hypervisor that
 // does not answer was not asked, and is asked again soon.
+//
+// The time begins when ask makes its first call. It can have to wait for another call that
+// hangs, and the guest does not lose this time.
 func (d *Driver) askToEnd(ctx context.Context, host *Host, id virt.VMID, hasAgent bool, timeout time.Duration, ask func(ctx context.Context, call func()), ended <-chan struct{}) (virt.State, bool) {
-	limited, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	var press time.Time
-	if agent, ok := host.Hypervisor.(virt.GuestAgent); ok && hasAgent && limited.Err() == nil {
-		ask(limited, func() {
-			asked, cancel := context.WithTimeout(limited, d.times.agent)
-			defer cancel()
-			if agent.ShutdownGuest(asked, id) == nil {
-				press = time.Now().Add(d.times.press)
-			}
-		})
+	limited, cancel := context.WithCancel(ctx)
+	defer func() { cancel() }()
+	var press time.Time // when the button is pressed again
+	request := func(limit time.Duration, call func(context.Context, virt.VMID) error) {
+		if limited.Err() != nil || time.Now().Before(press) {
+			return
+		}
+		asked, cancel := context.WithTimeout(limited, limit)
+		defer cancel()
+		if call(asked, id) == nil {
+			press = time.Now().Add(d.times.press)
+		}
 	}
+	pressButton := func() { request(d.times.call, host.Hypervisor.Shutdown) }
+	ask(ctx, func() {
+		cancel()
+		limited, cancel = context.WithTimeout(ctx, timeout)
+		if agent, ok := host.Hypervisor.(virt.GuestAgent); ok && hasAgent {
+			request(d.times.agent, agent.ShutdownGuest)
+		}
+		pressButton() // if the agent did not take it
+	})
 	for limited.Err() == nil {
 		if !time.Now().Before(press) {
-			ask(limited, func() {
-				asked, cancel := context.WithTimeout(limited, d.times.call)
-				defer cancel()
-				if host.Hypervisor.Shutdown(asked, id) == nil {
-					press = time.Now().Add(d.times.press)
-				}
-			})
+			ask(limited, pressButton)
 		}
 		if state, err := d.stateOf(limited, host, id); isOver(state, err) {
 			if err != nil || state.Phase == virt.PhaseDefined {

@@ -55,6 +55,9 @@ type AllocRunner interface {
 
 	GetTaskEventHandler(taskName string) drivermanager.EventHandler
 	GetTaskExecHandler(taskName string) drivermanager.TaskExecHandler
+	// GetTaskConsole returns the call that opens the console of a VM. The
+	// error is drivers.ErrNoConsole for a task that is none.
+	GetTaskConsole(taskName string) (drivermanager.TaskConsoleOpener, error)
 	GetTaskDriverCapabilities(taskName string) (*drivers.Capabilities, error)
 	StatsReporter() AllocStatsReporter
 	Listener() *cstructs.AllocListener
