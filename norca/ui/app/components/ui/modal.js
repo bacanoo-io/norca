@@ -7,6 +7,8 @@ import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 import { action } from '@ember/object';
 import { guidFor } from '@ember/object/internals';
+import { modifier } from 'ember-modifier';
+import { firstFocus } from 'nomad-ui/modifiers/ui-focus-trap';
 
 /**
  * A modal dialog (Tabler markup, Ember behavior: no Bootstrap JavaScript).
@@ -49,6 +51,20 @@ export default class UiModal extends Component {
   setBusy(isBusy) {
     this.isBlockBusy = isBusy;
   }
+
+  // The button that sends the request is off while it runs, and an element that
+  // is off loses the focus: the keys then go to the page behind. The dialog
+  // itself has the focus for the time.
+  wasBusy = false;
+
+  keepFocus = modifier((dialog, [isBusy]) => {
+    const active = document.activeElement;
+    const isLost = active.disabled || !dialog.contains(active);
+    if (isBusy && isLost) dialog.focus();
+    if (!isBusy && this.wasBusy && (isLost || active === dialog))
+      firstFocus(dialog).focus();
+    this.wasBusy = isBusy;
+  });
 
   get sizeClass() {
     return this.args.size ? `modal-${this.args.size}` : '';

@@ -105,6 +105,35 @@ module('Integration | Component | ui phase 3 additions', function (hooks) {
     assert.dom('[data-test-opener]').isFocused('the focus goes back');
   });
 
+  test('the focus stays in a dialog whose request fails', async function (assert) {
+    this.running = false;
+    this.run = () => this.set('running', true);
+    await render(hbs`
+      <button type="button" data-test-behind>Behind</button>
+      <Ui::Confirm @title="Roll back?" @onConfirm={{this.run}} @onClose={{this.close}} @isRunning={{this.running}} />`);
+
+    await focus('[data-test-confirm-submit]');
+    await click('[data-test-confirm-submit]');
+    assert.dom('[data-test-confirm-submit]').isDisabled();
+    assert.dom('[role="dialog"]').isFocused('while the request runs');
+
+    this.set('running', false);
+    await settled();
+    assert.dom('[data-test-confirm-cancel]').isFocused('after the answer');
+
+    await focus('[role="dialog"]');
+    await triggerKeyEvent('[role="dialog"]', 'keydown', 'Tab', {
+      shiftKey: true,
+    });
+    assert.dom('[data-test-confirm-submit]').isFocused('not the page behind');
+
+    await click('[data-test-confirm-submit]');
+    await focus('[data-test-behind]');
+    this.set('running', false);
+    await settled();
+    assert.dom('[data-test-confirm-cancel]').isFocused();
+  });
+
   test('an editor keeps its dialog open while its change is submitted', async function (assert) {
     this.setProperties({ text: 'a = 2\n', closed: 0 });
     this.setText = (text) => this.set('text', text);

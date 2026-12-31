@@ -20,6 +20,16 @@ export function focusableIn(element) {
   );
 }
 
+// The element that begins with the focus: the first [autofocus] that is not off,
+// else the first focusable one, else the element itself.
+export function firstFocus(element) {
+  return (
+    element.querySelector('[autofocus]:not([disabled])') ||
+    focusableIn(element)[0] ||
+    element
+  );
+}
+
 /**
  * Keeps keyboard focus inside the element while it is rendered (dialogs,
  * the command palette), calls `onEscape` on Escape and gives focus back to
@@ -35,9 +45,7 @@ export default modifier((element, _positional, { onEscape, initialFocus }) => {
 
   const target =
     (initialFocus && element.querySelector(initialFocus)) ||
-    element.querySelector('[autofocus]') ||
-    focusableIn(element)[0] ||
-    element;
+    firstFocus(element);
   if (target === element && !element.hasAttribute('tabindex')) {
     element.setAttribute('tabindex', '-1');
   }
@@ -57,10 +65,11 @@ export default modifier((element, _positional, { onEscape, initialFocus }) => {
     }
     const first = items[0];
     const last = items[items.length - 1];
-    if (event.shiftKey && document.activeElement === first) {
+    const active = document.activeElement;
+    if (event.shiftKey && (active === first || active === element)) {
       event.preventDefault();
       last.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
+    } else if (!event.shiftKey && active === last) {
       event.preventDefault();
       first.focus();
     }
