@@ -17,7 +17,8 @@ import (
 // maxRedirects is the limit of net/http, which a CheckRedirect replaces.
 const maxRedirects = 10
 
-var errRedirects = errors.New("too many redirects")
+// ErrRedirects is the error of a request that is redirected again and again.
+var ErrRedirects = errors.New("too many redirects")
 
 // Of is the origin of a URL, its default port written out.
 func Of(u *url.URL) string {
@@ -36,7 +37,7 @@ func Of(u *url.URL) string {
 // request.
 func CheckRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= maxRedirects {
-		return errRedirects
+		return ErrRedirects
 	}
 
 	if len(via) > 0 && Of(req.URL) != Of(via[0].URL) {

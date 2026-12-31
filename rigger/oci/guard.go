@@ -7,7 +7,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
@@ -225,7 +224,7 @@ func (c *Client) dialContext(ctx context.Context, network, addr string) (net.Con
 	}
 
 	d.Control = func(_, address string, _ syscall.RawConn) error {
-		return c.checkDial(registry, addr, address)
+		return c.checkDial(registry, address)
 	}
 
 	return d.DialContext(ctx, network, addr)
@@ -257,12 +256,12 @@ func (c *Client) recordRegistry(registry string, remote net.Addr) {
 	c.scopes[registry] = scope
 }
 
-// checkDial checks the address a dial of addr, which is not the registry,
+// checkDial checks the address that a dial of another host than the registry
 // resolved to, for a request of the registry at registry.
-func (c *Client) checkDial(registry, addr, address string) error {
+func (c *Client) checkDial(registry, address string) error {
 	ap, err := netip.ParseAddrPort(address)
 	if err != nil {
-		return fmt.Errorf("%w: the address %q: %w", ErrRegistry, address, err)
+		return errAddress
 	}
 
 	scope := scopeOf(ap.Addr())
@@ -271,7 +270,7 @@ func (c *Client) checkDial(registry, addr, address string) error {
 	defer c.mu.Unlock()
 
 	if scope > c.scopes[registry] {
-		return fmt.Errorf("%w: %w: %s leads to %s, which is %s", ErrRegistry, errNearer, registry, addr, ap.Addr())
+		return errNearer
 	}
 
 	return nil

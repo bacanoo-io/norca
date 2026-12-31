@@ -123,12 +123,12 @@ var errDowngrade = errors.New("a redirect leads from https to http")
 // http.
 func checkRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) > 0 && mayBeLocal(req.URL.Hostname()) && !mayBeLocal(via[0].URL.Hostname()) {
-		return fmt.Errorf("%w: %w: a redirect of %s to %s", ErrRegistry, errLocal, via[0].URL.Host, req.URL.Host)
+		return errLocal
 	}
 
 	if len(via) > 0 && !strings.EqualFold(req.URL.Scheme, "https") &&
 		slices.ContainsFunc(via, func(r *http.Request) bool { return strings.EqualFold(r.URL.Scheme, "https") }) {
-		return fmt.Errorf("%w: %w: %s to %s", ErrRegistry, errDowngrade, via[len(via)-1].URL.Host, req.URL.Host)
+		return errDowngrade
 	}
 
 	return sameorigin.CheckRedirect(req, via)
@@ -274,7 +274,7 @@ func (c *Client) do(ctx context.Context, method, host, scope, target string, bod
 	send := func(auth string) (*http.Response, error) {
 		req, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(body))
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w: %s: %w", ErrRegistry, host, errAddress)
 		}
 
 		maps.Copy(req.Header, header)
@@ -283,7 +283,7 @@ func (c *Client) do(ctx context.Context, method, host, scope, target string, bod
 			req.Header.Set("Authorization", auth)
 		}
 
-		return c.http.Do(req)
+		return exchange(c.http, host, req)
 	}
 
 	own, err := ofRegistry(host, target)
@@ -295,7 +295,7 @@ func (c *Client) do(ctx context.Context, method, host, scope, target string, bod
 	// can't ask for them. It does not lead to this machine.
 	if !own {
 		if u, err := url.Parse(target); err == nil && mayBeLocal(u.Hostname()) && !mayBeLocal(hostname(host)) {
-			return nil, fmt.Errorf("%w: %w: %s sends an upload to %s", ErrRegistry, errLocal, host, u.Host)
+			return nil, fmt.Errorf("%w: %s: an upload: %w", ErrRegistry, host, errLocal)
 		}
 
 		return send("")
@@ -361,7 +361,7 @@ func (c *Client) authorize(ctx context.Context, host, challenge, scope string) (
 	case "bearer":
 		return c.token(ctx, host, parseChallenge(params), scope, user, password)
 	default:
-		return "", fmt.Errorf("%w: unknown challenge %q", ErrRegistry, challenge)
+		return "", fmt.Errorf("%w: %s asks for a login of an unknown kind", ErrRegistry, host)
 	}
 }
 
@@ -375,11 +375,11 @@ func tokenService(host, address string) (*url.URL, error) {
 	}
 
 	if realm.Scheme != "https" && (realm.Scheme != "http" || !isLocalhost(realm.Hostname())) {
-		return nil, fmt.Errorf("%w: the token service %s://%s is not https (http is for localhost only)", ErrRegistry, realm.Scheme, realm.Host)
+		return nil, fmt.Errorf("%w: the token service of %s is not https (http is for localhost only)", ErrRegistry, host)
 	}
 
 	if mayBeLocal(realm.Hostname()) && !mayBeLocal(hostname(host)) {
-		return nil, fmt.Errorf("%w: %w: %s names the token service %s://%s", ErrRegistry, errLocal, host, realm.Scheme, realm.Host)
+		return nil, fmt.Errorf("%w: %s: its token service: %w", ErrRegistry, host, errLocal)
 	}
 
 	return realm, nil
@@ -394,7 +394,7 @@ func ofRegistry(host, target string) (bool, error) {
 
 	u, err := url.Parse(target)
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("%w: %s: %w", ErrRegistry, host, errAddress)
 	}
 
 	return sameorigin.Of(u) == sameorigin.Of(base), nil
@@ -431,7 +431,7 @@ func (c *Client) token(ctx context.Context, host string, params map[string]strin
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, realm.String(), nil)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("%w: %s: %w", ErrRegistry, host, errAddress)
 	}
 
 	if user != "" || password != "" {
@@ -443,14 +443,14 @@ func (c *Client) token(ctx context.Context, host string, params map[string]strin
 	hc := *c.http
 	hc.CheckRedirect = noRedirect
 
-	resp, err := hc.Do(req)
+	resp, err := exchange(&hc, host, req)
 	if err != nil {
 		return "", err
 	}
 	defer resp.Body.Close() //nolint:errcheck // read only
 
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("%w: token: %s", ErrRegistry, resp.Status)
+		return "", fmt.Errorf("%w: token: %w", ErrRegistry, statusError(resp.StatusCode))
 	}
 
 	data, err := readlimit.ReadAll(resp.Body, maxTokenBytes)
@@ -468,7 +468,7 @@ func (c *Client) token(ctx context.Context, host string, params map[string]strin
 func bearer(data []byte) (string, error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(data, &fields); err != nil {
-		return "", fmt.Errorf("%w: token: %w", ErrRegistry, err)
+		return "", fmt.Errorf("%w: token: %w", ErrRegistry, errAnswer)
 	}
 
 	for _, name := range []string{"token", "access_token"} {
@@ -479,7 +479,7 @@ func bearer(data []byte) (string, error) {
 
 		var token string
 		if err := json.Unmarshal(raw, &token); err != nil {
-			return "", fmt.Errorf("%w: token: %s: %w", ErrRegistry, name, err)
+			return "", fmt.Errorf("%w: token: %w", ErrRegistry, errAnswer)
 		}
 
 		if token != "" {
@@ -508,6 +508,9 @@ func (c *Client) get(ctx context.Context, repository, path, accept, action strin
 	}
 	defer resp.Body.Close() //nolint:errcheck // read only
 
+	// The query of a next page is of the registry.
+	path, _, _ = strings.Cut(path, "?")
+
 	data, err := readlimit.ReadAll(resp.Body, maxResponseBytes)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: %s%s: %w", ErrRegistry, repository, path, err)
@@ -518,11 +521,11 @@ func (c *Client) get(ctx context.Context, repository, path, accept, action strin
 	}
 
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return nil, nil, fmt.Errorf("%w: %s%s: %s: %w", ErrRegistry, repository, path, resp.Status, ErrDenied)
+		return nil, nil, fmt.Errorf("%w: %s%s: %w: %w", ErrRegistry, repository, path, statusError(resp.StatusCode), ErrDenied)
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, nil, fmt.Errorf("%w: %s%s: %s", ErrRegistry, repository, path, resp.Status)
+		return nil, nil, fmt.Errorf("%w: %s%s: %w", ErrRegistry, repository, path, statusError(resp.StatusCode))
 	}
 
 	return data, resp.Header, nil
@@ -555,7 +558,7 @@ func (c *Client) Tags(ctx context.Context, repository string) ([]string, error) 
 		}
 
 		if err := json.Unmarshal(data, &list); err != nil {
-			return nil, fmt.Errorf("%w: %s: the list of tags: %w", ErrRegistry, repository, err)
+			return nil, fmt.Errorf("%w: %s: the list of tags can't be read", ErrRegistry, repository)
 		}
 
 		if tags = append(tags, list.Tags...); len(tags) > maxTags {
@@ -602,7 +605,7 @@ func nextTags(repository, link string) (string, error) {
 
 	next, err := list.Parse(target)
 	if err != nil || sameorigin.Of(next) != sameorigin.Of(list) || next.Path != list.Path || next.RawQuery == "" {
-		return "", fmt.Errorf("%w: %s: the next page of tags is not of its list: %q", ErrRegistry, repository, target)
+		return "", fmt.Errorf("%w: %s: the next page of tags is not of its list", ErrRegistry, repository)
 	}
 
 	return "?" + next.RawQuery, nil
@@ -651,7 +654,7 @@ func (c *Client) Resolve(ctx context.Context, repository, tag string) (Manifest,
 
 	var m Manifest
 	if err := json.Unmarshal(data, &m); err != nil {
-		return Manifest{}, "", err
+		return Manifest{}, "", fmt.Errorf("%w: %s:%s has no manifest that can be read", ErrRegistry, repository, tag)
 	}
 
 	if m.ArtifactType != ArtifactType || len(m.Layers) != 1 || m.Layers[0].MediaType != LayerType {
@@ -725,7 +728,7 @@ func (c *Client) Push(ctx context.Context, repository string, mod Module, layer 
 	_ = resp.Body.Close()
 
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("%w: manifest: %s", ErrRegistry, resp.Status)
+		return "", fmt.Errorf("%w: manifest: %w", ErrRegistry, statusError(resp.StatusCode))
 	}
 
 	return digestOf(data), nil
@@ -761,7 +764,7 @@ func (c *Client) pushBlob(ctx context.Context, repository string, data []byte) e
 	_ = start.Body.Close()
 
 	if start.StatusCode != http.StatusAccepted {
-		return fmt.Errorf("%w: upload: %s", ErrRegistry, start.Status)
+		return fmt.Errorf("%w: upload: %w", ErrRegistry, statusError(start.StatusCode))
 	}
 
 	target, err := uploadLocation(base+"/blobs/uploads/", start)
@@ -781,7 +784,7 @@ func (c *Client) pushBlob(ctx context.Context, repository string, data []byte) e
 	_ = put.Body.Close()
 
 	if put.StatusCode != http.StatusCreated {
-		return fmt.Errorf("%w: blob: %s", ErrRegistry, put.Status)
+		return fmt.Errorf("%w: blob: %w", ErrRegistry, statusError(put.StatusCode))
 	}
 
 	return nil
@@ -798,7 +801,7 @@ func uploadLocation(requested string, start *http.Response) (*url.URL, error) {
 
 	loc, err := url.Parse(location)
 	if err != nil {
-		return nil, fmt.Errorf("%w: upload: Location: %w", ErrRegistry, err)
+		return nil, fmt.Errorf("%w: upload: %w", ErrRegistry, errAddress)
 	}
 
 	from, err := url.Parse(requested)
