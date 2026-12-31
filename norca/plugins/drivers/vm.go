@@ -88,7 +88,17 @@ type ConsoleOpener interface {
 	//
 	// The error is ErrNoConsole if the task cannot have a console, and ErrTaskNotFound if it
 	// does not run.
-	OpenConsole(ctx context.Context, taskID string, takeOver bool) (io.ReadWriteCloser, error)
+	OpenConsole(ctx context.Context, taskID string, takeOver bool) (Console, error)
+}
+
+// Console is what one client has of the console of a VM.
+type Console interface {
+	io.ReadWriteCloser
+
+	// Done is closed when nothing new comes any more, also if nobody reads. Err says why then,
+	// with the error that Read returns after the last output.
+	Done() <-chan struct{}
+	Err() error
 }
 
 // StrayStopper is a driver whose tasks can outlive all that the client knows of them, such as

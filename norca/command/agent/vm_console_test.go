@@ -4,8 +4,10 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,16 +16,20 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/hashicorp/go-hclog"
+	"github.com/hashicorp/go-msgpack/codec"
 	"github.com/shoenig/test/must"
 	"github.com/shoenig/test/wait"
 
 	"github.com/bacanoo-io/norca/norca/acl"
 	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/norca/ci"
+	cstructs "github.com/bacanoo-io/norca/norca/client/structs"
 	mockdriver "github.com/bacanoo-io/norca/norca/drivers/mock"
 	"github.com/bacanoo-io/norca/norca/helper/pluginutils/catalog"
 	"github.com/bacanoo-io/norca/norca/helper/pluginutils/loader"
+	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/plugins/base"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
 )
@@ -45,6 +51,10 @@ type echoConsole struct {
 	*io.PipeWriter
 }
 
+func (echoConsole) Done() <-chan struct{} { return nil }
+
+func (echoConsole) Err() error { return nil }
+
 func (d echoDriver) PluginInfo() (*base.PluginInfoResponse, error) {
 	info, err := d.DriverPlugin.PluginInfo()
 	if err != nil {
@@ -59,7 +69,7 @@ func (echoDriver) Capabilities() (*drivers.Capabilities, error) {
 	return &drivers.Capabilities{SendSignals: true, FSIsolation: drivers.FSIsolationImage}, nil
 }
 
-func (echoDriver) OpenConsole(_ context.Context, _ string, takeOver bool) (io.ReadWriteCloser, error) {
+func (echoDriver) OpenConsole(_ context.Context, _ string, takeOver bool) (drivers.Console, error) {
 	if !takeOver {
 		return nil, drivers.ErrConsoleInUse
 	}
@@ -123,6 +133,83 @@ func TestVMConsole_HTTP(t *testing.T) {
 		cancel()
 		must.ErrorIs(t, <-ended, context.Canceled)
 	})
+}
+
+// When a console has ended, its connection does not wait for a user who takes nothing. An exec
+// session waits: its user can be somebody who reads page by page.
+func TestStreamToWs_End(t *testing.T) {
+	ci.Parallel(t)
+	const frameLimit = 1000
+	for _, tc := range []struct {
+		name     string
+		endLimit time.Duration
+		send     int // the size of a message of the user
+	}{
+		{"console", 100 * time.Millisecond, 0},
+		{"console, message over the limit", 100 * time.Millisecond, 2 * frameLimit},
+		{"exec", 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ci.Parallel(t)
+			var sent int                 // the messages, until the user takes no more
+			stuck := make(chan struct{}) // closed then
+			stream := func(conn io.ReadWriteCloser) {
+				defer conn.Close()
+				must.NoError(t, codec.NewDecoder(conn, structs.MsgpackHandle).Decode(new(cstructs.AllocConsoleRequest)))
+				encoder := codec.NewEncoder(conn, structs.MsgpackHandle)
+				payload := bytes.Repeat([]byte("x"), 64*1024)
+				for {
+					must.NoError(t, conn.(net.Conn).SetWriteDeadline(time.Now().Add(500*time.Millisecond)))
+					if encoder.Encode(cstructs.StreamErrWrapper{Payload: payload}) != nil {
+						close(stuck)
+						if tc.send > 0 { // the user ends this session
+							must.NoError(t, conn.(net.Conn).SetWriteDeadline(time.Time{}))
+							_, _ = conn.Write(payload)
+						}
+						return
+					}
+					sent++
+				}
+			}
+			ended := make(chan struct{})
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer close(ended)
+				ws, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				ws.SetReadLimit(frameLimit)
+				s := &HTTPServer{logger: testlog.HCLogger(t)}
+				_, _ = s.streamToWs(ws, stream, "test", &cstructs.AllocConsoleRequest{}, tc.endLimit)
+			}))
+			defer srv.Close()
+			conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+			must.NoError(t, err)
+			defer conn.Close()
+			<-stuck
+			if tc.send > 0 {
+				must.NoError(t, conn.WriteMessage(websocket.TextMessage, bytes.Repeat([]byte(" "), tc.send)))
+			}
+
+			if tc.endLimit > 0 {
+				select {
+				case <-ended:
+				case <-time.After(10 * time.Second):
+					t.Error("the connection is still there")
+				}
+				return
+			}
+			time.Sleep(time.Second)
+			got := 0
+			for ; err == nil; got++ {
+				_, _, err = conn.ReadMessage()
+			}
+			must.True(t, websocket.IsCloseError(err, websocket.CloseNormalClosure), must.Sprint(err))
+			<-ended
+			must.Eq(t, sent, got-1)
+		})
+	}
 }
 
 // What is wrong is answered before the connection is one, and a task without a console in it.

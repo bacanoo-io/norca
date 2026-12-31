@@ -544,6 +544,88 @@ func TestHub_OpensAtOnce(t *testing.T) {
 	})
 }
 
+// A console that hangs while it opens does not take the time from the guest that it has to shut
+// down.
+func TestHub_OpeningHangs(t *testing.T) {
+	ci.Parallel(t)
+	bubble(t, func(t *testing.T, h *host) {
+		a := newAgent(t, h)
+		h.Hang("OpenConsole")
+		cfg := newConfig(t, h)
+		a.start(cfg)
+		result := a.wait(cfg.ID)
+		start, before := time.Now(), h.Calls("PowerOff")
+		must.NoError(t, a.StopTask(cfg.ID, 5*time.Second, ""))
+		must.LessEq(t, 3*time.Second, time.Since(start))
+		must.Positive(t, h.Calls("ShutdownGuest"))
+		must.Eq(t, before, h.Calls("PowerOff"))
+		must.Zero(t, mustEnd(t, result).ExitCode)
+	})
+}
+
+// A client can wait for the end without reading, whatever the end is.
+func TestHub_Done(t *testing.T) {
+	ci.Parallel(t)
+	bubble(t, func(t *testing.T, h *host) {
+		a := newAgent(t, h)
+		cfg := newConfig(t, h)
+		a.start(cfg)
+		open := func(takeOver bool) drivers.Console {
+			c, err := a.OpenConsole(t.Context(), cfg.ID, takeOver)
+			must.NoError(t, err)
+			return c
+		}
+		mustBeDone := func(c drivers.Console, want error) {
+			t.Helper()
+			synctest.Wait()
+			select {
+			case <-c.Done():
+				must.ErrorIs(t, c.Err(), want)
+			default:
+				must.NoError(t, want)
+				must.NoError(t, c.Err())
+			}
+		}
+		first := open(false)
+		h.print(t, cfg, "login: ")
+		mustBeDone(first, nil)
+		second := open(true)
+		mustBeDone(first, drivers.ErrConsoleTaken)
+		mustBeDone(second, nil)
+		must.NoError(t, second.Close())
+		mustBeDone(second, io.ErrClosedPipe)
+
+		third := open(false)
+		h.End(vmOf(cfg), virt.ReasonShutdown)
+		mustBeDone(third, io.EOF)
+		text := make([]byte, 100) // what came before the end is still there
+		n, err := third.Read(text)
+		must.NoError(t, err)
+		must.Eq(t, "login: ", string(text[:n]))
+		must.NoError(t, third.Close())
+		mustBeDone(third, io.ErrClosedPipe)
+
+		cfg = newConfig(t, h)
+		a.start(cfg)
+		last := open(false)
+		a.stop()
+		mustBeDone(last, errAgentEnds)
+	})
+
+	// Who comes in the last moment
+	c := newConsole(false)
+	c.finish(io.EOF)
+	user, err := c.open(false)
+	must.NoError(t, err)
+	select {
+	case <-user.Done():
+		must.ErrorIs(t, user.Err(), io.EOF)
+	default:
+		t.Fatal("the end is not seen")
+	}
+	must.NoError(t, user.Close())
+}
+
 // openEnd is a hypervisor whose consoles stay open when the VM ends.
 type openEnd struct {
 	*virttest.Fake

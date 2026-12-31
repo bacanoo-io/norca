@@ -101,6 +101,7 @@ type times struct {
 	call      time.Duration // the limit of a call to the host that is quick
 	agent     time.Duration // the limit of a call to the guest agent
 	start     time.Duration // the limit of a step of a start
+	console   time.Duration // the limit of opening a console, which holds up a stop of the VM
 	output    time.Duration // how long the last output of a console may take to get into the log
 	clean     time.Duration // the limit of what follows a VM that ended
 	image     time.Duration // how long a start waits for the pools after the agent began
@@ -115,6 +116,7 @@ var defaultTimes = times{
 	call:      10 * time.Second,
 	agent:     3 * time.Second,
 	start:     2 * time.Minute,
+	console:   2 * time.Second,
 	output:    3 * time.Second,
 	clean:     30 * time.Second,
 	image:     time.Minute,

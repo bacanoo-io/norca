@@ -34,8 +34,7 @@ var errAgentEnds = errors.New("the agent of the node ends")
 //
 // What it carries can be secret. It goes only to the log of the task and to the user.
 type console struct {
-	input chan []byte   // to the guest. Nobody takes it while the port is not open
-	over  chan struct{} // closed when end is set
+	input chan []byte // to the guest. Nobody takes it while the port is not open
 
 	mu      sync.Mutex
 	data    []byte // the last output
@@ -54,7 +53,7 @@ type consoleReader struct {
 }
 
 func newConsole(withLog bool) *console {
-	c := &console{input: make(chan []byte), over: make(chan struct{}), changed: make(chan struct{})}
+	c := &console{input: make(chan []byte), changed: make(chan struct{})}
 	if withLog {
 		c.log = &consoleReader{}
 	}
@@ -110,7 +109,9 @@ func (c *console) finish(why error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.end = why
-	close(c.over)
+	if c.user != nil {
+		close(c.user.done)
+	}
 	c.change()
 }
 
@@ -146,8 +147,8 @@ func (c *console) readLog(p []byte) int {
 type consoleUser struct {
 	c    *console
 	at   consoleReader
-	end  error         // why it has ended. It needs the lock of the console
-	done chan struct{} // closed when end is set
+	end  error         // why this user has ended. It needs the lock of the console
+	done chan struct{} // closed when the user or the console has ended
 }
 
 // open gives the console to a user, and takes it from the one who has it.
@@ -162,6 +163,9 @@ func (c *console) open(takeOver bool) (*consoleUser, error) {
 	}
 	end := c.begin + int64(len(c.data))
 	c.user = &consoleUser{c: c, at: consoleReader{pos: max(c.begin, end-consoleReplay)}, done: make(chan struct{})}
+	if c.end != nil {
+		close(c.user.done)
+	}
 	return c.user, nil
 }
 
@@ -171,7 +175,9 @@ func (c *console) leave(u *consoleUser, why error) {
 		return
 	}
 	u.end = why
-	close(u.done)
+	if c.end == nil {
+		close(u.done)
+	}
 	c.user = nil // it was u: nobody else gets the console before u has left
 	c.change()
 }
@@ -197,21 +203,25 @@ func (u *consoleUser) Read(p []byte) (int, error) {
 func (u *consoleUser) Write(p []byte) (int, error) {
 	select {
 	case <-u.done:
-	case <-u.c.over:
 	default:
 		select {
 		case <-u.done:
-		case <-u.c.over:
 		case u.c.input <- bytes.Clone(p):
 			return len(p), nil
 		}
 	}
+	return 0, u.Err()
+}
+
+func (u *consoleUser) Done() <-chan struct{} { return u.done }
+
+func (u *consoleUser) Err() error {
 	u.c.mu.Lock()
 	defer u.c.mu.Unlock()
 	if u.end != nil {
-		return 0, u.end
+		return u.end
 	}
-	return 0, u.c.end
+	return u.c.end
 }
 
 func (u *consoleUser) Close() error {
@@ -222,7 +232,7 @@ func (u *consoleUser) Close() error {
 }
 
 // OpenConsole gives the console of a VM to a user.
-func (d *Driver) OpenConsole(ctx context.Context, id string, takeOver bool) (io.ReadWriteCloser, error) {
+func (d *Driver) OpenConsole(ctx context.Context, id string, takeOver bool) (drivers.Console, error) {
 	t, err := d.taskOf(id)
 	if err != nil {
 		return nil, err
@@ -326,7 +336,7 @@ func (d *Driver) readConsole(limited context.Context, t *task) {
 func (d *Driver) openPort(consoler virt.Consoler, t *task) (port io.ReadWriteCloser, err error) {
 	// It waits for the lock: at the start of a VM the first output comes soon.
 	d.ifCurrent(d.ctx, t, func() {
-		ctx, cancel := context.WithTimeout(d.ctx, d.times.call)
+		ctx, cancel := context.WithTimeout(d.ctx, d.times.console)
 		defer cancel()
 		port, err = consoler.OpenConsole(ctx, t.vm.VMID)
 	})

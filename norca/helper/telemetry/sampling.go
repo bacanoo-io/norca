@@ -260,8 +260,8 @@ var excludedHTTP = setOf(
 )
 
 // excludeHTTP reports whether an HTTP API request gets no span: an
-// excluded route, a log or file stream, an exec session, or a blocking
-// query (index > 0).
+// excluded route, a log or file stream, an exec session, the console of a VM,
+// or a blocking query (index > 0).
 func excludeHTTP(r *http.Request, pattern string) bool {
 	if _, ok := excludedHTTP[pattern]; ok {
 		return true
@@ -273,7 +273,7 @@ func excludeHTTP(r *http.Request, pattern string) bool {
 			return true
 		}
 	case "/v1/client/allocation/":
-		if strings.HasSuffix(path, "/exec") {
+		if strings.HasSuffix(path, "/exec") || strings.HasSuffix(path, "/console") {
 			return true
 		}
 	}

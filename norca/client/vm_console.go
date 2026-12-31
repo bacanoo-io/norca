@@ -68,7 +68,7 @@ func (a *Allocations) console(conn io.ReadWriteCloser) {
 	}
 	who, open, code, err := a.checkConsole(&req)
 	audit := a.auditConsole(&req, who)
-	var console io.ReadWriteCloser
+	var console drivers.Console
 	if err == nil {
 		console, code, err = openConsoleOf(open, &req)
 	}
@@ -94,8 +94,9 @@ func (a *Allocations) console(conn io.ReadWriteCloser) {
 		}
 	}()
 	stream := newExecStream(decoder, encoder, func() {}) // runConsole sees the errors itself
-	err = runConsole(ctx, stream, console, func() { conn.Close() })
-	audit("end", "reason", err, "duration", time.Since(start).Round(time.Millisecond))
+	err = runConsole(ctx, stream, console, func() { conn.Close() }, func(why error) {
+		audit("end", "reason", why, "duration", time.Since(start).Round(time.Millisecond))
+	})
 	tellConsoleEnd(conn, encoder, err)
 }
 
@@ -126,6 +127,9 @@ func (a *Allocations) checkConsole(req *cstructs.AllocConsoleRequest) (
 	aclObj, who, aclErr := a.c.resolveTokenAndACL(req.QueryOptions.AuthToken)
 	if a.c.GetConfig().DisableRemoteExec {
 		return who, nil, nil, structs.ErrPermissionDenied
+	}
+	if err := req.CheckLengths(); err != nil {
+		return who, nil, badRequest, err
 	}
 	if req.AllocID == "" {
 		return who, nil, badRequest, allocIDNotPresentErr
@@ -159,7 +163,7 @@ func (a *Allocations) checkConsole(req *cstructs.AllocConsoleRequest) (
 	return who, open, code, err
 }
 
-func openConsoleOf(open consoleOpener, req *cstructs.AllocConsoleRequest) (io.ReadWriteCloser, *int64, error) {
+func openConsoleOf(open consoleOpener, req *cstructs.AllocConsoleRequest) (drivers.Console, *int64, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), consoleOpenTimeout)
 	defer cancel()
 	console, err := open(ctx, req.TakeOver)
@@ -180,6 +184,7 @@ func openConsoleOf(open consoleOpener, req *cstructs.AllocConsoleRequest) (io.Re
 // auditConsole returns the call that writes the audit records of one session.
 func (a *Allocations) auditConsole(req *cstructs.AllocConsoleRequest, who *structs.AuthenticatedIdentity) func(phase string, more ...any) {
 	logger := a.c.logger.ResetNamed("client.audit")
+	allocID, task := req.AuditNames()
 	fields := []any{
 		"audit", true,
 		"operation", "Allocations.Console",
@@ -187,8 +192,8 @@ func (a *Allocations) auditConsole(req *cstructs.AllocConsoleRequest, who *struc
 		"region", a.c.Region(),
 		"console_id", uuid.Generate(),
 		// Not alloc_id and task: those are of a caller with a workload identity
-		"console_alloc_id", req.AllocID,
-		"console_task", req.Task,
+		"console_alloc_id", allocID,
+		"console_task", task,
 		"take_over", req.TakeOver,
 	}
 	fields = append(fields, who.AuditFields()...)
@@ -198,10 +203,11 @@ func (a *Allocations) auditConsole(req *cstructs.AllocConsoleRequest, who *struc
 }
 
 // runConsole connects the stream of a user with a console until one of them ends or ctx is done,
-// closes the console and returns the reason. cut ends each call of the stream that waits. When
-// runConsole returns, nothing more is sent, and the caller has to cut the stream to end what
-// still receives.
-func runConsole(ctx context.Context, stream drivers.ExecTaskStream, console io.ReadWriteCloser, cut func()) error {
+// closes the console and returns the reason. It calls ended with the reason as soon as that is
+// known: a user who takes no output can hold up the rest for consoleEndTimeout. cut ends each call
+// of the stream that waits. When runConsole returns, nothing more is sent, and the caller has to
+// cut the stream to end what still receives.
+func runConsole(ctx context.Context, stream drivers.ExecTaskStream, console drivers.Console, cut func(), ended func(why error)) error {
 	defer console.Close()
 	ctx, end := context.WithCancelCause(ctx)
 	defer end(nil)
@@ -226,43 +232,86 @@ func runConsole(ctx context.Context, stream drivers.ExecTaskStream, console io.R
 		}
 	}()
 
-	output := make(chan error, 1)
+	sending := &sendLimit{limit: consoleSendTimeout, over: func() {
+		end(errConsoleUserStuck)
+		cut()
+	}}
+	sent := make(chan struct{}) // closed when nothing more is sent
 	go func() {
+		defer close(sent)
 		buf := make([]byte, 32*1024)
 		for {
 			n, err := console.Read(buf)
 			if n > 0 {
-				stuck := time.AfterFunc(consoleSendTimeout, func() {
-					end(errConsoleUserStuck)
-					cut()
-				})
+				sending.begin()
 				sendErr := stream.Send(&drivers.ExecTaskStreamingResponseMsg{
 					Stdout: &dproto.ExecTaskStreamingIOOperation{Data: buf[:n]}})
-				stuck.Stop()
+				sending.done()
 				if sendErr != nil {
 					err = errConsoleUserGone
 				}
 			}
 			if err != nil {
-				output <- err
+				end(err) // if there is no other reason yet
 				return
 			}
 		}
 	}()
 
+	var why error
 	select {
-	case err := <-output:
-		if errors.Is(err, io.EOF) {
-			return errConsoleVMEnded
-		}
-		return err
+	case <-console.Done():
+		why = console.Err()
 	case <-ctx.Done():
+		why = context.Cause(ctx)
+	}
+	hasVMEnded := errors.Is(why, io.EOF)
+	if hasVMEnded {
+		why = errConsoleVMEnded
+	}
+	ended(why)
+	sending.shorten(consoleEndTimeout)
+	if hasVMEnded { // the user still gets the last output, as long as he takes it
+		select {
+		case <-sent:
+			return why
+		case <-ctx.Done():
+		}
 	}
 	console.Close()
-	last := time.AfterFunc(consoleEndTimeout, cut)
-	defer last.Stop()
-	<-output
-	return context.Cause(ctx)
+	<-sent
+	return why
+}
+
+// sendLimit calls over when one message is sent for too long.
+type sendLimit struct {
+	mu    sync.Mutex
+	limit time.Duration
+	over  func()
+	timer *time.Timer // nil while nothing is sent
+}
+
+func (l *sendLimit) begin() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.timer = time.AfterFunc(l.limit, l.over)
+}
+
+func (l *sendLimit) done() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.timer.Stop()
+	l.timer = nil
+}
+
+// shorten sets another limit, also for the message that is sent now.
+func (l *sendLimit) shorten(limit time.Duration) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.limit = limit
+	if l.timer != nil {
+		l.timer.Reset(limit)
+	}
 }
 
 // consoleInput is the input that the guest has not taken yet.

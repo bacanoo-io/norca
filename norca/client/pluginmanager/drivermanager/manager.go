@@ -7,7 +7,6 @@ package drivermanager
 import (
 	"context"
 	"fmt"
-	"io"
 	"sync"
 
 	"github.com/bacanoo-io/norca/norca/client/pluginmanager"
@@ -36,7 +35,7 @@ type Manager interface {
 
 // TaskConsoleOpener opens the console of the VM of a task, see
 // drivers.ConsoleOpener.
-type TaskConsoleOpener = func(ctx context.Context, takeOver bool) (io.ReadWriteCloser, error)
+type TaskConsoleOpener = func(ctx context.Context, takeOver bool) (drivers.Console, error)
 
 // TaskExecHandler is function to be called for executing commands in a task
 type TaskExecHandler func(

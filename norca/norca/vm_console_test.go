@@ -145,6 +145,7 @@ func TestConsole_ServerRefuses(t *testing.T) {
 		text          string
 	}{
 		{"", "global", 400, "missing AllocID"},
+		{strings.Repeat("x", 37), "global", 400, "the allocation ID has 37 bytes, and 36 are allowed"},
 		{uuid.Generate(), "global", 404, "Unknown allocation"},
 		{uuid.Generate(), "two", 400, structs.RegionNotServedMsg("two")},
 	} {
@@ -202,7 +203,11 @@ type echoConsole struct {
 	*io.PipeWriter
 }
 
-func (echoDriver) OpenConsole(context.Context, string, bool) (io.ReadWriteCloser, error) {
+func (echoConsole) Done() <-chan struct{} { return nil }
+
+func (echoConsole) Err() error { return nil }
+
+func (echoDriver) OpenConsole(context.Context, string, bool) (drivers.Console, error) {
 	r, w := io.Pipe()
 	return echoConsole{io.MultiReader(strings.NewReader("login: "), r), w}, nil
 }

@@ -8,7 +8,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -2001,7 +2000,7 @@ func (tr *TaskRunner) Console() (drivermanager.TaskConsoleOpener, error) {
 	if !ok {
 		return nil, drivers.ErrNoConsole
 	}
-	return func(ctx context.Context, takeOver bool) (io.ReadWriteCloser, error) {
+	return func(ctx context.Context, takeOver bool) (drivers.Console, error) {
 		handle := tr.getDriverHandle()
 		if handle == nil {
 			return nil, drivers.ErrTaskNotFound

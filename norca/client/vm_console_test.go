@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -44,11 +45,11 @@ import (
 // consoleDriver has the tasks of the mock driver as VMs with a console.
 type consoleDriver struct {
 	mu     sync.Mutex
-	open   func(taskID string, takeOver bool) (io.ReadWriteCloser, error)
+	open   func(taskID string, takeOver bool) (drivers.Console, error)
 	opened int
 }
 
-func (d *consoleDriver) OpenConsole(_ context.Context, taskID string, takeOver bool) (io.ReadWriteCloser, error) {
+func (d *consoleDriver) OpenConsole(_ context.Context, taskID string, takeOver bool) (drivers.Console, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.opened++
@@ -65,7 +66,7 @@ func (consolePlugin) Capabilities() (*drivers.Capabilities, error) {
 	return &drivers.Capabilities{SendSignals: true, FSIsolation: drivers.FSIsolationImage}, nil
 }
 
-func (d *consoleDriver) set(open func(taskID string, takeOver bool) (io.ReadWriteCloser, error)) {
+func (d *consoleDriver) set(open func(taskID string, takeOver bool) (drivers.Console, error)) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.open = open
@@ -125,7 +126,7 @@ func newConsoleBench(t *testing.T, change func(*config.Config)) *consoleBench {
 	testutil.WaitForLeader(t, server.RPC)
 
 	b := &consoleBench{server: server, root: root, driver: &consoleDriver{}, log: &lockedText{}}
-	b.driver.set(func(string, bool) (io.ReadWriteCloser, error) { return newTestConsole("login: "), nil })
+	b.driver.set(func(string, bool) (drivers.Console, error) { return newTestConsole("login: "), nil })
 	client, cleanupClient := TestClient(t, func(c *config.Config) {
 		c.ACLEnabled = true
 		c.Servers = []string{server.GetConfig().RPCAddr.String()}
@@ -218,16 +219,31 @@ func (u *consoleUser) mustBeRefused(code int64, text string) {
 
 // testConsole gives its text, and what is written comes back.
 type testConsole struct {
-	io.Reader
+	text   io.Reader
+	rest   []string // what comes after an end with io.EOF
+	left   atomic.Bool
 	in     *io.PipeWriter
 	closed chan struct{}
 	once   sync.Once
+	why    error       // set before closed is closed
 	deaf   atomic.Bool // the guest takes no input
 }
 
 func newTestConsole(text string) *testConsole {
 	r, w := io.Pipe()
-	return &testConsole{Reader: io.MultiReader(strings.NewReader(text), r), in: w, closed: make(chan struct{})}
+	return &testConsole{text: io.MultiReader(strings.NewReader(text), r), in: w, closed: make(chan struct{})}
+}
+
+func (c *testConsole) Read(p []byte) (int, error) {
+	if c.left.Load() {
+		return 0, io.ErrClosedPipe
+	}
+	n, err := c.text.Read(p)
+	if err == io.EOF && len(c.rest) > 0 {
+		n, err = copy(p, c.rest[0]), nil
+		c.rest = c.rest[1:]
+	}
+	return n, err
 }
 
 func (c *testConsole) Write(p []byte) (int, error) {
@@ -238,14 +254,22 @@ func (c *testConsole) Write(p []byte) (int, error) {
 	return c.in.Write(p)
 }
 
+func (c *testConsole) Done() <-chan struct{} { return c.closed }
+
+func (c *testConsole) Err() error { return c.why }
+
 func (c *testConsole) Close() error {
+	c.left.Store(true)
 	c.end(io.ErrClosedPipe)
 	return nil
 }
 
 // end lets the reader get the error.
 func (c *testConsole) end(err error) {
-	c.once.Do(func() { close(c.closed) })
+	c.once.Do(func() {
+		c.why = err
+		close(c.closed)
+	})
 	c.in.CloseWithError(err)
 }
 
@@ -343,13 +367,48 @@ func TestConsole_Refuses(t *testing.T) {
 		{"another error", nil, errors.New("the hypervisor is away"), 500, "the hypervisor is away"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			b.driver.set(func(string, bool) (io.ReadWriteCloser, error) { return nil, tc.open })
+			b.driver.set(func(string, bool) (drivers.Console, error) { return nil, tc.open })
 			req := b.request(b.root.SecretID)
 			if tc.change != nil {
 				tc.change(req)
 			}
 			openConsole(t, handler, req).mustBeRefused(tc.code, tc.text)
 		})
+	}
+}
+
+// Who has no token cannot fill the audit log: nothing of what is too long gets into it.
+func TestConsole_LongValues(t *testing.T) {
+	ci.Parallel(t)
+	b := newConsoleBench(t, nil)
+	handler, err := b.client.StreamingRpcHandler("Allocations.Console")
+	must.NoError(t, err)
+	long := strings.Repeat("x", 200_000)
+	for i, tc := range []struct {
+		change func(*cstructs.AllocConsoleRequest)
+		code   int64
+		text   string
+		field  string // of the audit record
+		value  string
+	}{
+		{func(r *cstructs.AllocConsoleRequest) { r.AllocID += "0" }, 400, "the allocation ID has 37 bytes, and 36 are allowed",
+			"console_alloc_id", "(37 bytes)"},
+		{func(r *cstructs.AllocConsoleRequest) { r.Task = long[:256] }, 400, "the task has 256 bytes, and 255 are allowed",
+			"console_task", "(256 bytes)"},
+		{func(r *cstructs.AllocConsoleRequest) { r.AllocID, r.Task = long, long }, 400, "200000 bytes", "console_alloc_id", "(200000 bytes)"},
+		{func(r *cstructs.AllocConsoleRequest) { r.Task = long[:255] }, 0, "ACL token is invalid", "console_task", long[:255]},
+		{func(r *cstructs.AllocConsoleRequest) {
+			r.Region, r.Namespace, r.Filter, r.Prefix, r.NextToken = long, long, long, long, long
+		}, 0, "ACL token is invalid", "console_task", b.task},
+	} {
+		req := b.request(long)
+		tc.change(req)
+		openConsole(t, handler, req).mustBeRefused(tc.code, tc.text)
+		record := b.auditRecords(t, i+1)[i]
+		must.Eq(t, tc.value, record[tc.field].(string))
+		all, err := json.Marshal(record)
+		must.NoError(t, err)
+		must.Less(t, 1500, len(all))
 	}
 }
 
@@ -371,7 +430,7 @@ func TestConsole_LogsNoContent(t *testing.T) {
 	must.NoError(t, err)
 	console := newTestConsole("SHOWN-secret")
 	var tookOver bool
-	b.driver.set(func(_ string, takeOver bool) (io.ReadWriteCloser, error) {
+	b.driver.set(func(_ string, takeOver bool) (drivers.Console, error) {
 		tookOver = takeOver
 		return console, nil
 	})
@@ -440,7 +499,7 @@ func TestConsole_EndsWithTheClient(t *testing.T) {
 	handler, err := b.client.StreamingRpcHandler("Allocations.Console")
 	must.NoError(t, err)
 	console := newTestConsole("login: ")
-	b.driver.set(func(string, bool) (io.ReadWriteCloser, error) { return console, nil })
+	b.driver.set(func(string, bool) (drivers.Console, error) { return console, nil })
 	user := openConsole(t, handler, b.request(b.root.SecretID))
 	_, rpcErr := user.next()
 	must.Nil(t, rpcErr)
@@ -514,23 +573,26 @@ func TestConsoleSession(t *testing.T) {
 		stream  *testStream
 		console *testConsole
 		result  chan error
+		ended   chan error // the reason, as soon as it is known
 		cancel  context.CancelCauseFunc
 	}
 	run := func(name string, test func(t *testing.T, s *side)) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ctx, cancel := context.WithCancelCause(t.Context())
-				s := &side{console: newTestConsole("login: "), result: make(chan error, 1), cancel: cancel}
+				s := &side{console: newTestConsole("login: "), result: make(chan error, 1), ended: make(chan error, 2), cancel: cancel}
 				s.stream = &testStream{in: make(chan string), out: make(chan string), full: make(chan struct{}),
 					cut: make(chan struct{})}
 				var once sync.Once
 				cut := func() { once.Do(func() { close(s.stream.cut) }) }
 				go func() {
-					s.result <- runConsole(ctx, s.stream, s.console, cut)
+					why := runConsole(ctx, s.stream, s.console, cut, func(why error) { s.ended <- why })
 					cut() // as the handler does
+					s.result <- why
 				}()
 				test(t, s)
 				<-s.console.closed
+				must.Eq(t, 1, len(s.ended))
 				// synctest fails if a goroutine is left
 			})
 		})
@@ -564,6 +626,52 @@ func TestConsoleSession(t *testing.T) {
 		s.cancel(errConsoleClientEnds)
 		start := time.Now()
 		must.ErrorIs(t, <-s.result, errConsoleClientEnds)
+		must.Eq(t, consoleEndTimeout, time.Since(start))
+	})
+	run("taken over while the user takes nothing", func(t *testing.T, s *side) {
+		time.Sleep(time.Minute)
+		s.console.end(drivers.ErrConsoleTaken)
+		synctest.Wait()
+		must.Eq(t, 1, len(s.ended)) // the audit log does not wait for this user
+		start := time.Now()
+		must.ErrorIs(t, <-s.result, drivers.ErrConsoleTaken)
+		must.Eq(t, consoleEndTimeout, time.Since(start))
+	})
+	run("end of the VM while the user takes nothing", func(t *testing.T, s *side) {
+		time.Sleep(time.Minute)
+		s.console.end(io.EOF)
+		start := time.Now()
+		must.ErrorIs(t, <-s.result, errConsoleVMEnded)
+		must.Eq(t, consoleEndTimeout, time.Since(start))
+	})
+	run("end of the VM with a user who is slow", func(t *testing.T, s *side) {
+		s.console.rest = []string{"kernel ", "panic ", "- not ", "syncing"}
+		s.console.end(io.EOF)
+		text := ""
+		for range 5 {
+			time.Sleep(consoleEndTimeout - time.Second)
+			text += <-s.stream.out
+		}
+		must.Eq(t, "login: kernel panic - not syncing", text)
+		must.ErrorIs(t, <-s.result, errConsoleVMEnded)
+	})
+	run("end of the client while the VM has ended", func(t *testing.T, s *side) {
+		s.console.rest = slices.Repeat([]string{"text"}, 100)
+		s.console.end(io.EOF)
+		must.Eq(t, "login: ", <-s.stream.out)
+		s.cancel(errConsoleClientEnds)
+		synctest.Wait()
+		<-s.stream.out // this one was on its way
+		start := time.Now()
+		must.ErrorIs(t, <-s.result, errConsoleVMEnded)
+		must.Zero(t, time.Since(start))
+	})
+	run("end of the VM, and then the user takes nothing more", func(t *testing.T, s *side) {
+		s.console.rest = slices.Repeat([]string{"text"}, 100)
+		s.console.end(io.EOF)
+		must.Eq(t, "login: ", <-s.stream.out)
+		start := time.Now()
+		must.ErrorIs(t, <-s.result, errConsoleVMEnded)
 		must.Eq(t, consoleEndTimeout, time.Since(start))
 	})
 	run("a user who takes nothing", func(t *testing.T, s *side) {

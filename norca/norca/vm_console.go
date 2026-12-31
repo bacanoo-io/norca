@@ -34,6 +34,10 @@ func (a *ClientAllocations) console(conn io.ReadWriteCloser) {
 		return
 	}
 
+	if err := args.CheckLengths(); err != nil {
+		handleStreamResultError(err, pointer.Of(int64(http.StatusBadRequest)), encoder)
+		return
+	}
 	snap, alloc, code, err := a.allocOfStream(&args, args.AllocID)
 	if err == nil {
 		code, err = a.mayOpenConsole(snap, alloc, &args)

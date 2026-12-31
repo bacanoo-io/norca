@@ -508,7 +508,7 @@ func (s *HTTPServer) allocExec(allocID string, resp http.ResponseWriter, req *ht
 	// every way out (Norca).
 	defer conn.Close()
 
-	return s.execStreamImpl(conn, "Allocations.Exec", allocID, &args)
+	return s.execStreamImpl(conn, "Allocations.Exec", allocID, &args, 0)
 }
 
 // upgradeExec makes the connection of an exec or console request a websocket,
@@ -651,8 +651,8 @@ type wsHandshakeMessage struct {
 }
 
 // execStreamImpl connects the websocket with the streaming RPC method, whose
-// first message is args.
-func (s *HTTPServer) execStreamImpl(ws *websocket.Conn, method, allocID string, args any) (interface{}, error) {
+// first message is args. See streamToWs for endLimit.
+func (s *HTTPServer) execStreamImpl(ws *websocket.Conn, method, allocID string, args any, endLimit time.Duration) (interface{}, error) {
 	// Get the correct handler
 	localClient, remoteClient, localServer := s.rpcHandlerForAlloc(allocID)
 	var handler structs.StreamingRpcHandler
@@ -668,6 +668,14 @@ func (s *HTTPServer) execStreamImpl(ws *websocket.Conn, method, allocID string, 
 	if handlerErr != nil {
 		return nil, CodedError(500, handlerErr.Error())
 	}
+	return s.streamToWs(ws, handler, method, args, endLimit)
+}
+
+// streamToWs connects the websocket with a streaming RPC until that has ended
+// and the user has got all. If endLimit is not 0, it cuts the connection when
+// the user has not taken the rest in that time after the end.
+func (s *HTTPServer) streamToWs(ws *websocket.Conn, handler structs.StreamingRpcHandler, method string, args any,
+	endLimit time.Duration) (interface{}, error) {
 
 	// Create a pipe connecting the (possibly remote) handler to the http response
 	httpPipe, handlerPipe := net.Pipe()
@@ -739,6 +747,11 @@ func (s *HTTPServer) execStreamImpl(ws *websocket.Conn, method, allocID string, 
 	handler(handlerPipe)
 	// stop streaming background goroutines for streaming - but not websocket activity
 	cancel()
+	if endLimit > 0 {
+		// Close ends each write that waits
+		last := time.AfterFunc(endLimit, func() { ws.Close() })
+		defer last.Stop()
+	}
 	// retrieve any error and/or wait until goroutine stop and close errCh connection before
 	// closing websocket connection
 	codedErr := <-errCh
