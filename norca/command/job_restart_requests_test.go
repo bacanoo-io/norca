@@ -457,26 +457,28 @@ func TestRefusedTransport_turns(t *testing.T) {
 	})
 }
 
-// A refused request is given up when the agent took none of the command for the whole time, and
-// not because it waited for a connection of the command.
+// A refused request is given up when the agent took none of the command for 5 minutes, and not
+// because it waited for a connection of the command. But 30 minutes are the end in any case.
 func TestRefusedTransport_patience(t *testing.T) {
 	ci.Parallel(t)
 	refuse := func() (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{}, Body: http.NoBody}, nil
 	}
 	for _, tc := range []struct {
-		name   string
-		other  time.Duration // how long there are other requests of the command
-		lasts  time.Duration // each of them
-		wait   time.Duration // for a connection of the command, before the first answer
-		busy   time.Duration // how long the agent refuses the request
-		status int
+		name  string
+		other time.Duration // how long there are other requests of the command
+		lasts time.Duration // each of them
+		wait  time.Duration // for a connection of the command, before the first answer
+		busy  time.Duration // how long the agent refuses the request
+		end   time.Duration // when the request is given up, 0 is never
 	}{
-		{"a long wait for a connection", 0, 0, 10 * time.Minute, 4 * time.Minute, 200},
-		{"a long wait, and refused for good", 0, 0, 10 * time.Minute, time.Hour, 429},
-		{"another request is in progress", 20 * time.Minute, 20 * time.Minute, 0, 24 * time.Minute, 200},
-		{"another request was in progress", 20 * time.Minute, 20 * time.Minute, 0, time.Hour, 429},
-		{"short requests are taken", 20 * time.Minute, time.Millisecond, 0, 23 * time.Minute, 200},
+		{"a long wait for a connection", 0, 0, 10 * time.Minute, 4 * time.Minute, 0},
+		{"a long wait, and refused for good", 0, 0, 10 * time.Minute, time.Hour, 15 * time.Minute},
+		{"another request is in progress", 20 * time.Minute, 20 * time.Minute, 0, 24 * time.Minute, 0},
+		{"another request was in progress", 20 * time.Minute, 20 * time.Minute, 0, time.Hour, 25 * time.Minute},
+		{"short requests are taken", 20 * time.Minute, time.Millisecond, 0, 23 * time.Minute, 0},
+		{"another request never ends", 24 * time.Hour, 24 * time.Hour, 0, 23 * time.Hour, 30 * time.Minute},
+		{"short requests are always taken", 24 * time.Hour, time.Millisecond, 10 * time.Minute, 23 * time.Hour, 40 * time.Minute},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -504,17 +506,21 @@ func TestRefusedTransport_patience(t *testing.T) {
 					must.NoError(t, err)
 					return resp
 				}
-				go func() {
+				var others sync.WaitGroup
+				defer others.Wait() // the clock stops with the test
+				others.Go(func() {
 					for time.Since(start) < tc.other {
 						send("/other")
 						time.Sleep(time.Minute)
 					}
-				}()
-				must.Eq(t, tc.status, send("/v1/client/allocation/a/restart").StatusCode)
-				if tc.status != 200 {
-					from := start.Add(tc.other + tc.wait)
-					must.Between(t, 4*time.Minute, time.Since(from), 6*time.Minute)
+				})
+				status := send("/v1/client/allocation/a/restart").StatusCode
+				if tc.end == 0 {
+					must.Eq(t, 200, status)
+					return
 				}
+				must.Eq(t, 429, status)
+				must.Between(t, tc.end-time.Minute, time.Since(start), tc.end+time.Minute)
 			})
 		})
 	}

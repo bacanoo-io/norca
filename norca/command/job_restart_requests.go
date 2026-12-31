@@ -109,7 +109,8 @@ type refusedTransport struct {
 	next http.RoundTripper
 
 	pause      time.Duration // before the request is repeated, when the agent does not say
-	patience   time.Duration // how long a refused request is repeated
+	patience   time.Duration // how long a refused request is repeated while the agent takes no other
+	total      time.Duration // the same from its first refusal, whatever the agent takes
 	unanswered time.Duration // the same while the agent has not answered 429 to any request
 
 	notify func()        // tells the user, once a minute
@@ -130,6 +131,7 @@ func newRefusedTransport(next http.RoundTripper, pause time.Duration, notify fun
 		next:       next,
 		pause:      pause,
 		patience:   5 * time.Minute,
+		total:      30 * time.Minute,
 		unanswered: 30 * time.Second,
 		notify:     notify,
 		turns:      make(chan struct{}, 1),
@@ -148,7 +150,7 @@ func (t *refusedTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 			return nil, err
 		}
 	}
-	start := time.Now()
+	start, firstRefusal := time.Now(), time.Time{}
 	for {
 		sent, asked := &sentRequest{}, time.Now()
 		resp, err := t.next.RoundTrip(req.WithContext(httptrace.WithClientTrace(req.Context(),
@@ -173,7 +175,12 @@ func (t *refusedTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 			t.answered(sent, err == nil)
 			return resp, err
 		}
-		if pause > t.refuse(sent, limited, start) || req.Body != nil && req.Body != http.NoBody && req.GetBody == nil {
+		if firstRefusal.IsZero() {
+			firstRefusal = time.Now()
+		}
+		// A query that waits is nearly always taken, so that alone would have no end
+		left := min(t.refuse(sent, limited, start), t.total-time.Since(firstRefusal))
+		if pause > left || req.Body != nil && req.Body != http.NoBody && req.GetBody == nil {
 			return resp, err
 		}
 		if resp != nil {
