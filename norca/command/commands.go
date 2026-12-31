@@ -1480,6 +1480,16 @@ func Commands(metaPtr *Meta, agentUi cli.Ui) map[string]cli.CommandFactory {
 				Ui:      meta.Ui,
 			}, nil
 		},
+		"vm": func() (cli.Command, error) {
+			return &VMCommand{
+				Meta: meta,
+			}, nil
+		},
+		"vm console": func() (cli.Command, error) {
+			return &VMConsoleCommand{
+				Meta: meta,
+			}, nil
+		},
 		"volume": func() (cli.Command, error) {
 			return &VolumeCommand{
 				Meta: meta,

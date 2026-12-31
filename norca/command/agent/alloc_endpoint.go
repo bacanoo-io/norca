@@ -226,6 +226,8 @@ func (s *HTTPServer) ClientAllocRequest(resp http.ResponseWriter, req *http.Requ
 		return s.allocStats(allocID, resp, req)
 	case "exec":
 		return s.allocExec(allocID, resp, req)
+	case "console":
+		return s.allocConsole(allocID, resp, req)
 	case "restart":
 		return s.allocRestart(allocID, resp, req)
 	case "gc":
@@ -498,17 +500,30 @@ func (s *HTTPServer) allocExec(allocID string, resp http.ResponseWriter, req *ht
 		return nil, nil
 	}
 
-	conn, err := s.wsUpgrader.Upgrade(resp, req, nil)
+	conn, err := s.upgradeExec(resp, req, &args.QueryOptions)
 	if err != nil {
-		return nil, fmt.Errorf("failed to upgrade connection: %v", err)
+		return nil, err
 	}
 	// The connection is hijacked: nothing closes it but this handler, on
 	// every way out (Norca).
 	defer conn.Close()
 
-	if err := readWsHandshakeWithin(conn, wsHandshakeTimeout, req, &args.QueryOptions); err != nil {
+	return s.execStreamImpl(conn, "Allocations.Exec", allocID, &args)
+}
+
+// upgradeExec makes the connection of an exec or console request a websocket,
+// and reads the handshake message with the ACL token if the client sends one.
+// The caller closes the connection, unless there is an error.
+func (s *HTTPServer) upgradeExec(resp http.ResponseWriter, req *http.Request, q *structs.QueryOptions) (*websocket.Conn, error) {
+	conn, err := s.wsUpgrader.Upgrade(resp, req, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to upgrade connection: %v", err)
+	}
+
+	if err := readWsHandshakeWithin(conn, wsHandshakeTimeout, req, q); err != nil {
 		conn.WriteMessage(websocket.CloseMessage,
 			websocket.FormatCloseMessage(toWsCode(400), wsCloseReason(err.Error())))
+		conn.Close()
 		return nil, err
 	}
 
@@ -520,8 +535,7 @@ func (s *HTTPServer) allocExec(allocID string, resp http.ResponseWriter, req *ht
 	// a larger frame itself, as it does a handshake message that is too
 	// large (readWsHandshakeWithin); forwardExecInput ends the session then.
 	conn.SetReadLimit(s.execMaxFrameBytes)
-
-	return s.execStreamImpl(conn, &args)
+	return conn, nil
 }
 
 // wsHandshakeTimeout is how long the exec handler waits for the handshake
@@ -636,10 +650,9 @@ type wsHandshakeMessage struct {
 	AuthToken string `json:"auth_token"`
 }
 
-func (s *HTTPServer) execStreamImpl(ws *websocket.Conn, args *cstructs.AllocExecRequest) (interface{}, error) {
-	allocID := args.AllocID
-	method := "Allocations.Exec"
-
+// execStreamImpl connects the websocket with the streaming RPC method, whose
+// first message is args.
+func (s *HTTPServer) execStreamImpl(ws *websocket.Conn, method, allocID string, args any) (interface{}, error) {
 	// Get the correct handler
 	localClient, remoteClient, localServer := s.rpcHandlerForAlloc(allocID)
 	var handler structs.StreamingRpcHandler
@@ -733,7 +746,7 @@ func (s *HTTPServer) execStreamImpl(ws *websocket.Conn, args *cstructs.AllocExec
 	// we won't return an error on ws close, but at least make it available in
 	// the logs so we can trace spurious disconnects
 	if codedErr != nil {
-		s.logger.Debug("alloc exec channel closed with error", "error", codedErr)
+		s.logger.Debug("alloc exec channel closed with error", "method", method, "error", codedErr)
 	}
 
 	if isClosedError(codedErr) {
