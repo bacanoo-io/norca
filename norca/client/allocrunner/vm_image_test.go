@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/client/config"
 	"github.com/bacanoo-io/norca/norca/client/pluginmanager/drivermanager"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -42,6 +43,17 @@ func (d slowImageDriver) PrepareImage(ctx context.Context, _ *drivers.ImageReque
 	return ctx.Err()
 }
 
+// imageServer gives each image, and does otherwise what the RPCer in it does.
+type imageServer struct{ config.RPCer }
+
+func (s imageServer) RPC(method string, args, reply any) error {
+	if resp, ok := reply.(*structs.VMImageSourceResponse); ok {
+		resp.Image = &structs.VMImageSource{URL: "https://example.com/x"}
+		return nil
+	}
+	return s.RPCer.RPC(method, args, reply)
+}
+
 // While the image of a VM loads, the other tasks of the group start, and the allocation can
 // be stopped.
 func TestAllocRunner_ImageHoldsBackOnlyItsTask(t *testing.T) {
@@ -61,6 +73,7 @@ func TestAllocRunner_ImageHoldsBackOnlyItsTask(t *testing.T) {
 	defer cleanup()
 	loading := make(chan struct{})
 	conf.DriverManager = slowImageManager{conf.DriverManager, loading}
+	conf.RPCClient = imageServer{conf.RPCClient}
 	runner, err := NewAllocRunner(conf)
 	must.NoError(t, err)
 	ar := runner.(*allocRunner)

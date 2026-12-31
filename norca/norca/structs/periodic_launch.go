@@ -9,7 +9,8 @@ import (
 )
 
 // TypePeriodicLaunchSkipped is the event type of a launch of a periodic job that was
-// skipped, as the job prohibits overlap and an instance of it ran.
+// skipped: the job prohibits overlap and an instance of it ran, or JobEvent.SkipReason says
+// why.
 const TypePeriodicLaunchSkipped = "PeriodicLaunchSkipped"
 
 // PeriodicLaunchSkipRequest notes that a launch of a periodic job was skipped, so that it
@@ -17,6 +18,9 @@ const TypePeriodicLaunchSkipped = "PeriodicLaunchSkipped"
 type PeriodicLaunchSkipRequest struct {
 	JobID  string
 	Launch time.Time
+
+	// Reason is for the event. It is empty if an instance still ran.
+	Reason string
 	WriteRequest
 }
 

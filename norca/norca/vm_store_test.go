@@ -306,6 +306,11 @@ func TestVMStore_OnlyWhatPhaseOneHas(t *testing.T) {
 		{"image name is an address", func(s map[string]any) { s["image"] = map[string]any{"https://h/": map[string]any{}} }, "name of an image"},
 		{"fragment", image(func(i map[string]any) { i["url"] = "https://images.example.com/d#part" }), `image "debian-13"`},
 		{"image is null", func(s map[string]any) { s["image"] = map[string]any{"debian-13": nil} }, "debian-13"},
+		{"no image and an empty list of blocked ones", func(s map[string]any) { delete(s, "image"); s["blocked"] = []any{} }, "neither image nor blocked"},
+		{"blocked is a text", func(s map[string]any) { s["blocked"] = testVMImageDigest }, "blocked"},
+		{"blocked has a name", func(s map[string]any) { s["blocked"] = []any{testVMImageDigest, "debian-13"} }, "entry 2"},
+		{"blocked has null", func(s map[string]any) { s["blocked"] = []any{nil} }, "entry 1"},
+		{"blocked has one twice", func(s map[string]any) { s["blocked"] = []any{testVMImageDigest, testVMImageDigest} }, "entry 2 is the same as entry 1"},
 		{"empty list of namespaces", func(s map[string]any) { s["namespaces"] = []any{} }, "leave it out to open the source to every namespace"},
 		{"namespaces is null", func(s map[string]any) { s["namespaces"] = nil }, "namespaces"},
 		{"namespace with a glob", func(s map[string]any) { s["namespaces"] = []any{"*"} }, "namespace"},
@@ -366,7 +371,7 @@ func TestVMStore_NoPasswordInErrors(t *testing.T) {
 		"key of an image":  func(text string) any { return map[string]any{"debian-13": map[string]any{text: text}} },
 	}
 	for form, value := range forms {
-		for _, key := range []string{"use", "type", "namespaces", "default", "image"} {
+		for _, key := range []string{"use", "type", "namespaces", "default", "image", "blocked"} {
 			for _, spelled := range spellings(key) {
 				places[spelled+", "+form] = func(spec map[string]any, text string) { spec[spelled] = value(text) }
 				places["only "+spelled+", "+form] = func(spec map[string]any, text string) {
@@ -644,6 +649,11 @@ namespace "*" { object "vm.norca.io/VMStore" { capabilities = ["read", "write"] 
 	_, err := c.kvApply(administrator.SecretID, "images", false, resource("", "company", func(spec map[string]any) { spec["default"] = true }))
 	must.NoError(t, err)
 	must.NotNil(t, stored("company"))
+	_, err = c.kvApply(administrator.SecretID, "blocked", false, resource("", "security", func(spec map[string]any) {
+		setBlocked(testVMImageDigest)(spec)
+	}))
+	must.NoError(t, err)
+	must.StrContains(t, strings.Join(c.get("default", "blocked").Status.LastOperation.Warnings, "\n"), "because they are blocked: debian-13")
 	_, err = c.kvApply(administrator.SecretID, "more", false, resource("", "public", func(spec map[string]any) { spec["default"] = true }))
 	must.ErrorContains(t, err, `the VMStore "company" is the default source already`)
 	must.Nil(t, stored("public"))
@@ -759,6 +769,33 @@ func TestVMStoreImage_SameWorkIfNotAllowed(t *testing.T) {
 	must.InDelta(t, asDefault, find("debian-13"), few)
 }
 
+// Every start of a VM asks for its image, so the other images of the source must cost
+// nothing. The allocations show it without a clock. Not parallel, as AllocsPerRun asks.
+func TestVMStoreImage_SameWorkForManyImages(t *testing.T) {
+	store := state.TestStateStore(t)
+	must.NoError(t, store.UpsertObjectKind(structs.MsgTypeTestSetup, 10, vmStoreKinds()[0]))
+	for i, name := range []string{"small", "large"} {
+		obj := vmStoreObject(name, func(spec map[string]any) {
+			images := spec["image"].(map[string]any)
+			for j := range i * 1000 {
+				images[fmt.Sprintf("image-%d", j)] = images["debian-13"]
+			}
+		})
+		obj.ID, obj.Generation = uuid.Generate(), 1
+		must.NoError(t, store.UpsertCustomObject(structs.MsgTypeTestSetup, uint64(11+i), obj, 0))
+	}
+	snap, err := store.Snapshot()
+	must.NoError(t, err)
+	find := func(name string) float64 {
+		return testing.AllocsPerRun(20, func() {
+			if _, _, _, err := vmStoreImage(snap, "default", name); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	must.InDelta(t, find("small/debian-13"), find("large/debian-13"), 20)
+}
+
 // The image of a name: from the source that the name gives, or from the
 // default source, and only for a namespace that the source allows.
 func TestVMStoreImage(t *testing.T) {
@@ -785,7 +822,7 @@ func TestVMStoreImage(t *testing.T) {
 
 	noDefault := refusal(404, "prod", "debian-13")
 	must.StrContains(t, noDefault, "default")
-	notThere := refusal(403, "other", "company/debian-13")
+	notThere := refusal(structs.VMImageNoSourceCode, "other", "company/debian-13")
 
 	_, err := c.applyObject(vmStoreObject("company", func(spec map[string]any) {
 		spec["namespaces"], spec["default"] = []any{"prod", "ci"}, true
@@ -810,9 +847,9 @@ func TestVMStoreImage(t *testing.T) {
 	// A namespace that the source does not allow gets the answer of a source
 	// that is not there, by its name and as the default source, for an image
 	// that the source has and for one that it has not.
-	must.Eq(t, notThere, refusal(403, "other", "company/debian-13"))
-	must.Eq(t, strings.ReplaceAll(notThere, "debian-13", "none"), refusal(403, "other", "company/none"))
-	must.Eq(t, strings.ReplaceAll(notThere, "company", "missing"), refusal(403, "other", "missing/debian-13"))
+	must.Eq(t, notThere, refusal(structs.VMImageNoSourceCode, "other", "company/debian-13"))
+	must.Eq(t, strings.ReplaceAll(notThere, "debian-13", "none"), refusal(structs.VMImageNoSourceCode, "other", "company/none"))
+	must.Eq(t, strings.ReplaceAll(notThere, "company", "missing"), refusal(structs.VMImageNoSourceCode, "other", "missing/debian-13"))
 	must.Eq(t, strings.ReplaceAll(noDefault, "prod", "other"), refusal(404, "other", "debian-13"))
 	must.Eq(t, strings.ReplaceAll(noDefault, "prod", "other"), refusal(404, "other", "none"))
 

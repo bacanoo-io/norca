@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"net/http"
 	"net/url"
 	"path"
 	"regexp"
@@ -54,6 +55,14 @@ const (
 	// starts with UEFI if the job does not say it.
 	VMFirmwareUEFI = "uefi"
 	VMFirmwareBIOS = "bios"
+
+	// VMImageBlockedCode is the code of the answer of VM.ImageSource if an
+	// administrator has blocked the image. No other refusal has it. A node then
+	// does not start the VM, also if it has the image.
+	VMImageBlockedCode = http.StatusLocked
+
+	// maxVMBlockedImages is the most digests that one source can block.
+	maxVMBlockedImages = 1000
 )
 
 var (
@@ -90,8 +99,13 @@ type VMStoreSpec struct {
 	// At most one source is the default.
 	Default bool `json:"default,omitempty"`
 
-	// Image has the images of the source by name.
-	Image map[string]*VMStoreImage `json:"image"`
+	// Image has the images of the source by name. A source with a list of
+	// blocked images can have none.
+	Image map[string]*VMStoreImage `json:"image,omitzero"`
+
+	// Blocked are the digests of images that no VM may start from: in the whole
+	// region, in every namespace and from every source.
+	Blocked []string `json:"blocked,omitempty"`
 }
 
 // VMStoreImage is an image of a source.
@@ -127,14 +141,14 @@ func DecodeVMStoreSpec(part map[string]any) (*VMStoreSpec, error) {
 	if wrongType, ok := errors.AsType[*json.UnmarshalTypeError](err); ok {
 		// The decoder takes a key in capitals too, and names it as it is.
 		found, _, _ := strings.Cut(wrongType.Field, ".")
-		for _, key := range []string{"use", "type", "namespaces", "default", "image"} {
+		for _, key := range []string{"use", "type", "namespaces", "default", "image", "blocked"} {
 			if strings.EqualFold(found, key) {
 				return nil, fmt.Errorf("the value of %q has the wrong type", key)
 			}
 		}
 		return nil, errors.New("a value has the wrong type")
 	}
-	return nil, errors.New("a key is unknown: a source has use, type, namespaces, default and image, " +
+	return nil, errors.New("a key is unknown: a source has use, type, namespaces, default, image and blocked, " +
 		"and an image has url, checksum and format")
 }
 
@@ -157,8 +171,11 @@ func (s *VMStoreSpec) Validate() error {
 			return fmt.Errorf("a name in namespaces is invalid, it must match regex %s", validNamespaceName)
 		}
 	}
-	if len(s.Image) == 0 {
-		return errors.New("the source has no image")
+	if len(s.Image) == 0 && len(s.Blocked) == 0 {
+		return errors.New("the source has neither image nor blocked: it needs one of them")
+	}
+	if err := s.validateBlocked(); err != nil {
+		return err
 	}
 	for name := range s.Image {
 		if !validVMImageName.MatchString(name) {
@@ -171,6 +188,47 @@ func (s *VMStoreSpec) Validate() error {
 		}
 	}
 	return nil
+}
+
+func (s *VMStoreSpec) validateBlocked() error {
+	if n := len(s.Blocked); n > maxVMBlockedImages {
+		return fmt.Errorf("blocked has %d digests, it can have at most %d", n, maxVMBlockedImages)
+	}
+	seen := make(map[string]int, len(s.Blocked))
+	for i, digest := range s.Blocked {
+		if !validVMImageDigest.MatchString(digest) {
+			return fmt.Errorf(`blocked: entry %d must be "sha256:" and 64 hexadecimal digits in lower case`, i+1)
+		}
+		if first, twice := seen[digest]; twice {
+			return fmt.Errorf("blocked: entry %d is the same as entry %d", i+1, first)
+		}
+		seen[digest] = i + 1
+	}
+	return nil
+}
+
+// BlockedVMImages returns the digests that a VMStore blocks. It reads them alone: a
+// source whose other parts cannot be read blocks them too.
+func BlockedVMImages(store *CustomObject) []string {
+	if store == nil {
+		return nil
+	}
+	values, _ := store.Spec["blocked"].([]any)
+	digests := make([]string, 0, len(values))
+	for _, value := range values {
+		if digest, ok := value.(string); ok {
+			digests = append(digests, digest)
+		}
+	}
+	return digests
+}
+
+// HasVMImage returns whether a VM of the group has an image with one of the digests.
+func (tg *TaskGroup) HasVMImage(digests map[string]bool) bool {
+	return slices.ContainsFunc(tg.Tasks, func(task *Task) bool {
+		digest, _ := task.Config["image_digest"].(string)
+		return task.Driver == VMDriver && digests[digest]
+	})
 }
 
 func (i *VMStoreImage) validate() error {
@@ -453,11 +511,20 @@ func singleBlock(value any) (map[string]any, bool) {
 	return nil, false
 }
 
+// VMImageNoSourceCode is the code of the answer that the namespace can use no source
+// with the name of the image, because it has no right or there is none. Nothing else
+// answers with it: a forbidden can also refuse the node.
+const VMImageNoSourceCode = http.StatusGone
+
 // VMImageSourceRequest asks for the source of the image of a task. A node
 // asks for its own allocations only.
 type VMImageSourceRequest struct {
 	AllocID string
 	Task    string
+
+	// MinIndex is the ModifyIndex of the allocation that the node has. A state before
+	// it can lack the allocation.
+	MinIndex uint64
 	QueryOptions
 }
 

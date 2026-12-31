@@ -5,6 +5,7 @@
 package norca
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -78,6 +79,9 @@ func (p *Periodic) Force(args *structs.PeriodicForceRequest, reply *structs.Peri
 
 	// Force run the job.
 	eval, err := p.srv.periodicDispatcher.ForceEval(args.RequestNamespace(), job.ID)
+	if _, ok := errors.AsType[*blockedVMImageError](err); ok {
+		return refused(err)
+	}
 	if err != nil {
 		return fmt.Errorf("force launch for job %q failed: %v", job.ID, err)
 	}

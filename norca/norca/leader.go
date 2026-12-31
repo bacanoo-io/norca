@@ -714,6 +714,11 @@ func (s *Server) restorePeriodicDispatcher() error {
 	}
 
 	now := time.Now()
+	skip := func(job *structs.Job, reason string) {
+		if err := s.SkipLaunch(job, now, reason); err != nil {
+			logger.Error("failed to note a skipped launch", "job_id", job.ID, "namespace", job.Namespace, "error", err)
+		}
+	}
 	for i := iter.Next(); i != nil; i = iter.Next() {
 		job := i.(*structs.Job)
 
@@ -767,13 +772,17 @@ func (s *Server) restorePeriodicDispatcher() error {
 		}
 		if !allowed {
 			// Skipped as by the dispatcher, for the next leader too
-			if err := s.SkipLaunch(job, now); err != nil {
-				logger.Error("failed to note a skipped launch", "job_id", job.ID, "namespace", job.Namespace, "error", err)
-			}
+			skip(job, "")
 			continue
 		}
 
-		if _, err := s.periodicDispatcher.ForceEval(job.Namespace, job.ID); err != nil {
+		_, err = s.periodicDispatcher.ForceEval(job.Namespace, job.ID)
+		if blocked, ok := errors.AsType[*blockedVMImageError](err); ok {
+			// One job that cannot start must not keep the server from leading
+			skip(job, blocked.Error())
+			continue
+		}
+		if err != nil {
 			logger.Error("force run of periodic job failed", "job_id", job.ID, "namespace", job.Namespace, "error", err)
 			return fmt.Errorf("force run of periodic job %q failed: %v", job.NamespacedID(), err)
 		}

@@ -606,6 +606,51 @@ func TestBuildView_Pins(t *testing.T) {
 	}
 }
 
+// A VM with a blocked image does not start again, so its node is not drained.
+func TestBuildView_BlockedVMImage(t *testing.T) {
+	ci.Parallel(t)
+	old, other := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
+	vm := func(digest string) func(*structs.Job) {
+		return func(j *structs.Job) {
+			task := j.TaskGroups[0].Tasks[0]
+			task.Driver, task.Config = structs.VMDriver, map[string]any{"image": "company/debian-13", "image_digest": digest}
+		}
+	}
+	noVM := func(j *structs.Job) { vm(old)(j); j.TaskGroups[0].Tasks[0].Driver = "raw_exec" }
+	for _, tc := range []struct {
+		name             string
+		running, current func(*structs.Job)
+		pinned           bool
+	}{
+		{"blocked", vm(old), vm(old), true},
+		{"another image", vm(other), vm(other), false},
+		{"blocked in the running version", vm(old), vm(other), true},
+		{"blocked in the current version", vm(other), vm(old), true},
+		{"no VM", noVM, noVM, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := pinnedHarness(t)
+			must.NoError(t, h.store.UpsertObjectKind(structs.MsgTypeTestSetup, h.next(), &structs.ObjectKind{
+				Group: structs.VMGroup, Kind: structs.VMStoreKind}))
+			job := h.addJob("web", tc.running)
+			h.addAlloc("a-1", "n-1", job)
+			h.updateJob(job, tc.current)
+			must.Eq(t, "", viewNode(t, h.view(), "n-1").NotCandidate)
+
+			must.NoError(t, h.store.UpsertCustomObject(structs.MsgTypeTestSetup, h.next(), &structs.CustomObject{
+				ID: uid("security"), Group: structs.VMGroup, Kind: structs.VMStoreKind, Name: "security", Generation: 1,
+				Spec: map[string]any{"blocked": []any{old}}}, 0))
+			n := viewNode(t, h.view(), "n-1")
+			if !tc.pinned {
+				must.Eq(t, "", n.NotCandidate)
+				return
+			}
+			must.Eq(t, KindPinned, n.NotCandidateKind)
+			must.Eq(t, "allocation "+uid("a-1")+" of default/web group web is pinned: the image of a VM is blocked, so it would not start again", n.NotCandidate)
+		})
+	}
+}
+
 func TestBuildView_OptInBothVersions(t *testing.T) {
 	ci.Parallel(t)
 

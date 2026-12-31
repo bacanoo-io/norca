@@ -7,12 +7,15 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/shoenig/test/must"
+	"github.com/shoenig/test/wait"
 )
 
 // The cas option of a kind write reaches the server: a kind that exists
@@ -100,5 +103,39 @@ func TestHTTP_ObjectApply_BodyNamespace(t *testing.T) {
 		out, err = s.Server.ObjectSpecificRequest(httptest.NewRecorder(), req)
 		must.NoError(t, err)
 		must.Eq(t, structs.DefaultNamespace, out.(*structs.CustomObject).Namespace)
+	})
+}
+
+// The warnings of the servers come with the answer to the write of an object and to its
+// deletion, also if nothing is written.
+func TestHTTP_Object_Warnings(t *testing.T) {
+	ci.Parallel(t)
+	httpTest(t, nil, func(s *TestAgent) {
+		must.Wait(t, wait.InitialSuccess(wait.ErrorFunc(func() error {
+			kind, err := s.Agent.Server().State().ObjectKindByName(nil, structs.VMGroup, structs.VMStoreKind)
+			if err == nil && kind == nil {
+				err = errors.New("the kind VMStore is not there yet")
+			}
+			return err
+		}), wait.Timeout(20*time.Second), wait.Gap(20*time.Millisecond)))
+
+		objects := s.Client().Objects()
+		digest := "sha256:" + strings.Repeat("a", 64)
+		store := &api.CustomObject{Group: structs.VMGroup, Kind: structs.VMStoreKind, Name: "company", Spec: map[string]any{
+			"use": "images", "type": "https", "blocked": []any{digest},
+			"image": map[string]any{"debian-13": map[string]any{"url": "https://example.com/x", "checksum": digest}},
+		}}
+		for _, dryRun := range []bool{true, false} {
+			_, meta, err := objects.Apply(store, &api.ObjectWriteOptions{DryRun: dryRun}, nil)
+			must.NoError(t, err)
+			must.Len(t, 1, meta.Warnings)
+			must.StrContains(t, meta.Warnings[0], "debian-13")
+		}
+		for _, dryRun := range []bool{true, false} {
+			_, meta, err := objects.Delete(structs.VMGroup, structs.VMStoreKind, "company", &api.ObjectWriteOptions{DryRun: dryRun}, nil)
+			must.NoError(t, err)
+			must.Len(t, 1, meta.Warnings)
+			must.StrContains(t, meta.Warnings[0], digest)
+		}
 	})
 }

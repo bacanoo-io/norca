@@ -137,6 +137,10 @@ type JobEvent struct {
 	// SkippedLaunch is the time of the launch that a PeriodicLaunchSkipped event is
 	// about (Norca).
 	SkippedLaunch *time.Time `json:",omitempty"`
+
+	// SkipReason is why the launch was skipped, empty if an instance of the job still
+	// ran (Norca).
+	SkipReason string `json:",omitempty"`
 }
 
 // EvaluationEvent holds a newly updated Eval.

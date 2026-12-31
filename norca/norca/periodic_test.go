@@ -45,7 +45,7 @@ func (m *MockJobEvalDispatcher) DispatchJob(job *structs.Job) (*structs.Evaluati
 	return nil, nil
 }
 
-func (m *MockJobEvalDispatcher) SkipLaunch(_ *structs.Job, launch time.Time) error {
+func (m *MockJobEvalDispatcher) SkipLaunch(_ *structs.Job, launch time.Time, _ string) error {
 	m.lock.Lock()
 	defer m.lock.Unlock()
 	m.Skipped = append(m.Skipped, launch)
