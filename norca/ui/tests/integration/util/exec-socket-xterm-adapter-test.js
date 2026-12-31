@@ -175,6 +175,38 @@ module('Integration | Utility | exec-socket-xterm-adapter', function (hooks) {
     mockSocket.onclose();
   });
 
+  test('a character that is split over two messages is shown', async function (assert) {
+    let terminal = new Terminal();
+    this.set('terminal', terminal);
+
+    await render(hbs`
+      <ExecTerminal @terminal={{this.terminal}} />
+    `);
+
+    let mockSocket = new Object({
+      send() {},
+    });
+
+    new ExecSocketXtermAdapter(terminal, mockSocket, '');
+
+    // One message for each byte, so every place in a character is tried.
+    for (let byte of new TextEncoder().encode('é € 🥳$')) {
+      mockSocket.onmessage({
+        data: JSON.stringify({
+          stdout: { data: window.btoa(String.fromCharCode(byte)) },
+        }),
+      });
+    }
+    await new Promise((resolve) => terminal.write('', resolve));
+
+    assert.equal(
+      terminal.buffer.active.getLine(0).translateToString().trim(),
+      'é € 🥳$'
+    );
+
+    mockSocket.onclose();
+  });
+
   test('the reason for the end of the session is shown', async function (assert) {
     let terminal = new Terminal();
     this.set('terminal', terminal);

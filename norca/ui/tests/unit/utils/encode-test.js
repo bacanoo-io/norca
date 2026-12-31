@@ -3,8 +3,12 @@
  * SPDX-License-Identifier: MPL-2.0
  */
 
-import { base64DecodeString, base64EncodeString } from 'nomad-ui/utils/encode';
+import { base64DecodeBytes, base64EncodeString } from 'nomad-ui/utils/encode';
 import { module, test } from 'qunit';
+
+function base64DecodeString(b64String) {
+  return new TextDecoder().decode(base64DecodeBytes(b64String));
+}
 
 module('Unit | Utility | encode', function () {
   test('it encodes a null input', function (assert) {

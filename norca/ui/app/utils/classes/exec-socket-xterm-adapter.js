@@ -6,7 +6,7 @@
 
 const ANSI_UI_GRAY_400 = '\x1b[38;2;142;150;163m';
 
-import { base64DecodeString, base64EncodeString } from 'nomad-ui/utils/encode';
+import { base64DecodeBytes, base64EncodeString } from 'nomad-ui/utils/encode';
 
 export const HEARTBEAT_INTERVAL = 10000; // ten seconds
 
@@ -31,7 +31,9 @@ export default class ExecSocketXtermAdapter {
 
       // stderr messages will not be produced as the socket is opened with the tty flag
       if (json.stdout && json.stdout.data) {
-        terminal.write(base64DecodeString(json.stdout.data));
+        // A character can be split over two messages: the terminal gets the
+        // bytes, and joins them.
+        terminal.write(base64DecodeBytes(json.stdout.data));
       }
     };
 
