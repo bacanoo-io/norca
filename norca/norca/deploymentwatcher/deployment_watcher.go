@@ -122,6 +122,9 @@ type deploymentWatcher struct {
 	// once the deadline is over (Norca).
 	nodeIsComing func(namespace, job, group string) bool
 	nodeRecheck  time.Duration
+
+	// revertRefusal: see Watcher.revertRefusal.
+	revertRefusal func(current, target *structs.Job) string
 }
 
 const (
@@ -139,7 +142,8 @@ const (
 func newDeploymentWatcher(parent context.Context, work *sync.WaitGroup, queryLimiter *rate.Limiter,
 	logger log.Logger, state *state.StateStore, d *structs.Deployment,
 	j *structs.Job, triggers deploymentTriggers,
-	autoRevertAnyStable bool, nodeIsComing func(namespace, job, group string) bool) *deploymentWatcher {
+	autoRevertAnyStable bool, nodeIsComing func(namespace, job, group string) bool,
+	revertRefusal func(current, target *structs.Job) string) *deploymentWatcher {
 
 	ctx, exitFn := context.WithCancel(parent)
 	w := &deploymentWatcher{
@@ -158,6 +162,7 @@ func newDeploymentWatcher(parent context.Context, work *sync.WaitGroup, queryLim
 		autoRevertAnyStable: autoRevertAnyStable,
 		now:                 time.Now,
 		nodeIsComing:        nodeIsComing,
+		revertRefusal:       revertRefusal,
 		nodeRecheck:         defaultNodeRecheck,
 	}
 
@@ -282,6 +287,11 @@ func (w *deploymentWatcher) handleRollbackValidity(rollbackJob *structs.Job, des
 	// This prevents an infinite revert cycle when a previously stable version of the job fails to start up during a rollback
 	// If the job we are trying to rollback to is identical to the current job, we stop because the rollback will not succeed.
 	if w.j.SpecChanged(rollbackJob) {
+		if w.revertRefusal != nil {
+			if reason := w.revertRefusal(w.j, rollbackJob); reason != "" {
+				return nil, noRollback(desc, rollbackJob.Version, reason)
+			}
+		}
 		desc = structs.DeploymentStatusDescriptionRollback(desc, rollbackJob.Version)
 		// The version an automatic revert brings back is not gated, though
 		// its spec may have the gate (Norca): a failing job does not wait
@@ -1193,8 +1203,13 @@ func boundPoliciesModifyIndex(snap *state.StateSnapshot, job *structs.Job) (uint
 // fails without the rollback to the stable version, which predates the ACL
 // policies bound to the job (see latestStableJob).
 func noApprovedRollbackTarget(baseDescription string, version uint64) string {
-	return fmt.Sprintf("%s - not rolling back to stable job version %d: it was registered before the ACL policies bound to the job last changed",
-		baseDescription, version)
+	return noRollback(baseDescription, version, "it was registered before the ACL policies bound to the job last changed")
+}
+
+// noRollback is the status description of a deployment that fails without the rollback to the
+// stable version.
+func noRollback(baseDescription string, version uint64, reason string) string {
+	return fmt.Sprintf("%s - not rolling back to stable job version %d: %s", baseDescription, version, reason)
 }
 
 // createBatchedUpdate creates an eval for the given index as well as updating

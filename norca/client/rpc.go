@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/rpc"
 	"strings"
 	"time"
@@ -166,10 +167,10 @@ TRY:
 		default:
 		}
 
-		// The server refused the caller: that is no fault of the server or of
-		// this client, and nothing to try again. The next call asks another
-		// one, as this one may be behind.
-		if structs.RefusalOf(rpcErr) != nil {
+		// The server refused the caller or the request: that is no fault of the
+		// server or of this client, and nothing to try again. The next call asks
+		// another one, as this one may be behind.
+		if structs.RefusalOf(rpcErr) != nil || refusesRequest(rpcErr) && !canRetry(args, rpcErr) {
 			c.rpcLogger.Debug("server refused the RPC", "error", rpcErr, "rpc_method", method, "server", server.Addr)
 			c.servers.NotifyFailedServer(server)
 			return rpcErr
@@ -218,6 +219,14 @@ TRY:
 	case <-c.shutdownCh:
 		return fmt.Errorf("%w: %w", errShuttingDown, rpcErr)
 	}
+}
+
+// refusesRequest returns whether the error is the answer to a request that is in order
+// for the server, but not granted. Its code is that of an HTTP answer. Too many
+// requests is not one: the server could not serve it.
+func refusesRequest(err error) bool {
+	code, _, ok := structs.CodeFromRPCCodedErr(err)
+	return ok && code >= 400 && code < 500 && code != http.StatusTooManyRequests
 }
 
 // canRetry returns true if the given situation is safe for a retry.

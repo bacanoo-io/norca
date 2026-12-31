@@ -19,6 +19,10 @@ type ImagePreparer interface {
 	// calls it before each start, but not when it attaches to a task that runs. It returns
 	// soon after ctx ends: the client waits for it when the task is killed.
 	//
+	// The image stays on the host for at least 10 minutes then, also if no task uses it: the
+	// client can ask the servers once more before it starts the task. If that takes too long,
+	// it calls PrepareImage again.
+	//
 	// After an error the restart policy of the task decides, unless the error says that a
 	// new try cannot help (structs.NewRecoverableError with false). So an error of Source is
 	// passed on with %w.
@@ -33,8 +37,10 @@ type ImageRequest struct {
 	// must not change it.
 	Config map[string]any
 
-	// Source asks the servers where the image is. A driver that has the image does not call
-	// it, so that a start needs no servers then. It can be called at any time and by many
+	// Source returns where the image is. The client has asked the servers for it before it
+	// called PrepareImage, so it returns at once. It has an error if they do not give the
+	// address of this image any more: a driver that has the image starts the task all the
+	// same, so it calls Source only to load. It can be called at any time and by many
 	// callers at once, also after PrepareImage returned.
 	//
 	// The address in the answer can hold a password. It must not get into an error, a

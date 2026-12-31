@@ -17,6 +17,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/client/allocrunner/interfaces"
 	"github.com/bacanoo-io/norca/norca/client/config"
+	"github.com/bacanoo-io/norca/norca/helper"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
 	hclog "github.com/hashicorp/go-hclog"
@@ -31,12 +32,26 @@ const (
 
 	// imageEndTimeout is how long a driver can take to end a load before the log says it
 	imageEndTimeout = 10 * time.Second
+
+	// askRetryBase and askRetryLimit are the first and the longest time between two
+	// questions for an image
+	askRetryBase, askRetryLimit = time.Second, 30 * time.Second
+
+	// askAgainAfter is how old an answer of the servers can be at the start of the VM. An
+	// image that is on the host is ready well before.
+	askAgainAfter = time.Second
+
+	// prepareAgainAfter is how long the servers can take for their second answer before the
+	// image is prepared again. A driver keeps it for 10 minutes (drivers.ImagePreparer).
+	prepareAgainAfter = 5 * time.Minute
 )
 
 var _ interfaces.TaskPrestartHook = (*vmImageHook)(nil)
 
-// vmImageHook has the driver load the image of the task before each start. Only a task
-// whose driver is a drivers.ImagePreparer has it.
+// vmImageHook has the driver load the image of the task before each start. It asks the
+// servers first, also if the host has the image, because an administrator can block it, and
+// again after a load, which can take long. Only a task whose driver is a
+// drivers.ImagePreparer has it.
 type vmImageHook struct {
 	driver     drivers.ImagePreparer
 	rpc        config.RPCer
@@ -57,37 +72,70 @@ func (h *vmImageHook) Prestart(ctx context.Context, req *interfaces.TaskPrestart
 		return nil // the client attaches to the task, which is no start
 	}
 
+	source, err := h.ask(ctx, req.Alloc, req.Task.Name)
+	for {
+		// If ctx ends, the task is killed or the client shuts down. The task runner looks at
+		// that after the hooks and does not start the task. An error would count as a failed
+		// start.
+		switch {
+		case ctx.Err() != nil:
+			return nil
+		case err != nil:
+			return refusedStart(err)
+		}
+
+		begin := time.Now()
+		err = h.prepare(ctx, req, source)
+		duration := time.Since(begin)
+		switch {
+		case ctx.Err() != nil:
+			return nil
+		case err != nil:
+			return err
+		}
+		h.logger.Debug("the image is on the host", "duration", duration)
+		if duration <= askAgainAfter {
+			return nil
+		}
+
+		// There is a next round only if the load and this answer both took long.
+		begin = time.Now()
+		source, err = h.ask(ctx, req.Alloc, req.Task.Name)
+		if err == nil && time.Since(begin) <= prepareAgainAfter {
+			return nil
+		}
+	}
+}
+
+// prepare has the driver prepare the image, and makes events of its progress.
+func (h *vmImageHook) prepare(ctx context.Context, req *interfaces.TaskPrestartRequest,
+	source func(context.Context) (*structs.VMImageSource, error)) error {
 	hidden := &addressFilter{}
+	if image, err := source(ctx); err == nil {
+		hidden.add(image.URL)
+	}
 	progress := &imageProgress{event: h.event}
-	begin := time.Now()
 	returned := make(chan struct{})
 	go h.warnOfLongEnd(ctx, returned, req.Task)
 	err := h.driver.PrepareImage(ctx, &drivers.ImageRequest{
-		AllocID: req.Alloc.ID,
-		Task:    req.Task.Name,
-		Config:  req.Task.Config,
-		Source: func(ctx context.Context) (*structs.VMImageSource, error) {
-			image, err := h.source(ctx, req.Alloc.ID, req.Task.Name)
-			if err == nil {
-				hidden.add(image.URL)
-			}
-			return image, err
-		},
+		AllocID:  req.Alloc.ID,
+		Task:     req.Task.Name,
+		Config:   req.Task.Config,
+		Source:   source,
 		Progress: func(text string) { progress.report(hidden.clean(text)) },
 	})
 	close(returned)
 	progress.close()
 
-	switch {
-	case ctx.Err() != nil:
-		// The task is killed or the client shuts down. The task runner looks at that after
-		// the hooks and does not start the task. An error would count as a failed start.
-		return nil
-	case err != nil:
-		return imageError(err, hidden)
+	if err != nil {
+		return imageError(fmt.Errorf("failed to load the image: %w", err), hidden)
 	}
-	h.logger.Debug("the image is on the host", "duration", time.Since(begin))
 	return nil
+}
+
+// refusedStart returns the error of a start that the servers refuse for good.
+func refusedStart(err error) error {
+	return imageError(fmt.Errorf("the servers refuse the start: %w", structs.NewRecoverableError(err, false)), &addressFilter{})
 }
 
 // warnOfLongEnd writes a warning if the driver has not returned some time after the end of
@@ -107,9 +155,57 @@ func (h *vmImageHook) warnOfLongEnd(ctx context.Context, returned <-chan struct{
 	}
 }
 
-// source asks the servers for the source of the image. The RPC cannot be cancelled, so it
+// ask asks the servers for the source of the image until they give a final answer. source
+// is that answer for the driver. err is set if the task must not start, also if its image is
+// on the host.
+//
+// Only what is known to be final ends the wait. Everything else can pass: there is no leader,
+// a new one is not ready yet, or no server can be reached. The restart policy counts no
+// attempt for it: the VM has done nothing wrong. ctx ends the wait.
+func (h *vmImageHook) ask(ctx context.Context, alloc *structs.Allocation, task string) (source func(context.Context) (*structs.VMImageSource, error), err error) {
+	for attempt := uint64(0); ; attempt++ {
+		image, err := h.askOnce(ctx, alloc, task)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		code, msg, coded := structs.CodeFromRPCCodedErr(err)
+		switch {
+		case err == nil:
+			return func(context.Context) (*structs.VMImageSource, error) { return image, nil }, nil
+		case structs.IsErrPermissionDenied(err), coded && code == structs.VMImageBlockedCode:
+			if coded {
+				err = errors.New(msg)
+			}
+			return nil, err
+		case coded && (code == http.StatusNotFound || code == structs.VMImageNoSourceCode):
+			// The source does not give this image any more. That does not matter if the
+			// host has it.
+			gone := structs.NewRecoverableError(errors.New(msg), false)
+			return func(context.Context) (*structs.VMImageSource, error) { return nil, gone }, nil
+		}
+
+		if coded {
+			err = errors.New(msg)
+		}
+		if attempt == 0 {
+			text := (&addressFilter{}).clean(fmt.Sprintf("the start waits until the servers answer for the image: %v", err))
+			h.event(nil, structs.NewTaskEvent(structs.TaskDriverMessage).SetDriverMessage(text))
+			h.logger.Warn(text)
+		}
+		wait := helper.Backoff(askRetryBase, askRetryLimit, attempt)
+		timer := time.NewTimer(wait/2 + helper.RandomStagger(wait/2)) // many nodes ask a new leader
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+// askOnce asks the servers for the source of the image. The RPC cannot be cancelled, so it
 // runs on a goroutine of its own, which ends with it.
-func (h *vmImageHook) source(ctx context.Context, allocID, task string) (*structs.VMImageSource, error) {
+func (h *vmImageHook) askOnce(ctx context.Context, alloc *structs.Allocation, task string) (*structs.VMImageSource, error) {
 	type result struct {
 		image *structs.VMImageSource
 		err   error
@@ -117,48 +213,34 @@ func (h *vmImageHook) source(ctx context.Context, allocID, task string) (*struct
 	done := make(chan result, 1)
 	go func() {
 		req := &structs.VMImageSourceRequest{
-			AllocID:      allocID,
+			AllocID:      alloc.ID,
 			Task:         task,
+			MinIndex:     alloc.ModifyIndex,
 			QueryOptions: structs.QueryOptions{Region: h.region, AuthToken: h.nodeSecret},
 		}
 		var resp structs.VMImageSourceResponse
 		err := h.rpc.RPC("VM.ImageSource", req, &resp)
+		if err == nil && resp.Image == nil {
+			err = errors.New("the answer has no source of the image")
+		}
 		done <- result{resp.Image, err}
 	}()
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case r := <-done:
-		switch {
-		case r.err != nil:
-			return nil, imageSourceError(r.err)
-		case r.image == nil:
-			return nil, structs.NewRecoverableError(errors.New("the servers answered without a source of the image"), true)
-		}
-		return r.image, nil
+		return r.image, r.err
 	}
 }
 
-// imageSourceError returns the error of the servers without its code. What they refuse or
-// do not have, they do not give to a new try either. All other errors can pass: there is no
-// leader, or no server can be reached.
-func imageSourceError(err error) error {
-	refused := structs.IsErrPermissionDenied(err)
-	if code, msg, ok := structs.CodeFromRPCCodedErr(err); ok {
-		refused = code == http.StatusNotFound || code == http.StatusForbidden
-		err = errors.New(msg)
-	}
-	return structs.NewRecoverableError(err, !refused)
-}
-
-// imageError returns the error of a load for the task runner, with its event. It does not
+// imageError returns the error of a start for the task runner, with its event. It does not
 // wrap err, whose text can have the address of the image.
 func imageError(err error, hidden *addressFilter) error {
 	recoverable := true // most errors of a load are those of a network
 	if known := structs.Recoverable(nil); errors.As(err, &known) {
 		recoverable = known.IsRecoverable()
 	}
-	err = structs.NewRecoverableError(errors.New(hidden.clean(fmt.Sprintf("failed to load the image: %v", err))), recoverable)
+	err = structs.NewRecoverableError(errors.New(hidden.clean(err.Error())), recoverable)
 	return NewHookError(err, structs.NewTaskEvent(structs.TaskDriverFailure).SetDriverError(err))
 }
 

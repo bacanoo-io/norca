@@ -169,29 +169,35 @@ func (d *Driver) shutDown(ctx context.Context, host *Host, id virt.VMID, timeout
 //
 // The guest can miss the button while it boots, so it is pressed again. A hypervisor that
 // does not answer was not asked, and is asked again soon.
+//
+// The time begins when ask makes its first call. It can have to wait for another call that
+// hangs, and the guest does not lose this time.
 func (d *Driver) askToEnd(ctx context.Context, host *Host, id virt.VMID, hasAgent bool, timeout time.Duration, ask func(ctx context.Context, call func()), ended <-chan struct{}) (virt.State, bool) {
-	limited, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	var press time.Time
-	if agent, ok := host.Hypervisor.(virt.GuestAgent); ok && hasAgent && limited.Err() == nil {
-		ask(limited, func() {
-			asked, cancel := context.WithTimeout(limited, d.times.agent)
-			defer cancel()
-			if agent.ShutdownGuest(asked, id) == nil {
-				press = time.Now().Add(d.times.press)
-			}
-		})
+	limited, cancel := context.WithCancel(ctx)
+	defer func() { cancel() }()
+	var press time.Time // when the button is pressed again
+	request := func(limit time.Duration, call func(context.Context, virt.VMID) error) {
+		if limited.Err() != nil || time.Now().Before(press) {
+			return
+		}
+		asked, cancel := context.WithTimeout(limited, limit)
+		defer cancel()
+		if call(asked, id) == nil {
+			press = time.Now().Add(d.times.press)
+		}
 	}
+	pressButton := func() { request(d.times.call, host.Hypervisor.Shutdown) }
+	ask(ctx, func() {
+		cancel()
+		limited, cancel = context.WithTimeout(ctx, timeout)
+		if agent, ok := host.Hypervisor.(virt.GuestAgent); ok && hasAgent {
+			request(d.times.agent, agent.ShutdownGuest)
+		}
+		pressButton() // if the agent did not take it
+	})
 	for limited.Err() == nil {
 		if !time.Now().Before(press) {
-			ask(limited, func() {
-				asked, cancel := context.WithTimeout(limited, d.times.call)
-				defer cancel()
-				if host.Hypervisor.Shutdown(asked, id) == nil {
-					press = time.Now().Add(d.times.press)
-				}
-			})
+			ask(limited, pressButton)
 		}
 		if state, err := d.stateOf(limited, host, id); isOver(state, err) {
 			if err != nil || state.Phase == virt.PhaseDefined {

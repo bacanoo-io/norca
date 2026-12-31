@@ -482,6 +482,9 @@ func (j *Job) register(args *structs.JobRegisterRequest, reply *structs.JobRegis
 	if err != nil {
 		return err
 	}
+	if err := refusedIfBlocked(checkBlockedVMImages(snap, existingJob, args.Job, args.Rerun)); err != nil {
+		return err
+	}
 	policyWarnings, err := j.enforceSubmitJob(structs.AdmissionOperationRegister, args.PolicyOverride, args.Job.Copy(), admissionUser(args), ns, kept)
 	if err != nil {
 		return err
@@ -1362,6 +1365,7 @@ func (j *Job) Scale(args *structs.JobScaleRequest, reply *structs.JobRegisterRes
 
 	// Since job is going to be mutated we must copy it since state store methods
 	// return a shared pointer.
+	stored := job
 	job = job.Copy()
 
 	// Find target group in job TaskGroups
@@ -1494,6 +1498,10 @@ func (j *Job) Scale(args *structs.JobScaleRequest, reply *structs.JobRegisterRes
 						return err
 					}
 				}
+			}
+
+			if err := refusedIfBlocked(checkBlockedVMImages(snap, stored, job, false)); err != nil {
+				return err
 			}
 
 			// The new count is a change of the job like a registration
@@ -2241,6 +2249,9 @@ func (j *Job) planJob(args *structs.JobPlanRequest, reply *structs.JobPlanRespon
 	if err != nil {
 		return err
 	}
+	if err := refusedIfBlocked(checkBlockedVMImages(snap, oldJob, args.Job, args.Rerun)); err != nil {
+		return err
+	}
 
 	// Enforce the admission policies; PolicyOverride is ignored
 	policyWarnings, err := j.enforceSubmitJob(structs.AdmissionOperationPlan, args.PolicyOverride, args.Job, admissionUser(args), ns, kept)
@@ -2549,6 +2560,10 @@ func (j *Job) Dispatch(args *structs.JobDispatchRequest, reply *structs.JobDispa
 
 	// Compress the payload
 	dispatchJob.Payload = snappy.Encode(nil, args.Payload)
+
+	if err := refusedIfBlocked(checkBlockedVMImages(snap, nil, dispatchJob, false)); err != nil {
+		return err
+	}
 
 	// The child is a new job with the meta and the payload of the caller:
 	// the admission policies and the validating webhooks decide on it.

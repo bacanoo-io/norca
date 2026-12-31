@@ -6422,6 +6422,9 @@ type PeriodicLaunch struct {
 	Namespace string    // Namespace of the periodic job
 	Launch    time.Time // The last launch time.
 
+	// SkipReason is why the last launch was skipped (PeriodicLaunchSkipRequest.Reason).
+	SkipReason string
+
 	// Raft Indexes
 	CreateIndex uint64
 	ModifyIndex uint64

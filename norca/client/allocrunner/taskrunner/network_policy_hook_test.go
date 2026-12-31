@@ -108,7 +108,7 @@ func TestNetworkPolicyHook_EndedTaskNeverStarts(t *testing.T) {
 				}
 				t.Run(end+" during the "+during+", "+map[bool]string{true: "rules hold", false: "no rules"}[rules == nil], func(t *testing.T) {
 					alloc := imageAlloc(0)
-					conf, cleanup := testTaskRunnerConfig(t, alloc, alloc.Job.TaskGroups[0].Tasks[0].Name)
+					conf, cleanup := testImageConfig(t, alloc)
 					defer cleanup()
 					db := cstate.NewMemDB(conf.Logger)
 					conf.StateDB = db
