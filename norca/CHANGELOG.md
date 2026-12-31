@@ -408,6 +408,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* ui: After a sign-out or a sign-in in one tab of the browser, the other tabs with the UI load their page again with the token of that tab, or show the sign-in page. Before, they went on with the old token until they were loaded again. A text that is not saved in another tab is lost.
+
 * ui: A dialog that asks for a confirmation stays open while its request runs. Before, the Escape key, the cross and a click beside the dialog closed it, and an error of the request was not seen. The first focus is on Cancel, or on the field to type in, and no longer on the cross.
 
 * ui: The terminal of exec shows a character that comes in two parts, such as an accented letter or a line of a frame in a large output. Before, it showed two or more replacement characters instead.
