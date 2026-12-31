@@ -836,6 +836,35 @@ func TestBlockedEvals_WaitsForMeasuredValue(t *testing.T) {
 		w.measure(w.node, "rack.size", "large")
 		w.placed(job)
 	})
+	t.Run("an allocation ends", func(t *testing.T) {
+		ci.Parallel(t)
+		w, job := setup(t, large)
+		filler := affJob("filler")
+		w.register(filler)
+		w.placed(filler)
+		// No node has the memory, with the room or without it
+		w.sleepsOn(func() { w.endAll(filler) })
+		w.measure(w.node, memory, "9000")
+		w.placed(job)
+	})
+	t.Run("an allocation ends on a node that has it", func(t *testing.T) {
+		ci.Parallel(t)
+		w := newWaitServer(t)
+		w.measure(w.node, memory, "9000")
+		filler, job := affJob("filler"), affJob("waiting")
+		for _, j := range []*structs.Job{filler, job} {
+			j.TaskGroups[0].Tasks[0].Resources.CPU = 3000
+			j.Constraints = append(j.Constraints, large)
+		}
+		w.register(filler)
+		w.placed(filler)
+		w.register(job)
+		w.blocked()
+		filler.Stop = true
+		w.register(filler)
+		w.endAll(filler)
+		w.placed(job)
+	})
 	t.Run("a system job", func(t *testing.T) {
 		ci.Parallel(t)
 		w := newWaitServer(t)
@@ -849,6 +878,18 @@ func TestBlockedEvals_WaitsForMeasuredValue(t *testing.T) {
 		w.measure(w.node, memory, "9000")
 		w.placed(job)
 	})
+}
+
+// endAll lets the client report the end of the allocations of the job.
+func (w *waitServer) endAll(job *structs.Job) {
+	w.t.Helper()
+	allocs, err := w.s.State().AllocsByJob(nil, job.Namespace, job.ID, false)
+	must.NoError(w.t, err)
+	for _, a := range allocs {
+		a = a.Copy()
+		a.ClientStatus = structs.AllocClientStatusComplete
+		w.apply(structs.AllocClientUpdateRequestType, &structs.AllocUpdateRequest{Alloc: []*structs.Allocation{a}})
+	}
 }
 
 // measure registers the node with another value of an attribute, as an agent that starts again.

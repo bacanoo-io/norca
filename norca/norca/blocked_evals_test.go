@@ -282,7 +282,8 @@ func TestBlockedEvals_UnblockIneligible(t *testing.T) {
 
 // TestBlockedEvals_DeviceShortClass: an evaluation that found too few devices on
 // every node of a class wakes for a change of a node, and not for an allocation
-// that ended there; also when either happens while it is in the scheduler.
+// that ended there; also when either happens while it is in the scheduler. The same holds
+// for one that escaped the classes.
 func TestBlockedEvals_DeviceShortClass(t *testing.T) {
 	ci.Parallel(t)
 
@@ -294,17 +295,26 @@ func TestBlockedEvals_DeviceShortClass(t *testing.T) {
 		class string
 		short []string
 		wakes bool
+
+		escaped bool
 	}{
 		{name: "an allocation ends", event: allocEnds, class: "v1:gpu", short: []string{"v1:gpu"}},
 		{name: "a node changes", event: nodeChanges, class: "v1:gpu", short: []string{"v1:gpu"}, wakes: true},
 		{name: "an allocation ends in another class", event: allocEnds, class: "v1:big", short: []string{"v1:gpu"}, wakes: true},
 		{name: "a stored evaluation without the field", event: allocEnds, class: "v1:gpu", wakes: true},
+		{name: "escaped, an allocation ends", event: allocEnds, class: "v1:gpu", short: []string{"v1:gpu"}, escaped: true},
+		{name: "escaped, a node changes", event: nodeChanges, class: "v1:gpu", short: []string{"v1:gpu"}, wakes: true, escaped: true},
+		{name: "escaped, an allocation ends in another class", event: allocEnds, class: "v1:big", short: []string{"v1:gpu"}, wakes: true, escaped: true},
+		{name: "escaped, a node of a new class", event: nodeChanges, class: "v1:new", short: []string{"v1:gpu"}, wakes: true, escaped: true},
 	} {
 		for _, before := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, before it blocks: %t", tc.name, before), func(t *testing.T) {
 				blocked, broker := testBlockedEvals(t)
 				e := mock.BlockedEval()
 				e.ClassEligibility = map[string]bool{"v1:gpu": true, "v1:big": true, "v1:last": false}
+				if tc.escaped {
+					e.ClassEligibility, e.EscapedComputedClass = nil, true
+				}
 				e.DeviceShortClasses = tc.short
 				e.SnapshotIndex = 900
 				if before {
@@ -318,13 +328,12 @@ func TestBlockedEvals_DeviceShortClass(t *testing.T) {
 					requireBlockedEvalsEnqueued(t, blocked, broker, 1)
 					return
 				}
-				// A change of another class comes after it through the same
-				// channel
+				// A change that concerns only another one comes after it through
+				// the same channel
 				other := mock.BlockedEval()
-				other.ClassEligibility = map[string]bool{"v1:gpu": false, "v1:big": false, "v1:last": true}
-				other.SnapshotIndex = 1000
+				other.QuotaLimitReached, other.SnapshotIndex = "q", 1000
 				blocked.Block(other)
-				blocked.Unblock("v1:last", 1001)
+				blocked.UnblockQuota("q", 1001)
 				testutil.WaitForResult(func() (bool, error) {
 					ready := broker.Stats().TotalReady
 					return ready > 0, fmt.Errorf("%d ready", ready)
@@ -333,6 +342,21 @@ func TestBlockedEvals_DeviceShortClass(t *testing.T) {
 				must.Eq(t, []*structs.Evaluation{e}, blocked.Evals())
 			})
 		}
+	}
+}
+
+// TestBlockedEvals_ShortClassAndQuota: an evaluation that waits for a quota too is not left
+// asleep by an allocation that ended on a class that is short.
+func TestBlockedEvals_ShortClassAndQuota(t *testing.T) {
+	ci.Parallel(t)
+	for _, escaped := range []bool{false, true} {
+		blocked, broker := testBlockedEvals(t)
+		e := mock.BlockedEval()
+		e.ClassEligibility, e.EscapedComputedClass = map[string]bool{"v1:gpu": true}, escaped
+		e.DeviceShortClasses, e.QuotaLimitReached = []string{"v1:gpu"}, "q"
+		blocked.Block(e)
+		blocked.UnblockClassAndQuota("v1:gpu", "q", 1000)
+		requireBlockedEvalsEnqueued(t, blocked, broker, 1)
 	}
 }
 

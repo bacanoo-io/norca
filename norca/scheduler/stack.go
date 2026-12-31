@@ -226,7 +226,7 @@ func (s *GenericStack) Select(tg *structs.TaskGroup, options *SelectOptions) *Ra
 	s.taskGroupDeviceKinds.held = options.holdsDevices()
 	s.taskGroupDevices.held = options.holdsDevices()
 	s.taskGroupNode.group = tg.Name
-	s.taskGroupNode.inPlace = options.inPlace()
+	s.taskGroupNode.inPlace, s.wrappedChecks.inPlace = options.inPlace(), options.inPlace()
 	met := options.metOnVMs()
 	s.jobConstraint.met, s.taskGroupConstraint.met = met, met
 	s.wrappedChecks.jobHeld = s.jobConstraint.leavesOut()
@@ -530,7 +530,7 @@ func (s *SystemStack) Select(tg *structs.TaskGroup, options *SelectOptions) *Ran
 	s.taskGroupDeviceKinds.held = options.holdsDevices()
 	s.taskGroupDevices.held = options.holdsDevices()
 	s.taskGroupNode.group = tg.Name
-	s.taskGroupNode.inPlace = options.inPlace()
+	s.taskGroupNode.inPlace, s.wrappedChecks.inPlace = options.inPlace(), options.inPlace()
 	met := options.metOnVMs()
 	s.jobConstraint.met, s.taskGroupConstraint.met = met, met
 	s.wrappedChecks.jobHeld = s.jobConstraint.leavesOut()

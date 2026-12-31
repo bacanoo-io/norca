@@ -134,7 +134,8 @@ func TestDevices_ShortClasses(t *testing.T) {
 		{name: "one node is full", nodes: []node{{gpus: 4}, {gpus: 8, full: true}}, groups: []*structs.TaskGroup{group(8, 100)}},
 		{name: "another group waits for room", nodes: []node{{gpus: 4}}, groups: []*structs.TaskGroup{group(8, 100), group(0, 50000)}},
 		{name: "another group too", nodes: []node{{gpus: 4}}, groups: []*structs.TaskGroup{group(8, 100), group(5, 100)}, short: true},
-		{name: "the class says nothing", nodes: []node{{gpus: 4}}, groups: []*structs.TaskGroup{group(8, 100)}, escape: true},
+		{name: "too few, escaped", nodes: []node{{gpus: 4}}, groups: []*structs.TaskGroup{group(8, 100)}, escape: true, short: true},
+		{name: "one node is full, escaped", nodes: []node{{gpus: 4}, {gpus: 8, full: true}}, groups: []*structs.TaskGroup{group(8, 100)}, escape: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := NewHarness(t)

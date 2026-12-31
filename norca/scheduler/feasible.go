@@ -1379,6 +1379,10 @@ type FeasibilityWrapper struct {
 	// answer for a node is then not that for its class: it is neither read nor
 	// stored. jobHeld says the same of the job.
 	held, jobHeld bool
+
+	// inPlace says that the select is for an update in place, on the one node of the
+	// allocation: it tells nothing of the other nodes.
+	inPlace bool
 }
 
 // NewFeasibilityWrapper returns a FeasibleIterator based on the passed source
@@ -1441,6 +1445,8 @@ OUTER:
 				// failed a job check.
 				if !jobEscaped {
 					evalElig.SetJobEligibility(false, option.ComputedClass)
+				} else if !w.inPlace {
+					evalElig.SetNodeSuffices(false, w.tg, option.ComputedClass)
 				}
 				continue OUTER
 			}
@@ -1488,6 +1494,8 @@ OUTER:
 					if policy, ok := check.(*NetworkPolicyChecker); ok {
 						evalElig.SetPolicyRefusal(policy.reason, w.tg, option.ComputedClass)
 					}
+				} else if !w.inPlace {
+					evalElig.SetNodeSuffices(false, w.tg, option.ComputedClass)
 				}
 				continue OUTER
 			}
