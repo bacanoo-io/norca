@@ -773,7 +773,7 @@ func (s *HTTPServer) streamToWs(ws *websocket.Conn, handler structs.StreamingRpc
 	// we won't return an error on ws close, but at least make it available in
 	// the logs so we can trace spurious disconnects
 	if codedErr != nil {
-		s.logger.Debug("alloc exec channel closed with error", "method", method, "error", codedErr)
+		s.logger.Debug("alloc exec channel closed with error", "rpc_method", method, "error", codedErr)
 	}
 
 	if isClosedError(codedErr) {

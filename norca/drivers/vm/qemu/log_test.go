@@ -81,6 +81,9 @@ func TestLastRun_OnlyFiles(t *testing.T) {
 	// It is there, or can be, and cannot be read.
 	_, err = h.sys.lastRun("norca-\x00")
 	must.Error(t, err)
+	if openPlain == 0 {
+		t.Skip("links are refused only on Linux")
+	}
 	f.write("/secret", "secret\n")
 	if err := os.Symlink(filepath.Join(f.root, "secret"), filepath.Join(f.root, "norca-a-web.log")); err != nil {
 		t.Skip("no right to make a link here")

@@ -188,9 +188,10 @@ func (h *vmImageHook) ask(ctx context.Context, alloc *structs.Allocation, task s
 			err = errors.New(msg)
 		}
 		if attempt == 0 {
-			text := (&addressFilter{}).clean(fmt.Sprintf("the start waits until the servers answer for the image: %v", err))
-			h.event(nil, structs.NewTaskEvent(structs.TaskDriverMessage).SetDriverMessage(text))
-			h.logger.Warn(text)
+			cause := (&addressFilter{}).clean(err.Error())
+			h.event(nil, structs.NewTaskEvent(structs.TaskDriverMessage).
+				SetDriverMessage("the start waits until the servers answer for the image: "+cause))
+			h.logger.Warn("the start waits until the servers answer for the image", "error", cause)
 		}
 		wait := helper.Backoff(askRetryBase, askRetryLimit, attempt)
 		timer := time.NewTimer(wait/2 + helper.RandomStagger(wait/2)) // many nodes ask a new leader
