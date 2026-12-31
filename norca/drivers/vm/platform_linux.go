@@ -4,7 +4,9 @@
 package vm
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 
@@ -15,12 +17,19 @@ import (
 )
 
 // makeRunDir makes the directory that has a directory for each allocation. The user of the
-// VMs passes it on the way to a seed disk, and nobody but root can list it.
+// VMs passes it on the way to a seed disk, and nobody but root can list it. The directories
+// above it get the same rights if they are made here, whatever the umask is.
 func makeRunDir(dir string) error {
+	above := filepath.Dir(dir)
+	if _, err := os.Stat(above); errors.Is(err, fs.ErrNotExist) {
+		if err := makeRunDir(above); err != nil {
+			return err
+		}
+	}
 	if err := os.MkdirAll(dir, 0o711); err != nil {
 		return err
 	}
-	return os.Chmod(dir, 0o711) // whatever the umask is
+	return os.Chmod(dir, 0o711)
 }
 
 // giveToGroup lets the group of the VMs read a file of the agent, when all is in it.
