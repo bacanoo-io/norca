@@ -53,8 +53,9 @@ func TestNetworkHook_Prerun_ReportsNewNamespace(t *testing.T) {
 				},
 			}}
 			conf := &recordingConfigurator{status: &structs.AllocNetworkStatus{InterfaceName: "eth0", Address: "172.26.64.20"}}
+			status := &recordingStatusSetter{status: &structs.AllocNetworkStatus{InterfaceName: "eth0", Address: "172.26.64.2"}}
 			env := taskenv.NewBuilder(mock.Node(), alloc, nil, alloc.Job.Region).Build()
-			hook := newNetworkHook(testlog.HCLogger(t), noopIsolationSetter{}, alloc, nm, conf, &recordingStatusSetter{}, env)
+			hook := newNetworkHook(testlog.HCLogger(t), noopIsolationSetter{}, alloc, nm, conf, status, env)
 			hook.namespaceConfigured = func(string) (bool, error) { return tc.configured, nil }
 
 			reported := 0

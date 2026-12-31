@@ -1073,8 +1073,17 @@ func getClientStatus(taskStates map[string]*structs.TaskState) (status, descript
 
 func (ar *allocRunner) SetNetworkStatus(s *structs.AllocNetworkStatus) {
 	ar.stateLock.Lock()
+	isNew := s != nil && !s.Equal(ar.state.NetworkStatus)
 	ar.state.NetworkStatus = s.Copy()
 	ar.stateLock.Unlock()
+
+	// PersistState comes only once a minute. A client that is killed meanwhile would not
+	// know the address any more (Norca).
+	if isNew {
+		if err := ar.stateDB.PutNetworkStatus(ar.id, s); err != nil {
+			ar.logger.Error("failed to save the network status of the alloc", "error", err)
+		}
+	}
 
 	var dns *structs.DNSConfig
 	if s != nil {

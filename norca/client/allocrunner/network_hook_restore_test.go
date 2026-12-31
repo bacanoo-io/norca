@@ -12,6 +12,7 @@ import (
 	"github.com/shoenig/test/must"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	cstate "github.com/bacanoo-io/norca/norca/client/state"
 	"github.com/bacanoo-io/norca/norca/client/taskenv"
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
@@ -97,10 +98,54 @@ func TestNetworkHook_Prerun_RestoredEmptyNamespace(t *testing.T) {
 func TestNetworkHook_Prerun_RestoredConfiguredNamespace(t *testing.T) {
 	ci.Parallel(t)
 	hook, conf, status := restoredHook(t, true)
+	status.status = &structs.AllocNetworkStatus{InterfaceName: "eth0", Address: "172.26.64.2"}
 
 	must.NoError(t, hook.Prerun())
 	must.SliceEmpty(t, conf.calls)
-	must.Nil(t, status.status)
+	must.Eq(t, "172.26.64.2", status.status.Address)
+}
+
+// The client ended before it saved the address of the network, maybe in the middle of the
+// setup: the network is configured again, so the tasks and the drivers know the address.
+func TestNetworkHook_Prerun_RestoredWithoutStatus(t *testing.T) {
+	ci.Parallel(t)
+	for name, saved := range map[string]*structs.AllocNetworkStatus{"none": nil, "empty": {}} {
+		t.Run(name, func(t *testing.T) {
+			hook, conf, status := restoredHook(t, true)
+			status.status = saved
+			hook.allocDir = t.TempDir()
+			path := filepath.Join(hook.allocDir, "hosts")
+			must.NoError(t, os.WriteFile(path, []byte("172.26.64.2 0123456789ab\n"), 0o644))
+			restarts := 0
+			hook.namespaceCreated = func() { restarts++ }
+
+			must.NoError(t, hook.Prerun())
+			must.Eq(t, []string{"teardown", "setup"}, conf.calls)
+			must.One(t, restarts, must.Sprint("a task that runs has to start again"))
+			must.FileNotExists(t, path)
+			must.Eq(t, "172.26.64.9", status.status.Address)
+			must.Eq(t, []string{"172.26.64.9"}, hook.spec.NetworkStatus.Addresses)
+			must.NotNil(t, hook.spec.HostsConfig)
+		})
+	}
+}
+
+// The start of a task can take minutes, and its state changes only after that. A client that
+// is killed meanwhile needs the address of the network.
+func TestAllocRunner_SetNetworkStatus_Saved(t *testing.T) {
+	ci.Parallel(t)
+	alloc := mock.Alloc()
+	conf, cleanup := testAllocRunnerConfig(t, alloc)
+	defer cleanup()
+	db := cstate.NewMemDB(conf.Logger)
+	conf.StateDB = db
+	r, err := NewAllocRunner(conf)
+	must.NoError(t, err)
+	status := &structs.AllocNetworkStatus{InterfaceName: "eth0", Address: "172.26.64.9"}
+	r.(*allocRunner).SetNetworkStatus(status)
+	saved, err := db.GetNetworkStatus(alloc.ID)
+	must.NoError(t, err)
+	must.Eq(t, status, saved)
 }
 
 // A restored network whose namespace is still configured gives the tasks
