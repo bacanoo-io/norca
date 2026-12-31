@@ -456,6 +456,75 @@ func TestVMImageHook_AsksAgainAfterALoad(t *testing.T) {
 	}
 }
 
+// The driver keeps a prepared image for some minutes only. After a longer wait for the servers
+// the image can be gone, so it is prepared again. There is a new round only if both the load
+// and the wait took long.
+func TestVMImageHook_PreparesAgainAfterALongWait(t *testing.T) {
+	ci.Parallel(t)
+	type round struct{ load, wait time.Duration } // wait is that of the question after the load
+	for name, tc := range map[string]struct {
+		rounds    []round
+		end       error // the last answer
+		kill      time.Duration
+		loads     int
+		questions int
+	}{
+		"short wait":             {rounds: []round{{time.Minute, 4 * time.Minute}}, loads: 1, questions: 2},
+		"still there":            {rounds: []round{{time.Minute, time.Hour}, {time.Second, 0}}, loads: 2, questions: 2},
+		"loaded again":           {rounds: []round{{time.Minute, time.Hour}, {time.Minute, 0}}, loads: 2, questions: 3},
+		"twice":                  {rounds: []round{{time.Minute, time.Hour}, {time.Minute, time.Hour}, {time.Second, 0}}, loads: 3, questions: 3},
+		"blocked after the wait": {rounds: []round{{time.Minute, time.Hour}}, end: structs.NewErrRPCCoded(structs.VMImageBlockedCode, imageBlocked), loads: 1, questions: 2},
+		"killed in the wait":     {rounds: []round{{time.Minute, time.Hour}}, kill: 30 * time.Minute, loads: 1, questions: 2},
+		"killed in the load":     {rounds: []round{{time.Minute, time.Hour}, {time.Hour, 0}}, kill: 90 * time.Minute, loads: 2, questions: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				questions, loads := 0, 0
+				h, _ := testImageHook(t, imageServer{func(*structs.VMImageSourceRequest) (*structs.VMImageSource, error) {
+					questions++
+					if questions > 1 {
+						time.Sleep(tc.rounds[loads-1].wait)
+						if tc.end != nil {
+							return nil, tc.end
+						}
+					}
+					return &structs.VMImageSource{URL: fmt.Sprintf("https://example.com/%d", questions)}, nil
+				}}, func(ctx context.Context, r *drivers.ImageRequest) error {
+					image, err := r.Source(ctx)
+					must.NoError(t, err)
+					must.Eq(t, fmt.Sprintf("https://example.com/%d", questions), image.URL) // the latest one
+					loads++
+					select {
+					case <-time.After(tc.rounds[loads-1].load):
+						return nil
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				})
+				ctx, cancel := t.Context(), func() {}
+				if tc.kill > 0 {
+					ctx, cancel = context.WithTimeout(ctx, tc.kill)
+				}
+				defer cancel()
+				begin := time.Now()
+				_, err := imagePrestart(ctx, h)
+				if tc.end != nil {
+					must.ErrorContains(t, err, imageBlocked)
+				} else {
+					must.NoError(t, err)
+				}
+				synctest.Wait() // a question that nobody waits for has its number by now
+				must.Eq(t, tc.loads, loads)
+				must.Eq(t, tc.questions, questions)
+				if tc.kill > 0 {
+					must.Eq(t, tc.kill, time.Since(begin))
+				}
+				time.Sleep(2 * time.Hour) // the question that nobody waits for ends
+			})
+		})
+	}
+}
+
 // A kill while the servers are asked again ends the wait too, and is no failure.
 func TestVMImageHook_SecondWaitEndsWithItsContext(t *testing.T) {
 	ci.Parallel(t)
