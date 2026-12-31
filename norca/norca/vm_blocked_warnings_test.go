@@ -70,7 +70,7 @@ func TestBlockedVMImage_Warnings(t *testing.T) {
 
 	const (
 		ownImage = "no VM starts from these images of the source, because they are blocked: debian-13"
-		running  = "running allocations with a digest that is blocked now: %d."
+		notEnded = "allocations that have not ended with a digest that is blocked now: %d."
 		waiting  = "periodic, parameterized and stopped jobs with a digest that is blocked now: %d."
 		free     = "nothing blocks these digests any more, so VMs start from them again: "
 	)
@@ -98,7 +98,8 @@ func TestBlockedVMImage_Warnings(t *testing.T) {
 	child.ID, child.ParentID, child.Dispatched, child.Stop = child.ID+"/dispatch-1", child.ID, true, true
 	must.NoError(t, c.s.State().UpsertJob(structs.MsgTypeTestSetup, 1999, nil, child))
 	node := c.vmNode()
-	for _, status := range []string{structs.AllocClientStatusRunning, structs.AllocClientStatusRunning, structs.AllocClientStatusPending, structs.AllocClientStatusFailed} {
+	for _, status := range []string{structs.AllocClientStatusRunning, structs.AllocClientStatusRunning, structs.AllocClientStatusPending,
+		structs.AllocClientStatusUnknown, structs.AllocClientStatusFailed, structs.AllocClientStatusComplete, structs.AllocClientStatusLost} {
 		c.vmAlloc(service, node, func(a *structs.Allocation) { a.ClientStatus = status })
 	}
 	other := mock.Alloc()
@@ -107,7 +108,7 @@ func TestBlockedVMImage_Warnings(t *testing.T) {
 
 	mustWarn(c.applyVMStore("company", false, none))
 	mustWarn(c.applyVMStore("company", false, blocked(testVMImageDigest2)))
-	all := []string{ownImage, fmt.Sprintf(running, 2), fmt.Sprintf(waiting, 3)}
+	all := []string{ownImage, fmt.Sprintf(notEnded, 4), fmt.Sprintf(waiting, 3)}
 	mustWarn(c.applyVMStore("company", true, blocked(testVMImageDigest2, testVMImageDigest)), all...)
 	mustWarn(c.applyVMStore("company", false, blocked(testVMImageDigest2, testVMImageDigest)), all...)
 	mustWarn(c.applyVMStore("company", false, blocked(testVMImageDigest, testVMImageDigest2)), ownImage) // nothing is new
