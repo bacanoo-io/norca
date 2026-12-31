@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MPL-2.0
  */
 
+/* eslint-disable qunit/require-expect */
 import { module, test } from 'qunit';
 import sinon from 'sinon';
 import PacedReads, { PAUSE_MS } from 'nomad-ui/utils/paced-reads';
