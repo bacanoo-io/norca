@@ -309,6 +309,7 @@ func (s *HTTPServer) objectApply(resp http.ResponseWriter, req *http.Request, gr
 	}
 
 	setIndex(resp, out.Index)
+	setWarnings(resp, out.Warnings)
 	return out.Object, nil
 }
 
@@ -347,6 +348,7 @@ func (s *HTTPServer) objectStatusUpdate(resp http.ResponseWriter, req *http.Requ
 	}
 
 	setIndex(resp, out.Index)
+	setWarnings(resp, out.Warnings)
 	return out.Object, nil
 }
 
@@ -371,5 +373,6 @@ func (s *HTTPServer) objectDelete(resp http.ResponseWriter, req *http.Request, g
 	}
 
 	setIndex(resp, out.Index)
+	setWarnings(resp, out.Warnings)
 	return out.Object, nil
 }

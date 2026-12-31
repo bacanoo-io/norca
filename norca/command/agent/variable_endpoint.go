@@ -190,7 +190,7 @@ func variableAdmissionError(err error) error {
 	return err
 }
 
-// setWarnings returns the warnings of a Variables write in the
+// setWarnings returns the warnings of the write of a variable or an object in the
 // X-Nomad-Warnings response header, one header value per warning.
 func setWarnings(resp http.ResponseWriter, warnings []string) {
 	for _, w := range warnings {
