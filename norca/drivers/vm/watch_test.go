@@ -193,7 +193,7 @@ func TestWatch_OldNews(t *testing.T) {
 		h.Lose()
 		h.Return()
 		h.Late("List", 5*time.Second) // the list is made at once, and its answer is late
-		time.Sleep(2 * time.Second)
+		pass(2 * time.Second)
 		cfg := old.Copy()
 		cfg.ID += "2"
 		a.start(cfg)
@@ -233,7 +233,7 @@ func TestWatch_EndsAtOnce(t *testing.T) {
 	ci.Parallel(t)
 	bubble(t, func(t *testing.T, h *host) {
 		a := newAgent(t, h)
-		time.Sleep(10 * time.Second)
+		pass(10 * time.Second)
 		cfg := newConfig(t, h)
 		a.step = func(step string) error {
 			if step == "return" {
@@ -252,7 +252,7 @@ func TestWatch_EventsHang(t *testing.T) {
 	bubble(t, func(t *testing.T, h *host) {
 		h.Hang("Events")
 		newAgent(t, h)
-		time.Sleep(time.Minute)
+		pass(time.Minute)
 		must.Greater(t, 4, h.Calls("Events"))
 	})
 }
@@ -269,14 +269,13 @@ func TestWatch_LostEvent(t *testing.T) {
 		must.NoError(t, err)
 		calls := h.Calls("List")
 		must.Eq(t, 1, calls)
-		time.Sleep(a.times.listAgain)
-		synctest.Wait()
+		pass(a.times.listAgain)
 		must.Greater(t, calls, h.Calls("List"))
 
 		task.mu.Lock()
 		task.state = virt.State{Phase: virt.PhasePaused} // as if an event was lost
 		task.mu.Unlock()
-		time.Sleep(a.times.list + time.Second)
+		pass(a.times.list + time.Second)
 		must.Eq(t, virt.PhaseRunning, task.lastState().Phase)
 	})
 }
@@ -402,10 +401,10 @@ func TestDestroy_TriesAgain(t *testing.T) {
 		must.Error(t, a.DestroyTask(cfg.ID, true))
 		must.SliceEmpty(t, h.net.Connections())
 		must.SliceLen(t, 1, h.disks.owners(), must.Sprint("the VM can still write to its disk"))
-		time.Sleep(5 * time.Minute)
+		pass(5 * time.Minute)
 		must.True(t, h.Alive(vmOf(cfg)))
 		h.Return()
-		time.Sleep(2 * a.times.list)
+		pass(2 * a.times.list)
 		h.mustBeClean(t)
 	})
 }
@@ -461,7 +460,7 @@ func TestReady(t *testing.T) {
 		h.Fail("PingGuest", errTest)
 		cfg := newConfig(t, h)
 		handle := a.start(cfg)
-		time.Sleep(10 * time.Second)
+		pass(10 * time.Second)
 		_, err := a.TaskReady(cfg.ID)
 		must.EqError(t, err, "the guest agent has not answered yet")
 		must.StrNotContains(t, strings.Join(h.History(), " "), "OpenConsole")
@@ -470,18 +469,18 @@ func TestReady(t *testing.T) {
 		synctest.Wait() // a ping of this second is not on its way any more
 		h.Fail("PingGuest", nil)
 		release := h.Hang("PingGuest")
-		time.Sleep(1500 * time.Millisecond)
+		pass(1500 * time.Millisecond)
 		begin := time.Now()
 		mustReady(a, cfg.ID, false)
 		must.Zero(t, time.Since(begin))
 		release()
-		time.Sleep(5 * time.Second)
+		pass(5 * time.Second)
 		mustReady(a, cfg.ID, true)
 
 		// Once is for good, also for the next agent.
 		h.Fail("PingGuest", errTest)
 		pings := h.Calls("PingGuest")
-		time.Sleep(time.Minute)
+		pass(time.Minute)
 		mustReady(a, cfg.ID, true)
 		must.Eq(t, pings, h.Calls("PingGuest"))
 		a.stop()
@@ -495,12 +494,12 @@ func TestReady(t *testing.T) {
 		must.NoError(t, writeFile(readyPath(next.opened(), &task{cfg: cfg, vm: handleState{VMID: vmOf(cfg)}}), []byte("other")))
 		next = newAgent(t, h)
 		must.NoError(t, next.RecoverTask(handle))
-		time.Sleep(10 * time.Second)
+		pass(10 * time.Second)
 		mustReady(next, cfg.ID, false)
 		again := cfg.Copy()
 		again.ID += "2"
 		next.start(again)
-		time.Sleep(10 * time.Second)
+		pass(10 * time.Second)
 		mustReady(next, again.ID, false)
 		_, err = next.TaskReady("none")
 		must.ErrorIs(t, err, drivers.ErrTaskNotFound)
@@ -522,15 +521,15 @@ func TestCores_FollowTheSharedSet(t *testing.T) {
 		set("0-3,6-7\n")
 		handle := a.start(cfg)
 		must.Eq(t, []int{0, 1, 2, 3}, h.Spec(vmOf(cfg)).CPU.Shared)
-		time.Sleep(10 * time.Second)
+		pass(10 * time.Second)
 		must.Zero(t, h.Calls("SetCPUs"))
 
 		// Another task gets two cores of its own.
 		set("0-1,6-7\n")
 		h.Fail("SetCPUs", errTest)
-		time.Sleep(10 * time.Second)
+		pass(10 * time.Second)
 		h.Fail("SetCPUs", nil)
-		time.Sleep(10 * time.Second)
+		pass(10 * time.Second)
 		must.Eq(t, virt.CPU{Weight: 1250, Dedicated: []int{6, 7}, Shared: []int{0, 1}}, h.Spec(vmOf(cfg)).CPU)
 
 		// It ends while no agent is there.
@@ -538,7 +537,7 @@ func TestCores_FollowTheSharedSet(t *testing.T) {
 		set("0-7\n")
 		next := newAgent(t, h)
 		must.NoError(t, next.RecoverTask(handle))
-		time.Sleep(10 * time.Second)
+		pass(10 * time.Second)
 		must.Eq(t, []int{0, 1, 2, 3, 4, 5}, h.Spec(vmOf(cfg)).CPU.Shared)
 		must.Eq(t, []int{6, 7}, h.Spec(vmOf(cfg)).CPU.Dedicated)
 	})
@@ -555,8 +554,7 @@ func TestDestroy_TriesStaySmall(t *testing.T) {
 		must.Error(t, a.DestroyTask(cfg.ID, true))
 		tries := func() int {
 			before := h.net.Calls("Disconnect")
-			time.Sleep(a.times.list)
-			synctest.Wait()
+			pass(a.times.list)
 			return h.net.Calls("Disconnect") - before
 		}
 		first := tries()
@@ -589,7 +587,7 @@ func TestDestroy_ThenStart(t *testing.T) {
 		a.start(cfg)
 		must.Eq(t, &card, got[0], must.Sprint("the card is not taken away with its own connection"))
 		mustRun(t, a.wait(cfg.ID))
-		time.Sleep(5 * a.times.list)
+		pass(5 * a.times.list)
 		must.True(t, h.Alive(vmOf(cfg)))
 	})
 }
@@ -625,9 +623,9 @@ func TestStop_GoesOn(t *testing.T) {
 		h.Lose()
 		for _, pause := range []time.Duration{5, 20, 80, 120, 120} {
 			must.Error(t, a.StopTask(cfg.ID, 30*time.Second, ""))
-			time.Sleep(pause * time.Second)
+			pass(pause * time.Second)
 		}
-		time.Sleep(time.Hour)
+		pass(time.Hour)
 		mustRun(t, result)
 		h.Return()
 		must.True(t, mustEnd(t, result).Successful())
@@ -636,7 +634,7 @@ func TestStop_GoesOn(t *testing.T) {
 
 		// Nothing goes on after that.
 		calls := h.Calls("PowerOff") + h.Calls("Shutdown")
-		time.Sleep(5 * time.Minute)
+		pass(5 * time.Minute)
 		must.Eq(t, calls, h.Calls("PowerOff")+h.Calls("Shutdown"))
 	})
 }
@@ -676,7 +674,7 @@ func TestStop_LeavesTheNextStart(t *testing.T) {
 		a.start(cfg)
 		h.IgnoreShutdown()
 		go func() { _ = a.StopTask(cfg.ID, 30*time.Second, "") }()
-		time.Sleep(29500 * time.Millisecond)
+		pass(29500 * time.Millisecond)
 		must.NoError(t, a.DestroyTask(cfg.ID, true))
 		again := cfg.Copy()
 		again.ID += "2"
@@ -697,7 +695,7 @@ func TestStop_AgentEnds(t *testing.T) {
 		must.Error(t, first.StopTask(cfg.ID, 10*time.Second, ""))
 		done := make(chan error, 1)
 		go func() { done <- first.StopTask(cfg.ID, time.Hour, "") }()
-		time.Sleep(2 * time.Second) // it waits for the next try
+		pass(2 * time.Second) // it waits for the next try
 		first.stop()
 		must.ErrorIs(t, <-done, context.Canceled)
 		h.Return()
@@ -726,14 +724,13 @@ func TestCores_NoAnswer(t *testing.T) {
 		must.NoError(t, a.RecoverTask(handle))
 		for _, text := range []string{"", "\n", "x"} {
 			must.NoError(t, os.WriteFile(file, []byte(text), 0o644))
-			time.Sleep(10 * time.Second)
-			synctest.Wait() // the driver has the file open for a moment
+			pass(10 * time.Second)
 		}
 		must.NoError(t, os.Remove(file))
-		time.Sleep(10 * time.Second)
+		pass(10 * time.Second)
 		must.Zero(t, h.Calls("SetCPUs"))
 		must.NoError(t, os.WriteFile(file, []byte("2-3\n"), 0o644))
-		time.Sleep(10 * time.Second)
+		pass(10 * time.Second)
 		must.Eq(t, []int{2, 3}, h.Spec(vmOf(cfg)).CPU.Shared)
 	})
 }
@@ -764,7 +761,7 @@ func TestStop_WholeTimeAfterAGap(t *testing.T) {
 				h.IgnoreShutdown()
 				h.Lose()
 				must.Error(t, a.StopTask(cfg.ID, 30*time.Second, ""))
-				time.Sleep(gap)
+				pass(gap)
 				h.Return()
 				begin := time.Now()
 				must.ErrorContains(t, mustEnd(t, result).Err, "turned off")
@@ -804,14 +801,14 @@ func TestStop_OldOrder(t *testing.T) {
 			a, cfg, again := begin(t, h)
 			stopped := make(chan error, 1)
 			go func() { stopped <- a.StopTask(cfg.ID, 10*time.Second, "") }()
-			time.Sleep(9 * time.Second)
+			pass(9 * time.Second)
 			release := h.Hang("PowerOff") // the start still takes the old VM away when the time is over
 			started := make(chan error, 1)
 			go func() {
 				_, _, err := a.StartTask(again)
 				started <- err
 			}()
-			time.Sleep(3 * time.Second)
+			pass(3 * time.Second)
 			release()
 			must.NoError(t, <-started)
 			must.NoError(t, <-stopped)
@@ -846,7 +843,7 @@ func TestStop_CallOutlivesTheVM(t *testing.T) {
 				begin := time.Now()
 				stopped := make(chan error, 1)
 				go func() { stopped <- a.StopTask(cfg.ID, time.Hour, "") }()
-				time.Sleep(time.Second)
+				pass(time.Second)
 				h.End(vmOf(cfg), virt.ReasonShutdown)
 				must.NoError(t, <-stopped)
 				must.Less(t, 2*time.Second, time.Since(begin))
@@ -870,7 +867,7 @@ func TestFollow_CallOutlivesTheVM(t *testing.T) {
 		cfg := newConfig(t, h)
 		a.start(cfg)
 		release := h.Hang("PingGuest")
-		time.Sleep(1500 * time.Millisecond) // the first ping hangs
+		pass(1500 * time.Millisecond) // the first ping hangs
 		h.End(vmOf(cfg), virt.ReasonShutdown)
 		old, err := a.taskOf(cfg.ID)
 		must.NoError(t, err)
@@ -885,16 +882,21 @@ func TestFollow_CallOutlivesTheVM(t *testing.T) {
 		must.Eq(t, virt.PhaseEnded, old.lastState().Phase)
 
 		must.False(t, old.isReady())
-		must.False(t, a.ifCurrentNow(old, func() { t.Error("called for an old task") }))
+		isDone, held := a.ifCurrentNow(old, func() { t.Error("called for an old task") })
+		must.False(t, isDone)
+		must.Nil(t, held)
 
 		// While somebody else works with the VM, the task waits for its next turn.
 		current, err := a.taskOf(again.ID)
 		must.NoError(t, err)
 		unlock, err := a.lock(t.Context(), vmOf(again))
 		must.NoError(t, err)
-		must.False(t, a.ifCurrentNow(current, func() { t.Error("called without the lock") }))
+		isDone, held = a.ifCurrentNow(current, func() { t.Error("called without the lock") })
+		must.False(t, isDone)
 		unlock()
-		must.True(t, a.ifCurrentNow(current, func() {}))
+		<-held
+		isDone, _ = a.ifCurrentNow(current, func() {})
+		must.True(t, isDone)
 	})
 }
 
@@ -927,7 +929,7 @@ func TestStop_TimeBeginsWithTheLock(t *testing.T) {
 				a := newAgent(t, h)
 				must.NoError(t, a.RecoverTask(handle))
 				result := a.wait(cfg.ID)
-				time.Sleep(1500 * time.Millisecond) // the first Resume hangs
+				pass(1500 * time.Millisecond) // the first Resume hangs
 				must.Eq(t, 1, h.net.Calls("Resume"))
 				begin := time.Now()
 				must.NoError(t, a.StopTask(cfg.ID, timeout, ""))
@@ -985,10 +987,10 @@ func TestStop_AnswerIsNotOlder(t *testing.T) {
 		must.Error(t, a.StopTask(cfg.ID, 10*time.Second, ""))
 		h.Return()
 		release := h.Hang("State")
-		time.Sleep(a.times.again + time.Second) // the next try hangs now
+		pass(a.times.again + time.Second) // the next try hangs now
 		stopped := make(chan error, 1)
 		go func() { stopped <- a.StopTask(cfg.ID, 10*time.Second, "") }()
-		time.Sleep(a.times.call)
+		pass(a.times.call)
 		must.SliceEmpty(t, a.failures(stopped), must.Sprint("the answer is that of an older try"))
 		release()
 		must.NoError(t, <-stopped)
@@ -1016,7 +1018,7 @@ func TestReady_WhileTheLockIsTaken(t *testing.T) {
 		unlock, err := a.lock(t.Context(), vmOf(cfg))
 		must.NoError(t, err)
 		h.Fail("PingGuest", nil)
-		time.Sleep(1500 * time.Millisecond)
+		pass(1500 * time.Millisecond)
 		h.Fail("PingGuest", errTest)
 		ready, err := a.TaskReady(cfg.ID)
 		must.NoError(t, err)
@@ -1024,7 +1026,7 @@ func TestReady_WhileTheLockIsTaken(t *testing.T) {
 		file := readyPath(a.opened(), &task{cfg: cfg, vm: handleState{VMID: vmOf(cfg)}})
 		must.FileNotExists(t, file)
 		unlock()
-		time.Sleep(1500 * time.Millisecond)
+		synctest.Wait()
 		must.FileExists(t, file)
 		a.stop()
 
@@ -1037,22 +1039,28 @@ func TestReady_WhileTheLockIsTaken(t *testing.T) {
 	})
 }
 
-// The turn of the network card is not lost when somebody has the lock for a moment.
-func TestFollow_CardAfterTheLock(t *testing.T) {
+// Somebody has the lock when the driver looks. The network card and the cores get their turn
+// when it is free, and not at the next look: the lock can be taken then too.
+func TestFollow_TurnAfterTheLock(t *testing.T) {
 	ci.Parallel(t)
 	bubble(t, func(t *testing.T, h *host) {
 		first := newAgent(t, h)
 		cfg := newConfig(t, h)
+		group := cfg.Resources.LinuxResources.CpusetCgroupPath
+		must.NoError(t, os.MkdirAll(group, 0o755))
+		must.NoError(t, os.WriteFile(filepath.Join(group, "cpuset.cpus"), []byte("0-1\n"), 0o644))
 		handle := first.start(cfg)
 		first.stop()
 		a := newAgent(t, h)
 		unlock, err := a.lock(t.Context(), vmOf(cfg))
 		must.NoError(t, err)
 		must.NoError(t, a.RecoverTask(handle))
-		time.Sleep(1500 * time.Millisecond)
+		pass(1500 * time.Millisecond)
 		must.Zero(t, h.net.Calls("Resume"))
+		must.Zero(t, h.Calls("SetCPUs"))
 		unlock()
-		time.Sleep(time.Second)
+		synctest.Wait()
 		must.Eq(t, 1, h.net.Calls("Resume"))
+		must.Eq(t, 1, h.Calls("SetCPUs"))
 	})
 }

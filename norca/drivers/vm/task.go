@@ -235,6 +235,16 @@ func (d *Driver) follow(t *task) {
 	}
 	isServed, isNoted, cpu := t.cpu != nil, false, t.cpu
 	var cardAgain, cpuAgain time.Time
+	// Others can have the lock at each tick, for example one that tries every second too. So what
+	// was left out gets its turn when the lock is free.
+	var free <-chan struct{}
+	ifFree := func(f func()) bool {
+		isDone, held := d.ifCurrentNow(t, f)
+		if held != nil {
+			free = held
+		}
+		return isDone
+	}
 	tick := time.NewTicker(d.times.look)
 	defer tick.Stop()
 	for {
@@ -247,24 +257,26 @@ func (d *Driver) follow(t *task) {
 			d.check(host, t)
 			continue
 		case <-tick.C:
+		case <-free:
 		}
+		free = nil
 		if !isServed && !time.Now().Before(cardAgain) {
 			var err error
-			if d.ifCurrentNow(t, func() { err = d.resume(host, t) }) {
+			if ifFree(func() { err = d.resume(host, t) }) {
 				isServed = d.isServed(t, err)
 				cardAgain = time.Now().Add(d.times.again)
 			}
 		}
 		d.askReady(host, t)
 		if !isNoted && t.isReady() {
-			isNoted = d.ifCurrentNow(t, func() { d.noteReady(host, t) })
+			isNoted = ifFree(func() { d.noteReady(host, t) })
 		}
 		now, isKnown := d.cpuOf(t.cfg)
 		if !isKnown || cpu != nil && slices.Equal(now.Shared, cpu.Shared) || time.Now().Before(cpuAgain) || t.lastState().Phase == virt.PhaseUnknown {
 			continue
 		}
 		var err error
-		if !d.ifCurrentNow(t, func() { err = d.setCPUs(host, t, now) }) {
+		if !ifFree(func() { err = d.setCPUs(host, t, now) }) {
 			continue
 		}
 		if err != nil {

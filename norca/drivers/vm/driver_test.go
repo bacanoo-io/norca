@@ -310,13 +310,21 @@ func (a *agent) wait(id string) <-chan *drivers.ExitResult {
 	return result
 }
 
+// pass lets time go by, and then all that happens at that instant. After a sleep alone the
+// driver may or may not have done what it does in that second.
+func pass(d time.Duration) {
+	time.Sleep(d)
+	synctest.Wait()
+}
+
 // mustRun fails if the task ends in the next minute.
 func mustRun(t *testing.T, result <-chan *drivers.ExitResult) {
 	t.Helper()
+	pass(time.Minute)
 	select {
 	case r := <-result:
 		t.Fatalf("the task ended with %v", r)
-	case <-time.After(time.Minute):
+	default:
 	}
 }
 
@@ -324,6 +332,7 @@ func mustEnd(t *testing.T, result <-chan *drivers.ExitResult) *drivers.ExitResul
 	t.Helper()
 	select {
 	case r := <-result:
+		synctest.Wait()
 		return r
 	case <-time.After(time.Minute):
 		t.Fatal("the task did not end")
