@@ -28,10 +28,12 @@ func NewVMEndpoint(srv *Server, ctx *RPCContext) *VM {
 // that has the allocation gets it, with its secret: the address can have a
 // password in it. So the address is in no error, log or metric either.
 //
-// A client can end the task for good after a refusal. So only a leader that a quorum has confirmed answers, and nothing is refused
-// before that: the state of another server can lack the node or the allocation
-// that the client has already, or have a source that is closed by now. All
-// refusals here are ones that a new try does not change.
+// A client can end the task for good after a refusal. So only a leader that a
+// quorum has confirmed answers, and nothing is refused before that: the state of
+// another server can lack the node or the allocation that the client has already,
+// or have a source that is closed by now. A new leader can be behind for a moment
+// too, which MinIndex of the request tells. All refusals here are ones that a new
+// try does not change.
 //
 // The code tells them apart: VMImageBlockedCode if an administrator has blocked the
 // image, which a node obeys also if it has the image. VMImageNoSourceCode if the
@@ -69,6 +71,11 @@ func (v *VM) ImageSource(args *structs.VMImageSourceRequest, reply *structs.VMIm
 		return err
 	}
 	if node == nil || alloc == nil || alloc.NodeID != node.ID {
+		if index, err := snap.LatestIndex(); err != nil {
+			return err
+		} else if index < args.MinIndex {
+			return errors.New("the state of the servers is behind that of the node: ask again")
+		}
 		return structs.ErrPermissionDenied
 	}
 

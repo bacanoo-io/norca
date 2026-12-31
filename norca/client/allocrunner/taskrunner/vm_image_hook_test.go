@@ -267,10 +267,11 @@ func TestVMImageHook_AsksTheServers(t *testing.T) {
 	alloc := mock.Alloc()
 	task := alloc.Job.TaskGroups[0].Tasks[0]
 	task.Config = map[string]any{"image": "company/${meta.x}"}
+	alloc.ModifyIndex = 1234
 	must.NoError(t, h.Prestart(t.Context(), &interfaces.TaskPrestartRequest{Alloc: alloc, Task: task}, &interfaces.TaskPrestartResponse{}))
 
 	must.Eq(t, []*structs.VMImageSourceRequest{{
-		AllocID: alloc.ID, Task: task.Name,
+		AllocID: alloc.ID, Task: task.Name, MinIndex: 1234,
 		QueryOptions: structs.QueryOptions{Region: "global", AuthToken: "secret-of-the-node"},
 	}}, asked)
 	must.Eq(t, alloc.ID, got.AllocID)

@@ -521,6 +521,10 @@ const VMImageNoSourceCode = http.StatusGone
 type VMImageSourceRequest struct {
 	AllocID string
 	Task    string
+
+	// MinIndex is the ModifyIndex of the allocation that the node has. A state before
+	// it can lack the allocation.
+	MinIndex uint64
 	QueryOptions
 }
 

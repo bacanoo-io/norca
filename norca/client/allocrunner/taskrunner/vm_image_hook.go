@@ -195,6 +195,7 @@ func (h *vmImageHook) askOnce(ctx context.Context, alloc *structs.Allocation, ta
 		req := &structs.VMImageSourceRequest{
 			AllocID:      alloc.ID,
 			Task:         task,
+			MinIndex:     alloc.ModifyIndex,
 			QueryOptions: structs.QueryOptions{Region: h.region, AuthToken: h.nodeSecret},
 		}
 		var resp structs.VMImageSourceResponse

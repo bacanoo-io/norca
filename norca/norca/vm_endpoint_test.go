@@ -426,6 +426,45 @@ func TestVMImageSource_ForwardedToTheLeader(t *testing.T) {
 	mustRefuse(t, msgpackrpc.CallWithCodec(codec, "VM.ImageSource", req, &resp), 404, "another image")
 }
 
+// The node can have its allocation from another server a moment before the leader has it in its
+// state. That is no refusal, so the node asks again.
+func TestVMImageSource_LeaderIsBehindTheNode(t *testing.T) {
+	ci.Parallel(t)
+	c, cleanup := vmJobServer(t)
+	defer cleanup()
+	job := vmJob(nil)
+	_, err := c.registerVMJob(job)
+	must.NoError(t, err)
+	node := c.vmNode()
+	alloc := mock.Alloc()
+	alloc.Job, alloc.JobID, alloc.TaskGroup, alloc.NodeID = c.storedJob(job), job.ID, "vm", node.ID
+	id := alloc.ID
+	ask := func(index uint64) (*structs.VMImageSource, error) {
+		var resp structs.VMImageSourceResponse
+		err := c.s.RPC("VM.ImageSource", &structs.VMImageSourceRequest{AllocID: id, Task: "vm", MinIndex: index,
+			QueryOptions: structs.QueryOptions{Region: "global", AuthToken: node.SecretID}}, &resp)
+		return resp.Image, err
+	}
+
+	const index = 5000
+	_, err = ask(0)
+	must.EqError(t, err, structs.ErrPermissionDenied.Error())
+	_, err = ask(index)
+	must.ErrorContains(t, err, "the state of the servers is behind")
+	must.False(t, structs.IsErrPermissionDenied(err))
+	must.False(t, structs.IsErrRPCCoded(err))
+
+	must.NoError(t, c.s.State().UpsertAllocs(structs.MsgTypeTestSetup, index, []*structs.Allocation{alloc}))
+	image, err := ask(index)
+	must.NoError(t, err)
+	must.Eq(t, testVMImageURL, image.URL)
+
+	// A state that has the index and not the allocation is an answer.
+	id = uuid.Generate()
+	_, err = ask(index)
+	must.EqError(t, err, structs.ErrPermissionDenied.Error())
+}
+
 // Like every RPC of a node, it stays in the region, and a certificate that is not
 // one of a client or a server gets no answer.
 func TestVMImageSource_OnlyInTheRegion(t *testing.T) {
