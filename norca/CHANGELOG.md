@@ -416,7 +416,7 @@ BUG FIXES:
 
 * ui: The terminal of exec shows a character that comes in two parts, such as an accented letter or a line of a frame in a large output. Before, it showed two or more replacement characters instead.
 
-* ui: The page of an object asks the servers only for the objects that the object owns, at most every ten seconds. Before, it read all objects of all kinds in all namespaces after each event of the object, which was slow in a region with many objects.
+* ui: The page of an object asks the servers only for the objects that the object owns: at once after a change that you make on the page, and at most every ten seconds for the changes of others. Before, it read all objects of all kinds in all namespaces after each event of the object, which was slow in a region with many objects.
 
 * ui: The lists of objects, of certificates and of installed packages follow the changes in the region without a reload of the page. The tab "Events" of a job has the events of its deployments, evaluations and allocations too. Before, the UI got these events and dropped them, so a list stayed as it was when it was opened. When many events come at once, a list is read again about once a second.
 

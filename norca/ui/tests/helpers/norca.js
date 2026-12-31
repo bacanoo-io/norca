@@ -59,6 +59,33 @@ export function objectEvent(kindRef, name, namespace = 'default') {
   };
 }
 
+// Holds back the timers with the given delay until release() runs them, so
+// that a test of a pause does not depend on how fast it runs. restore() has to
+// be called at the end.
+export function holdTimers(delay) {
+  const { setTimeout, clearTimeout } = window;
+  const held = new Map();
+  window.setTimeout = (run, ms, ...args) => {
+    if (ms !== delay) return setTimeout.call(window, run, ms, ...args);
+    const id = `held-${held.size}-${Math.random()}`;
+    held.set(id, () => run(...args));
+    return id;
+  };
+  window.clearTimeout = (id) => {
+    if (!held.delete(id)) clearTimeout.call(window, id);
+  };
+  return {
+    release() {
+      const timers = [...held.values()];
+      held.clear();
+      timers.forEach((run) => run());
+    },
+    restore() {
+      Object.assign(window, { setTimeout, clearTimeout });
+    },
+  };
+}
+
 export function lastBody(method, fragment) {
   const request = lastRequest(method, fragment);
   return request ? JSON.parse(request.requestBody) : undefined;

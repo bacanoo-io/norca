@@ -33,8 +33,9 @@ import {
 import PacedReads, { PAUSE_MS } from 'nomad-ui/utils/paced-reads';
 
 // What an object owns is one list of each kind, for which the servers look at
-// every object. An event of the object seldom changes it.
-const OWNED_PAUSE_MS = 10 * PAUSE_MS;
+// every object. An event of the object seldom changes it, so it waits; after a
+// change that the user made here it is read at once.
+export const OWNED_PAUSE_MS = 10 * PAUSE_MS;
 
 /**
  * A custom object: the spec (the user's), the status (the controller's)
@@ -125,8 +126,10 @@ export default class ObjectsDetail extends Component {
     return this.kindId === 'norca.io/Certificate';
   }
 
+  // After a change that the user made on this page.
   @action
   reload() {
+    this.ownedReads.now();
     return this.reads.now();
   }
 

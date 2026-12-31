@@ -8,7 +8,9 @@ import {
   click,
   currentURL,
   fillIn,
+  settled,
   visit,
+  waitFor,
   waitUntil,
 } from '@ember/test-helpers';
 import { module, test } from 'qunit';
@@ -16,10 +18,12 @@ import { setupApplicationTest } from 'ember-qunit';
 import { setupMirage } from 'ember-cli-mirage/test-support';
 import a11yAudit, { STRICT } from 'nomad-ui/tests/helpers/a11y-audit';
 import { seedObjects } from 'nomad-ui/mirage/norca/objects';
+import { OWNED_PAUSE_MS } from 'nomad-ui/components/objects/detail';
 import { seedReleases } from 'nomad-ui/mirage/norca/releases';
 import {
   useToken,
   countRequests,
+  holdTimers,
   lastRequest,
   objectEvent,
   sendEvents,
@@ -182,6 +186,76 @@ module('Acceptance | object lifecycle and webhooks', function (hooks) {
       lists().length <= 3 * kinds,
       'and at most as many of what it owns'
     );
+  });
+
+  test('what the object owns is read at once after a change of the user, and after a pause for others', async function (assert) {
+    const own = (name) =>
+      server.db.norcaObjects.insert({
+        ID: `obj-${name}`,
+        Group: 'backup.example.com',
+        Kind: 'Schedule',
+        Namespace: '',
+        Name: name,
+        Owners: [
+          {
+            Kind: 'db.example.com/PostgresCluster',
+            Namespace: 'default',
+            Name: 'billing',
+            ID: 'obj-1',
+          },
+        ],
+        Generation: 1,
+        Spec: {},
+        Status: {},
+        Events: [],
+      });
+    const billing = server.db.norcaObjects.findBy({ Name: 'billing' });
+    // Another one changes the object, and the page shows it.
+    const changeByOther = async (generation) => {
+      server.db.norcaObjects.update(billing.id, { Generation: generation });
+      sendEvents(this.owner, 'default', [
+        objectEvent('db.example.com/PostgresCluster', 'billing'),
+      ]);
+      await waitUntil(() =>
+        document
+          .querySelector('[data-test-object-status]')
+          .textContent.includes(generation)
+      );
+      await settled();
+    };
+
+    const pause = holdTimers(OWNED_PAUSE_MS);
+    try {
+      await visit(BILLING);
+      own('nightly');
+      await changeByOther(4711);
+      assert
+        .dom('[data-test-owned-object="nightly"]')
+        .doesNotExist('the change of another one waits');
+      pause.release();
+      await waitFor('[data-test-owned-object="nightly"]');
+      await settled();
+
+      // The object has a finalizer: it is only marked, and the page stays.
+      own('weekly');
+      await click('[data-test-delete-object]');
+      await fillIn('[data-test-confirm-typed]', 'billing');
+      await click('[data-test-confirm-submit]');
+      assert.dom('[data-test-object-deletion]').exists();
+      assert
+        .dom('[data-test-owned-object="weekly"]')
+        .exists('the change of the user does not wait');
+
+      own('monthly');
+      await changeByOther(4712);
+      assert
+        .dom('[data-test-owned-object="monthly"]')
+        .doesNotExist('then the others wait again');
+      pause.release();
+      await waitFor('[data-test-owned-object="monthly"]');
+    } finally {
+      pause.restore();
+    }
   });
 
   test('the job page links to the object that owns the job', async function (assert) {
