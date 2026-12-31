@@ -15,7 +15,12 @@ import (
 // consoleLimits end the connection of a user whose terminal takes nothing. The
 // first is long, because a terminal takes nothing while its user marks a text in
 // it. The second is longer than the 10 seconds between two signs of a client.
-var consoleLimits = wsLimits{message: 5 * time.Minute, end: 30 * time.Second, leave: 5 * time.Minute}
+var consoleLimits = wsLimits{
+	message: 5 * time.Minute,
+	end:     30 * time.Second,
+	leave:   5 * time.Minute,
+	refused: 5 * time.Second,
+}
 
 // allocConsole connects a websocket with the console of a VM. Its messages are
 // those of an exec session.

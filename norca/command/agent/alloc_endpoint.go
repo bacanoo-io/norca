@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -677,6 +678,7 @@ type wsLimits struct {
 	message time.Duration // for one message
 	end     time.Duration // for the last message, and then for a sign of the user
 	leave   time.Duration // for the user to leave, after the last message
+	refused time.Duration // in place of leave, if the session never had output
 }
 
 // streamToWs connects the websocket with a streaming RPC until that has ended
@@ -705,6 +707,7 @@ func (s *HTTPServer) streamToWs(ws *websocket.Conn, handler structs.StreamingRpc
 	// Create a channel that decodes the results
 	errCh := make(chan HTTPCodedError, 2)
 	inputEnded := make(chan struct{}) // closed when nobody reads ws any more
+	var hadOutput atomic.Bool
 
 	// stream response
 	go func() {
@@ -746,6 +749,7 @@ func (s *HTTPServer) streamToWs(ws *websocket.Conn, handler structs.StreamingRpc
 				return
 			}
 
+			hadOutput.Store(true)
 			stop := closeAfter(ws, limits.message)
 			err = wsw.WriteMessage(websocket.TextMessage, res.Payload)
 			stop()
@@ -783,6 +787,11 @@ func (s *HTTPServer) streamToWs(ws *websocket.Conn, handler structs.StreamingRpc
 	}
 	if limits.leave > 0 {
 		stopLast()
+		if !hadOutput.Load() {
+			// Only the reason is on its way. A refused user needs no right to
+			// come here, and must not hold the connection for long.
+			limits.leave = limits.refused
+		}
 		awaitLeave(ws, inputEnded, limits)
 	}
 	// Close may be called concurrently with writes; it must not wait for the
