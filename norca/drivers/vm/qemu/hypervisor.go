@@ -4,6 +4,7 @@
 package qemu
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -42,7 +43,7 @@ var (
 	errRuns     = errors.New("it runs")
 	errNoRun    = errors.New("it does not run")
 	errQEMULeft = errors.New("its QEMU is still there")
-	errForeign  = errors.New("somebody else has a domain of this name in libvirt")
+	errForeign  = errors.New("somebody else has a domain of this name in libvirt: if nobody needs it, remove it with virsh undefine --nvram and this name")
 )
 
 // Config is what the driver has to say.
@@ -303,7 +304,7 @@ func (h *Hypervisor) Start(ctx context.Context, id virt.VMID) error {
 
 	refused := make(chan error, 1)
 	asked := make(chan struct{}, 1)
-	before := h.sys.lastRun(id)
+	logBefore := runMark(h.sys.lastRun(id))
 	err = h.pool.start(ctx, func(l *golibvirt.Libvirt) error {
 		dom, a, err := ask(l, id)
 		if err != nil {
@@ -317,7 +318,7 @@ func (h *Hypervisor) Start(ctx context.Context, id virt.VMID) error {
 			refused <- errRuns
 			return nil
 		}
-		next := &proof{UUID: a.uuid, Boot: boot, Started: true}
+		next := &proof{UUID: a.uuid, Boot: boot, Started: true, LogBefore: logBefore}
 		if a.meta != nil {
 			next.Owner = a.meta.Owner
 		}
@@ -338,12 +339,13 @@ func (h *Hypervisor) Start(ctx context.Context, id virt.VMID) error {
 			if p.PID, p.PIDStart, _ = h.sys.qemu(id); p.PID == 0 {
 				p.PID = pidUnseen
 			}
+			p.Daemon = h.sys.daemon()
 		}))
 		return nil // State looks for the number again
 	}
 	// After an answer the function has ended, and the VM does not run.
 	if isAnswer(err) && len(asked) > 0 {
-		err = withLog(err, before, h.sys.lastRun(id))
+		err = withLog(err, h.sys.runOf(id, &proof{LogBefore: logBefore}))
 		left := h.sys.waitGone(ctx, id, nil)
 		if left == nil {
 			left = h.change(id, func(p *proof) { p.Ended, p.Reason = true, virt.ReasonFailed })
@@ -475,11 +477,14 @@ func (h *Hypervisor) Remove(ctx context.Context, id virt.VMID) error {
 	}
 	// The reason of the end is partly in the log.
 	if state, same, wrong := h.find(id, a, p); same && wrong == nil {
-		h.tellEnd(id, state)
+		h.tellEnd(id, p, state)
+	}
+	if err := h.sys.removeLogs(id); err != nil {
+		h.log.Warn("the log of a VM that is gone is left", "vm", id, "error", err)
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return named("removing", id, errors.Join(err, h.sys.removeLogs(id), h.proofs.remove(id)))
+	return named("removing", id, errors.Join(err, h.proofs.remove(id)))
 }
 
 // isForeign says that a domain with the name of a VM does not belong to Norca. One
@@ -575,20 +580,27 @@ func (h *Hypervisor) find(id virt.VMID, a *answer, before *proof) (state virt.St
 	state, lost := judge(a, evidence{boot: boot, proof: p, alive: pid > 0 || unread != nil, starting: h.starting[id] > 0})
 	switch state.Phase {
 	case virt.PhaseRunning, virt.PhasePaused, virt.PhaseNoSpace:
+		if p != nil {
+			// It ends the VM when the guest shuts down, and can be gone before anybody asks.
+			p.Daemon = cmp.Or(h.sys.daemon(), p.Daemon)
+			h.warn(id, h.changeLocked(id, func(now *proof) { now.Daemon = p.Daemon }))
+		}
+		if unread == nil && pid == 0 {
+			// It ended after this answer, or while the daemon was away. Then a new daemon
+			// says once more that it runs before it looks.
+			return virt.State{}, false, nil
+		}
 		if p == nil || !p.Ended && (p.PID == pid || unread != nil) {
 			break
 		}
 		if unread != nil {
 			return virt.State{}, true, unread
 		}
-		if pid == 0 {
-			return virt.State{}, false, nil // it ended after this answer
-		}
 		// A start that was given up, or one that somebody else made.
 		h.warn(id, h.changeLocked(id, func(p *proof) {
 			pid, start, err := h.sys.qemu(id)
 			if err == nil {
-				*p = proof{UUID: a.uuid, Owner: p.Owner, Boot: boot, Started: true, PID: pid, PIDStart: start}
+				*p = proof{UUID: a.uuid, Owner: p.Owner, Boot: boot, Started: true, PID: pid, PIDStart: start, Daemon: p.Daemon}
 			}
 		}))
 	case virt.PhaseUnknown:
@@ -632,7 +644,7 @@ func sameRun(a, b *proof) bool {
 }
 
 func (h *Hypervisor) clues(id virt.VMID, p *proof) clues {
-	c := h.sys.lastEnd(id)
+	c := h.sys.lastEnd(id, p)
 	if p != nil && p.PID > 0 {
 		c.forMemory = killedForMemory(p.PID, h.kernelLog)
 	}

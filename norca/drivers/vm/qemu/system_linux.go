@@ -9,6 +9,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// openPlain refuses a link, and does not wait for the other end of a pipe.
+const openPlain = unix.O_NOFOLLOW | unix.O_NONBLOCK
+
 // kernelLog calls f with each message that the kernel still has.
 func kernelLog(f func(message string)) error {
 	fd, err := unix.Open("/dev/kmsg", unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)

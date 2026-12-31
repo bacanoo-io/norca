@@ -182,6 +182,38 @@ func TestState_OldAnswer(t *testing.T) {
 	mustEnd(t, h, s.ID, virt.ReasonShutdown)
 }
 
+// TestState_RunningWithoutQEMU: QEMU was killed while the daemon was away. The daemon
+// says "running" once more before it looks.
+func TestState_RunningWithoutQEMU(t *testing.T) {
+	for name, change := range map[string]func(*Hypervisor, virt.VMID) error{
+		"known":            func(*Hypervisor, virt.VMID) error { return nil },
+		"nothing written":  func(h *Hypervisor, id virt.VMID) error { return h.proofs.remove(id) },
+		"start not seen":   func(h *Hypervisor, id virt.VMID) error { return h.change(id, func(p *proof) { p.PID = 0 }) },
+		"process not seen": func(h *Hypervisor, id virt.VMID) error { return h.change(id, func(p *proof) { p.PID = pidUnseen }) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, h, _ := testHypervisor(t)
+			s, id := startVM(t, h)
+			must.NoError(t, change(h, s.ID))
+			f.on(id, func(d *fakeDomain) { f.remove(fmt.Sprintf("/proc/%d", d.pid)) })
+			state, err := h.State(t.Context(), s.ID)
+			must.NoError(t, err)
+			must.Eq(t, virt.State{}, state)
+			infos, err := h.List(t.Context())
+			must.NoError(t, err)
+			must.Eq(t, []virt.Info{{ID: s.ID, Owner: s.Owner}}, infos)
+			must.ErrorIs(t, h.Start(t.Context(), s.ID), errRuns)
+			must.ErrorIs(t, h.Remove(t.Context(), s.ID), errRuns)
+
+			f.on(id, func(d *fakeDomain) { f.end(d, golibvirt.DomainShutoffCrashed, 0) })
+			state, err = h.State(t.Context(), s.ID)
+			must.NoError(t, err)
+			must.Eq(t, virt.PhaseEnded, state.Phase)
+			must.NoError(t, h.Start(t.Context(), s.ID))
+		})
+	}
+}
+
 // TestReason_EndWithoutDaemon: a guest that shuts down while the daemon is away keeps its
 // QEMU until the daemon is back. The daemon ends it before it answers anybody. The driver
 // must not take that for an end that nobody can explain.
@@ -192,12 +224,12 @@ func TestReason_EndWithoutDaemon(t *testing.T) {
 		exp virt.State
 	}{
 		"not said yet":  {signal, virt.State{}},
-		"shutdown":      {signal + "x: shutting down, reason=shutdown\n", virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonShutdown}},
-		"turned off":    {signal + "x: shutting down, reason=destroyed\n", virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonPowerOff}},
-		"crashed":       {"x: shutting down, reason=crashed\n", virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonCrashed}},
-		"taken over":    {signal + "x: shutting down, reason=daemon\n", virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonPowerOff}},
-		"another word":  {signal + "x: shutting down, reason=saved\n", virt.State{}},
-		"another run":   {signal + "x: shutting down, reason=shutdown\nx: starting up libvirt version: 9\n", virt.State{Phase: virt.PhaseEnded}},
+		"shutdown":      {signal + said("shutdown"), virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonShutdown}},
+		"turned off":    {signal + said("destroyed"), virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonPowerOff}},
+		"crashed":       {said("crashed"), virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonCrashed}},
+		"taken over":    {signal + said("daemon"), virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonPowerOff}},
+		"another word":  {signal + said("saved"), virt.State{}},
+		"another run":   {signal + said("shutdown") + "2026-01-02 03:06:00.000+0000: starting up libvirt version: 9\n", virt.State{Phase: virt.PhaseEnded}},
 		"another cause": {"qemu-kvm: terminating on signal 15 from pid 1 (systemd)\n", virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonPowerOff}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -213,13 +245,122 @@ func TestReason_EndWithoutDaemon(t *testing.T) {
 	}
 }
 
+// TestReason_OnlyWholeLines: the same words in a line of QEMU are no reason.
+func TestReason_OnlyWholeLines(t *testing.T) {
+	for _, tc := range []struct {
+		log string
+		exp virt.Reason
+	}{
+		{"qemu: guest: shutting down, reason=shutdown\n", virt.ReasonUnknown},
+		{"x " + said("shutdown"), virt.ReasonUnknown},
+		{strings.TrimSpace(said("shutdown")) + "x\n", virt.ReasonUnknown},
+		{strings.TrimSpace(said("shutdown")) + " x\n", virt.ReasonUnknown},
+		{said("crashed") + "qemu: guest: shutting down, reason=shutdown\n", virt.ReasonCrashed},
+		{said("crashed") + said("shutdown"), virt.ReasonShutdown}, // the start is in an older part
+		{said("crashed") + "x: starting up libvirt version: 9\n", virt.ReasonCrashed},
+	} {
+		f, h, _ := testHypervisor(t)
+		s, id := startVM(t, h)
+		f.stop()
+		f.on(id, func(d *fakeDomain) { f.gone(d) })
+		f.appendLog(id, tc.log)
+		state, err := h.State(t.Context(), s.ID)
+		must.NoError(t, err)
+		must.Eq(t, virt.State{Phase: virt.PhaseEnded, Reason: tc.exp}, state, must.Sprint(tc.log))
+	}
+}
+
+// audited writes a line about a VM as libvirt has it in the audit of the host.
+func audited(pid int, op, part string) func(*fakeHost, *Hypervisor, *virt.Spec) {
+	return func(f *fakeHost, _ *Hypervisor, s *virt.Spec) {
+		f.write("/var/log/audit/audit.log", "type=SERVICE_START msg=audit(1798691762.300:209): pid=1 uid=0\n")
+		f.write("/var/log/audit/audit.log"+part, fmt.Sprintf(`type=VIRT_CONTROL msg=audit(1798691762.371:210): pid=%d uid=0 auid=4294967295 `+
+			`msg='virt=kvm op=%s reason=shutdown vm="%s" uuid=0 vm-pid=0 exe="/usr/sbin/virtqemud" res=success'`, pid, op, s.ID)+"\n")
+	}
+}
+
+// TestReason_NoNameOfTheSender: with SELinux QEMU writes only the number of the
+// process that ended it. After a shutdown by the guest that is the daemon of libvirt,
+// and without work it is gone two minutes later. A shutdown that is not known as one
+// lets a batch job run again.
+func TestReason_NoNameOfTheSender(t *testing.T) {
+	const second = "501"
+	for name, tc := range map[string]struct {
+		sender string
+		before func(f *fakeHost, h *Hypervisor, s *virt.Spec) // while the VM runs
+		after  string                                         // the daemon when somebody asks
+		exp    virt.Reason
+	}{
+		"daemon of the start": {"500", nil, "", virt.ReasonShutdown},
+		"and another one now": {"500", nil, second, virt.ReasonShutdown},
+		"daemon was restarted": {second, func(f *fakeHost, h *Hypervisor, s *virt.Spec) {
+			f.write(daemonPID, second)
+			_, err := h.State(t.Context(), s.ID)
+			must.NoError(t, err)
+		}, "502", virt.ReasonShutdown},
+		"daemon was restarted, and a list": {second, func(f *fakeHost, h *Hypervisor, _ *virt.Spec) {
+			f.write(daemonPID, second)
+			_, err := h.List(t.Context())
+			must.NoError(t, err)
+		}, "502", virt.ReasonShutdown},
+		"daemon of a start that nobody saw end": {"500", func(f *fakeHost, h *Hypervisor, s *virt.Spec) {
+			must.NoError(t, h.change(s.ID, func(p *proof) { p.PID, p.Daemon = 0, 0 }))
+			_, err := h.State(t.Context(), s.ID)
+			must.NoError(t, err)
+		}, second, virt.ReasonShutdown},
+		"a look without its number": {"500", func(f *fakeHost, h *Hypervisor, s *virt.Spec) {
+			f.remove(daemonPID)
+			_, err := h.State(t.Context(), s.ID)
+			must.NoError(t, err)
+		}, second, virt.ReasonShutdown},
+		"the daemon of now": {second, nil, second, virt.ReasonShutdown},
+		"somebody else":     {"77", nil, "500", virt.ReasonPowerOff},
+		"nobody knows":      {"77", nil, second, virt.ReasonUnknown},
+		"the audit knows":   {"77", audited(77, "stop", ""), second, virt.ReasonShutdown},
+		"the audit knows, and the number is used again": {"77", func(f *fakeHost, h *Hypervisor, s *virt.Spec) {
+			f.write("/proc/77/comm", "bash\n")
+			audited(77, "stop", "")(f, h, s)
+		}, second, virt.ReasonShutdown},
+		"a program that is there": {"77", func(f *fakeHost, _ *Hypervisor, _ *virt.Spec) {
+			f.write("/proc/77/comm", "bash\n")
+		}, second, virt.ReasonPowerOff},
+		"the audit before knows":   {"77", audited(77, "stop", ".1"), "", virt.ReasonShutdown},
+		"the audit of another one": {"7", audited(77, "stop", ""), second, virt.ReasonUnknown},
+		"the audit of the start":   {"77", audited(77, "start", ""), second, virt.ReasonUnknown},
+		"nobody ever saw a daemon": {"77", func(f *fakeHost, h *Hypervisor, s *virt.Spec) {
+			must.NoError(t, h.change(s.ID, func(p *proof) { p.Daemon = 0 }))
+		}, "", virt.ReasonUnknown},
+		"a name after all":            {"77 (/usr/bin/x)", nil, second, virt.ReasonPowerOff},
+		"nobody knows, and no daemon": {"77", nil, "", virt.ReasonUnknown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, h, _ := testHypervisor(t)
+			s, id := startVM(t, h)
+			if tc.before != nil {
+				tc.before(f, h, s)
+			}
+			if !strings.Contains(tc.sender, "(") {
+				tc.sender += " (<unknown process>)"
+			}
+			f.on(id, func(d *fakeDomain) {
+				f.appendLog(id, "qemu-kvm: terminating on signal 15 from pid "+tc.sender+"\n"+said("shutdown"))
+				f.end(d, golibvirt.DomainShutoffUnknown, 0)
+			})
+			if f.remove(daemonPID); tc.after != "" {
+				f.write(daemonPID, tc.after)
+			}
+			mustEnd(t, h, s.ID, tc.exp)
+		})
+	}
+}
+
 // TestReason_LogIsLate: the last words of QEMU are on their way through a daemon.
 func TestReason_LogIsLate(t *testing.T) {
 	f, h, _ := testHypervisor(t)
 	s, id := startVM(t, h)
 	f.stop()
 	f.on(id, func(d *fakeDomain) { f.gone(d) })
-	time.AfterFunc(logPause/4, func() { f.appendLog(id, "x: shutting down, reason=shutdown\n") })
+	time.AfterFunc(logPause/4, func() { f.appendLog(id, said("shutdown")) })
 	mustEnd(t, h, s.ID, virt.ReasonShutdown)
 }
 
@@ -228,7 +369,7 @@ func TestReason_ForgottenIsInLog(t *testing.T) {
 	f, h, _ := testHypervisor(t)
 	s, id := startVM(t, h)
 	f.on(id, func(d *fakeDomain) {
-		f.appendLog(id, "x: shutting down, reason=shutdown\n")
+		f.appendLog(id, said("shutdown"))
 		f.end(d, golibvirt.DomainShutoffUnknown, 0)
 	})
 	mustEnd(t, h, s.ID, virt.ReasonShutdown)
@@ -1147,6 +1288,38 @@ func TestList_AllLost(t *testing.T) {
 		must.Error(t, err, must.Sprint(name))
 	}
 	back()
+}
+
+// TestList_BadPIDFile: a file without a number, or with one that belongs to something
+// else now, is no reason to have no list.
+func TestList_BadPIDFile(t *testing.T) {
+	const old = "/run/libvirt/qemu/norca-old-vm.pid"
+	for name, text := range map[string]string{"empty": "", "no number": "x", "thread of the kernel": "55"} {
+		t.Run(name, func(t *testing.T) {
+			own := virt.PhaseRunning // of a VM with such a file
+			if text == "55" {
+				own = virt.PhaseUnknown
+			}
+			f, h, _ := testHypervisor(t)
+			s, id := startVM(t, h)
+			f.write("/proc/55/stat", stat(55, "S", 5))
+			f.write("/proc/55/comm", "kworker/0:1\n")
+			f.write("/proc/55/cmdline", "")
+			f.write("/proc/self/x", "")
+			f.write(old, text)
+			for _, exp := range []virt.Phase{virt.PhaseRunning, own} {
+				infos, err := h.List(t.Context())
+				must.NoError(t, err)
+				must.Eq(t, []virt.Info{{ID: s.ID, Owner: s.Owner, State: virt.State{Phase: exp}}}, infos)
+				others, err := h.ListOthers(t.Context())
+				must.NoError(t, err)
+				must.SliceEmpty(t, others)
+				// The next time it is the file of the VM itself.
+				f.write("/run/libvirt/qemu/"+id+".pid", text)
+				must.NoError(t, h.change(s.ID, func(p *proof) { p.PIDStart++ }))
+			}
+		})
+	}
 }
 
 // foreign makes a domain that somebody else calls like a VM of Norca.

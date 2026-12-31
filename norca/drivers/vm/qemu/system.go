@@ -4,6 +4,7 @@
 package qemu
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -85,31 +86,66 @@ func (s system) qemu(id virt.VMID) (pid int, start uint64, err error) {
 	if err != nil {
 		return 0, 0, err
 	}
-	pid, err = strconv.Atoi(strings.TrimSpace(string(text)))
-	if err != nil {
-		return 0, 0, err
-	}
-	start, alive, err := s.process(pid)
-	if err != nil || !alive {
-		return 0, 0, err
+	if pid, err = strconv.Atoi(strings.TrimSpace(string(text))); err != nil {
+		return s.byName(id) // libvirt did not write it to the end
 	}
 	// The file can be an old one, and the number belong to another process now.
-	line, err := os.ReadFile(s.path(fmt.Sprintf("/proc/%d/cmdline", pid)))
-	if isGone(err) {
+	isIt, start, err := s.runs(pid, id)
+	if err != nil {
+		return 0, 0, fmt.Errorf("the QEMU of %s: %w", id, err)
+	}
+	if !isIt {
 		return 0, 0, nil
 	}
+	return pid, start, nil
+}
+
+// byName looks at all processes of the host.
+func (s system) byName(id virt.VMID) (pid int, start uint64, err error) {
+	entries, err := os.ReadDir(s.path("/proc"))
 	if err != nil {
 		return 0, 0, err
 	}
-	for arg := range strings.SplitSeq(string(line), "\x00") {
-		if name, _, _ := strings.Cut(arg, ","); name == "guest="+string(id) {
+	for _, e := range entries {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil {
+			continue
+		}
+		isIt, start, err := s.runs(pid, id)
+		if err != nil {
+			return 0, 0, fmt.Errorf("the number of the QEMU of %s cannot be read, and: %w", id, err)
+		}
+		if isIt {
 			return pid, start, nil
 		}
 	}
-	if len(line) == 0 {
-		return 0, 0, fmt.Errorf("the process %d has no command line", pid) // its first thread has ended
-	}
 	return 0, 0, nil
+}
+
+// runs says if a process is the QEMU of a VM.
+func (s system) runs(pid int, id virt.VMID) (isIt bool, start uint64, err error) {
+	start, alive, err := s.process(pid)
+	if err != nil || !alive {
+		return false, 0, err
+	}
+	line, err := os.ReadFile(s.path(fmt.Sprintf("/proc/%d/cmdline", pid)))
+	if isGone(err) {
+		return false, 0, nil
+	}
+	if err != nil {
+		return false, 0, err
+	}
+	for arg := range strings.SplitSeq(string(line), "\x00") {
+		if name, _, _ := strings.Cut(arg, ","); name == "guest="+string(id) {
+			return true, start, nil
+		}
+	}
+	// A QEMU has no command line any more when its first thread has ended. A thread
+	// of the kernel never has one.
+	if len(line) == 0 && strings.HasPrefix(s.read(fmt.Sprintf("/proc/%d/comm", pid)), "qemu") {
+		return false, 0, fmt.Errorf("the process %d has no command line", pid)
+	}
+	return false, 0, nil
 }
 
 // living returns the number of the QEMU of this VM, or 0 if there is none. After
@@ -193,21 +229,60 @@ var (
 // daemons are the programs of libvirt that run QEMU.
 var daemons = map[string]bool{"libvirtd": true, "virtqemud": true}
 
-// lastEnd reads in the log of a VM how its last QEMU ended. QEMU names the sender of
-// a signal, and libvirt writes its reason down before it forgets it.
-func (s system) lastEnd(id virt.VMID) (c clues) {
-	run := s.lastRun(id)
-	for _, m := range qemuSignaled.FindAllStringSubmatch(run, -1) {
-		// With SELinux QEMU cannot see the name of the sender, only its number.
-		if daemons[filepath.Base(m[2])] || daemons[s.read("/proc/"+m[1]+"/comm")] {
-			c.byDaemon = true
-		} else {
-			c.byHost = true
+// daemon returns the number of the daemon that has the VMs now, or 0.
+func (s system) daemon() int {
+	pid, _ := strconv.Atoi(s.read(qemuDir + "driver.pid"))
+	return pid
+}
+
+// auditNames says if the audit of the host has a process as the daemon that ended this
+// VM. It is only for what nobody saw, because the file can be long.
+func (s system) auditNames(id virt.VMID, pid string) bool {
+	for _, name := range []string{"audit.log", "audit.log.1"} {
+		file, err := os.Open(s.path("/var/log/audit/" + name))
+		if err != nil {
+			continue
+		}
+		defer file.Close()
+		for lines := bufio.NewScanner(file); lines.Scan(); {
+			line := lines.Text()
+			if strings.HasPrefix(line, "type=VIRT_CONTROL ") && strings.Contains(line, " pid="+pid+" ") &&
+				strings.Contains(line, " op=stop ") && strings.Contains(line, ` vm="`+string(id)+`" `) {
+				return true
+			}
 		}
 	}
-	if at := strings.LastIndex(run, qemuEnded); at >= 0 {
-		reason, _, _ := strings.Cut(run[at+len(qemuEnded):], "\n")
-		c.said = writtenReasons[strings.TrimSpace(reason)]
+	return false
+}
+
+// lastEnd reads in the log of a VM how its QEMU ended. QEMU names the sender of a
+// signal, and libvirt writes its reason down before it forgets it.
+func (s system) lastEnd(id virt.VMID, p *proof) (c clues) {
+	run := s.runOf(id, p)
+	before, now := 0, s.daemon()
+	if p != nil {
+		before = p.Daemon
+	}
+	for _, m := range qemuSignaled.FindAllStringSubmatch(run, -1) {
+		// With SELinux QEMU cannot see the name of the sender, only its number. A
+		// daemon without work ends by itself, so its number has to be known.
+		sender, _ := strconv.Atoi(m[1])
+		name := s.read("/proc/" + m[1] + "/comm")
+		switch {
+		case daemons[filepath.Base(m[2])], sender == before, sender == now, daemons[name]:
+			c.byDaemon = true
+		case m[2] != "<unknown process>", before > 0 && before == now:
+			c.byHost = true
+		case s.auditNames(id, m[1]):
+			c.byDaemon = true
+		case name != "":
+			c.byHost = true
+		default:
+			c.bySomebody = true
+		}
+	}
+	if ends := runEnded.FindAllStringSubmatch(run, -1); len(ends) > 0 {
+		c.said = writtenReasons[ends[len(ends)-1][1]]
 	}
 	return c
 }

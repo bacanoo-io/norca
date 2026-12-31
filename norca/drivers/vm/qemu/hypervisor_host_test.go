@@ -62,6 +62,7 @@ type realHost struct {
 	runDir string
 	base   string
 	vms    []virt.VMID
+	left   []string // directories of libvirt that outlive a restart of the host
 }
 
 func newRealHost(t testing.TB) *realHost {
@@ -78,6 +79,11 @@ func newRealHost(t testing.TB) *realHost {
 		must.NoError(t, os.Mkdir(dir, 0o711))
 		t.Cleanup(func() { must.NoError(t, os.RemoveAll(dir)) })
 	}
+	t.Cleanup(func() {
+		for _, dir := range r.left {
+			must.NoError(t, os.RemoveAll(dir))
+		}
+	})
 	h, err := New(Config{NodeID: name, RunDir: r.runDir + "/vm"}, hclog.New(&hclog.LoggerOptions{Output: t.Output(), Level: hclog.Debug}))
 	must.NoError(t, err)
 	h.partition = "/norcat13"
@@ -187,9 +193,47 @@ func (r *realHost) reboot(t testing.TB) {
 	for _, id := range r.vms {
 		must.NoError(t, r.h.sys.waitGone(t.Context(), id, nil))
 	}
+	// All of /run is new after a restart. With these files left, the daemon would take
+	// the VMs over, and that is not what it does then.
+	for _, id := range r.vms {
+		for _, suffix := range []string{".xml", ".pid"} {
+			must.NoError(t, removeFile(qemuDir+string(id)+suffix))
+		}
+	}
+	r.labelsOfEarlierBoot(t)
 	must.NoError(t, os.RemoveAll(r.h.proofs.dir))
 	r.h.boot = func() (string, error) { return "another-boot", nil }
 	back()
+}
+
+// labelsOfEarlierBoot: libvirt notes at each file of a VM what label it had before, and
+// the time when the host started. A note with another time counts no more.
+func (r *realHost) labelsOfEarlierBoot(t testing.TB) {
+	const stateDir = "/var/lib/libvirt/qemu"
+	for _, parent := range []string{stateDir, stateDir + "/channel/target"} {
+		entries, err := os.ReadDir(parent)
+		if !errors.Is(err, fs.ErrNotExist) { // the second is not in each version
+			must.NoError(t, err)
+		}
+		for _, e := range entries {
+			for _, id := range r.vms {
+				if strings.HasPrefix(e.Name(), "domain-") && strings.HasSuffix(e.Name(), "-"+string(id)) {
+					r.left = append(r.left, filepath.Join(parent, e.Name()))
+				}
+			}
+		}
+	}
+	for _, dir := range append([]string{r.dir}, r.left...) {
+		must.NoError(t, filepath.WalkDir(dir, func(path string, _ fs.DirEntry, err error) error {
+			for _, model := range []string{"dac", "selinux"} {
+				note := "trusted.libvirt.security.timestamp_" + model
+				if size, no := unix.Lgetxattr(path, note, nil); no == nil && size > 0 {
+					err = errors.Join(err, unix.Lsetxattr(path, note, []byte("1"), unix.XATTR_REPLACE))
+				}
+			}
+			return err
+		}))
+	}
 }
 
 func TestContract_Host(t *testing.T) {
@@ -337,19 +381,89 @@ func (c *hostConsole) say(line string) {
 	must.NoError(c.t, err)
 }
 
+// login is for each image of cirros.
+func (c *hostConsole) login() {
+	c.t.Helper()
+	c.until("cirros login:")
+	time.Sleep(time.Second) // it drops what comes too early
+	c.say("cirros")
+	c.until("Password:")
+	c.say("gocubsgo")
+	c.until("$ ")
+}
+
+// TestRealHost_ShutdownUnseen: the daemon that ended the QEMU of a guest that shut down
+// is gone before the agent asks. A daemon without work goes by itself. A host with
+// SELinux needs its audit for a daemon that the agent never saw.
+func TestRealHost_ShutdownUnseen(t *testing.T) {
+	r := newRealHost(t)
+	r.shutdownUnseen(func(*proof) {})
+	r.shutdownUnseen(func(p *proof) { p.Daemon = 0 })
+}
+
+func (r *realHost) shutdownUnseen(change func(*proof)) {
+	t := r.t
+	t.Helper()
+	s := r.start(r.dir)
+	c := r.console(s.ID)
+	c.login()
+	c.say("sudo poweroff")
+	c.until("Power down")
+	must.NoError(t, r.h.sys.waitGone(t.Context(), s.ID, nil))
+	for end := time.Now().Add(20 * time.Second); r.h.sys.lastEnd(s.ID, nil).said == 0; time.Sleep(20 * time.Millisecond) {
+		must.True(t, time.Now().Before(end), must.Sprint("libvirt writes the end down"))
+	}
+	before := r.h.sys.daemon()
+	must.Positive(t, before)
+	must.NoError(t, r.h.change(s.ID, change))
+	r.lose(t)()
+	must.NotEq(t, before, r.h.sys.daemon())
+	must.Eq(t, virt.ReasonShutdown, r.await(s.ID, isEnded).Reason)
+}
+
+// TestRealHost_KilledWithoutDaemon: libvirt kept what it wrote about a QEMU that is gone.
+// Nobody may take it for one that runs, also if the agent starts with the daemon.
+func TestRealHost_KilledWithoutDaemon(t *testing.T) {
+	for name, isKnown := range map[string]bool{"known": true, "nothing written": false} {
+		t.Run(name, func(t *testing.T) {
+			r := newRealHost(t)
+			s := r.start(r.dir)
+			back := r.lose(t)
+			pid := hostQEMU(s.ID)
+			must.Positive(t, pid)
+			must.NoError(t, unix.Kill(pid, unix.SIGKILL))
+			must.NoError(t, r.h.sys.waitGone(t.Context(), s.ID, nil))
+			must.True(t, r.h.sys.has(qemuDir+string(s.ID)+".xml"))
+			if !isKnown {
+				must.NoError(t, r.h.proofs.remove(s.ID))
+			}
+			back()
+			agent, err := New(Config{NodeID: r.h.nodeID, RunDir: r.runDir + "/vm"}, r.h.log)
+			must.NoError(t, err)
+			t.Cleanup(agent.Close)
+			begin := time.Now()
+			for {
+				state, err := agent.State(t.Context(), s.ID)
+				must.NotEq(t, virt.PhaseRunning, state.Phase)
+				if err == nil && state.Phase == virt.PhaseEnded {
+					break
+				}
+				must.Less(t, 30*time.Second, time.Since(begin))
+				time.Sleep(time.Millisecond)
+			}
+			t.Logf("the end is known after %v", time.Since(begin).Round(time.Millisecond))
+			r.again("it starts again", func() error { return r.h.Start(t.Context(), s.ID) })
+		})
+	}
+}
+
 // TestRealHost_ShutdownWithoutDaemon: a guest that shuts down by itself has done its
 // work, also if nobody saw it. Its QEMU waits for the daemon.
 func TestRealHost_ShutdownWithoutDaemon(t *testing.T) {
 	r := newRealHost(t)
 	s := r.start(r.dir)
 	c := r.console(s.ID)
-	c.until("cirros login:")
-	time.Sleep(time.Second) // it drops what comes too early
-	c.say("cirros")
-	c.until("Password:")
-	c.say("gocubsgo") // of each image of cirros
-	c.until("$ ")
-
+	c.login()
 	back := r.lose(t)
 	c.say("sudo poweroff")
 	c.until("Power down")

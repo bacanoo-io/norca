@@ -45,6 +45,14 @@ const (
 	callDefine         = 350
 )
 
+// daemonPID is the file with the number of the daemon.
+const daemonPID = "/run/libvirt/qemu/driver.pid"
+
+// said is what libvirt writes into the log of a VM at the end of a run.
+func said(reason string) string {
+	return "2026-01-02 03:05:06.789+0000: shutting down, reason=" + reason + "\n"
+}
+
 // fakeHost is a libvirt with its domains, and the files that such a host has.
 // Its guests boot at once, and shut down when they are asked.
 type fakeHost struct {
@@ -91,6 +99,7 @@ func newFakeHost(t testing.TB) *fakeHost {
 	f.write("/sys/module/apparmor/parameters/enabled", "Y\n")
 	f.write("/proc/sys/fs/protected_hardlinks", "1\n")
 	f.write("/run/systemd/system/x", "")
+	f.write(daemonPID, "500\n")
 	return f
 }
 
@@ -186,12 +195,13 @@ func (f *fakeHost) run(d *fakeDomain) {
 	d.pid, d.state, d.reason = f.lastPID, golibvirt.DomainRunning, 1
 	dir := fmt.Sprintf("/proc/%d/", d.pid)
 	f.write(dir+"stat", stat(d.pid, "S", uint64(d.pid)*10))
+	f.write(dir+"comm", "qemu (x) y\n")
 	f.write(dir+"cmdline", "/usr/bin/qemu-system-x86_64\x00-name\x00guest="+d.dom.Name+",debug-threads=on\x00-S\x00")
 	f.write(dir+"cgroup", "0::/norcavm.slice/"+d.dom.Name+"/libvirt/emulator\n")
 	f.write("/sys/fs/cgroup/norcavm.slice/"+d.dom.Name+"/libvirt/memory.current", "4096\n")
 	f.write("/sys/fs/cgroup/norcavm.slice/"+d.dom.Name+"/libvirt/cpu.stat", "usage_usec 1500\nuser_usec 1000\n")
 	f.write("/run/libvirt/qemu/"+d.dom.Name+".pid", strconv.Itoa(d.pid))
-	f.appendLog(d.dom.Name, "2026-01-02 03:04:05.678+0000: starting up libvirt version: 9.0.0\n")
+	f.appendLog(d.dom.Name, fmt.Sprintf("2026-01-02 03:04:05.%03d+0000: starting up libvirt version: 9.0.0\n", d.pid%1000))
 }
 
 // gone takes the process away. libvirt does not see it yet.
