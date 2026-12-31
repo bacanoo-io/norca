@@ -217,7 +217,7 @@ func (d *Driver) removeFiles(ctx context.Context, dir string) {
 			})
 		}
 	}
-	_ = os.Remove(dir) // stays if a start has made a file in it since
+	d.removeDir(dir)
 }
 
 // ifUnused calls f if the VM belongs to nobody. No start of it can begin before f returns.

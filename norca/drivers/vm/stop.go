@@ -106,18 +106,13 @@ func (d *Driver) stop(t *task, timeout time.Duration, isAgain bool) error {
 			return fmt.Errorf("the hypervisor does not answer: %w", err)
 		}
 	}
-	state, hasEnded := d.askToEnd(d.ctx, host, t.vm.VMID, t.vm.Agent, timeout, t.done)
+	ask := func(limited context.Context, call func()) { d.ifCurrent(limited, t, call) }
+	state, hasEnded := d.askToEnd(d.ctx, host, t.vm.VMID, t.vm.Agent, timeout, ask, t.done)
 	if !hasEnded {
-		// The next start has the same ID, and only the lock says whose VM it is.
-		unlock, err := d.lock(d.ctx, t.vm.VMID)
+		if !d.ifCurrent(d.ctx, t, func() { state, err = d.turnOff(d.ctx, host, t.vm.VMID) }) {
+			return d.ctx.Err() // without an error the task has ended
+		}
 		if err != nil {
-			return err
-		}
-		defer unlock()
-		if t.hasEnded() {
-			return nil
-		}
-		if state, err = d.turnOff(d.ctx, host, t.vm.VMID); err != nil {
 			return err
 		}
 	}
@@ -125,11 +120,43 @@ func (d *Driver) stop(t *task, timeout time.Duration, isAgain bool) error {
 	return nil
 }
 
+// ifCurrent calls f if the VM is still that of the task, and returns whether it did. The next
+// start of the task has the same VM ID. It cannot begin before f returns, and it ends the task
+// first. So whatever changes a VM for a task has to go through this.
+func (d *Driver) ifCurrent(ctx context.Context, t *task, f func()) bool {
+	unlock, err := d.lock(ctx, t.vm.VMID)
+	if err != nil {
+		return false
+	}
+	defer unlock()
+	if t.hasEnded() {
+		return false
+	}
+	f()
+	return true
+}
+
+// ifCurrentNow is ifCurrent for work that can wait for its next turn. It does not wait for the
+// lock.
+func (d *Driver) ifCurrentNow(t *task, f func()) bool {
+	unlock, _ := d.tryLock(t.vm.VMID)
+	if unlock == nil {
+		return false
+	}
+	defer unlock()
+	if t.hasEnded() {
+		return false
+	}
+	f()
+	return true
+}
+
 // shutDown ends a VM. Without an error the guest cannot write any more. The caller has the lock
 // of the VM.
 func (d *Driver) shutDown(ctx context.Context, host *Host, id virt.VMID, timeout time.Duration) error {
+	ask := func(_ context.Context, call func()) { call() }
 	// Nobody knows if the guest has an agent. Without one it costs only a moment to ask.
-	if _, hasEnded := d.askToEnd(ctx, host, id, true, timeout, nil); hasEnded {
+	if _, hasEnded := d.askToEnd(ctx, host, id, true, timeout, ask, nil); hasEnded {
 		return nil
 	}
 	_, err := d.turnOff(ctx, host, id)
@@ -137,25 +164,34 @@ func (d *Driver) shutDown(ctx context.Context, host *Host, id virt.VMID, timeout
 }
 
 // askToEnd asks the guest agent, and then it presses the power button. It returns false if the
-// guest has not ended when the time is over. It returns at once when ended is closed.
+// guest has not ended when the time is over. It returns when ended is closed. ask makes each
+// call that changes something, or leaves it out if the VM is not the right one any more.
 //
 // The guest can miss the button while it boots, so it is pressed again. A hypervisor that
 // does not answer was not asked, and is asked again soon.
-func (d *Driver) askToEnd(ctx context.Context, host *Host, id virt.VMID, hasAgent bool, timeout time.Duration, ended <-chan struct{}) (virt.State, bool) {
+func (d *Driver) askToEnd(ctx context.Context, host *Host, id virt.VMID, hasAgent bool, timeout time.Duration, ask func(ctx context.Context, call func()), ended <-chan struct{}) (virt.State, bool) {
 	limited, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	var press time.Time
 	if agent, ok := host.Hypervisor.(virt.GuestAgent); ok && hasAgent && limited.Err() == nil {
-		asked, cancel := context.WithTimeout(limited, d.times.agent)
-		if agent.ShutdownGuest(asked, id) == nil {
-			press = time.Now().Add(d.times.press)
-		}
-		cancel()
+		ask(limited, func() {
+			asked, cancel := context.WithTimeout(limited, d.times.agent)
+			defer cancel()
+			if agent.ShutdownGuest(asked, id) == nil {
+				press = time.Now().Add(d.times.press)
+			}
+		})
 	}
 	for limited.Err() == nil {
-		if !time.Now().Before(press) && host.Hypervisor.Shutdown(limited, id) == nil {
-			press = time.Now().Add(d.times.press)
+		if !time.Now().Before(press) {
+			ask(limited, func() {
+				asked, cancel := context.WithTimeout(limited, d.times.call)
+				defer cancel()
+				if host.Hypervisor.Shutdown(asked, id) == nil {
+					press = time.Now().Add(d.times.press)
+				}
+			})
 		}
 		if state, err := d.stateOf(limited, host, id); isOver(state, err) {
 			if err != nil || state.Phase == virt.PhaseDefined {
@@ -244,26 +280,33 @@ type remain struct {
 // a start and what is left of the one before need it.
 func (d *Driver) lock(ctx context.Context, id virt.VMID) (unlock func(), err error) {
 	for {
-		d.mu.Lock()
-		held := d.busy[id]
-		if held == nil {
-			mine := make(chan struct{})
-			d.busy[id] = mine
-			d.mu.Unlock()
-			return func() {
-				d.mu.Lock()
-				defer d.mu.Unlock()
-				delete(d.busy, id)
-				close(mine)
-			}, nil
+		unlock, held := d.tryLock(id)
+		if unlock != nil {
+			return unlock, nil
 		}
-		d.mu.Unlock()
 		select {
 		case <-held:
 		case <-ctx.Done():
 			return nil, retry(fmt.Errorf("the VM %s is still being taken away or started: %w", id, ctx.Err()))
 		}
 	}
+}
+
+// tryLock returns nil if somebody else has the VM, and what is closed when that is over.
+func (d *Driver) tryLock(id virt.VMID) (unlock func(), held <-chan struct{}) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if held := d.busy[id]; held != nil {
+		return nil, held
+	}
+	mine := make(chan struct{})
+	d.busy[id] = mine
+	return func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		delete(d.busy, id)
+		close(mine)
+	}, nil
 }
 
 // takeAway removes all that is left of a VM, or remembers it for tidy. The caller has the
@@ -312,7 +355,7 @@ func (d *Driver) tryTakeAway(r *remain) error {
 			return err
 		}
 	}
-	_ = os.Remove(allocDir(host, r.allocID)) // stays if it has files of another VM
+	d.removeDir(allocDir(host, r.allocID))
 
 	if !r.withDisk {
 		return nil

@@ -141,6 +141,7 @@ type Driver struct {
 	step      func(name string) error // called before each step of a start
 
 	work sync.WaitGroup // what runs until ctx ends
+	dirs sync.Mutex     // for making and removing the directory of an allocation
 
 	mu       sync.Mutex // never held during a call to the host
 	config   *Config    // nil while the driver is off

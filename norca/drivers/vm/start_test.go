@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hashicorp/go-hclog"
 	"github.com/shoenig/test/must"
 
 	"github.com/bacanoo-io/norca/norca/ci"
@@ -468,4 +469,30 @@ func TestNewMAC(t *testing.T) {
 		seen[mac] = true
 	}
 	must.MapLen(t, 200, seen)
+}
+
+// Two tasks of an allocation have one directory. One of them ends while the other starts.
+func TestCreateIn_WhileTheDirectoryGoes(t *testing.T) {
+	ci.Parallel(t)
+	d := New(t.Context(), hclog.NewNullLogger(), nil)
+	dir := filepath.Join(t.TempDir(), "alloc")
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				d.removeDir(dir)
+			}
+		}
+	}()
+	defer func() { close(stop); <-stopped }()
+	for range 300 {
+		file, err := d.createIn(dir, "x.seed")
+		must.NoError(t, err)
+		must.NoError(t, file.Close())
+		must.NoError(t, os.Remove(file.Name()))
+	}
 }

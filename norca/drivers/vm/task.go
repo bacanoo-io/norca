@@ -111,6 +111,9 @@ func (t *task) saw(state virt.State, err error) (news string) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.exit != nil {
+		return "" // the VM with this ID can be that of the next start
+	}
 	before := t.state.Phase
 	if state.Phase == virt.PhaseUnknown {
 		// What the user was told last still holds.
@@ -254,7 +257,11 @@ func (d *Driver) follow(t *task) {
 		if !isKnown || cpu != nil && slices.Equal(now.Shared, cpu.Shared) || time.Now().Before(cpuAgain) || t.lastState().Phase == virt.PhaseUnknown {
 			continue
 		}
-		if err := d.setCPUs(host, t, now); err != nil {
+		var err error
+		if !d.ifCurrentNow(t, func() { err = d.setCPUs(host, t, now) }) {
+			continue
+		}
+		if err != nil {
 			d.log.Warn("cannot set the cores of a VM, trying again", "vm", t.vm.VMID, "error", err)
 			cpuAgain = time.Now().Add(d.times.again)
 			continue
@@ -281,7 +288,10 @@ func (d *Driver) check(host *Host, t *task) {
 func (d *Driver) serveCard(host *Host, t *task) bool {
 	ctx, cancel := context.WithTimeout(d.ctx, d.times.call)
 	defer cancel()
-	err := host.Network.Resume(ctx, t.card)
+	var err error
+	if !d.ifCurrentNow(t, func() { err = host.Network.Resume(ctx, t.card) }) {
+		return false
+	}
 	switch {
 	case err == nil:
 		return true
@@ -315,11 +325,14 @@ func (d *Driver) askReady(host *Host, t *task) {
 	if agent.PingGuest(ctx, t.vm.VMID) != nil {
 		return
 	}
-	// The client stores its handle only once, right after the start. So a file remembers it.
-	if err := writeFile(readyPath(host, t), []byte(t.cfg.ID)); err != nil {
-		d.log.Warn("cannot write down that a guest is ready", "vm", t.vm.VMID, "error", err)
-	}
-	t.setReady()
+	// The answer can be that of the next start, if this task has ended since.
+	d.ifCurrentNow(t, func() {
+		// The client stores its handle only once, right after the start. So a file remembers it.
+		if err := writeFile(readyPath(host, t), []byte(t.cfg.ID)); err != nil {
+			d.log.Warn("cannot write down that a guest is ready", "vm", t.vm.VMID, "error", err)
+		}
+		t.setReady()
+	})
 }
 
 func (t *task) setReady() {
@@ -459,6 +472,27 @@ func readyPath(host *Host, t *task) string {
 
 func seedPath(host *Host, allocID string, id virt.VMID) string {
 	return filepath.Join(allocDir(host, allocID), string(id)+".seed")
+}
+
+// createIn makes a file that only the agent can read, and its directory. Another VM of the
+// allocation can take the directory away at any time.
+func (d *Driver) createIn(dir, name string) (*os.File, error) {
+	d.dirs.Lock()
+	defer d.dirs.Unlock()
+	if err := os.MkdirAll(dir, 0o711); err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(dir, 0o711); err != nil { // whatever the umask is
+		return nil, err
+	}
+	return os.OpenFile(filepath.Join(dir, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+}
+
+// removeDir removes the directory of an allocation, if no VM has a file in it.
+func (d *Driver) removeDir(dir string) {
+	d.dirs.Lock()
+	defer d.dirs.Unlock()
+	_ = os.Remove(dir)
 }
 
 // writeFile writes a small file, or leaves the old one.

@@ -815,6 +815,86 @@ func TestStop_OldOrder(t *testing.T) {
 			must.NoError(t, <-stopped)
 			mustRun(t, a.wait(again.ID))
 			must.True(t, h.Alive(vmOf(again)))
+			must.StrNotContains(t, h.log.String(), "still runs")
 		})
+	})
+}
+
+// restart ends a task as the client does it, and starts it again at once.
+func (a *agent) restart(cfg *drivers.TaskConfig) *drivers.TaskConfig {
+	a.t.Helper()
+	must.NoError(a.t, a.DestroyTask(cfg.ID, false))
+	again := cfg.Copy()
+	again.ID += "2"
+	a.start(again)
+	return again
+}
+
+// The guest obeys and ends, and the call that asked it does not return for a while. The client
+// starts the task again meanwhile, and nobody asks the new guest to shut down.
+func TestStop_CallOutlivesTheVM(t *testing.T) {
+	ci.Parallel(t)
+	for _, call := range []string{"ShutdownGuest", "Shutdown"} {
+		t.Run(call, func(t *testing.T) {
+			bubble(t, func(t *testing.T, h *host) {
+				a := newAgent(t, h)
+				cfg := newConfig(t, h, func(_ *drivers.TaskConfig, c *TaskConfig) { c.Agent = call == "ShutdownGuest" })
+				a.start(cfg)
+				h.Hang(call)
+				begin := time.Now()
+				stopped := make(chan error, 1)
+				go func() { stopped <- a.StopTask(cfg.ID, time.Hour, "") }()
+				time.Sleep(time.Second)
+				h.End(vmOf(cfg), virt.ReasonShutdown)
+				must.NoError(t, <-stopped)
+				must.Less(t, 2*time.Second, time.Since(begin))
+
+				again := a.restart(cfg)
+				must.LessEq(t, a.times.call, time.Since(begin), must.Sprint("the next start waits for the time of the old one"))
+				asked := h.Calls("ShutdownGuest") + h.Calls("Shutdown")
+				mustRun(t, a.wait(again.ID))
+				must.Eq(t, asked, h.Calls("ShutdownGuest")+h.Calls("Shutdown"))
+			})
+		})
+	}
+}
+
+// What an ended task still asks for says nothing about the next start, and changes nothing at
+// its VM.
+func TestFollow_CallOutlivesTheVM(t *testing.T) {
+	ci.Parallel(t)
+	bubble(t, func(t *testing.T, h *host) {
+		a := newAgent(t, h)
+		cfg := newConfig(t, h)
+		a.start(cfg)
+		release := h.Hang("PingGuest")
+		time.Sleep(1500 * time.Millisecond) // the first ping hangs
+		h.End(vmOf(cfg), virt.ReasonShutdown)
+		old, err := a.taskOf(cfg.ID)
+		must.NoError(t, err)
+		old.finish(virt.ReasonShutdown)
+		again := a.restart(cfg)
+		release()
+		synctest.Wait()
+		_, err = os.Stat(readyPath(a.opened(), old))
+		must.ErrorIs(t, err, os.ErrNotExist, must.Sprint("the old task wrote that the guest is ready"))
+
+		must.Eq(t, "", old.saw(virt.State{Phase: virt.PhaseRunning}, nil))
+		must.Eq(t, virt.PhaseEnded, old.lastState().Phase)
+
+		// The connection of the old card has another MAC.
+		calls := h.net.Calls("Resume")
+		must.False(t, a.serveCard(a.opened(), old))
+		must.Eq(t, calls, h.net.Calls("Resume"))
+		must.False(t, a.ifCurrentNow(old, func() { t.Error("called for an old task") }))
+
+		// While somebody else works with the VM, the task waits for its next turn.
+		current, err := a.taskOf(again.ID)
+		must.NoError(t, err)
+		unlock, err := a.lock(t.Context(), vmOf(again))
+		must.NoError(t, err)
+		must.False(t, a.ifCurrentNow(current, func() { t.Error("called without the lock") }))
+		unlock()
+		must.True(t, a.ifCurrentNow(current, func() {}))
 	})
 }

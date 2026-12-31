@@ -230,14 +230,7 @@ func (s *start) writeSeed(context.Context) (err error) {
 	s.content.Cards = []seed.CardConfig{{
 		Name: cardName, MAC: s.card.Card.MAC, Primary: true, IPv6: s.card.IPv6, IPv6Gateway: s.card.IPv6Gateway,
 	}}
-	dir := allocDir(s.host, s.cfg.AllocID)
-	if err := os.MkdirAll(dir, 0o711); err != nil {
-		return err
-	}
-	if err := os.Chmod(dir, 0o711); err != nil { // whatever the umask is
-		return err
-	}
-	file, err := os.OpenFile(seedPath(s.host, s.cfg.AllocID, s.id), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	file, err := s.d.createIn(filepath.Split(seedPath(s.host, s.cfg.AllocID, s.id)))
 	if err != nil {
 		return err
 	}
