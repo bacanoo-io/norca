@@ -644,10 +644,13 @@ func TestEvents_SlowReader(t *testing.T) {
 	<-quick
 	var dom golibvirt.Domain
 	f.on(id, func(d *fakeDomain) { dom = d.dom })
+	before := f.connected()
 	for range maxEvents + 1 {
 		f.emitFor(dom, int32(golibvirt.DomainEventResumed), 0)
 		must.Eq(t, virt.PhaseRunning, (<-quick).State.Phase)
 	}
+	// Who reads before the channel is full gets all, and waits for more.
+	waitFor(t, func() bool { return f.connected() < before })
 	n := 0
 	for range slow {
 		n++
