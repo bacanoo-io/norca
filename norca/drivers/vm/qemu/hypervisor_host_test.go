@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	golibvirt "github.com/digitalocean/go-libvirt"
 	"github.com/hashicorp/go-hclog"
 	"github.com/shoenig/test/must"
 	"golang.org/x/sys/unix"
@@ -325,7 +326,8 @@ func TestRealHost_VMWhileItRuns(t *testing.T) {
 		return [2]uint32{stat.Uid, stat.Gid}
 	}
 	before := owner()
-	first, second := r.start(r.dir), r.start(r.dir)
+	first := r.startWith(r.dir, func(s *virt.Spec) { s.GuestAgent = true })
+	second := r.start(r.dir)
 	must.Eq(t, before, owner(), must.Sprint("libvirt gave the base to QEMU"))
 	must.Eq(t, 0, before[0])
 
@@ -351,6 +353,10 @@ func TestRealHost_VMWhileItRuns(t *testing.T) {
 	pins, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
 	must.NoError(t, err)
 	must.StrContains(t, string(pins), "Cpus_allowed_list:\t0\n")
+
+	// The channel is open, and no agent is at its other end.
+	err = r.h.PingGuest(t.Context(), first.ID)
+	must.True(t, hasCode(err, golibvirt.ErrAgentUnresponsive), must.Sprint(err))
 
 	t.Log("the guest reports its memory")
 	for end := time.Now().Add(150 * time.Second); ; time.Sleep(time.Second) {
