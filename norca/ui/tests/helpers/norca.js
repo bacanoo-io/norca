@@ -101,7 +101,8 @@ export function holdTimers(delay) {
 
 // Clicks the button that sends the request of the open dialog, and checks that
 // nothing closes the dialog until the answer is there, and that the dialog
-// shows it. The answer is a failure.
+// shows it. The answer is a failure: the button has the focus again, or the
+// dialog if the button is off, and Enter does not close the dialog.
 export async function assertStaysOpen(assert, button, method, path) {
   let answer;
   const response = new Promise((resolve) => (answer = resolve));
@@ -117,6 +118,9 @@ export async function assertStaysOpen(assert, button, method, path) {
   answer(new Response(500, {}, 'No cluster leader'));
   await sent;
   assert.dom('[role="dialog"]').includesText('No cluster leader');
+  assert
+    .dom(find(button).disabled ? '[role="dialog"]' : button)
+    .isFocused('for a second try');
   await click('[data-test-modal-close]');
   assert.dom('[role="dialog"]').doesNotExist('it closes again');
 }

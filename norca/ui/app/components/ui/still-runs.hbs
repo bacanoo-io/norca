@@ -1,0 +1,15 @@
+{{!--
+  SPDX-FileCopyrightText: 2026 Norca contributors
+  SPDX-License-Identifier: MPL-2.0
+
+  Says that a request still runs when it takes long, in a dialog that stays
+  open until the answer is there (Ui::Modal has it). It is there as long as the
+  request runs.
+
+    {{#if this.isBusy}}<Ui::StillRuns />{{/if}}
+--}}
+<div role="status" {{this.wait}}>
+  {{#if this.isLong}}
+    <p class="text-secondary mt-3 mb-0" data-test-still-runs>The request still runs. The dialog stays open until the answer is there.</p>
+  {{/if}}
+</div>

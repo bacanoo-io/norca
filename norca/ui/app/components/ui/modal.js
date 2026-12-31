@@ -8,7 +8,6 @@ import { tracked } from '@glimmer/tracking';
 import { action } from '@ember/object';
 import { guidFor } from '@ember/object/internals';
 import { modifier } from 'ember-modifier';
-import { firstFocus } from 'nomad-ui/modifiers/ui-focus-trap';
 
 /**
  * A modal dialog (Tabler markup, Ember behavior: no Bootstrap JavaScript).
@@ -28,7 +27,8 @@ import { firstFocus } from 'nomad-ui/modifiers/ui-focus-trap';
  *   {{/if}}
  *
  * While @isBusy is true, nothing closes the dialog: the request that runs goes
- * on, and its error needs a place. What is in the block can say so too, with
+ * on, and its error needs a place. After some seconds the dialog says that it
+ * still runs. What is in the block can say so too, with
  * the setBusy that the block gets (Ui::Editor calls it as its @onBusy):
  *
  *     <Ui::Modal @title="Change" @onClose={{this.close}} as |modal|>
@@ -54,15 +54,24 @@ export default class UiModal extends Component {
 
   // The button that sends the request is off while it runs, and an element that
   // is off loses the focus: the keys then go to the page behind. The dialog
-  // itself has the focus for the time.
+  // itself has the focus for the time. After a failure the button has it again,
+  // for a second try, else the dialog keeps it. The cross never gets it: the
+  // next Enter would close the dialog, and what was typed would be lost.
   wasBusy = false;
+  pressed = null;
 
   keepFocus = modifier((dialog, [isBusy]) => {
     const active = document.activeElement;
     const isLost = active.disabled || !dialog.contains(active);
+    if (isBusy && !this.wasBusy) {
+      this.pressed = active.disabled && dialog.contains(active) ? active : null;
+    }
     if (isBusy && isLost) dialog.focus();
-    if (!isBusy && this.wasBusy && (isLost || active === dialog))
-      firstFocus(dialog).focus();
+    if (!isBusy && this.wasBusy && (isLost || active === dialog)) {
+      const { pressed } = this;
+      const canPress = pressed && !pressed.disabled && dialog.contains(pressed);
+      (canPress ? pressed : dialog).focus();
+    }
     this.wasBusy = isBusy;
   });
 

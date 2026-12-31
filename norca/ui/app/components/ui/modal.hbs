@@ -32,7 +32,7 @@
           {{on "click" this.close}}
         ></button>
       </div>
-      <div class="modal-body" data-test-modal-body>{{yield (hash setBusy=this.setBusy)}}</div>
+      <div class="modal-body" data-test-modal-body>{{yield (hash setBusy=this.setBusy)}}{{#if this.isBusy}}<Ui::StillRuns />{{/if}}</div>
       {{#if (has-block "footer")}}
         <div class="modal-footer" data-test-modal-footer>{{yield to="footer"}}</div>
       {{/if}}

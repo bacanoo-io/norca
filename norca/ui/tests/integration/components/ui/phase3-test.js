@@ -12,11 +12,14 @@ import {
   focus,
   render,
   settled,
+  triggerEvent,
   triggerKeyEvent,
   waitFor,
 } from '@ember/test-helpers';
 import { hbs } from 'ember-cli-htmlbars';
 import { componentA11yAudit, STRICT } from 'nomad-ui/tests/helpers/a11y-audit';
+import { holdTimers } from 'nomad-ui/tests/helpers/norca';
+import { STILL_RUNS_MS } from 'nomad-ui/components/ui/still-runs';
 
 module('Integration | Component | ui phase 3 additions', function (hooks) {
   setupRenderingTest(hooks);
@@ -119,7 +122,7 @@ module('Integration | Component | ui phase 3 additions', function (hooks) {
 
     this.set('running', false);
     await settled();
-    assert.dom('[data-test-confirm-cancel]').isFocused('after the answer');
+    assert.dom('[data-test-confirm-submit]').isFocused('after the answer');
 
     await focus('[role="dialog"]');
     await triggerKeyEvent('[role="dialog"]', 'keydown', 'Tab', {
@@ -131,7 +134,64 @@ module('Integration | Component | ui phase 3 additions', function (hooks) {
     await focus('[data-test-behind]');
     this.set('running', false);
     await settled();
-    assert.dom('[data-test-confirm-cancel]').isFocused();
+    assert.dom('[data-test-confirm-submit]').isFocused();
+  });
+
+  test('a form in a dialog: the focus after a failed request is not on the cross', async function (assert) {
+    this.setProperties({ isBusy: false, isOff: false });
+    this.save = (event) => {
+      event.preventDefault();
+      this.set('isBusy', true);
+    };
+    await render(hbs`
+      <Ui::Modal @title="Registry" @isBusy={{this.isBusy}}>
+        <form {{on "submit" this.save}}>
+          <input aria-label="Name" data-test-name />
+          <button type="submit" disabled={{or this.isBusy this.isOff}} data-test-save>Save</button>
+        </form>
+      </Ui::Modal>`);
+    assert.dom('[data-test-modal-close]').isFocused('the first focus');
+
+    await click('[data-test-save]');
+    this.set('isBusy', false);
+    await settled();
+    assert.dom('[data-test-save]').isFocused('the button that was pressed');
+
+    await click('[data-test-save]');
+    this.setProperties({ isBusy: false, isOff: true });
+    await settled();
+    assert.dom('[role="dialog"]').isFocused('the button is off');
+
+    this.set('isOff', false);
+    await focus('[data-test-name]');
+    await triggerEvent('form', 'submit');
+    this.set('isBusy', false);
+    await settled();
+    assert.dom('[data-test-name]').isFocused('a focus that was not lost stays');
+  });
+
+  test('a dialog says after some seconds that its request still runs', async function (assert) {
+    const timer = holdTimers(STILL_RUNS_MS);
+    try {
+      this.isBusy = true;
+      await render(
+        hbs`<Ui::Modal @title="Upgrade" @isBusy={{this.isBusy}}>Text</Ui::Modal>`
+      );
+      assert.dom('[data-test-still-runs]').doesNotExist('not at once');
+      timer.release();
+      await settled();
+      assert.dom('[data-test-still-runs]').includesText('still runs');
+      await componentA11yAudit(this.element, assert, STRICT);
+
+      this.set('isBusy', false);
+      await settled();
+      assert.dom('[data-test-still-runs]').doesNotExist();
+      this.set('isBusy', true);
+      await settled();
+      assert.dom('[data-test-still-runs]').doesNotExist('a new request');
+    } finally {
+      timer.restore();
+    }
   });
 
   test('an editor keeps its dialog open while its change is submitted', async function (assert) {
@@ -154,6 +214,10 @@ module('Integration | Component | ui phase 3 additions', function (hooks) {
 
     this.refuse(new Error('no answer'));
     await waitFor('[data-test-editor-submit-error]');
+    await settled();
+    assert
+      .dom('[data-test-editor-submit]')
+      .isFocused('Enter tries again and does not close the dialog');
     await click('[data-test-modal-close]');
     assert.strictEqual(this.closed, 1);
   });

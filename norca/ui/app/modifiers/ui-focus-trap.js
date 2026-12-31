@@ -22,7 +22,7 @@ export function focusableIn(element) {
 
 // The element that begins with the focus: the first [autofocus] that is not off,
 // else the first focusable one, else the element itself.
-export function firstFocus(element) {
+function firstFocus(element) {
   return (
     element.querySelector('[autofocus]:not([disabled])') ||
     focusableIn(element)[0] ||
