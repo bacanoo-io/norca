@@ -218,6 +218,21 @@ func (h *networkHook) Prerun() error {
 				h.logger.Debug("releasing the earlier network configuration failed", "error", err)
 			}
 			created = true
+		} else if status := h.networkStatusSetter.NetworkStatus(); status == nil || status.Address == "" {
+			// The client ended before it saved the address, maybe in the middle of the
+			// setup. A task runs already only if the client could not write its state. It
+			// loses its interface now, so it starts again, with a new hosts file.
+			h.logger.Info("the address of the alloc is not known, configuring its network again", "path", spec.Path)
+			if err := h.networkConfigurator.Teardown(context.TODO(), h.alloc, spec); err != nil {
+				h.logger.Debug("releasing the earlier network configuration failed", "error", err)
+			}
+			if err := hostnames.RemoveEtcHosts(h.allocDir); err != nil {
+				h.logger.Warn("failed to remove the hosts file of the alloc with its old address", "error", err)
+			}
+			if h.namespaceCreated != nil {
+				h.namespaceCreated()
+			}
+			created = true
 		}
 	}
 

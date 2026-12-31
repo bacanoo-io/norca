@@ -30,6 +30,18 @@ const (
 	maxHostsFile = 1 << 20
 )
 
+// RemoveEtcHosts removes the hosts file in dir, if there is one, when nobody knows the address
+// in it any more. The next start of a task writes a new one.
+func RemoveEtcHosts(dir string) error {
+	if dir == "" {
+		return nil
+	}
+	if err := os.Remove(filepath.Join(dir, hostsFile)); !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 // UpdateEtcHosts gives the hosts file in dir, if there is one, the address and
 // hostname of a network that was made again. oldAddress is the address of the
 // allocation in its earlier network. Lines with other addresses stay, as tasks
