@@ -29,6 +29,7 @@ const RETRY_MAX_MS = 30 * PAUSE_MS;
  */
 export default class PacedReads {
   running = null;
+  next = null;
   timer = null;
   isWanted = false;
   isStopped = false;
@@ -50,9 +51,16 @@ export default class PacedReads {
 
   // Resolves to what the read returns, or to undefined if it failed. The read
   // begins after this call: one that runs already may have missed the last
-  // change.
-  async now() {
+  // change. All that ask while it runs get the same next read.
+  now() {
+    if (!this.running) return this.start();
+    this.next = this.next || this.startNext();
+    return this.next;
+  }
+
+  async startNext() {
     while (this.running) await this.running;
+    this.next = null;
     return this.start();
   }
 

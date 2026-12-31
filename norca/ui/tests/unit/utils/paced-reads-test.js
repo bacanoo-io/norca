@@ -142,6 +142,23 @@ module('Unit | Utility | paced reads', function (hooks) {
     assert.strictEqual(await result, 'new');
   });
 
+  test('all calls of now() during a read share the next one', async function (assert) {
+    this.reads.now();
+    await flush();
+    const calls = [1, 2, 3].map(() => this.reads.now());
+    this.answers[0].resolve();
+    await flush();
+    assert.strictEqual(this.answers.length, 2);
+
+    const later = this.reads.now();
+    this.answers[1].resolve('new');
+    assert.deepEqual(await Promise.all(calls), ['new', 'new', 'new']);
+    await flush();
+    assert.strictEqual(this.answers.length, 3, 'a call after its begin');
+    this.answers[2].resolve('newer');
+    assert.strictEqual(await later, 'newer');
+  });
+
   test('after stop() nothing is read, and a late answer is not current', async function (assert) {
     this.reads.changed();
     this.reads.changed();
