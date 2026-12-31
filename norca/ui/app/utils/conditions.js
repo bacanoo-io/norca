@@ -3,11 +3,23 @@
  * SPDX-License-Identifier: MPL-2.0
  */
 
-// The tone of a condition of an object. Most conditions say something good
-// when they are True (Ready, ProviderAvailable, Provisioned, NetworkCovered):
-// False is the bad state. Some say something bad when they are True: a
-// problem, or a step that is blocked. Some say that work is in progress:
-// True is neither good nor bad.
+// The tone of a condition of an object. Some conditions say something good
+// when they are True: False is the bad state. Some say something bad when they
+// are True: a problem, or a step that is blocked. Some say that work is in
+// progress: True is neither good nor bad. Of any other condition, such as one
+// that the controller of a kind of your own sets, the UI does not know what
+// True means: it is neutral.
+
+// Conditions whose True is good, and whose False is a problem.
+const TRUE_IS_GOOD = new Set([
+  'Ready',
+  // Node groups.
+  'ProviderAvailable',
+  'Provisioned',
+  'NetworkCovered',
+  // Releases.
+  'HooksSucceeded',
+]);
 
 // Conditions whose True is a problem, with the tone of their True.
 const TRUE_IS_BAD = {
@@ -83,7 +95,8 @@ export function conditionTone(type, status) {
   if (Object.hasOwn(TRUE_IS_BAD, type))
     return s === 'True' ? TRUE_IS_BAD[type] : 'success';
   if (TRUE_IS_WORK.has(type)) return s === 'True' ? 'info' : 'neutral';
-  return s === 'True' ? 'success' : 'danger';
+  if (TRUE_IS_GOOD.has(type)) return s === 'True' ? 'success' : 'danger';
+  return 'neutral';
 }
 
 const rank = { danger: 3, warning: 2, info: 1, success: 0, neutral: 0 };

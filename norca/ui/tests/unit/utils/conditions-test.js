@@ -9,10 +9,43 @@ import { objectHealth } from 'nomad-ui/utils/objects';
 
 module('Unit | Utility | conditions', function () {
   test('a condition that is good when True', function (assert) {
-    assert.strictEqual(conditionTone('Ready', 'True'), 'success');
-    assert.strictEqual(conditionTone('Ready', 'False'), 'danger');
-    assert.strictEqual(conditionTone('ProviderAvailable', 'False'), 'danger');
-    assert.strictEqual(conditionTone('NetworkCovered', 'Unknown'), 'neutral');
+    assert.expect(15);
+    for (const type of [
+      'Ready',
+      'ProviderAvailable',
+      'Provisioned',
+      'NetworkCovered',
+      'HooksSucceeded',
+    ]) {
+      assert.strictEqual(conditionTone(type, 'True'), 'success', type);
+      assert.strictEqual(conditionTone(type, 'False'), 'danger', type);
+      assert.strictEqual(conditionTone(type, 'Unknown'), 'neutral', type);
+    }
+  });
+
+  test('a condition that the UI does not know is neither good nor bad', function (assert) {
+    assert.strictEqual(conditionTone('DiskPressure', 'True'), 'neutral');
+    assert.strictEqual(conditionTone('DiskPressure', 'False'), 'neutral');
+    assert.strictEqual(conditionTone('constructor', 'True'), 'neutral');
+    assert.strictEqual(conditionTone(undefined, 'True'), 'neutral');
+
+    const own = [{ type: 'DiskPressure', status: 'True' }];
+    const health = (conds) =>
+      objectHealth({
+        Generation: 1,
+        Status: { observedGeneration: 1, conditions: conds },
+      });
+    assert.strictEqual(worstCondition(own), null);
+    assert.deepEqual(health(own), {
+      tone: 'neutral',
+      label: 'unknown',
+      behind: false,
+    });
+    assert.strictEqual(
+      health([...own, { type: 'Ready', status: 'True' }]).tone,
+      'success',
+      'Ready decides'
+    );
   });
 
   test('a condition that is a problem when True', function (assert) {
