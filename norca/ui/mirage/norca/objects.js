@@ -17,6 +17,20 @@ function kindOf(db, params) {
   });
 }
 
+// The one filter expression the UI sends: the objects of an owner.
+const OWNER_FILTER =
+  /^any Owners as o \{ o\.Kind == "([^"]+)" and o\.Name == "([^"]+)" \}$/;
+
+function matcher(filter) {
+  if (!filter) return () => true;
+  const [, kind, name] = filter.match(OWNER_FILTER) || [];
+  if (!kind) return null;
+  return (o) =>
+    (o.Owners || []).some(
+      (owner) => owner.Kind === kind && owner.Name === name
+    );
+}
+
 function objectOf(db, params, queryParams) {
   const kind = kindOf(db, params);
   const namespace = kind?.Namespaced ? queryParams.namespace || 'default' : '';
@@ -135,13 +149,16 @@ export default function registerObjectRoutes(server) {
       const k = kindOf(db, params);
       if (!k) return error(404, 'object kind not found');
       const namespace = queryParams.namespace || 'default';
+      const matches = matcher(queryParams.filter);
+      if (!matches) return error(400, 'failed to read filter expression');
       return json(
         collection(db, 'norcaObjects')
           .where(
             (o) =>
               o.Group === params.group &&
               o.Kind === params.kind &&
-              (!k.Namespaced || inNamespace(o, namespace))
+              (!k.Namespaced || inNamespace(o, namespace)) &&
+              matches(o)
           )
           .map(view)
       );

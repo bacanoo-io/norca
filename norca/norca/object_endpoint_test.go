@@ -583,6 +583,21 @@ func TestCustomObjectEndpoint_ListAndScope(t *testing.T) {
 	must.NoError(t, err)
 	must.Eq(t, []string{"prod/a", "prod/c"}, names(objs))
 
+	// The objects that name an object as their owner, as the web UI asks for them.
+	owned := testPGObject("prod", "owned", map[string]any{"version": "16"})
+	owned.Owners = []*structs.ObjectOwnerReference{
+		{Kind: structs.ObjectOwnerKindJob, Name: "a"},
+		{Kind: "db.example.com/PostgresCluster", Name: "c"},
+	}
+	_, err = c.apply(owned, nil, false, "")
+	must.NoError(t, err)
+	for name, want := range map[string][]string{"a": nil, "c": {"prod/owned"}} {
+		objs, err = c.list("*", nil, `any Owners as o { o.Kind == "db.example.com/PostgresCluster" and o.Name == "`+name+`" }`, "")
+		must.NoError(t, err)
+		must.Eq(t, want, names(objs))
+	}
+	must.NoError(t, c.delete("prod", "owned", nil, ""))
+
 	// Pagination.
 	req := &structs.CustomObjectListRequest{
 		Group: "db.example.com", Kind: "PostgresCluster",

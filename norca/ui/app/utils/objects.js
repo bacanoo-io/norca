@@ -33,6 +33,19 @@ export function listObjects(token, group, kind, namespace) {
   });
 }
 
+// The objects of a kind that name the given object as an owner, in every
+// namespace. The servers pick them: only they are sent.
+export function listOwnedObjects(token, group, kind, owner) {
+  return apiRequest(token, `/v1/objects/${enc(group)}/${enc(kind)}`, {
+    params: {
+      namespace: '*',
+      filter: `any Owners as o { o.Kind == "${kindId(owner)}" and o.Name == "${
+        owner.Name
+      }" }`,
+    },
+  });
+}
+
 export function getObject(token, { group, kind, name, namespace }) {
   return apiRequest(
     token,

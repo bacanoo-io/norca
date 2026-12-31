@@ -9,7 +9,6 @@ import { inject as service } from '@ember/service';
 import { action } from '@ember/object';
 import { allowsObject } from 'nomad-ui/utils/norca-acl';
 import { modifier } from 'ember-modifier';
-import { waitForPromise } from '@ember/test-waiters';
 import moment from 'moment';
 import { errorMessage } from 'nomad-ui/utils/norca-api';
 import { conditionTone, reasonHelp } from 'nomad-ui/utils/conditions';
@@ -18,7 +17,7 @@ import {
   getKind,
   getScale,
   listKinds,
-  listObjects,
+  listOwnedObjects,
   listOwnedJobs,
   objectEvents,
   deleteObject,
@@ -31,6 +30,11 @@ import {
   deletionState,
   DELETION_MODES,
 } from 'nomad-ui/utils/objects';
+import PacedReads, { PAUSE_MS } from 'nomad-ui/utils/paced-reads';
+
+// What an object owns is one list of each kind, for which the servers look at
+// every object. An event of the object seldom changes it.
+const OWNED_PAUSE_MS = 10 * PAUSE_MS;
 
 /**
  * A custom object: the spec (the user's), the status (the controller's)
@@ -63,6 +67,10 @@ export default class ObjectsDetail extends Component {
 
   deletionModes = DELETION_MODES;
 
+  // The reads of the object and of what it owns, while the page shows it.
+  reads = null;
+  ownedReads = null;
+
   get canWrite() {
     return allowsObject(
       this.token,
@@ -83,7 +91,7 @@ export default class ObjectsDetail extends Component {
   @action
   async saved() {
     this.editing = false;
-    await this.load();
+    await this.reload();
   }
 
   get ref() {
@@ -119,7 +127,7 @@ export default class ObjectsDetail extends Component {
 
   @action
   reload() {
-    return this.load();
+    return this.reads.now();
   }
 
   get health() {
@@ -283,7 +291,7 @@ export default class ObjectsDetail extends Component {
       }));
   }
 
-  async load() {
+  async load(isCurrent) {
     try {
       const [object, kind] = await Promise.all([
         getObject(this.token, this.ref),
@@ -291,6 +299,7 @@ export default class ObjectsDetail extends Component {
           .then((r) => r.body)
           .catch(() => null),
       ]);
+      if (!isCurrent()) return;
       this.object = object.body;
       this.kind = kind;
       const [events, scale] = await Promise.all([
@@ -303,24 +312,26 @@ export default class ObjectsDetail extends Component {
               .catch(() => null)
           : null,
       ]);
+      if (!isCurrent()) return;
       this.events = events;
       this.scale = scale;
       this.loadError = null;
+      this.ownedReads.changed();
     } catch (e) {
+      if (!isCurrent()) return;
       this.loadError =
         e.status === 404
           ? 'The object does not exist. It may have been deleted, or it is in another namespace or region.'
           : errorMessage(e);
     } finally {
-      this.isLoading = false;
+      if (isCurrent()) this.isLoading = false;
     }
-    if (this.object) await this.loadOwned();
   }
 
   // What the object owns: the jobs whose meta references it, and the
   // objects of any kind whose owner references point at it. Both are
   // optional: without permission they are left out.
-  async loadOwned() {
+  async loadOwned(isCurrent) {
     const parent = this.object;
     const ref = {
       group: parent.Group,
@@ -336,7 +347,7 @@ export default class ObjectsDetail extends Component {
         .then(async ({ body }) => {
           const lists = await Promise.all(
             (body || []).map((k) =>
-              listObjects(this.token, k.Group, k.Kind, '*')
+              listOwnedObjects(this.token, k.Group, k.Kind, parent)
                 .then((r) => r.body || [])
                 .catch(() => [])
             )
@@ -349,7 +360,7 @@ export default class ObjectsDetail extends Component {
         })
         .catch(() => null),
     ]);
-    if (this.isDestroying || this.isDestroyed) return;
+    if (!isCurrent()) return;
     this.ownedJobs = jobs;
     this.ownedObjects = objects;
   }
@@ -388,7 +399,7 @@ export default class ObjectsDetail extends Component {
             'It disappears when its finalizers are removed and, in the foreground mode, what it owns is deleted.',
           color: 'success',
         });
-        await this.load();
+        await this.reload();
       } else {
         this.notifications.add({
           title: `${this.args.kind} ${this.args.name} deleted`,
@@ -415,13 +426,24 @@ export default class ObjectsDetail extends Component {
   }
 
   setup = modifier((element, [kindId, name, namespace]) => {
-    waitForPromise(Promise.resolve().then(() => this.load()));
+    const ownedReads = new PacedReads(
+      (isCurrent) => this.loadOwned(isCurrent),
+      { pause: OWNED_PAUSE_MS }
+    );
+    const reads = new PacedReads((isCurrent) => this.load(isCurrent));
+    this.ownedReads = ownedReads;
+    this.reads = reads;
+    reads.now();
     const unsubscribe = this.eventStream.subscribe({
       topics: [`CustomObject:${kindId}/${name}`],
       namespace: namespace || '*',
-      onEvents: () => waitForPromise(this.load()),
-      onResync: () => this.load(),
+      onEvents: () => reads.changed(),
+      onResync: () => reads.now(),
     });
-    return () => unsubscribe();
+    return () => {
+      unsubscribe();
+      reads.stop();
+      ownedReads.stop();
+    };
   });
 }
