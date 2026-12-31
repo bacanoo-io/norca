@@ -29,13 +29,11 @@ import (
 type Allocations struct {
 	c *Client
 
-	// loginCheckInterval is the longest time between two checks of the login
-	// of an open session.
-	loginCheckInterval time.Duration
+	loginTimes loginTimes
 }
 
 func NewAllocationsEndpoint(c *Client) *Allocations {
-	a := &Allocations{c: c, loginCheckInterval: maxLoginCheckInterval}
+	a := &Allocations{c: c, loginTimes: defaultLoginTimes}
 	a.c.streamingRpcs.Register("Allocations.Exec", a.exec)
 	a.c.streamingRpcs.Register("Allocations.Console", a.console)
 	a.c.streamingRpcs.Register(cstructs.AllocSnapshotRPCMethod, a.snapshot)
@@ -189,7 +187,7 @@ func (a *Allocations) exec(conn io.ReadWriteCloser) {
 		endExec(conn, stream, cancel, fmt.Errorf("the session has ended: %w", why), execEndTimeout)
 	})
 	if err != nil {
-		a.c.logger.Info("task exec session ended with an error", "error", err, "code", code)
+		a.c.logger.Info("task exec session ended with an error", "exec_id", execID, "error", err, "code", code)
 		if !errors.Is(err, errExecUserGone) {
 			stream.tellEnd(err, code)
 		}

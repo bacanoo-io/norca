@@ -6,6 +6,7 @@ package client
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -17,6 +18,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/hashicorp/go-hclog"
 	"github.com/hashicorp/go-msgpack/codec"
 	"github.com/shoenig/test/must"
 	"github.com/shoenig/test/wait"
@@ -29,14 +31,19 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
+	"github.com/bacanoo-io/norca/norca/testutil"
 )
+
+// cacheForAnHour lets a client keep what it knows of a token for longer than a test.
+func cacheForAnHour(c *config.Config) {
+	c.ACLTokenTTL, c.ACLPolicyTTL, c.ACLRoleTTL = time.Hour, time.Hour, time.Hour
+}
 
 // A lookup that asks the servers takes nothing from the cache, however long that is good for
 // others, and has no answer when no server has one.
 func TestClient_ACL_AskServers(t *testing.T) {
 	ci.Parallel(t)
-	s, root, c, conn := startACLClient(t)
-	c.UpdateConfig(func(c *config.Config) { c.ACLTokenTTL, c.ACLPolicyTTL, c.ACLRoleTTL = time.Hour, time.Hour, time.Hour })
+	s, root, c, conn := startACLClient(t, cacheForAnHour)
 
 	direct, ofRole := mock.ACLPolicy(), mock.ACLPolicy()
 	role, token := mock.ACLRole(), mock.ACLToken()
@@ -100,9 +107,11 @@ func TestClient_ACL_AskServers(t *testing.T) {
 // Only the leader is sure to know each token: another server can be behind, as after its start.
 func TestClient_ACL_AskServers_Leader(t *testing.T) {
 	ci.Parallel(t)
-	s, _, c, _ := startACLClient(t)
-	calls := &staleCalls{RPCHandler: s, stale: map[string]bool{}}
-	c.UpdateConfig(func(c *config.Config) { c.RPCHandler = calls })
+	calls := &staleCalls{stale: map[string]bool{}}
+	s, _, c, _ := startACLClient(t, cacheForAnHour, func(c *config.Config) {
+		calls.RPCHandler = c.RPCHandler
+		c.RPCHandler = calls
+	})
 
 	policy, role, token := mock.ACLPolicy(), mock.ACLRole(), mock.ACLToken()
 	role.Policies = []*structs.ACLRolePolicyLink{{Name: policy.Name}}
@@ -111,7 +120,6 @@ func TestClient_ACL_AskServers_Leader(t *testing.T) {
 	must.NoError(t, s.State().UpsertACLRoles(structs.MsgTypeTestSetup, 101, []*structs.ACLRole{role}, false))
 	must.NoError(t, s.State().UpsertACLTokens(structs.MsgTypeTestSetup, 102, []*structs.ACLToken{token}))
 
-	c.UpdateConfig(func(c *config.Config) { c.ACLTokenTTL, c.ACLPolicyTTL, c.ACLRoleTTL = time.Hour, time.Hour, time.Hour })
 	for _, from := range []aclSource{cacheFirst, askServers} { // the second one finds all in the cache
 		clear(calls.stale)
 		want := from == cacheFirst
@@ -134,100 +142,208 @@ func (s *staleCalls) RPC(method string, args, reply any) error {
 	return s.RPCHandler.RPC(method, args, reply)
 }
 
-func TestWatchLogin(t *testing.T) {
-	const interval = 40 * time.Second
-	run := func(name string, test func(t *testing.T, ctx context.Context, ended chan error)) {
+func TestDefaultLoginTimes(t *testing.T) {
+	ci.Parallel(t)
+	times := defaultLoginTimes
+	must.LessEq(t, time.Minute, times.interval+times.answer+times.again+times.answer)
+}
+
+// loginAnswers is what the checks of a test answer, one after the other, and the last one again.
+type loginAnswers struct {
+	answers []error
+	asked   atomic.Int64
+}
+
+func (a *loginAnswers) check() error {
+	n := int(a.asked.Add(1))
+	return a.answers[min(n, len(a.answers))-1]
+}
+
+func TestLoginWatch(t *testing.T) {
+	times := defaultLoginTimes
+	const never = 1000 * time.Hour
+	run := func(name string, test func(t *testing.T, ctx context.Context, w *loginWatch, ended chan error)) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				// synctest fails if a goroutine is left after the end of ctx
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
-				test(t, ctx, make(chan error, 10))
+				ended := make(chan error, 10)
+				test(t, ctx, &loginWatch{loginTimes: times, now: time.Now, check: (&loginAnswers{answers: []error{nil}}).check,
+					end: func(why error) { ended <- why }, logger: hclog.NewNullLogger()}, ended)
 			})
 		})
 	}
-	reason := errors.New("the right is lost")
+	expiresIn := func(w *loginWatch, d time.Duration) {
+		expires := time.Now().Add(d)
+		w.expires = &expires
+	}
+	refusal := &loginEnd{"the right is lost"}
 
-	run("each check comes in time", func(t *testing.T, ctx context.Context, ended chan error) {
+	run("each check comes in time", func(t *testing.T, ctx context.Context, w *loginWatch, ended chan error) {
 		checks := make(chan time.Time)
-		go watchLogin(ctx, interval, nil, func() error { checks <- time.Now(); return nil }, func(why error) { ended <- why })
+		w.check = func() error { checks <- time.Now(); return nil }
+		go w.run(ctx)
 		last := time.Now()
 		for range 200 {
 			now := <-checks
-			must.Between(t, interval/2, now.Sub(last), interval)
+			must.Between(t, times.interval/2, now.Sub(last), times.interval)
 			last = now
 		}
 		must.Eq(t, 0, len(ended))
 	})
-	run("sessions that begin together do not ask together", func(t *testing.T, ctx context.Context, ended chan error) {
+	run("sessions that begin together do not ask together", func(t *testing.T, ctx context.Context, w *loginWatch, ended chan error) {
 		start := time.Now()
 		perSecond := map[int]int{}
 		checks := make(chan struct{})
+		w.check = func() error { checks <- struct{}{}; return nil }
 		for range 400 {
-			go watchLogin(ctx, interval, nil, func() error { checks <- struct{}{}; return nil }, func(why error) { ended <- why })
+			go w.run(ctx)
 		}
 		for range 400 {
 			<-checks
 			perSecond[int(time.Since(start)/time.Second)]++
 		}
 		for second, n := range perSecond {
-			must.Less(t, 100, n, must.Sprintf("in second %d", second)) // about 20
+			must.Less(t, 100, n, must.Sprintf("in second %d", second)) // about 23
 		}
 	})
-	run("one end, and no check after it", func(t *testing.T, ctx context.Context, ended chan error) {
-		checks := 0
-		go watchLogin(ctx, interval, nil, func() error {
-			if checks++; checks < 3 {
-				return nil
+
+	// A refusal ends the session only if the next answer is one too.
+	noAnswer := errors.New("no server")
+	for _, tc := range []struct {
+		name    string
+		answers []error
+		checks  int64 // until the end, 0 if the session goes on
+	}{
+		{"refused", []error{nil, nil, refusal}, 4},
+		{"refused once", []error{nil, refusal, nil}, 0},
+		{"refused once after no answer", []error{noAnswer, noAnswer, refusal, nil}, 0},
+		{"refused after no answer", []error{noAnswer, noAnswer, refusal}, 4},
+		{"refused, no answer, refused once", []error{refusal, noAnswer, refusal, nil}, 0},
+		{"no answer", []error{noAnswer}, 0},
+		{"expired", []error{nil, errLoginExpired}, 2},
+	} {
+		run(tc.name, func(t *testing.T, ctx context.Context, w *loginWatch, ended chan error) {
+			answers := &loginAnswers{answers: tc.answers}
+			w.check = answers.check
+			go w.run(ctx)
+			time.Sleep(time.Hour)
+			if tc.checks == 0 {
+				must.Eq(t, 0, len(ended))
+				must.Greater(t, 60, answers.asked.Load())
+				return
 			}
-			return reason
-		}, func(why error) { ended <- why })
-		must.EqError(t, <-ended, reason.Error())
+			must.Eq(t, 1, len(ended))
+			must.ErrorIs(t, <-ended, tc.answers[len(tc.answers)-1])
+			must.Eq(t, tc.checks, answers.asked.Load())
+		})
+	}
+	run("a refusal is confirmed soon", func(t *testing.T, ctx context.Context, w *loginWatch, ended chan error) {
+		checks := make(chan time.Time, 10)
+		w.check = func() error { checks <- time.Now(); return refusal }
+		go w.run(ctx)
+		<-ended
+		first := <-checks
+		must.Eq(t, times.again, (<-checks).Sub(first))
+	})
+
+	run("a check without an answer does not hold up the next ones", func(t *testing.T, ctx context.Context, w *loginWatch, ended chan error) {
+		stuck := make(chan error)
+		var asked atomic.Int64
+		w.check = func() error {
+			if asked.Add(1) < maxOpenLoginChecks {
+				return <-stuck
+			}
+			return refusal
+		}
+		start := time.Now()
+		go w.run(ctx)
+		must.ErrorIs(t, <-ended, refusal)
+		must.LessEq(t, 3*time.Minute, time.Since(start))
+		close(stuck)
+	})
+	run("few checks are open", func(t *testing.T, ctx context.Context, w *loginWatch, ended chan error) {
+		stuck := make(chan error)
+		var asked atomic.Int64
+		w.check = func() error { asked.Add(1); return <-stuck }
+		go w.run(ctx)
 		time.Sleep(time.Hour)
-		must.Eq(t, 3, checks)
+		must.Eq(t, maxOpenLoginChecks, asked.Load())
+		close(stuck) // they have said yes
+		time.Sleep(time.Hour)
+		must.Greater(t, 60, asked.Load())
 		must.Eq(t, 0, len(ended))
 	})
-	run("expiry while no server answers", func(t *testing.T, ctx context.Context, ended chan error) {
+
+	run("expiry while no server answers", func(t *testing.T, ctx context.Context, w *loginWatch, ended chan error) {
 		start := time.Now()
-		expires := start.Add(time.Hour)
-		answer := make(chan struct{})
-		defer close(answer)
-		go watchLogin(ctx, interval, &expires, func() error { <-answer; return nil }, func(why error) { ended <- why })
+		expiresIn(w, time.Hour)
+		stuck := make(chan error)
+		defer close(stuck)
+		w.check = func() error { return <-stuck }
+		go w.run(ctx)
 		must.ErrorIs(t, <-ended, errLoginExpired)
 		must.Eq(t, time.Hour+loginExpiryLeeway, time.Since(start))
 	})
-	run("nothing is checked after the expiry", func(t *testing.T, ctx context.Context, ended chan error) {
-		expires := time.Now().Add(time.Hour)
-		checks := 0
-		go watchLogin(ctx, interval, &expires, func() error { checks++; return nil }, func(why error) { ended <- why })
+	run("nothing is checked after the expiry", func(t *testing.T, ctx context.Context, w *loginWatch, ended chan error) {
+		expiresIn(w, time.Hour)
+		answers := &loginAnswers{answers: []error{nil}}
+		w.check = answers.check
+		go w.run(ctx)
 		must.ErrorIs(t, <-ended, errLoginExpired)
-		before := checks
+		before := answers.asked.Load()
 		time.Sleep(time.Hour)
-		must.Eq(t, before, checks)
+		must.Eq(t, before, answers.asked.Load())
 		must.Eq(t, 0, len(ended))
 	})
-	run("an answer that comes after the session", func(t *testing.T, _ context.Context, ended chan error) {
+	for name, set := range map[string]time.Duration{"the clock is set forward": never, "the clock is set back": -time.Hour} {
+		run(name, func(t *testing.T, ctx context.Context, w *loginWatch, ended chan error) {
+			expiresIn(w, 2*time.Hour)
+			answers := &loginAnswers{answers: []error{nil}}
+			w.check = answers.check
+			var moved atomic.Int64 // by the clock of the wall, no timer sees it
+			w.now = func() time.Time { return time.Now().Add(time.Duration(moved.Load())) }
+			go w.run(ctx)
+			time.Sleep(time.Hour)
+			must.Eq(t, 0, len(ended))
+			moved.Store(int64(set))
+			start, before := time.Now(), answers.asked.Load()
+			must.ErrorIs(t, <-ended, errLoginExpired)
+			if set > 0 {
+				must.LessEq(t, times.interval, time.Since(start))
+				synctest.Wait()
+				must.Eq(t, before, answers.asked.Load())
+			} else {
+				must.Eq(t, 2*time.Hour+loginExpiryLeeway, time.Since(start))
+			}
+		})
+	}
+
+	run("an answer that comes after the session", func(t *testing.T, _ context.Context, w *loginWatch, ended chan error) {
 		ctx, cancel := context.WithCancel(t.Context())
 		answer := make(chan error)
-		go watchLogin(ctx, interval, nil, func() error { return <-answer }, func(why error) { ended <- why })
+		w.check = func() error { return <-answer }
+		w.answer = time.Hour
+		go w.run(ctx)
 		time.Sleep(time.Minute)
 		cancel()
-		answer <- reason
+		answer <- errLoginExpired
 		synctest.Wait()
 		must.Eq(t, 0, len(ended))
 	})
-	run("no expiry after the session", func(t *testing.T, _ context.Context, ended chan error) {
+	run("no expiry after the session", func(t *testing.T, _ context.Context, w *loginWatch, ended chan error) {
 		ctx, cancel := context.WithCancel(t.Context())
-		expires := time.Now().Add(time.Hour)
-		go watchLogin(ctx, interval, &expires, func() error { return nil }, func(why error) { ended <- why })
+		expiresIn(w, time.Hour)
+		go w.run(ctx)
 		time.Sleep(time.Minute)
 		cancel()
 		time.Sleep(2 * time.Hour)
 		must.Eq(t, 0, len(ended))
 	})
-	run("without ACLs", func(t *testing.T, ctx context.Context, ended chan error) {
-		a := &Allocations{loginCheckInterval: interval} // a check would need its client
-		a.watchLogin(ctx, execLogin, nil, "", "", nil, func(why error) { ended <- why })
+	run("without ACLs", func(t *testing.T, ctx context.Context, w *loginWatch, ended chan error) {
+		a := &Allocations{loginTimes: times} // a check would need its client
+		a.watchLogin(ctx, execLogin, nil, "", "", nil, w.end)
 		time.Sleep(time.Hour)
 		must.Eq(t, 0, len(ended))
 	})
@@ -306,25 +422,23 @@ func TestSession_EndsWithItsLogin(t *testing.T) {
 		isolation    drivers.FSIsolation
 		request      func(b *consoleBench, token string) any
 		prefix       string // of the reason; the command for the console adds its own
-		record       string // what the log has of an end
+		record, id   string // what the log has of an end, and the key for the session
 	}{
 		{"Allocations.Exec", []string{acl.NamespaceCapabilityAllocExec, acl.NamespaceCapabilityAllocNodeExec}, drivers.FSIsolationNone,
 			func(b *consoleBench, token string) any {
 				return &cstructs.AllocExecRequest{AllocID: b.alloc.ID, Task: b.task, Cmd: []string{"cat"},
 					QueryOptions: b.request(token).QueryOptions}
-			}, "the session has ended: ", "task exec session ended with an error"},
+			}, "the session has ended: ", "task exec session ended with an error", "exec_id"},
 		{"Allocations.Console", []string{acl.NamespaceCapabilityVMConsole}, "",
-			func(b *consoleBench, token string) any { return b.request(token) }, "", `"phase":"end"`},
+			func(b *consoleBench, token string) any { return b.request(token) }, "", `"phase":"end"`, "console_id"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			b := newConsoleBenchWith(t, &consoleDriver{isolation: tc.isolation}, func(c *config.Config) {
-				// What is cached holds for longer than the test
-				c.ACLTokenTTL, c.ACLPolicyTTL, c.ACLRoleTTL = time.Hour, time.Hour, time.Hour
-			})
+			b := newConsoleBenchWith(t, &consoleDriver{isolation: tc.isolation}, cacheForAnHour)
 			servers := &loginServers{RPCHandler: b.server}
 			b.client.UpdateConfig(func(c *config.Config) { c.RPCHandler = servers })
-			b.client.endpoints.Allocations.loginCheckInterval = 100 * time.Millisecond
+			b.client.endpoints.Allocations.loginTimes = loginTimes{
+				interval: 100 * time.Millisecond, answer: 10 * time.Second, again: 50 * time.Millisecond}
 			handler, err := b.client.StreamingRpcHandler(tc.name)
 			must.NoError(t, err)
 			store := b.server.State()
@@ -394,10 +508,28 @@ func TestSession_EndsWithItsLogin(t *testing.T) {
 			mustEnd(user, "the ACL token has no right to the session any more")
 
 			token = mock.ACLManagementToken()
-			expires := time.Now().Add(loginExpiryLeeway + time.Second)
+			expires := time.Now().Add(2 * time.Second)
 			token.ExpirationTime = &expires
 			must.NoError(t, store.UpsertACLTokens(structs.MsgTypeTestSetup, next(), []*structs.ACLToken{token}))
-			mustEnd(open(token.SecretID), "the ACL token has expired")
+			user = open(token.SecretID)
+			servers.off.Store(true) // the client knows the expiry itself
+			mustEnd(user, "the ACL token has expired")
+			servers.off.Store(false)
+
+			// A workload has its rights through its job, and as long as its allocation runs.
+			job := mock.BatchJob()
+			job.TaskGroups[0].Count = 1
+			job.TaskGroups[0].Tasks[0].Config = map[string]any{"run_for": "10m"}
+			setPolicy("workload", &structs.JobACL{Namespace: job.Namespace, JobID: job.ID}, tc.capabilities...)
+			allocs := testutil.WaitForRunningWithToken(t, b.server.RPC, job, b.root.SecretID)
+			must.Len(t, 1, allocs)
+			workload, err := store.AllocByID(nil, allocs[0].ID)
+			must.NoError(t, err)
+			user = open(workload.SignedIdentities[job.TaskGroups[0].Tasks[0].Name])
+			must.NoError(t, b.server.RPC("Job.Deregister", &structs.JobDeregisterRequest{JobID: job.ID,
+				WriteRequest: structs.WriteRequest{Region: "global", Namespace: job.Namespace, AuthToken: b.root.SecretID},
+			}, &structs.JobDeregisterResponse{}))
+			mustEnd(user, "the ACL token has expired")
 
 			// Without an answer the session goes on, and the next answer counts.
 			token = newToken("away")
@@ -416,13 +548,16 @@ func TestSession_EndsWithItsLogin(t *testing.T) {
 			mustEnd(all, "the ACL token has no right to the session any more: Permission denied: allocation")
 			mustEcho(root, "still here")
 
-			ends := 0
+			ends := map[any]bool{}
 			for line := range strings.Lines(b.log.String()) {
 				if strings.Contains(line, tc.record) && strings.Contains(line, tc.prefix+"the ACL token ") {
-					ends++
+					var fields map[string]any
+					must.NoError(t, json.Unmarshal([]byte(line), &fields))
+					must.NotNil(t, fields[tc.id], must.Sprint(line))
+					ends[fields[tc.id]] = true
 				}
 			}
-			must.Eq(t, 5+len(tc.capabilities), ends)
+			must.MapLen(t, 6+len(tc.capabilities), ends)
 		})
 	}
 }
