@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"sync"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/acl"
@@ -26,10 +28,14 @@ import (
 // Allocations endpoint is used for interacting with client allocations
 type Allocations struct {
 	c *Client
+
+	// loginCheckInterval is the longest time between two checks of the login
+	// of an open session.
+	loginCheckInterval time.Duration
 }
 
 func NewAllocationsEndpoint(c *Client) *Allocations {
-	a := &Allocations{c: c}
+	a := &Allocations{c: c, loginCheckInterval: maxLoginCheckInterval}
 	a.c.streamingRpcs.Register("Allocations.Exec", a.exec)
 	a.c.streamingRpcs.Register("Allocations.Console", a.console)
 	a.c.streamingRpcs.Register(cstructs.AllocSnapshotRPCMethod, a.snapshot)
@@ -175,11 +181,17 @@ func (a *Allocations) exec(conn io.ReadWriteCloser) {
 	decoder := codec.NewDecoder(conn, nstructs.MsgpackHandle)
 	encoder := codec.NewEncoder(conn, nstructs.MsgpackHandle)
 
-	code, err := a.execImpl(encoder, decoder, execID)
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	stream := newExecStream(decoder, encoder, func() { cancel(errExecUserGone) })
+
+	code, err := a.execImpl(ctx, stream, decoder, execID, func(why error) {
+		endExec(conn, stream, cancel, fmt.Errorf("the session has ended: %w", why), execEndTimeout)
+	})
 	if err != nil {
 		a.c.logger.Info("task exec session ended with an error", "error", err, "code", code)
 		if !errors.Is(err, errExecUserGone) {
-			handleStreamResultError(err, code, encoder)
+			stream.tellEnd(err, code)
 		}
 		return
 	}
@@ -191,7 +203,26 @@ func (a *Allocations) exec(conn io.ReadWriteCloser) {
 // Nobody is there to be told, and output may be on its way to the connection.
 var errExecUserGone = errors.New("the user of the exec session is gone")
 
-func (a *Allocations) execImpl(encoder *codec.Encoder, decoder *codec.Decoder, execID string) (code *int64, err error) {
+// execEndTimeout is how long the last messages of an exec session may take
+// that Norca ends. A user behind a slow line can have the time to get them.
+const execEndTimeout = 30 * time.Second
+
+// endExec ends an open exec session with a reason of Norca. The command ends
+// first, as when the user goes away: neither a user who takes nothing nor a
+// driver that does not end holds up the other. limit is how long the user may
+// take for the output that is on its way and the reason.
+func endExec(conn io.Closer, stream *execStream, cancel context.CancelCauseFunc, why error, limit time.Duration) {
+	cancel(why)
+	cut := time.AfterFunc(limit, func() { conn.Close() })
+	defer cut.Stop()
+	stream.tellEnd(why, pointer.Of(int64(http.StatusForbidden)))
+	conn.Close()
+}
+
+// execImpl runs an exec session on the stream until ctx is done. It calls end
+// when the user has lost the right to the session.
+func (a *Allocations) execImpl(ctx context.Context, stream *execStream, decoder *codec.Decoder, execID string,
+	end func(why error)) (code *int64, err error) {
 
 	// Decode the arguments
 	var req cstructs.AllocExecRequest
@@ -249,8 +280,8 @@ func (a *Allocations) execImpl(encoder *codec.Encoder, decoder *codec.Decoder, e
 	// Check alloc-exec permission.
 	if err != nil {
 		return nil, err
-	} else if aclObj != nil && !aclObj.AllowNsOp(alloc.Namespace, acl.NamespaceCapabilityAllocExec) {
-		return nil, nstructs.ErrPermissionDenied
+	} else if err := execLogin.checkRight(aclObj, alloc.Namespace); err != nil {
+		return nil, err
 	}
 
 	// Validate the arguments
@@ -261,20 +292,21 @@ func (a *Allocations) execImpl(encoder *codec.Encoder, decoder *codec.Decoder, e
 		return pointer.Of(int64(400)), errors.New("command is not present")
 	}
 
-	if code, err := a.checkTaskLogin(ar, aclObj, req.Task, req.QueryOptions.AuthToken,
-		"Alloc.CheckExecBoundPolicies", "exec"); err != nil {
+	if code, err := a.checkTaskLogin(execLogin, ar, aclObj, req.Task, req.QueryOptions.AuthToken); err != nil {
 		return code, err
 	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 
 	h := ar.GetTaskExecHandler(req.Task)
 	if h == nil {
 		return pointer.Of(int64(404)), fmt.Errorf("task %q is not running.", req.Task)
 	}
 
-	err = h(ctx, req.Cmd, req.Tty, newExecStream(decoder, encoder, cancel))
+	a.watchLogin(ctx, execLogin, ar, req.Task, req.QueryOptions.AuthToken, ident, end)
+	err = h(ctx, req.Cmd, req.Tty, stream)
+	var lost *loginEnd
+	if why := context.Cause(ctx); errors.As(why, &lost) && !stream.hasExited() {
+		return pointer.Of(int64(http.StatusForbidden)), why
+	}
 	if err != nil && ctx.Err() != nil {
 		return nil, errExecUserGone
 	}
@@ -287,10 +319,9 @@ func (a *Allocations) execImpl(encoder *codec.Encoder, decoder *codec.Decoder, e
 }
 
 // checkTaskLogin checks what exec and the console of a VM have in common, after
-// the right for them: a login at the task gives what the task has. method asks
-// the servers about the policies bound to the job, and login is what an error
-// calls the action. The code goes with the error.
-func (a *Allocations) checkTaskLogin(ar interfaces.AllocRunner, aclObj *acl.ACL, task, token, method, login string) (*int64, error) {
+// the right for them: a login at the task gives what the task has. The code
+// goes with the error.
+func (a *Allocations) checkTaskLogin(login taskLogin, ar interfaces.AllocRunner, aclObj *acl.ACL, task, token string) (*int64, error) {
 	alloc := ar.Alloc()
 	capabilities, err := ar.GetTaskDriverCapabilities(task)
 	if err != nil {
@@ -312,7 +343,7 @@ func (a *Allocations) checkTaskLogin(ar interfaces.AllocRunner, aclObj *acl.ACL,
 
 	// check the ACL policies bound to the allocation's job
 	if aclObj != nil && !aclObj.IsManagement() {
-		if code, err := a.checkBoundPolicies(alloc, token, method, login); err != nil {
+		if code, err := a.checkBoundPolicies(alloc, token, login.method, login.name); err != nil {
 			return code, err
 		}
 	}
@@ -384,7 +415,7 @@ func (a *Allocations) checkBoundPolicies(alloc *nstructs.Allocation, bearerToken
 
 // newExecStream returns a new exec stream as expected by drivers that interpolate with RPC streaming format.
 // It calls gone when the connection of the user has ended.
-func newExecStream(decoder *codec.Decoder, encoder *codec.Encoder, gone func()) drivers.ExecTaskStream {
+func newExecStream(decoder *codec.Decoder, encoder *codec.Encoder, gone func()) *execStream {
 	buf := new(bytes.Buffer)
 	return &execStream{
 		decoder: decoder,
@@ -400,13 +431,42 @@ type execStream struct {
 	decoder *codec.Decoder
 	gone    func()
 
+	mu         sync.Mutex // of what is below: the driver and the end of the session both send
 	encoder    *codec.Encoder
 	buf        *bytes.Buffer
 	frameCodec *codec.Encoder
+	exited     bool // the exit code of the command was sent
+	ended      bool // nothing more is sent, after the exit code or an error
+}
+
+// errExecEnded is what a driver gets that sends after the end of the session.
+var errExecEnded = errors.New("the exec session is over")
+
+// tellEnd sends the reason why the session has ended, if the user does not
+// have an end yet.
+func (s *execStream) tellEnd(why error, code *int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ended {
+		return
+	}
+	s.ended = true
+	handleStreamResultError(why, code, s.encoder)
+}
+
+func (s *execStream) hasExited() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.exited
 }
 
 // Send sends driver output response across RPC mechanism using cstructs.StreamErrWrapper
 func (s *execStream) Send(m *drivers.ExecTaskStreamingResponseMsg) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ended {
+		return errExecEnded
+	}
 	s.buf.Reset()
 	s.frameCodec.Reset(s.buf)
 
@@ -416,6 +476,8 @@ func (s *execStream) Send(m *drivers.ExecTaskStreamingResponseMsg) error {
 	})
 	if err != nil {
 		s.gone()
+	} else if m.Exited {
+		s.exited, s.ended = true, true
 	}
 	return err
 }

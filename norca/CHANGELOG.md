@@ -118,6 +118,8 @@ BREAKING CHANGES:
 
 SECURITY:
 
+* client: A session of `norca alloc exec` or `norca vm console` ends within a minute after its ACL token was deleted or has lost a right that the start of the session needs: the capabilities, or the ACL policies that are bound to the job. It ends 2 seconds after the expiry of the token. The command shows the reason and has the exit code 1, the web UI shows the reason too, and the audit record for the end of a console has it. The client that runs the allocation asks the leader every 20 to 40 seconds, whatever `token_ttl`, `policy_ttl` and `role_ttl` say. While no server answers, a session goes on until its token expires. Before, the token counted only at the start of a session.
+
 * backup: The temporary file in which `norca operator backup restore-bootstrap` has the decrypted state of the backup is gone when the command ends, in whatever way: by Ctrl-C, a closed terminal, a closed output or a kill. Before, each of these left it in the directory for temporary files. On Linux and macOS the file has no name any more. On Windows its name is there while the command runs, but nobody else can open it, and only a crash or a power loss of the computer can leave it. After an interrupted run of an older version, look for `norca-restore-*.snap` in the directory for temporary files and remove it.
 
 * core: The evaluations that go on with a long rekey of the variables stay in the memory of the leader, as the other evaluations of the servers' own work do, and are not stored.

@@ -15,7 +15,7 @@ import (
 	"github.com/hashicorp/go-metrics"
 	"github.com/hashicorp/go-msgpack/codec"
 
-	"github.com/bacanoo-io/norca/norca/acl"
+	"github.com/bacanoo-io/norca/norca/client/allocrunner/interfaces"
 	"github.com/bacanoo-io/norca/norca/client/pluginmanager/drivermanager"
 	cstructs "github.com/bacanoo-io/norca/norca/client/structs"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
@@ -73,7 +73,7 @@ func (a *Allocations) console(conn io.ReadWriteCloser) {
 		handleStreamResultError(err, pointer.Of(int64(http.StatusInternalServerError)), encoder)
 		return
 	}
-	who, open, code, err := a.checkConsole(&req)
+	who, open, ar, code, err := a.checkConsole(&req)
 	audit := a.auditConsole(&req, who)
 	var console drivers.Console
 	if err == nil {
@@ -100,6 +100,7 @@ func (a *Allocations) console(conn io.ReadWriteCloser) {
 		case <-ctx.Done():
 		}
 	}()
+	a.watchLogin(ctx, consoleLogin, ar, req.Task, req.QueryOptions.AuthToken, who, cancel)
 	stream := newExecStream(decoder, encoder, func() {}) // runConsole sees the errors itself
 	err = runConsole(ctx, stream, console, func() { conn.Close() }, func(why error) {
 		audit("end", "reason", why, "duration", time.Since(start).Round(time.Millisecond))
@@ -110,7 +111,10 @@ func (a *Allocations) console(conn io.ReadWriteCloser) {
 // tellConsoleEnd tells the user why the session has ended.
 func tellConsoleEnd(conn io.Closer, encoder *codec.Encoder, why error) {
 	code := http.StatusInternalServerError
+	var lost *loginEnd
 	switch {
+	case errors.As(why, &lost):
+		code = http.StatusForbidden
 	case errors.Is(why, errConsoleUserGone), errors.Is(why, errConsoleUserStuck):
 		return // nobody is there
 	case errors.Is(why, drivers.ErrConsoleTaken):
@@ -128,46 +132,45 @@ type consoleOpener = drivermanager.TaskConsoleOpener
 // checkConsole checks a request in the order in which exec does it. It returns who sent it, if
 // that is known, also with an error. The code goes with the error.
 func (a *Allocations) checkConsole(req *cstructs.AllocConsoleRequest) (
-	who *structs.AuthenticatedIdentity, open consoleOpener, code *int64, err error) {
+	who *structs.AuthenticatedIdentity, open consoleOpener, ar interfaces.AllocRunner, code *int64, err error) {
 
 	badRequest := pointer.Of(int64(http.StatusBadRequest))
 	aclObj, who, aclErr := a.c.resolveTokenAndACL(req.QueryOptions.AuthToken, cacheFirst)
 	if a.c.GetConfig().DisableRemoteExec {
-		return who, nil, nil, structs.ErrPermissionDenied
+		return who, nil, nil, nil, structs.ErrPermissionDenied
 	}
 	if err := req.CheckLengths(); err != nil {
-		return who, nil, badRequest, err
+		return who, nil, nil, badRequest, err
 	}
 	if req.AllocID == "" {
-		return who, nil, badRequest, allocIDNotPresentErr
+		return who, nil, nil, badRequest, allocIDNotPresentErr
 	}
-	ar, err := a.c.getAllocRunner(req.AllocID)
+	ar, err = a.c.getAllocRunner(req.AllocID)
 	if structs.IsErrUnknownAllocation(err) {
-		return who, nil, pointer.Of(int64(http.StatusNotFound)), err
+		return who, nil, nil, pointer.Of(int64(http.StatusNotFound)), err
 	}
 	if err != nil {
-		return who, nil, pointer.Of(int64(http.StatusInternalServerError)), err
+		return who, nil, nil, pointer.Of(int64(http.StatusInternalServerError)), err
 	}
 	if aclErr != nil {
-		return who, nil, nil, aclErr
+		return who, nil, nil, nil, aclErr
 	}
-	if aclObj != nil && !aclObj.AllowNsOp(ar.Alloc().Namespace, acl.NamespaceCapabilityVMConsole) {
-		return who, nil, nil, structs.ErrPermissionDenied
+	if err := consoleLogin.checkRight(aclObj, ar.Alloc().Namespace); err != nil {
+		return who, nil, nil, nil, err
 	}
 
 	if req.Task == "" {
-		return who, nil, badRequest, taskNotPresentErr
+		return who, nil, nil, badRequest, taskNotPresentErr
 	}
 	open, err = ar.GetTaskConsole(req.Task)
 	if errors.Is(err, drivers.ErrNoConsole) {
-		return who, nil, badRequest, fmt.Errorf("task %q has no console: %w", req.Task, err)
+		return who, nil, nil, badRequest, fmt.Errorf("task %q has no console: %w", req.Task, err)
 	}
 	if err != nil {
-		return who, nil, badRequest, err
+		return who, nil, nil, badRequest, err
 	}
-	code, err = a.checkTaskLogin(ar, aclObj, req.Task, req.QueryOptions.AuthToken,
-		"Alloc.CheckConsoleBoundPolicies", "the console")
-	return who, open, code, err
+	code, err = a.checkTaskLogin(consoleLogin, ar, aclObj, req.Task, req.QueryOptions.AuthToken)
+	return who, open, ar, code, err
 }
 
 func openConsoleOf(open consoleOpener, req *cstructs.AllocConsoleRequest) (drivers.Console, *int64, error) {
