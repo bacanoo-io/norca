@@ -306,6 +306,11 @@ func TestVMStore_OnlyWhatPhaseOneHas(t *testing.T) {
 		{"image name is an address", func(s map[string]any) { s["image"] = map[string]any{"https://h/": map[string]any{}} }, "name of an image"},
 		{"fragment", image(func(i map[string]any) { i["url"] = "https://images.example.com/d#part" }), `image "debian-13"`},
 		{"image is null", func(s map[string]any) { s["image"] = map[string]any{"debian-13": nil} }, "debian-13"},
+		{"no image and an empty list of blocked ones", func(s map[string]any) { delete(s, "image"); s["blocked"] = []any{} }, "neither image nor blocked"},
+		{"blocked is a text", func(s map[string]any) { s["blocked"] = testVMImageDigest }, "blocked"},
+		{"blocked has a name", func(s map[string]any) { s["blocked"] = []any{testVMImageDigest, "debian-13"} }, "entry 2"},
+		{"blocked has null", func(s map[string]any) { s["blocked"] = []any{nil} }, "entry 1"},
+		{"blocked has one twice", func(s map[string]any) { s["blocked"] = []any{testVMImageDigest, testVMImageDigest} }, "entry 2 is the same as entry 1"},
 		{"empty list of namespaces", func(s map[string]any) { s["namespaces"] = []any{} }, "leave it out to open the source to every namespace"},
 		{"namespaces is null", func(s map[string]any) { s["namespaces"] = nil }, "namespaces"},
 		{"namespace with a glob", func(s map[string]any) { s["namespaces"] = []any{"*"} }, "namespace"},
@@ -366,7 +371,7 @@ func TestVMStore_NoPasswordInErrors(t *testing.T) {
 		"key of an image":  func(text string) any { return map[string]any{"debian-13": map[string]any{text: text}} },
 	}
 	for form, value := range forms {
-		for _, key := range []string{"use", "type", "namespaces", "default", "image"} {
+		for _, key := range []string{"use", "type", "namespaces", "default", "image", "blocked"} {
 			for _, spelled := range spellings(key) {
 				places[spelled+", "+form] = func(spec map[string]any, text string) { spec[spelled] = value(text) }
 				places["only "+spelled+", "+form] = func(spec map[string]any, text string) {
@@ -644,6 +649,11 @@ namespace "*" { object "vm.norca.io/VMStore" { capabilities = ["read", "write"] 
 	_, err := c.kvApply(administrator.SecretID, "images", false, resource("", "company", func(spec map[string]any) { spec["default"] = true }))
 	must.NoError(t, err)
 	must.NotNil(t, stored("company"))
+	_, err = c.kvApply(administrator.SecretID, "blocked", false, resource("", "security", func(spec map[string]any) {
+		setBlocked(testVMImageDigest)(spec)
+	}))
+	must.NoError(t, err)
+	must.StrContains(t, strings.Join(c.get("default", "blocked").Status.LastOperation.Warnings, "\n"), "because they are blocked: debian-13")
 	_, err = c.kvApply(administrator.SecretID, "more", false, resource("", "public", func(spec map[string]any) { spec["default"] = true }))
 	must.ErrorContains(t, err, `the VMStore "company" is the default source already`)
 	must.Nil(t, stored("public"))

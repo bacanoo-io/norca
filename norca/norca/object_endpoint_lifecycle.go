@@ -431,6 +431,13 @@ func (c *CustomObject) Delete(args *structs.CustomObjectDeleteRequest, reply *st
 				return err
 			}
 		}
+		if isVMStoreKind(kind.Group, kind.Kind) {
+			warnings, err := blockedVMImageWarnings(snap, existing.Name, existing, nil)
+			if err != nil {
+				return err
+			}
+			reply.Warnings = warnings
+		}
 
 		removeNow := len(existing.Finalizers) == 0 && propagation != structs.ObjectPropagationForeground
 		var marked *structs.CustomObject

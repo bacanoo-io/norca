@@ -26,6 +26,15 @@ func testVMStoreSpec() *VMStoreSpec {
 	}
 }
 
+// testDigests returns different digests, always the same ones.
+func testDigests(n int) []string {
+	digests := make([]string, n)
+	for i := range digests {
+		digests[i] = fmt.Sprintf("sha256:%064x", i)
+	}
+	return digests
+}
+
 func TestVMStoreSpec_Validate(t *testing.T) {
 	ci.Parallel(t)
 
@@ -49,7 +58,17 @@ func TestVMStoreSpec_Validate(t *testing.T) {
 		{name: "use backups", change: func(s *VMStoreSpec) { s.Use = "backups" }, errs: []string{"use is not supported", `"images"`}},
 		{name: "no type", change: func(s *VMStoreSpec) { s.Type = "" }, errs: []string{"type"}},
 		{name: "type s3", change: func(s *VMStoreSpec) { s.Type = "s3" }, errs: []string{"type is not supported", `"https"`}},
-		{name: "no image", change: func(s *VMStoreSpec) { s.Image = nil }, errs: []string{"no image"}},
+		{name: "no image", change: func(s *VMStoreSpec) { s.Image = nil }, errs: []string{"neither image nor blocked"}},
+		{name: "no image and an empty list", change: func(s *VMStoreSpec) { s.Image, s.Blocked = nil, []string{} }, errs: []string{"neither image nor blocked"}},
+		{name: "blocked", change: func(s *VMStoreSpec) { s.Blocked = testDigests(1000) }},
+		{name: "blocked alone", change: func(s *VMStoreSpec) { s.Image, s.Blocked = nil, testDigests(1) }},
+		{name: "blocked is empty", change: func(s *VMStoreSpec) { s.Blocked = []string{} }},
+		{name: "blocked is one of its images", change: func(s *VMStoreSpec) { s.Blocked = []string{s.Image["debian-13"].Checksum} }},
+		{name: "blocked too many", change: func(s *VMStoreSpec) { s.Blocked = testDigests(1001) }, errs: []string{"at most 1000", "1001"}},
+		{name: "blocked twice", change: func(s *VMStoreSpec) { s.Blocked = append(testDigests(3), testDigests(2)[1]) }, errs: []string{"entry 4 is the same as entry 2"}},
+		{name: "blocked without its kind", change: func(s *VMStoreSpec) { s.Blocked = append(testDigests(2), strings.Repeat("0a", 32)) }, errs: []string{"entry 3", "sha256:"}},
+		{name: "blocked in capitals", change: func(s *VMStoreSpec) { s.Blocked = []string{strings.ToUpper(testDigests(1)[0])} }, errs: []string{"entry 1", "lower case"}},
+		{name: "blocked is an address", change: func(s *VMStoreSpec) { s.Blocked = []string{"https://bob:s3cret@example.com"} }, errs: []string{"entry 1"}},
 		{name: "image without content", change: func(s *VMStoreSpec) { s.Image["empty"] = nil }, errs: []string{`image "empty"`}},
 		{name: "image name with a space", change: func(s *VMStoreSpec) { s.Image["s3cret 13"] = s.Image["debian-13"] }, errs: []string{"name of an image"}},
 		{name: "image name is an address", change: func(s *VMStoreSpec) { s.Image["https://h/?t=s3cret"] = nil }, errs: []string{"name of an image"}},
@@ -107,6 +126,14 @@ func TestDecodeVMStoreSpec(t *testing.T) {
 	must.NoError(t, err)
 	must.Eq(t, testVMStoreSpec(), spec)
 
+	blocked := &VMStoreSpec{Use: "images", Type: "https", Blocked: testDigests(2)}
+	encoded, err = EncodeObjectPart(blocked)
+	must.NoError(t, err)
+	must.Eq(t, map[string]any{"use": "images", "type": "https", "blocked": []any{testDigests(2)[0], testDigests(2)[1]}}, encoded)
+	spec, err = DecodeVMStoreSpec(encoded)
+	must.NoError(t, err)
+	must.Eq(t, blocked, spec)
+
 	const wrongType, unknown = `the value of %q has the wrong type`, "a key is unknown"
 	for _, tt := range []struct {
 		name string
@@ -117,6 +144,7 @@ func TestDecodeVMStoreSpec(t *testing.T) {
 		{"key in capitals", map[string]any{"USE": 1}, fmt.Sprintf(wrongType, "use")},
 		{"default", map[string]any{"default": "s3cret"}, fmt.Sprintf(wrongType, "default")},
 		{"namespaces", map[string]any{"namespaces": map[string]any{"s3cret": "s3cret"}}, fmt.Sprintf(wrongType, "namespaces")},
+		{"blocked", map[string]any{"blocked": "s3cret"}, fmt.Sprintf(wrongType, "blocked")},
 		{"image", map[string]any{"image": map[string]any{"s3cret": "s3cret"}}, fmt.Sprintf(wrongType, "image")},
 		{"key of an image", map[string]any{"Image": map[string]any{"s3cret": map[string]any{"url": []any{"s3cret"}}}}, fmt.Sprintf(wrongType, "image")},
 		{"unknown key", map[string]any{"s3cret": "s3cret"}, unknown},
