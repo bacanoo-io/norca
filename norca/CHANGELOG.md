@@ -418,6 +418,8 @@ BUG FIXES:
 
 * ui: The page of an object asks the servers only for the objects that the object owns: at once after a change that you make on the page, and at most every ten seconds for the changes of others. Before, it read all objects of all kinds in all namespaces after each event of the object, which was slow in a region with many objects.
 
+* ui: The counts and the scaling events in the tab "Scaling" of a job follow the changes without a reload of the page. Before, they stayed as they were when the tab was opened.
+
 * ui: The lists of objects, of certificates and of installed packages follow the changes in the region without a reload of the page. The tab "Events" of a job has the events of its deployments, evaluations and allocations too. Before, the UI got these events and dropped them, so a list stayed as it was when it was opened. When many events come at once, a list is read again about once a second.
 
 * client: `cgroup_parent` can be a name without a slash at its beginning on a node with cgroups v1 too, such as `norca.slice`. It is a cgroup below the top there, as on cgroups v2. Before, the client did not start with it (`client cannot run tasks without its cgroups`). So the nodes of the Docker node provider of `norca-provider` did not start on such a host.
