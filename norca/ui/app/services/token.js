@@ -99,8 +99,12 @@ export default class TokenService extends Service {
   @task(function* () {
     const TokenAdapter = getOwner(this).lookup('adapter:token');
     try {
+      const sent = this.secret;
       var token = yield TokenAdapter.findSelf();
-      this.secret = token.secret;
+      // Another tab may have signed out or in since then, before this one has
+      // heard of it: what it stored stays.
+      if (window.localStorage.nomadTokenSecret === sent)
+        this.secret = token.secret;
       return token;
     } catch (e) {
       const errors = e.errors ? e.errors.mapBy('detail') : [];

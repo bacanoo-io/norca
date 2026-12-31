@@ -100,21 +100,48 @@ module('Unit | Service | Token', function (hooks) {
     assert.equal(this.reloads, 0);
   });
 
+  // Every check of the token waits for the answer.
+  function holdChecks(owner) {
+    const held = {};
+    const findSelf = () => new Promise((resolve) => (held.answer = resolve));
+    owner.register('adapter:token', EmberObject.extend({ findSelf }));
+    return held;
+  }
+
   test('a check that runs during a sign-out in another tab does not store the old token', async function (assert) {
-    let answer;
-    const findSelf = () => new Promise((resolve) => (answer = resolve));
-    this.owner.register('adapter:token', EmberObject.extend({ findSelf }));
+    const held = holdChecks(this.owner);
     window.localStorage.nomadTokenSecret = 'old';
     const token = this.subject();
     const check = token.fetchSelfTokenAndPolicies.perform().catch(() => {});
     assert.equal(token.secret, 'old');
-    await waitUntil(() => answer);
+    await waitUntil(() => held.answer);
 
     otherTab((storage) => storage.removeItem('nomadTokenSecret'));
-    answer({ secret: 'old' });
+    held.answer({ secret: 'old' });
     await check;
     await settled();
     assert.strictEqual(window.localStorage.nomadTokenSecret, undefined);
     assert.strictEqual(token.secret, undefined);
+  });
+
+  test('a check that ends before the tab hears of a sign-out does not store the old token', async function (assert) {
+    const held = holdChecks(this.owner);
+    window.localStorage.nomadTokenSecret = 'old';
+    const check = this.subject().fetchSelfToken.perform();
+    await waitUntil(() => held.answer);
+
+    window.localStorage.removeItem('nomadTokenSecret');
+    held.answer({ secret: 'old' });
+    await check;
+    assert.strictEqual(window.localStorage.nomadTokenSecret, undefined);
+  });
+
+  test('a check stores the token that the servers answer with', async function (assert) {
+    const held = holdChecks(this.owner);
+    const check = this.subject().fetchSelfToken.perform();
+    await waitUntil(() => held.answer);
+    held.answer({ secret: 'new' });
+    await check;
+    assert.strictEqual(window.localStorage.nomadTokenSecret, 'new');
   });
 });
