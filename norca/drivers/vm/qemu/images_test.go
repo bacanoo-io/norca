@@ -22,6 +22,8 @@ import (
 	"github.com/shoenig/test/must"
 	"github.com/shoenig/test/wait"
 	"golang.org/x/sys/unix"
+
+	"github.com/bacanoo-io/norca/norca/drivers/vm/virt"
 )
 
 // No test here runs in parallel with others: a script that was just written
@@ -174,6 +176,7 @@ func TestInspect_RefusesOtherFiles(t *testing.T) {
 			_, err := f.Inspect(t.Context(), image, tc.format)
 			must.ErrorContains(t, err, tc.err)
 			must.ErrorContains(t, err, image)
+			must.ErrorIs(t, err, virt.ErrBadImage)
 			must.Len(t, tc.calls, f.said(t))
 
 			// Convert does not trust its caller to have asked before.
@@ -240,6 +243,7 @@ func TestConvert_Fails(t *testing.T) {
 	must.ErrorContains(t, err, "qemu-img convert")
 	must.ErrorContains(t, err, "error while writing: No space left on device")
 	must.ErrorContains(t, err, "exit status 1")
+	must.ErrorIs(t, err, unix.ENOSPC) // so that another host is tried
 	must.FileNotExists(t, dst)
 }
 
@@ -264,6 +268,7 @@ func TestConvert_MaxBytes(t *testing.T) {
 				must.NoError(t, err)
 				return
 			}
+			must.ErrorIs(t, err, virt.ErrNeedsMore)
 			must.ErrorContains(t, err, "needs more than the pool can give")
 			must.ErrorContains(t, err, "112 MiB")
 			must.ErrorContains(t, err, "1.0 MiB")
@@ -560,6 +565,7 @@ func TestRun_Limits(t *testing.T) {
 		f.limits.text--
 		_, err = f.Inspect(t.Context(), image, "qcow2")
 		must.ErrorContains(t, err, "of text")
+		must.False(t, errors.Is(err, virt.ErrBadImage)) // the image is good
 	})
 
 	t.Run("file", func(t *testing.T) {
