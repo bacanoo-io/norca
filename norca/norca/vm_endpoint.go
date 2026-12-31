@@ -27,8 +27,7 @@ func NewVMEndpoint(srv *Server, ctx *RPCContext) *VM {
 // that has the allocation gets it, with its secret: the address can have a
 // password in it. So the address is in no error, log or metric either.
 //
-// A client ends the task for good after a permission denied, a 403 or a 404. So
-// only a leader that a quorum has confirmed answers, and nothing is refused
+// A client ends the task for good after a permission denied, a 403 or a 404. So only a leader that a quorum has confirmed answers, and nothing is refused
 // before that: the state of another server can lack the node or the allocation
 // that the client has already, or have a source that is closed by now. All
 // refusals here are ones that a new try does not change.
@@ -74,9 +73,7 @@ func (v *VM) ImageSource(args *structs.VMImageSourceRequest, reply *structs.VMIm
 	if task == nil || !isVMTask(task) {
 		return fmt.Errorf("%w: the allocation has no VM with this name", structs.ErrPermissionDenied)
 	}
-	// A task with the hook poststop starts after the servers have stopped the
-	// allocation.
-	if alloc.ClientTerminalStatus() || alloc.ServerTerminalStatus() && !task.IsPoststop() {
+	if vmTaskHasEnded(alloc, task) {
 		return fmt.Errorf("%w: the allocation has ended", structs.ErrPermissionDenied)
 	}
 
@@ -100,4 +97,21 @@ func (v *VM) ImageSource(args *structs.VMImageSourceRequest, reply *structs.VMIm
 	reply.Image = &structs.VMImageSource{Name: config.Image, Digest: image.Checksum, URL: image.URL, Format: image.Format}
 	v.srv.setQueryMeta(&reply.QueryMeta)
 	return nil
+}
+
+// vmTaskHasEnded returns whether the client starts the task no more.
+//
+// A task with the hook poststop starts when the others have ended: after the
+// servers have stopped the allocation, and also when the client has reported it
+// as failed, which it does as soon as one task has failed. It can also be on a
+// node that was lost and is back. So its own state tells the end then.
+func vmTaskHasEnded(alloc *structs.Allocation, task *structs.Task) bool {
+	if !task.IsPoststop() {
+		return alloc.TerminalStatus()
+	}
+	if !alloc.ClientTerminalStatus() {
+		return false
+	}
+	state := alloc.TaskStates[task.Name]
+	return alloc.ClientStatus == structs.AllocClientStatusComplete || state != nil && state.State == structs.TaskStateDead
 }

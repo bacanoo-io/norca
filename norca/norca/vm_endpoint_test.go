@@ -242,22 +242,44 @@ func TestVMImageSource_EndedAllocation(t *testing.T) {
 	}
 
 	const run, stop, evict = structs.AllocDesiredStatusRun, structs.AllocDesiredStatusStop, structs.AllocDesiredStatusEvict
+	const pending, running, dead = structs.TaskStatePending, structs.TaskStateRunning, structs.TaskStateDead
 	tests := []struct {
 		job             *structs.Job
 		desired, client string
+		state           string // of the VM, as the client has told it
 		ended           bool
 	}{
-		{job, run, structs.AllocClientStatusPending, false},
-		{job, run, structs.AllocClientStatusRunning, false},
-		{job, run, structs.AllocClientStatusUnknown, false},
-		{job, run, structs.AllocClientStatusComplete, true},
-		{job, run, structs.AllocClientStatusFailed, true},
-		{job, run, structs.AllocClientStatusLost, true},
-		{job, stop, structs.AllocClientStatusRunning, true},
-		{job, evict, structs.AllocClientStatusRunning, true},
-		// The VM starts when the other tasks have ended, so after the stop.
-		{last, stop, structs.AllocClientStatusRunning, false},
-		{last, stop, structs.AllocClientStatusComplete, true},
+		{job, run, structs.AllocClientStatusPending, pending, false},
+		{job, run, structs.AllocClientStatusRunning, running, false},
+		{job, run, structs.AllocClientStatusUnknown, running, false},
+		// "alloc restart -all-tasks" starts a dead task again, and the servers
+		// hear of it later.
+		{job, run, structs.AllocClientStatusRunning, dead, false},
+		{job, run, structs.AllocClientStatusComplete, dead, true},
+		{job, run, structs.AllocClientStatusFailed, dead, true},
+		{job, run, structs.AllocClientStatusFailed, pending, true}, // its client ends it
+		{job, run, structs.AllocClientStatusLost, running, true},
+		{job, stop, structs.AllocClientStatusRunning, running, true},
+		{job, evict, structs.AllocClientStatusRunning, running, true},
+
+		// The VM starts when the other tasks have ended: after the servers
+		// have stopped the allocation, and also after one of the others has
+		// failed, which the client reports as the end of the allocation.
+		{last, run, structs.AllocClientStatusFailed, pending, false},
+		{last, run, structs.AllocClientStatusFailed, running, false},
+		{last, run, structs.AllocClientStatusFailed, "", false},
+		{last, run, structs.AllocClientStatusFailed, dead, true},
+		{last, run, structs.AllocClientStatusComplete, dead, true},
+		{last, stop, structs.AllocClientStatusRunning, pending, false},
+		{last, run, structs.AllocClientStatusRunning, dead, false},
+		{last, evict, structs.AllocClientStatusRunning, pending, false},
+		{last, stop, structs.AllocClientStatusFailed, pending, false},
+		{last, stop, structs.AllocClientStatusFailed, dead, true},
+		{last, stop, structs.AllocClientStatusComplete, dead, true},
+		{last, stop, structs.AllocClientStatusComplete, "", true},
+		// The node is back, and ends what it has.
+		{last, stop, structs.AllocClientStatusLost, pending, false},
+		{last, stop, structs.AllocClientStatusLost, dead, true},
 	}
 	for _, node := range []func(*structs.Node){
 		func(*structs.Node) {},
@@ -271,14 +293,19 @@ func TestVMImageSource_EndedAllocation(t *testing.T) {
 		node(n)
 		must.NoError(t, c.s.State().UpsertNode(structs.MsgTypeTestSetup, 2000, n))
 		for _, tc := range tests {
-			alloc := c.vmAlloc(tc.job, n, func(a *structs.Allocation) { a.DesiredStatus, a.ClientStatus = tc.desired, tc.client })
+			alloc := c.vmAlloc(tc.job, n, func(a *structs.Allocation) {
+				a.DesiredStatus, a.ClientStatus = tc.desired, tc.client
+				if tc.state != "" {
+					a.TaskStates = map[string]*structs.TaskState{"vm": {State: tc.state}}
+				}
+			})
 			image, err := c.imageSource(n.SecretID, alloc.ID, "vm")
 			if tc.ended {
-				must.EqError(t, err, allocationHasEnded)
+				must.EqError(t, err, allocationHasEnded, must.Sprintf("%s, %s, %s", tc.desired, tc.client, tc.state))
 				must.Nil(t, image)
 				continue
 			}
-			must.NoError(t, err, must.Sprintf("%s, %s", tc.desired, tc.client))
+			must.NoError(t, err, must.Sprintf("%s, %s, %s", tc.desired, tc.client, tc.state))
 			must.Eq(t, testVMImageURL, image.URL)
 		}
 	}
