@@ -17,7 +17,7 @@ import (
 // stopOrder says that the VM of a task has to end.
 type stopOrder struct {
 	timeout time.Duration
-	waiting []chan<- error // who wants to know how the next try ends
+	waiting []chan<- error // who wants to know how the next try ends that begins
 }
 
 // StopTask shuts the guest down, and turns the VM off when the time is over. If that fails,
@@ -43,8 +43,9 @@ func (d *Driver) StopTask(id string, timeout time.Duration, _ string) error {
 	}
 }
 
-// orderStop lets the VM of a task end, whatever it takes. The result has the error of the next
-// try that fails. The time of the client counts more than that of the driver.
+// orderStop lets the VM of a task end, whatever it takes. The result has the error of the first
+// try that begins from now on, if it fails. One that goes on already says nothing about now. The
+// time of the client counts more than that of the driver.
 func (d *Driver) orderStop(t *task, timeout time.Duration, isOfClient bool) <-chan error {
 	failed := make(chan error, 1)
 	t.mu.Lock()
@@ -65,16 +66,13 @@ func (d *Driver) carryOut(t *task) {
 	told := ""
 	for isAgain := false; !t.hasEnded(); isAgain = true {
 		t.mu.Lock()
-		timeout := t.order.timeout
+		timeout, waiting := t.order.timeout, t.order.waiting
+		t.order.waiting = nil
 		t.mu.Unlock()
 		err := d.stop(t, timeout, isAgain)
 		if err == nil {
-			return
+			return // they see that the task has ended
 		}
-		t.mu.Lock()
-		waiting := t.order.waiting
-		t.order.waiting = nil
-		t.mu.Unlock()
 		for _, failed := range waiting {
 			failed <- err
 		}

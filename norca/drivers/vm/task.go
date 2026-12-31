@@ -233,7 +233,7 @@ func (d *Driver) follow(t *task) {
 	if t.cpu == nil && d.wasReady(host, t) {
 		t.setReady()
 	}
-	isServed, cpu := t.cpu != nil, t.cpu
+	isServed, isNoted, cpu := t.cpu != nil, false, t.cpu
 	var cardAgain, cpuAgain time.Time
 	tick := time.NewTicker(d.times.look)
 	defer tick.Stop()
@@ -249,10 +249,16 @@ func (d *Driver) follow(t *task) {
 		case <-tick.C:
 		}
 		if !isServed && !time.Now().Before(cardAgain) {
-			isServed = d.serveCard(host, t)
-			cardAgain = time.Now().Add(d.times.again)
+			var err error
+			if d.ifCurrentNow(t, func() { err = d.resume(host, t) }) {
+				isServed = d.isServed(t, err)
+				cardAgain = time.Now().Add(d.times.again)
+			}
 		}
 		d.askReady(host, t)
+		if !isNoted && t.isReady() {
+			isNoted = d.ifCurrentNow(t, func() { d.noteReady(host, t) })
+		}
 		now, isKnown := d.cpuOf(t.cfg)
 		if !isKnown || cpu != nil && slices.Equal(now.Shared, cpu.Shared) || time.Now().Before(cpuAgain) || t.lastState().Phase == virt.PhaseUnknown {
 			continue
@@ -283,15 +289,15 @@ func (d *Driver) check(host *Host, t *task) {
 	}
 }
 
-// serveCard lets the network serve the card again. It returns true if there is no more to
-// do.
-func (d *Driver) serveCard(host *Host, t *task) bool {
+// resume lets the network serve the card again.
+func (d *Driver) resume(host *Host, t *task) error {
 	ctx, cancel := context.WithTimeout(d.ctx, d.times.call)
 	defer cancel()
-	var err error
-	if !d.ifCurrentNow(t, func() { err = host.Network.Resume(ctx, t.card) }) {
-		return false
-	}
+	return host.Network.Resume(ctx, t.card)
+}
+
+// isServed looks at what resume returned. It returns true if there is no more to do.
+func (d *Driver) isServed(t *task, err error) bool {
 	switch {
 	case err == nil:
 		return true
@@ -325,20 +331,29 @@ func (d *Driver) askReady(host *Host, t *task) {
 	if agent.PingGuest(ctx, t.vm.VMID) != nil {
 		return
 	}
-	// The answer can be that of the next start, if this task has ended since.
-	d.ifCurrentNow(t, func() {
-		// The client stores its handle only once, right after the start. So a file remembers it.
-		if err := writeFile(readyPath(host, t), []byte(t.cfg.ID)); err != nil {
-			d.log.Warn("cannot write down that a guest is ready", "vm", t.vm.VMID, "error", err)
-		}
-		t.setReady()
-	})
+	t.setReady()
 }
 
+// noteReady writes a file for the next agent: the client stores its handle only once, right
+// after the start.
+func (d *Driver) noteReady(host *Host, t *task) {
+	if err := writeFile(readyPath(host, t), []byte(t.cfg.ID)); err != nil {
+		d.log.Warn("cannot write down that a guest is ready", "vm", t.vm.VMID, "error", err)
+	}
+}
+
+// setReady takes the answer of the guest. If the task has ended since it was asked, it can be
+// that of the next start. A task that has not ended still has its VM.
 func (t *task) setReady() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.ready = true
+	t.ready = t.ready || t.exit == nil
+}
+
+func (t *task) isReady() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.ready
 }
 
 // setCPUs gives the VM the cores that it can use now.
