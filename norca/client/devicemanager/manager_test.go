@@ -431,6 +431,44 @@ func TestManager_Reserve(t *testing.T) {
 	}
 }
 
+// The devices are a part of the computed class of a node, and the order in which the plugins and
+// their maps give them changes from start to start.
+func TestManager_DeviceOrder(t *testing.T) {
+	ci.Parallel(t)
+	of := func(groups ...*device.DeviceGroup) *structs.Node {
+		config, updates, catalog := baseTestConfig(t)
+		info := pluginInfoResponse("gpu")
+		configureCatalogWith(catalog, map[*base.PluginInfoResponse]loader.PluginInstance{
+			info: loader.MockBasicExternalPlugin(&device.MockDevicePlugin{
+				MockPlugin: &base.MockPlugin{
+					PluginInfoF:   base.StaticInfo(info),
+					ConfigSchemaF: base.TestConfigSchema(),
+					SetConfigF:    base.NoopSetConfig(),
+				},
+				FingerprintF: device.StaticFingerprinter(groups),
+				ReserveF:     deviceReserveFn,
+				StatsF:       device.StaticStats(nil),
+			}, device.ApiVersion010),
+		})
+		m := New(config)
+		m.Run()
+		defer m.Shutdown()
+		node := &structs.Node{NodeResources: &structs.NodeResources{}}
+		select {
+		case node.NodeResources.Devices = <-updates:
+		case <-time.After(10 * time.Second):
+			t.Fatal("no devices")
+		}
+		require.Len(t, node.NodeResources.Devices, len(groups))
+		require.NoError(t, node.ComputeClass())
+		return node
+	}
+	one := of(nvidiaDeviceGroup, intelDeviceGroup)
+	other := of(intelDeviceGroup, nvidiaDeviceGroup)
+	require.Equal(t, one.NodeResources.Devices, other.NodeResources.Devices)
+	require.Equal(t, one.ComputedClass, other.ComputedClass)
+}
+
 // Test that shutdown shutsdown the plugins
 func TestManager_Shutdown(t *testing.T) {
 	ci.Parallel(t)

@@ -402,6 +402,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* client: A node keeps its computed class when its agent restarts. The attribute `os.signals` had the names of the signals in another order after each start, and so could the devices of the node, so the class changed although nothing on the node had. Each restart of a node ran the blocked evaluations again, also those of jobs that this node cannot take. The names and the devices are sorted now. The class of each node changes once with the update.
+
 * backup: Every server of a cluster that `norca operator backup restore-bootstrap` built can read its Consul KV. Before, only the server that the backup was restored into could: the values were encrypted with the root key of that server from before the restore, the other servers never got this key, and the Consul KV was lost with that server. The same is repaired after a full restore and after `norca operator snapshot restore` in a running region, when the root key was rotated since the backup and values of the Consul KV stay that were written after it. The leader writes the root keys that such values need into the restored state, as inactive keys: `norca operator root keyring list` shows them until nothing uses them any more, as after a rotation with `-full`.
 
 * bus: The Consul KV of a single server can be read by every server after others joined, also when a value was encrypted with a root key that the region does not have, as after a restore of its state. The server encrypts such a value with the active root key when it carries it over to the bus of the region. Before, it copied the value as it was, and only itself could read it.
