@@ -177,6 +177,9 @@ type TaskRunner struct {
 	// is only for an external plugin that died, and such a plugin is no reporter.
 	readinessReporter drivers.ReadinessReporter
 
+	// clusterLineage returns the history of the cluster, or is nil (Norca).
+	clusterLineage func() string
+
 	// driverCapabilities is the set capabilities the driver supports
 	driverCapabilities *drivers.Capabilities
 
@@ -440,6 +443,10 @@ type Config struct {
 	// (Norca).
 	NetworkPolicies func() error
 
+	// ClusterLineage returns the history of the cluster that the client is of, empty while it
+	// has none (structs.ClusterMetadata.Lineage). It can be nil (Norca).
+	ClusterLineage func() string
+
 	// SecretProviders and SecretAuditor override the secret providers and
 	// the audit recorder of the secret hook (Norca); by default they are
 	// built from the client configuration and RPCClient.
@@ -507,6 +514,7 @@ func NewTaskRunner(config *Config) (*TaskRunner, error) {
 		endedCh:                make(chan struct{}),
 		serversGoneCh:          config.ServersGoneCh,
 		starts:                 config.Starts,
+		clusterLineage:         config.ClusterLineage,
 		networkPolicies:        config.NetworkPolicies,
 		csiManager:             config.CSIManager,
 		cpusetCgroupPathGetter: config.CpusetCgroupPathGetter,
@@ -1432,6 +1440,11 @@ func (tr *TaskRunner) buildTaskConfig() *drivers.TaskConfig {
 		cpusetCpus[i] = fmt.Sprintf("%d", v)
 	}
 
+	var cluster string
+	if tr.clusterLineage != nil {
+		cluster = tr.clusterLineage()
+	}
+
 	return &drivers.TaskConfig{
 		ID:            fmt.Sprintf("%s/%s/%s", alloc.ID, task.Name, invocationid),
 		Name:          task.Name,
@@ -1463,6 +1476,7 @@ func (tr *TaskRunner) buildTaskConfig() *drivers.TaskConfig {
 		AllocID:          tr.allocID,
 		NetworkIsolation: tr.networkIsolationSpec,
 		DNS:              dns,
+		Cluster:          cluster,
 	}
 }
 
