@@ -513,6 +513,7 @@ func TestVMImageHook_PreparesAgainAfterALongWait(t *testing.T) {
 				} else {
 					must.NoError(t, err)
 				}
+				synctest.Wait() // a question that nobody waits for has its number by now
 				must.Eq(t, tc.loads, loads)
 				must.Eq(t, tc.questions, questions)
 				if tc.kill > 0 {
