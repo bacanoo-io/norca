@@ -50,7 +50,22 @@ func (d *Driver) StopLeftover(ctx context.Context, start *drivers.TaskStart, tim
 		}
 	}
 	// The hypervisor can still carry out a start that it was asked for, until the VM is removed.
-	return found, d.takeAway(&remain{id: id, allocID: start.AllocID, withDisk: true})
+	r := &remain{id: id, allocID: start.AllocID, withDisk: true}
+	err = d.takeAway(r)
+	if errors.Is(err, errDiskLeft) {
+		// The pools can open a moment after the hypervisor.
+		limited, cancel := context.WithTimeout(ctx, d.times.image)
+		defer cancel()
+		if _, _, notOpen := d.awaitOpen(limited, d.allOpen); notOpen == nil {
+			err = d.takeAway(r)
+		}
+	}
+	if errors.Is(err, errDiskLeft) {
+		// Nothing of the VM runs any more. tidy tries again, and so does a new start.
+		d.log.Warn("the disk of a start that nobody finished is left, trying again", "vm", id, "error", err)
+		return found, nil
+	}
+	return found, err
 }
 
 // NodeVMs returns all VMs of this node.

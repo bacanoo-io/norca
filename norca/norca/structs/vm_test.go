@@ -252,6 +252,9 @@ func TestParseVMTaskConfig(t *testing.T) {
 	config, err = ParseVMTaskConfig(map[string]any{"image": "d", "root_size": "1GiB", "user_data": "secrets/user-data"})
 	must.NoError(t, err)
 	must.NotNil(t, config)
+	config, err = ParseVMTaskConfig(map[string]any{"image": "d", "root_size": "1GiB", "vcpus": 1024})
+	must.NoError(t, err)
+	must.Eq(t, 1024, config.VCPUs)
 	for _, name := range []string{"pc-i440fx-7.2", "pc-q35-rhel9.4.0", "virt-8.2", "pc-q35-6.2-hpb"} {
 		config, err := ParseVMTaskConfig(map[string]any{"image": "d", "root_size": "1GiB", "qemu": map[string]any{"machine": name}})
 		must.NoError(t, err, must.Sprint(name))
@@ -286,11 +289,12 @@ func TestParseVMTaskConfig_Refuses(t *testing.T) {
 		{"root_size in bytes with commas", "root_size", "21,474,836,480 ", []string{"config.root_size must be a size with its unit"}},
 		{"root_size is a number", "root_size", 20, []string{"config.root_size must be a string"}},
 		{"root_size too large", "root_size", "8000PiB", []string{"config.root_size must be a size"}},
-		{"vcpus is a text", "vcpus", "${meta.s3cret}", []string{"config.vcpus must be a whole number"}},
+		{"vcpus is a text", "vcpus", "${meta.s3cret}", []string{"config.vcpus must be a whole number from 1 to 1024"}},
 		{"vcpus is no whole number", "vcpus", 1.5, []string{"config.vcpus must be a whole number"}},
 		{"vcpus is none", "vcpus", 0, []string{"config.vcpus must be a whole number"}},
 		{"vcpus is negative", "vcpus", -1, []string{"config.vcpus must be a whole number"}},
 		{"vcpus is too many", "vcpus", uint64(1) << 63, []string{"config.vcpus must be a whole number"}},
+		{"vcpus is one too many", "vcpus", 1025, []string{"config.vcpus must be a whole number from 1 to 1024"}},
 		{"firmware", "firmware", secret, []string{`config.firmware must be "uefi" or "bios"`}},
 		{"agent", "agent", secret, []string{"config.agent must be true or false"}},
 		{"console_log", "console_log", secret, []string{"config.console_log must be true or false"}},

@@ -143,10 +143,11 @@ type Driver struct {
 	starts chan struct{} // has a value for each VM that starts now
 
 	// Tests replace these.
-	openDisks func(c *Config, h *Host, group int, log hclog.Logger) (disks, error)
-	resolvers func() (servers, search []string)
-	step      func(name string) error // called before each step of a start
-	openLog   func(path string) (io.WriteCloser, error)
+	runningVMs func() ([]virt.VMID, error) // of this host, without a question to the hypervisor
+	openDisks  func(c *Config, h *Host, group int, log hclog.Logger) (disks, error)
+	resolvers  func() (servers, search []string)
+	step       func(name string) error // called before each step of a start
+	openLog    func(path string) (io.WriteCloser, error)
 
 	work sync.WaitGroup // what runs until ctx ends
 	dirs sync.Mutex     // for making and removing the directory of an allocation
@@ -173,20 +174,21 @@ type Driver struct {
 // again as long as open returns an error. When ctx ends, the driver lets go of the host.
 func New(ctx context.Context, log hclog.Logger, open openFunc) *Driver {
 	return &Driver{
-		ctx:       ctx,
-		log:       log.Named(pluginName),
-		open:      open,
-		times:     defaultTimes,
-		starts:    make(chan struct{}, maxStarts),
-		openDisks: openStore,
-		resolvers: hostResolvers,
-		step:      func(string) error { return nil },
-		openLog:   fifo.TryOpenWriter,
-		hostOpen:  make(chan struct{}),
-		allOpen:   make(chan struct{}),
-		tasks:     map[string]*task{},
-		remains:   map[virt.VMID]*remain{},
-		busy:      map[virt.VMID]chan struct{}{},
+		ctx:        ctx,
+		log:        log.Named(pluginName),
+		open:       open,
+		times:      defaultTimes,
+		starts:     make(chan struct{}, maxStarts),
+		openDisks:  openStore,
+		runningVMs: runningVMs,
+		resolvers:  hostResolvers,
+		step:       func(string) error { return nil },
+		openLog:    fifo.TryOpenWriter,
+		hostOpen:   make(chan struct{}),
+		allOpen:    make(chan struct{}),
+		tasks:      map[string]*task{},
+		remains:    map[virt.VMID]*remain{},
+		busy:       map[virt.VMID]chan struct{}{},
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -518,6 +519,11 @@ func TestJobVM_Refuses(t *testing.T) {
 		{"vcpus is not cores", func(_ *structs.TaskGroup, task *structs.Task) {
 			task.Resources.CPU, task.Resources.Cores = 0, 4
 		}, "config.vcpus must be the number of resources.cores, or be left out"},
+		{"vcpus that would take all memory of the client", set("vcpus", math.MaxInt32), "config.vcpus must be a whole number from 1 to 1024"},
+		{"too many cores", func(_ *structs.TaskGroup, task *structs.Task) {
+			task.Resources.CPU, task.Resources.Cores = 0, 1025
+			delete(task.Config, "vcpus")
+		}, "resources.cores can be at most 1024 with a VM"},
 		{"memory_max", func(_ *structs.TaskGroup, task *structs.Task) { task.Resources.MemoryMaxMB = 8192 }, "resources.memory_max"},
 		{"memory", func(_ *structs.TaskGroup, task *structs.Task) { task.Resources.MemoryMB = 255 }, "resources.memory must be at least 256"},
 		{"memory for a large disk", func(_ *structs.TaskGroup, task *structs.Task) {
@@ -1055,4 +1061,32 @@ func TestJobVM_ServerError(t *testing.T) {
 	err := vmError("vm", "vm", asServerError(errors.New("lookup failed")))
 	must.EqError(t, err, `group "vm", task "vm": lookup failed`)
 	must.False(t, structs.IsErrRPCCoded(refused(err)))
+}
+
+// A job can have thousands of VMs, so the stored versions are not read for each of them.
+func TestStoredVMImages(t *testing.T) {
+	ci.Parallel(t)
+	c, cleanup := vmJobServer(t)
+	defer cleanup()
+	job := vmJob(nil)
+	_, err := c.registerVMJob(job)
+	must.NoError(t, err)
+	stored := c.storedJob(job).Copy()
+	image, err := structs.ParseVMTaskConfig(stored.TaskGroups[0].Tasks[0].Config)
+	must.NoError(t, err)
+	other := &structs.VMTaskConfig{Image: image.Image, ImageDigest: "sha256:" + strings.Repeat("0", 64)}
+
+	snap, err := c.s.State().Snapshot()
+	must.NoError(t, err)
+	isStored := storedVMImages(snap, stored)
+	found, err := isStored(image)
+	must.NoError(t, err)
+	must.True(t, found)
+	stored.ID = "a job that is not stored" // a second look would find nothing
+	found, err = isStored(image)
+	must.NoError(t, err)
+	must.True(t, found)
+	found, err = isStored(other)
+	must.NoError(t, err)
+	must.False(t, found)
 }

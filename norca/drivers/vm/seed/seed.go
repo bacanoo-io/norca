@@ -18,6 +18,7 @@ package seed
 import (
 	"archive/tar"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -52,7 +53,8 @@ type Content struct {
 	Hostname   string
 	Cards      []CardConfig
 
-	// Env is written to /etc/norca/env. LeftOut names what cannot be there.
+	// Env is written to /etc/norca/env. LeftOut names what cannot be there, and CheckEnv
+	// says if it is too large.
 	Env map[string]string
 
 	// Files go to the paths that they have here, below /etc/norca.
@@ -101,7 +103,7 @@ func Write(w io.Writer, c *Content) error {
 }
 
 func diskFiles(c *Content) ([]isoFile, error) {
-	if err := CheckUserData(c.UserData); err != nil {
+	if err := errors.Join(CheckUserData(c.UserData), CheckEnv(c.Env)); err != nil {
 		return nil, err
 	}
 	userData := c.UserData

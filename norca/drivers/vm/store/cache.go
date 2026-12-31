@@ -96,7 +96,13 @@ func (s *Store) Image(ctx context.Context, r *ImageRequest) (err error) {
 	var src *structs.VMImageSource
 	if found {
 		err = s.checkCached(ctx, r, digest)
-	} else {
+		if errors.Is(err, virt.ErrBadImage) {
+			if found, err = s.throwOut(ctx, digest, err); found {
+				err = s.checkCached(ctx, r, digest)
+			}
+		}
+	}
+	if !found && err == nil {
 		src, err = askSource(ctx, r, digest)
 	}
 	if err != nil {
@@ -284,13 +290,21 @@ func (s *Store) hold(ctx context.Context, owner, digest string) (found bool, _ e
 
 // checkCached compares an image that the owner holds with the size of its disk.
 func (s *Store) checkCached(ctx context.Context, r *ImageRequest, digest string) error {
+	virtual, err := s.inspectCached(ctx, digest)
+	if err != nil {
+		return err
+	}
+	return checkRootSize(digestPrefix+digest, virtual, r.RootSize)
+}
+
+func (s *Store) inspectCached(ctx context.Context, digest string) (int64, error) {
 	var virtual int64
 	var err error
 	done := make(chan struct{})
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
-		return errClosed
+		return 0, errClosed
 	}
 	s.goOn(func() {
 		defer close(done)
@@ -298,12 +312,84 @@ func (s *Store) checkCached(ctx context.Context, r *ImageRequest, digest string)
 	}, s.cache)
 	s.mu.Unlock()
 	if err := s.await(ctx, s.cache, done); err != nil {
-		return err
+		return 0, err
 	}
-	if err != nil {
-		return err
+	return virtual, err
+}
+
+// throwOut removes an image whose file is damaged, so that it is loaded again. Its digest
+// was right when it came. An image that a disk needs, or can need, stays: the disk can be
+// a layer above the file. found says that the file is there and good, because another call
+// was faster.
+func (s *Store) throwOut(ctx context.Context, digest string, damage error) (found bool, _ error) {
+	path := s.imagePath(digest)
+	stays := func(why string) error {
+		return fmt.Errorf("the file %s in the image cache is damaged, and it cannot be loaded again: %s: %w", path, why, damage)
 	}
-	return checkRootSize(digestPrefix+digest, virtual, r.RootSize)
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return false, errClosed
+	}
+	if err := s.away(s.cache); err != nil {
+		s.mu.Unlock()
+		return false, err
+	}
+	if !s.has(digest) {
+		s.mu.Unlock()
+		return false, nil
+	}
+	for owner, d := range s.making {
+		if d.digest == digest {
+			s.mu.Unlock()
+			return false, stays("the disk of " + owner + " is being made from it")
+		}
+	}
+	s.letGo(path) // no new disk begins from now on
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if isBegun, isLeaving := s.leaving[path]; isLeaving && !isBegun {
+			delete(s.leaving, path)
+		}
+	}()
+
+	// The file can be a new one already.
+	if _, err := s.inspectCached(ctx, digest); !errors.Is(err, virt.ErrBadImage) {
+		return err == nil, err
+	}
+	// Each disk that was made before is in what the pools have now. Who only holds the
+	// image has no use for it.
+	for _, p := range s.pools {
+		_ = s.refresh(ctx, p) // then the view says that it is away
+		if ctx.Err() != nil {
+			return false, context.Cause(ctx)
+		}
+	}
+	if why := s.neededBy(digest); why != "" {
+		return false, stays(why)
+	}
+	s.log.Warn("an image in the cache is damaged, so it is loaded again", "file", path, "error", damage)
+	return false, s.evict(ctx, &image{pool: s.cache, path: path, digest: digest})
+}
+
+// neededBy says why the file of an image has to stay for a disk, as the pools were read.
+func (s *Store) neededBy(digest string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v := s.view()
+	if v.blind != nil {
+		return fmt.Sprintf("nobody can say if a disk needs it: %v", v.blind)
+	}
+	for _, f := range v.files {
+		for _, d := range f.disks {
+			if d.digest == digest {
+				return "the disk of " + d.owner + " needs it"
+			}
+		}
+	}
+	return ""
 }
 
 func checkRootSize(name string, virtual, rootSize int64) error {

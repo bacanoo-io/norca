@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/drivers/vm/virt"
@@ -177,6 +178,7 @@ func (h jobVMHook) Validate(job *structs.Job) ([]error, error) {
 		return nil, asServerError(err)
 	}
 
+	isStored := storedVMImages(snap, job)
 	var warnings []error
 	var mErr multierror.Error
 	for _, tg := range job.TaskGroups {
@@ -215,7 +217,7 @@ func (h jobVMHook) Validate(job *structs.Job) ([]error, error) {
 			}
 			fail(task.Name, checkVMResources(task, config)...)
 			if _, _, err := structs.ParseVMImageName(config.Image); err == nil {
-				warning, err := checkVMImage(snap, job, config)
+				warning, err := checkVMImage(snap, job, config, isStored)
 				// Mutate gave no digest to a config with another fault.
 				if err != nil && (configErr == nil || !errors.Is(err, errNoVMImageDigest)) {
 					fail(task.Name, err)
@@ -257,7 +259,9 @@ var errOldVMImageDigest = errors.New("config.image_digest is not the digest that
 // somebody read it: it keeps its digest, also when the source has another image
 // by now. Then the warning says so. But the namespace must still have the right
 // to the source.
-func checkVMImage(snap *state.StateSnapshot, job *structs.Job, config *structs.VMTaskConfig) (warning, err error) {
+func checkVMImage(snap *state.StateSnapshot, job *structs.Job, config *structs.VMTaskConfig,
+	isStored func(*structs.VMTaskConfig) (bool, error)) (warning, err error) {
+
 	_, _, image, err := vmStoreImage(snap, job.Namespace, config.Image)
 	code, text, coded := structs.CodeFromRPCCodedErr(err)
 	switch {
@@ -268,7 +272,7 @@ func checkVMImage(snap *state.StateSnapshot, job *structs.Job, config *structs.V
 	case err == nil && image.Checksum == config.ImageDigest:
 		return nil, nil
 	case err == nil || code == http.StatusNotFound:
-		stored, stateErr := storedVMImage(snap, job, config)
+		stored, stateErr := isStored(config)
 		if stateErr != nil {
 			return nil, asServerError(stateErr)
 		}
@@ -287,23 +291,34 @@ func checkVMImage(snap *state.StateSnapshot, job *structs.Job, config *structs.V
 	return nil, errOldVMImageDigest
 }
 
-// storedVMImage reports whether a stored version of the job has a VM with the
-// image and the digest.
-func storedVMImage(snap *state.StateSnapshot, job *structs.Job, config *structs.VMTaskConfig) (bool, error) {
-	versions, err := snap.JobVersionsByID(nil, job.Namespace, job.ID)
-	if err != nil {
-		return false, err
-	}
-	for _, version := range versions {
-		for _, tg := range version.TaskGroups {
-			if slices.ContainsFunc(tg.Tasks, func(task *structs.Task) bool {
-				return isVMTask(task) && task.Config["image"] == config.Image && task.Config["image_digest"] == config.ImageDigest
-			}) {
-				return true, nil
+// storedVMImages returns a function that reports whether a stored version of the job
+// has a VM with the image and the digest. It reads the versions once, at its first
+// call: a job can have thousands of VMs.
+func storedVMImages(snap *state.StateSnapshot, job *structs.Job) func(*structs.VMTaskConfig) (bool, error) {
+	type image struct{ name, digest string }
+	read := sync.OnceValues(func() (map[image]bool, error) {
+		versions, err := snap.JobVersionsByID(nil, job.Namespace, job.ID)
+		if err != nil {
+			return nil, err
+		}
+		images := make(map[image]bool)
+		for _, version := range versions {
+			for _, tg := range version.TaskGroups {
+				for _, task := range tg.Tasks {
+					if isVMTask(task) {
+						name, _ := task.Config["image"].(string)
+						digest, _ := task.Config["image_digest"].(string)
+						images[image{name, digest}] = true
+					}
+				}
 			}
 		}
+		return images, nil
+	})
+	return func(config *structs.VMTaskConfig) (bool, error) {
+		images, err := read()
+		return images[image{config.Image, config.ImageDigest}], err
 	}
-	return false, nil
 }
 
 // checkVMGroup returns what a group with a VM cannot have.
@@ -403,6 +418,8 @@ func checkVMResources(task *structs.Task, config *structs.VMTaskConfig) (errs []
 	fail := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
 
 	switch {
+	case resources.Cores > structs.MaxVMVCPUs:
+		fail("resources.cores can be at most %d with a VM", structs.MaxVMVCPUs)
 	case resources.Cores > 0:
 		if config.VCPUs != 0 && config.VCPUs != resources.Cores {
 			fail("config.vcpus must be the number of resources.cores, or be left out: each processor of the guest gets a core of its own")

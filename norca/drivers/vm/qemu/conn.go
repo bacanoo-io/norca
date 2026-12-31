@@ -22,17 +22,18 @@ import (
 )
 
 const (
-	// poolSize is how many calls run at the same time. At most maxStart are starts
-	// and at most maxGuest are calls for guests. Many guests can be silent at once,
-	// for example if their storage stands still. So there is always a place for the
-	// state of a guest or for a power off.
+	// poolSize is how many calls run at the same time. At most maxStart are starts,
+	// at most maxGuest are calls for guests, and at most maxPowerOff turn a VM off.
+	// If a storage stands still, many of all three can hang at once. So there is
+	// always a place for the state of a guest.
 	//
 	// Of the calls for guests, at most maxDoubtful are those that probably get no
 	// answer: tries for a guest that is silent already, and all calls to agents. So
 	// they leave a place for the shutdown of a guest that is well.
-	poolSize    = 5
+	poolSize    = maxStart + maxGuest + maxPowerOff + 1
 	maxStart    = 2
 	maxGuest    = 2
+	maxPowerOff = 2
 	maxDoubtful = 1
 
 	// The limits of one call, after it got a connection.
@@ -87,6 +88,7 @@ type pool struct {
 	doubtfulPlaces *line
 	guestPlaces    *line
 	startPlaces    *line
+	powerOffPlaces *line
 	places         *line // of all calls
 
 	mu     sync.Mutex
@@ -119,6 +121,7 @@ func newPool(socket string, size int, log hclog.Logger) *pool {
 		doubtfulPlaces: newLine(maxDoubtful),
 		guestPlaces:    newLine(maxGuest),
 		startPlaces:    newLine(maxStart),
+		powerOffPlaces: newLine(maxPowerOff),
 		places:         newLine(size),
 
 		conns:  map[*conn]struct{}{},
@@ -192,7 +195,7 @@ func (p *pool) start(ctx context.Context, f func(*golibvirt.Libvirt) error) erro
 
 // powerOff is call for turning a VM off.
 func (p *pool) powerOff(ctx context.Context, f func(*golibvirt.Libvirt) error) error {
-	return p.do(ctx, limitPowerOff, false, f, p.places)
+	return p.do(ctx, limitPowerOff, false, f, p.powerOffPlaces, p.places)
 }
 
 // do is call with another limit, and with the places that the call needs. With

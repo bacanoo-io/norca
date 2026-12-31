@@ -170,11 +170,19 @@ type diskFormat struct {
 	virtual int64 // of each image that is not converted yet, 0: the size of its file
 	needs   int64 // for the conversion, 0: the size of its file
 
+	once atomic.Bool // the next image that is looked at seems to be damaged
+
 	mu     sync.Mutex
 	limits []int64
 }
 
+// damaged is the content of a file that is no image any more.
+const damaged = "damaged"
+
 func (d *diskFormat) Inspect(ctx context.Context, path, format string) (int64, error) {
+	if head, err := os.ReadFile(path); err == nil && string(head) == damaged || d.once.Swap(false) {
+		return 0, fmt.Errorf("image %s: %w", path, virt.ErrBadImage)
+	}
 	size, err := d.Disks.Inspect(ctx, path, format)
 	if err == nil && d.virtual > 0 && filepath.Base(path) == "download" {
 		return d.virtual, nil

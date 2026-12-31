@@ -57,6 +57,8 @@ func TestCheckUserData(t *testing.T) {
 		"part handler":    "#part-handler\n",
 		"packed":          zip("#cloud-config\npackages: [git]\n"),
 		"packed script":   zip("#!/bin/sh\n"),
+		"longest YAML":    "#cloud-config\n" + strings.Repeat("#", maxYAML-14),
+		"long script":     "#!/bin/sh\n" + strings.Repeat("#", maxYAML),
 	} {
 		must.NoError(t, CheckUserData([]byte(data)), must.Sprint(name))
 	}
@@ -79,6 +81,8 @@ func TestCheckUserData(t *testing.T) {
 		"packed and bad":      {zip("#cloud-config\n- " + secret + "\n"), "map"},
 		"packed and cut":      {zip("#cloud-config\na: " + secret + "\n")[:20], "unpack"},
 		"packed too much":     {zip("#cloud-config\n" + strings.Repeat("#"+secret+"\n", MaxFiles/8+1)), "16 MiB"},
+		"long YAML":           {"#cloud-config\n" + strings.Repeat("#", maxYAML-13), "1 MiB"},
+		"packed long YAML":    {zip("#cloud-config-archive\n[" + strings.Repeat("a,", maxYAML/2) + "]"), "1 MiB"},
 	} {
 		err := CheckUserData([]byte(c.data))
 		must.Error(t, err, must.Sprint(name))
@@ -281,10 +285,8 @@ func TestEnv_LeavesOut(t *testing.T) {
 		bad = append(bad, name)
 		env[name] = value
 	}
-	left := strings.Split(LeftOut(env), ", ")
-	must.Len(t, len(bad), left)
 	for _, name := range bad {
-		must.SliceContains(t, left, strconv.Quote(name))
+		must.Eq(t, strconv.QuoteToASCII(name), LeftOut(map[string]string{name: env[name], "GOOD": "1"}))
 	}
 	must.Eq(t, "# Norca left out: "+LeftOut(env)+"\nGOOD='1'\nLONG='"+longest+"'\n", string(envFile(env)))
 }
@@ -315,6 +317,24 @@ func TestEnv_LeftOutIsOneComment(t *testing.T) {
 		must.NoError(t, err)
 		must.Eq(t, "1", string(out))
 	}
+}
+
+// The comment stays short, however many variables the task has.
+func TestEnv_CommentIsShort(t *testing.T) {
+	ci.Parallel(t)
+	env := map[string]string{"GOOD": "1", "A-" + strings.Repeat("\u00e9", 1000): "a"}
+	for i := range 100 {
+		env[fmt.Sprintf("B-%03d", i)] = "b"
+	}
+	comment, rest, _ := strings.Cut(string(envFile(env)), "\n")
+	must.Eq(t, "GOOD='1'\n", rest)
+	must.Eq(t, `# Norca left out: "A-`+strings.Repeat(`\u00e9`, 31)+`...", "B-000", "B-001", "B-002", "B-003", "B-004", `+
+		`"B-005", "B-006", "B-007", "B-008" and 91 more`, comment)
+	delete(env, "B-099")
+	for i := range 90 {
+		delete(env, fmt.Sprintf("B-%03d", i))
+	}
+	must.StrHasSuffix(t, `"B-098"`, LeftOut(env)) // ten are named, and there are no more
 }
 
 func TestVendorData_HasNoWriteFilesNorRuncmd(t *testing.T) {

@@ -221,6 +221,26 @@ func TestWrite_Limit(t *testing.T) {
 	must.ErrorContains(t, Write(io.Discard, c), "16 MiB")
 }
 
+// A guest could not start a program with more, and the disk is in the memory of the host.
+func TestCheckEnv(t *testing.T) {
+	ci.Parallel(t)
+	c := content()
+	c.Env = map[string]string{}
+	for i := range maxEnv / longestEnv {
+		name := fmt.Sprintf("A%d", i)
+		c.Env[name] = strings.Repeat("a", longestEnv-len(name)-len("="))
+	}
+	c.Env["B"] = strings.Repeat("a", maxEnv%longestEnv-len("B="))
+	must.NoError(t, CheckEnv(c.Env))
+	must.NoError(t, Write(io.Discard, c))
+
+	c.Env["not taken"] = strings.Repeat("a", maxEnv)
+	must.NoError(t, CheckEnv(c.Env))
+	c.Env["B"] += "a"
+	must.ErrorContains(t, CheckEnv(c.Env), "2 MiB")
+	must.ErrorContains(t, Write(io.Discard, c), "2 MiB")
+}
+
 // Without user data cloud-init gets some that says nothing.
 func TestWrite_NoUserData(t *testing.T) {
 	ci.Parallel(t)

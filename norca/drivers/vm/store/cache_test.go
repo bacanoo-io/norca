@@ -20,6 +20,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/drivers/vm/virt"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/hashicorp/go-metrics"
 	"github.com/shoenig/test/must"
@@ -281,6 +282,132 @@ func TestCache_InUseStays(t *testing.T) {
 	s.Release("holder")
 	cacheImage(t, s, next)
 	must.FileNotExists(t, imagePath(setup.dir, disk))
+}
+
+func damage(t *testing.T, setup *setup, src *structs.VMImageSource) {
+	t.Helper()
+	must.NoError(t, os.WriteFile(imagePath(setup.dir, src), []byte(damaged), 0o600))
+}
+
+// The file of an image got damaged after it was loaded.
+func TestCache_DamagedImageIsLoadedAgain(t *testing.T) {
+	parallel(t)
+	setup := newSetup(t)
+	s := setup.open(t)
+	src := setup.web.file("/a", content("a", MiB))
+	cacheImage(t, s, src)
+	good, err := os.ReadFile(imagePath(setup.dir, src))
+	must.NoError(t, err)
+
+	damage(t, setup, src)
+	var vms []<-chan error
+	for i := range 5 {
+		owner := fmt.Sprint("vm", i)
+		vms = append(vms, inBackground(func() error { return s.Image(t.Context(), request(owner, src, GiB)) }))
+	}
+	for _, vm := range vms {
+		must.NoError(t, result(t, vm))
+	}
+	now, err := os.ReadFile(imagePath(setup.dir, src))
+	must.NoError(t, err)
+	must.Eq(t, good, now)
+	must.Eq(t, 2, setup.web.asked("/a"))
+	must.StrContains(t, setup.log.String(), "damaged")
+	must.MapLen(t, 5, s.holds)
+	must.MapEmpty(t, s.leaving)
+
+	// The source cannot give it any more.
+	damage(t, setup, src)
+	r := request("vm0", src, GiB)
+	r.Source = func(context.Context) (*structs.VMImageSource, error) { return nil, errors.New("no such image") }
+	must.ErrorContains(t, s.Image(t.Context(), r), "no such image")
+}
+
+// A disk can be a layer above the file, so it stays.
+func TestCache_DamagedImageInUseStays(t *testing.T) {
+	parallel(t)
+	setup := newSetup(t)
+	s := setup.open(t)
+	src := setup.web.file("/a", content("a", MiB))
+	cacheImage(t, s, src)
+	_, err := s.NewRootDisk(t.Context(), "vm", src.Digest, "", GiB)
+	must.NoError(t, err)
+	s.Release("vm")
+	damage(t, setup, src)
+
+	for range 2 {
+		err = s.Image(t.Context(), request("other", src, GiB))
+		must.ErrorIs(t, err, virt.ErrBadImage)
+		must.ErrorContains(t, err, imagePath(setup.dir, src))
+		must.ErrorContains(t, err, "is damaged")
+		must.FileExists(t, imagePath(setup.dir, src))
+		must.MapNotContainsKey(t, s.holds, "other")
+		must.MapEmpty(t, s.leaving)
+	}
+	must.Eq(t, 1, setup.web.asked("/a"))
+
+	must.NoError(t, s.RemoveRootDisk("vm"))
+	must.NoError(t, s.Image(t.Context(), request("other", src, GiB)))
+	must.Eq(t, 2, setup.web.asked("/a"))
+}
+
+// A disk is being made from the image at this moment.
+func TestCache_DamagedImageStaysForANewDisk(t *testing.T) {
+	parallel(t)
+	setup := newSetup(t)
+	s := setup.open(t)
+	src := setup.web.file("/a", content("a", MiB))
+	cacheImage(t, s, src)
+	damage(t, setup, src)
+	s.mu.Lock()
+	s.making["vm"] = &newDisk{digest: strings.TrimPrefix(src.Digest, digestPrefix)}
+	s.mu.Unlock()
+	must.ErrorIs(t, s.Image(t.Context(), request("other", src, GiB)), virt.ErrBadImage)
+	must.FileExists(t, imagePath(setup.dir, src))
+}
+
+// Nobody knows which images are in use when a pool is away.
+func TestCache_DamagedImageStaysWithoutAPool(t *testing.T) {
+	parallel(t)
+	setup := newSetup(t)
+	far := setup.second(t, "far")
+	s := setup.open(t)
+	src := setup.web.file("/a", content("a", MiB))
+	cacheImage(t, s, src)
+	damage(t, setup, src)
+	infos := infoOf(t, far)
+	p := s.pools[1]
+	replace(t, p, t.TempDir())
+	err := s.Image(t.Context(), request("vm", src, GiB))
+	must.ErrorIs(t, err, virt.ErrBadImage)
+	must.ErrorContains(t, err, "far")
+	must.FileExists(t, imagePath(setup.dir, src))
+	must.Eq(t, 1, setup.web.asked("/a"))
+	must.MapEmpty(t, s.leaving)
+
+	setInfo(p, infos)
+	must.NoError(t, s.Image(t.Context(), request("vm", src, GiB)))
+}
+
+// All files of the pool of the cache give errors, or one gave a wrong answer once.
+func TestCache_GoodImageStays(t *testing.T) {
+	parallel(t)
+	setup := newSetup(t)
+	s := setup.open(t)
+	src := setup.web.file("/a", content("a", MiB))
+	cacheImage(t, s, src)
+	unread := errors.New("input/output error")
+	setup.format.Fail("Inspect", unread)
+	must.ErrorIs(t, s.Image(t.Context(), request("vm", src, GiB)), unread)
+	setup.format.Fail("Inspect", nil)
+
+	small := request("small", src, 3)
+	setup.format.once.Store(true)
+	must.ErrorContains(t, s.Image(t.Context(), small), "needs a disk of at least")
+	setup.format.once.Store(true)
+	must.NoError(t, s.Image(t.Context(), request("vm", src, GiB)))
+	must.Eq(t, 1, setup.web.asked("/a"))
+	must.MapEmpty(t, s.leaving)
 }
 
 // An image that could fill the cache gets all that is not in use, although it could

@@ -479,6 +479,7 @@ func (r *backupRestorer) leaveOutOldVMDigests(job *structs.Job) (texts []string,
 	if err != nil {
 		return nil, err
 	}
+	isStored := storedVMImages(snap, job)
 	for _, tg := range job.TaskGroups {
 		for _, task := range tg.Tasks {
 			if !isVMTask(task) {
@@ -488,7 +489,7 @@ func (r *backupRestorer) leaveOutOldVMDigests(job *structs.Job) (texts []string,
 			if err != nil {
 				continue
 			}
-			if _, err := checkVMImage(snap, job, config); !errors.Is(err, errOldVMImageDigest) {
+			if _, err := checkVMImage(snap, job, config, isStored); !errors.Is(err, errOldVMImageDigest) {
 				continue
 			}
 			delete(task.Config, "image_digest")

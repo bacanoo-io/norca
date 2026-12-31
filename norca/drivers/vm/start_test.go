@@ -5,6 +5,7 @@ package vm
 
 import (
 	"context"
+	"fmt"
 	"io/fs"
 	"net/netip"
 	"os"
@@ -332,15 +333,24 @@ func TestStart_WrongTask(t *testing.T) {
 		change change
 		want   string
 	}{
-		"no digest":        {func(_ *drivers.TaskConfig, c *TaskConfig) { c.ImageDigest = "" }, "image_digest"},
-		"no such file":     {func(_ *drivers.TaskConfig, c *TaskConfig) { c.UserData = "local/hidden" }, "config.user_data"},
-		"path outside":     {func(_ *drivers.TaskConfig, c *TaskConfig) { c.UserData = "local/../../hidden" }, "config.user_data"},
-		"no network":       {func(c *drivers.TaskConfig, _ *TaskConfig) { c.NetworkIsolation = nil }, "network"},
-		"no address":       {func(c *drivers.TaskConfig, _ *TaskConfig) { c.NetworkIsolation.NetworkStatus = nil }, "network"},
-		"network of host":  {func(c *drivers.TaskConfig, _ *TaskConfig) { c.NetworkIsolation.NetworkStatus.Mode = "host" }, `"host"`},
-		"resolver":         {func(c *drivers.TaskConfig, _ *TaskConfig) { c.DNS = &drivers.DNSConfig{Servers: []string{"hidden"}} }, "network.dns"},
-		"little memory":    {func(c *drivers.TaskConfig, _ *TaskConfig) { c.Resources.NomadResources.Memory.MemoryMB = 64 }, "resources.memory"},
-		"no processors":    {func(_ *drivers.TaskConfig, c *TaskConfig) { c.VCPUs = 0 }, "config.vcpus"},
+		"no digest":       {func(_ *drivers.TaskConfig, c *TaskConfig) { c.ImageDigest = "" }, "image_digest"},
+		"no such file":    {func(_ *drivers.TaskConfig, c *TaskConfig) { c.UserData = "local/hidden" }, "config.user_data"},
+		"path outside":    {func(_ *drivers.TaskConfig, c *TaskConfig) { c.UserData = "local/../../hidden" }, "config.user_data"},
+		"no network":      {func(c *drivers.TaskConfig, _ *TaskConfig) { c.NetworkIsolation = nil }, "network"},
+		"no address":      {func(c *drivers.TaskConfig, _ *TaskConfig) { c.NetworkIsolation.NetworkStatus = nil }, "network"},
+		"network of host": {func(c *drivers.TaskConfig, _ *TaskConfig) { c.NetworkIsolation.NetworkStatus.Mode = "host" }, `"host"`},
+		"resolver":        {func(c *drivers.TaskConfig, _ *TaskConfig) { c.DNS = &drivers.DNSConfig{Servers: []string{"hidden"}} }, "network.dns"},
+		"little memory":   {func(c *drivers.TaskConfig, _ *TaskConfig) { c.Resources.NomadResources.Memory.MemoryMB = 64 }, "resources.memory"},
+		"no processors":   {func(_ *drivers.TaskConfig, c *TaskConfig) { c.VCPUs = 0 }, "config.vcpus"},
+		"many processors": {func(_ *drivers.TaskConfig, c *TaskConfig) { c.VCPUs = 1025 }, "config.vcpus must be a whole number from 1 to 1024"},
+		"many cores": {func(c *drivers.TaskConfig, own *TaskConfig) {
+			own.VCPUs, c.Resources.NomadResources.Cpu.ReservedCores = 0, make([]uint16, 1025)
+		}, "resources.cores can be at most 1024 with a VM"},
+		"large environment": {func(c *drivers.TaskConfig, _ *TaskConfig) {
+			for i := range 30 {
+				c.Env[fmt.Sprintf("HIDDEN_%d", i)] = strings.Repeat("hidden", 20<<10)
+			}
+		}, "environment"},
 		"other processors": {func(c *drivers.TaskConfig, _ *TaskConfig) { c.Resources.NomadResources.Cpu.ReservedCores = []uint16{1} }, "resources.cores"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -498,6 +508,7 @@ func TestCreateIn_WhileTheDirectoryGoes(t *testing.T) {
 }
 
 // The user is told which variables the guest does not get, and never what is in them.
+// The event goes into the state of the servers, so it does not grow with the environment.
 func TestStart_TellsWhatIsLeftOut(t *testing.T) {
 	bubble(t, func(t *testing.T, h *host) {
 		a := newAgent(t, h)
@@ -505,9 +516,14 @@ func TestStart_TellsWhatIsLeftOut(t *testing.T) {
 			c.Env["KEYSTORE"] = "s3cret\xff"
 			c.Env["a.b\nx"] = "s3cret"
 			c.Env["BIG"] = strings.Repeat("s3cret", 128<<10)
+			for i := range 100 {
+				c.Env[fmt.Sprintf("z-%03d", i)] = "s3cret"
+			}
 		}))
 		told := strings.Join(a.told(), "\n")
-		must.StrContains(t, told, `systemd cannot take them: "BIG", "KEYSTORE", "a.b\nx"`)
+		must.StrContains(t, told, `systemd cannot take them: "BIG", "KEYSTORE", "a.b\nx", "z-000"`)
+		must.StrContains(t, told, `"z-006" and 93 more`)
+		must.StrNotContains(t, told, "z-007")
 		must.StrNotContains(t, told, "RUNNER_POOL")
 		must.StrNotContains(t, told+h.log.String(), "s3cret")
 	})

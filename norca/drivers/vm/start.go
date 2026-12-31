@@ -298,7 +298,9 @@ func (s *start) makeSpec() error {
 		return fmt.Errorf("resources.memory: %w", err)
 	}
 	vcpus := s.config.VCPUs
-	if cores := len(res.NomadResources.Cpu.ReservedCores); cores > 0 {
+	if cores := len(res.NomadResources.Cpu.ReservedCores); cores > structs.MaxVMVCPUs {
+		return fmt.Errorf("resources.cores can be at most %d with a VM", structs.MaxVMVCPUs)
+	} else if cores > 0 {
 		if vcpus != 0 && vcpus != cores {
 			return errors.New("config.vcpus must be the number of resources.cores")
 		}
@@ -470,7 +472,7 @@ func (s *start) seedContent() (*seed.Content, error) {
 		c.UserData = files[at].Data
 		c.Files = slices.Delete(files, at, at+1)
 	}
-	if err := seed.CheckUserData(c.UserData); err != nil {
+	if err := errors.Join(seed.CheckUserData(c.UserData), seed.CheckEnv(c.Env)); err != nil {
 		return nil, err
 	}
 	if left := seed.LeftOut(c.Env); left != "" {

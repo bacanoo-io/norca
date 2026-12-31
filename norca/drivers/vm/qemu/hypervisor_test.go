@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -648,10 +649,13 @@ func TestEvents_SlowReader(t *testing.T) {
 	<-quick
 	var dom golibvirt.Domain
 	f.on(id, func(d *fakeDomain) { dom = d.dom })
+	before := f.connected()
 	for range maxEvents + 1 {
 		f.emitFor(dom, int32(golibvirt.DomainEventResumed), 0)
 		must.Eq(t, virt.PhaseRunning, (<-quick).State.Phase)
 	}
+	// Who reads before the channel is full gets all, and waits for more.
+	waitFor(t, func() bool { return f.connected() < before })
 	n := 0
 	for range slow {
 		n++
@@ -1505,4 +1509,351 @@ func TestEvents_OtherNode(t *testing.T) {
 		return len(h.waiting) == 0
 	})
 	must.SliceEmpty(t, f.got(proc(callResume)))
+}
+
+// TestRunning: also without libvirt, and when the directory of the agent is lost.
+func TestRunning(t *testing.T) {
+	f, h, runDir := testHypervisor(t)
+	first, _ := startVM(t, h)
+	second, secondID := startVM(t, h)
+	defined := testSpec(t)
+	must.NoError(t, h.Define(t.Context(), defined))
+	f.stop()
+	both := []virt.VMID{first.ID, second.ID}
+	slices.Sort(both)
+	ids, err := running(h.sys, proofs{runDir})
+	must.NoError(t, err)
+	must.Eq(t, both, ids)
+	ids, err = running(h.sys, proofs{filepath.Join(runDir, "none")})
+	must.NoError(t, err)
+	must.Eq(t, both, ids)
+
+	f.on(secondID, func(d *fakeDomain) { f.gone(d) })
+	ids, err = running(h.sys, proofs{runDir})
+	must.NoError(t, err)
+	must.Eq(t, []virt.VMID{first.ID}, ids)
+
+	// Only the agent knows its QEMU.
+	f.remove("/run/libvirt/qemu/" + string(first.ID) + ".pid")
+	ids, err = running(h.sys, proofs{runDir})
+	must.NoError(t, err)
+	must.Eq(t, []virt.VMID{first.ID}, ids)
+
+	// It can still be there.
+	defer f.unreadable(fmt.Sprintf("/proc/%d/stat", f.pidOf(string(first.ID))))()
+	ids, err = running(h.sys, proofs{runDir})
+	must.NoError(t, err)
+	must.Eq(t, []virt.VMID{first.ID}, ids)
+
+	ids, err = running(system{root: t.TempDir()}, proofs{filepath.Join(t.TempDir(), "none")})
+	must.NoError(t, err)
+	must.SliceEmpty(t, ids)
+}
+
+// whileLooking lets do run once, while the driver looks why a VM ended.
+func whileLooking(h *Hypervisor, do func()) {
+	h.cluesLimit = time.Minute // do can be slow on a busy computer
+	var once atomic.Bool
+	read := h.kernelLog
+	h.kernelLog = func(each func(string)) error {
+		if !once.Swap(true) {
+			do()
+		}
+		return read(each)
+	}
+}
+
+func crash(f *fakeHost, id string) {
+	f.on(id, func(d *fakeDomain) { f.end(d, golibvirt.DomainShutoffCrashed, golibvirt.DomainEventStoppedFailed) })
+}
+
+// The logs are on a disk that can hang. The other VMs have to go on.
+func TestReason_LogHangs(t *testing.T) {
+	f, h, _ := testHypervisor(t)
+	h.cluesLimit = 300 * time.Millisecond
+	first, firstID := startVM(t, h)
+	other, otherID := startVM(t, h)
+	var uuid string
+	f.on(firstID, func(d *fakeDomain) { uuid = uuidOf(d.dom) })
+	goOn := make(chan struct{})
+	var reads atomic.Int32
+	read := h.kernelLog
+	h.kernelLog = func(each func(string)) error {
+		reads.Add(1)
+		<-goOn
+		return read(each)
+	}
+	crash(f, firstID)
+	// Nobody guesses why it ended.
+	state, err := h.State(t.Context(), first.ID)
+	must.ErrorIs(t, err, errSlowClues)
+	must.Eq(t, virt.State{}, state)
+
+	others := make(chan error, 1)
+	go func() {
+		state, err := h.State(context.Background(), other.ID)
+		if err == nil && state.Phase != virt.PhaseRunning {
+			err = fmt.Errorf("the state is %v", state)
+		}
+		infos, listErr := h.List(context.Background())
+		for _, info := range infos {
+			if exp := map[virt.VMID]virt.Phase{other.ID: virt.PhaseRunning}[info.ID]; info.State != (virt.State{Phase: exp}) {
+				err = errors.Join(err, fmt.Errorf("in the list the state of %s is %v", info.ID, info.State))
+			}
+		}
+		if state := h.stopped(first.ID, uuid, golibvirt.DomainEventStoppedShutdown); state != (virt.State{}) {
+			err = errors.Join(err, fmt.Errorf("the event says %v", state))
+		}
+		others <- errors.Join(err, listErr, h.PowerOff(context.Background(), other.ID), h.Remove(context.Background(), other.ID),
+			h.Define(context.Background(), other), h.Start(context.Background(), other.ID))
+	}()
+	select {
+	case err := <-others:
+		must.NoError(t, err)
+		must.True(t, f.alive(otherID))
+	case <-time.After(20 * time.Second):
+		t.Error("another VM waits for the log")
+	}
+	must.Eq(t, 1, reads.Load(), must.Sprint("each question reads the files once more"))
+	p, err := h.proofs.load(first.ID)
+	must.NoError(t, err)
+	must.False(t, p.Ended)
+
+	// What a slow file says counts for the next question.
+	close(goOn)
+	waitFor(t, func() bool { _, err := h.State(t.Context(), first.ID); return err == nil })
+	mustEnd(t, h, first.ID, virt.ReasonCrashed)
+	must.Eq(t, 1, reads.Load())
+}
+
+// The VM was started again while the files of its earlier run hang.
+func TestReason_LogOfEarlierRunHangs(t *testing.T) {
+	f, h, _ := testHypervisor(t)
+	s, id := startVM(t, h)
+	goOn := make(chan struct{})
+	whileLooking(h, func() { <-goOn })
+	h.cluesLimit = 100 * time.Millisecond
+	f.on(id, func(d *fakeDomain) { f.end(d, golibvirt.DomainShutoffShutdown, golibvirt.DomainEventStoppedShutdown) })
+	_, err := h.State(t.Context(), s.ID)
+	must.ErrorIs(t, err, errSlowClues)
+	must.NoError(t, h.Start(t.Context(), s.ID))
+	f.on(id, func(d *fakeDomain) {
+		f.appendLog(id, "x qemu-system-x86_64: terminating on signal 15 from pid 1 (/usr/lib/systemd/systemd)\n")
+		f.end(d, golibvirt.DomainShutoffShutdown, golibvirt.DomainEventStoppedShutdown)
+	})
+	_, err = h.State(t.Context(), s.ID)
+	must.ErrorIs(t, err, errSlowClues)
+	close(goOn)
+	waitFor(t, func() bool { _, err := h.State(t.Context(), s.ID); return err == nil })
+	mustEnd(t, h, s.ID, virt.ReasonPowerOff)
+}
+
+// What was found out is about a run that is over, and the VM runs again.
+func TestReason_StartedWhileLooking(t *testing.T) {
+	for name, look := range map[string]func(t *testing.T, h *Hypervisor, s *virt.Spec, f *fakeHost){
+		"state": func(t *testing.T, h *Hypervisor, s *virt.Spec, _ *fakeHost) {
+			state, err := h.State(t.Context(), s.ID)
+			must.NoError(t, err)
+			must.Eq(t, virt.PhaseRunning, state.Phase)
+		},
+		"list": func(t *testing.T, h *Hypervisor, s *virt.Spec, _ *fakeHost) {
+			infos, err := h.List(t.Context())
+			must.NoError(t, err)
+			must.Eq(t, []virt.Info{{ID: s.ID, Owner: s.Owner}}, infos)
+		},
+		"event": func(t *testing.T, h *Hypervisor, s *virt.Spec, f *fakeHost) {
+			var uuid string
+			f.on(string(s.ID), func(d *fakeDomain) { uuid = uuidOf(d.dom) })
+			must.Eq(t, virt.State{}, h.stopped(s.ID, uuid, golibvirt.DomainEventStoppedShutdown))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, h, _ := testHypervisor(t)
+			s, id := startVM(t, h)
+			whileLooking(h, func() { must.NoError(t, h.Start(t.Context(), s.ID)) })
+			crash(f, id)
+			look(t, h, s, f)
+			must.True(t, f.alive(id))
+			p, err := h.proofs.load(s.ID)
+			must.NoError(t, err)
+			must.False(t, p.Ended)
+			state, err := h.State(t.Context(), s.ID)
+			must.NoError(t, err)
+			must.Eq(t, virt.State{Phase: virt.PhaseRunning}, state)
+
+			// Its own end is found out from its own evidence.
+			crash(f, id)
+			mustEnd(t, h, s.ID, virt.ReasonCrashed)
+		})
+	}
+}
+
+// A start was asked for, and nobody knows yet what becomes of it.
+func TestReason_StartingWhileLooking(t *testing.T) {
+	f, h, _ := testHypervisor(t)
+	s, id := startVM(t, h)
+	whileLooking(h, func() {
+		h.mu.Lock()
+		h.starting[s.ID]++
+		h.mu.Unlock()
+	})
+	crash(f, id)
+	state, err := h.State(t.Context(), s.ID)
+	must.NoError(t, err)
+	must.Eq(t, virt.State{}, state)
+	p, err := h.proofs.load(s.ID)
+	must.NoError(t, err)
+	must.False(t, p.Ended)
+}
+
+// The first reason that was written down stays, for all who ask.
+func TestReason_WrittenWhileLooking(t *testing.T) {
+	f, h, _ := testHypervisor(t)
+	s, id := startVM(t, h)
+	powerOff := func(p *proof) { p.Ended, p.Reason = true, virt.ReasonPowerOff }
+	whileLooking(h, func() { must.NoError(t, h.change(s.ID, powerOff)) })
+	crash(f, id)
+	mustEnd(t, h, s.ID, virt.ReasonPowerOff)
+	mustEnd(t, h, s.ID, virt.ReasonPowerOff)
+
+	s, id = startVM(t, h)
+	whileLooking(h, func() { must.NoError(t, h.change(s.ID, powerOff)) })
+	var uuid string
+	f.on(id, func(d *fakeDomain) { uuid = uuidOf(d.dom) })
+	crash(f, id)
+	must.Eq(t, virt.State{Phase: virt.PhaseEnded, Reason: virt.ReasonPowerOff},
+		h.stopped(s.ID, uuid, golibvirt.DomainEventStoppedShutdown))
+
+	// It is about another definition than the answer of libvirt.
+	s, id = startVM(t, h)
+	must.NoError(t, h.change(s.ID, func(p *proof) { p.UUID = "another" }))
+	whileLooking(h, func() {
+		must.NoError(t, h.change(s.ID, func(p *proof) { p.Ended, p.Reason = true, virt.ReasonShutdown }))
+	})
+	crash(f, id)
+	mustEnd(t, h, s.ID, virt.ReasonCrashed)
+}
+
+// Nothing is written down about a run that is over.
+func TestNote(t *testing.T) {
+	_, h, _ := testHypervisor(t)
+	const id = virt.VMID(idPrefix + "x")
+	then := proof{UUID: "a", Boot: "boot", Started: true, PID: 7, PIDStart: 70, LogBefore: "x", Daemon: 5}
+	with := func(change func(p *proof)) *proof {
+		p := then
+		change(&p)
+		return &p
+	}
+	ended := func(p *proof) { p.Ended, p.Reason = true, virt.ReasonShutdown }
+	for name, tc := range map[string]struct {
+		then, now *proof
+		same      bool
+	}{
+		"nothing new":              {&then, &then, true},
+		"another daemon":           {&then, with(func(p *proof) { p.Daemon = 6 }), true},
+		"it ended":                 {&then, with(ended), true},
+		"another number":           {&then, with(func(p *proof) { p.PID = 8 }), false},
+		"the number is used again": {&then, with(func(p *proof) { p.PIDStart = 71 }), false},
+		"another definition":       {&then, with(func(p *proof) { p.UUID = "b" }), false},
+		"another start":            {&then, with(func(p *proof) { p.LogBefore = "y" }), false},
+		"started after its end":    {with(ended), &then, false},
+		"removed":                  {&then, nil, false},
+		"defined":                  {nil, &then, false},
+		"never there":              {nil, nil, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			must.NoError(t, h.proofs.remove(id))
+			if tc.now != nil {
+				must.NoError(t, h.proofs.store(id, tc.now))
+			}
+			must.Eq(t, tc.same, h.note(id, tc.then, func(now *proof) { now.Daemon = 9 }))
+			p, err := h.proofs.load(id)
+			must.NoError(t, err)
+			if tc.now == nil {
+				must.Nil(t, p)
+				return
+			}
+			exp := *tc.now
+			if tc.same {
+				exp.Daemon = 9
+			}
+			must.Eq(t, exp, *p)
+		})
+	}
+}
+
+// Evidence is only for the run that it was read for.
+func TestClues_OnlyOfThisRun(t *testing.T) {
+	const id = virt.VMID(idPrefix + "x")
+	first, second := &proof{UUID: "a", PID: 7, PIDStart: 70}, &proof{UUID: "a", PID: 7, PIDStart: 71}
+	// begin leaves a look behind that hangs, and says that the kernel ended this run.
+	begin := func(t *testing.T, limit time.Duration) (h *Hypervisor, goOn func()) {
+		_, h, _ = testHypervisor(t)
+		h.cluesLimit = limit
+		wait := make(chan struct{})
+		var once atomic.Bool
+		h.kernelLog = func(each func(string)) error {
+			if !once.Swap(true) {
+				<-wait
+				each("6,1,1,-;Out of memory: Killed process 7 (qemu-kvm)")
+			}
+			return nil
+		}
+		return h, func() { close(wait) }
+	}
+
+	t.Run("late", func(t *testing.T) {
+		h, goOn := begin(t, 20*time.Millisecond)
+		_, err := h.clues(id, first)
+		must.ErrorIs(t, err, errSlowClues)
+		// Who asks again does not wait again.
+		h.cluesLimit = 10 * time.Second
+		begin := time.Now()
+		_, err = h.clues(id, first)
+		must.ErrorIs(t, err, errSlowClues)
+		must.Less(t, 5*time.Second, time.Since(begin))
+		r := h.readings[id]
+		goOn()
+		<-r.done
+		c, err := h.clues(id, first)
+		must.NoError(t, err)
+		must.True(t, c.forMemory)
+		must.MapEmpty(t, h.readings)
+	})
+	t.Run("late and of another run", func(t *testing.T) {
+		h, goOn := begin(t, 20*time.Millisecond)
+		_, err := h.clues(id, first)
+		must.ErrorIs(t, err, errSlowClues)
+		r := h.readings[id]
+		goOn()
+		<-r.done
+		h.cluesLimit = time.Hour
+		c, err := h.clues(id, second)
+		must.NoError(t, err)
+		must.False(t, c.forMemory)
+	})
+	t.Run("without a record", func(t *testing.T) {
+		_, h, _ := testHypervisor(t)
+		old := &reading{done: make(chan struct{}), clues: clues{byHost: true}, late: true}
+		close(old.done)
+		h.readings[id] = old
+		c, err := h.clues(id, nil)
+		must.NoError(t, err)
+		must.False(t, c.byHost)
+	})
+	t.Run("another run asks meanwhile", func(t *testing.T) {
+		h, goOn := begin(t, time.Hour)
+		one := make(chan clues, 1)
+		go func() { c, _ := h.clues(id, first); one <- c }()
+		waitFor(t, func() bool { h.mu.Lock(); defer h.mu.Unlock(); return h.readings[id] != nil })
+		two := make(chan error, 1)
+		go func() { _, err := h.clues(id, second); two <- err }()
+		time.Sleep(20 * time.Millisecond) // it waits for the same look
+		goOn()
+		must.True(t, (<-one).forMemory)
+		must.ErrorIs(t, <-two, errSlowClues)
+		c, err := h.clues(id, second)
+		must.NoError(t, err)
+		must.False(t, c.forMemory)
+	})
 }

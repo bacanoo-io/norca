@@ -283,7 +283,7 @@ func TestPool_WaitingForAConnectionHasALimit(t *testing.T) {
 		release := d.hang(proc(callState))
 		var wg sync.WaitGroup
 		for range poolSize {
-			wg.Go(func() { must.NoError(t, p.powerOff(t.Context(), state("a"))) })
+			wg.Go(func() { must.NoError(t, p.do(t.Context(), limitPowerOff, false, state("a"), p.places)) })
 		}
 		synctest.Wait()
 		start := time.Now()
@@ -582,6 +582,56 @@ func TestPool_StartsLeaveAPlace(t *testing.T) {
 		must.NoError(t, p.powerOff(t.Context(), state("well")))
 		must.NoError(t, p.call(t.Context(), state("well")))
 		must.Eq(t, 0, time.Since(start))
+		release()
+		wg.Wait()
+	})
+}
+
+// QEMU does not end while its storage hangs, and the driver tries again for ever.
+func TestPool_PowerOffsLeaveAPlace(t *testing.T) {
+	bubble(t, func(t *testing.T, p *pool, d *daemon) {
+		defer d.hang(func(r request) bool { return r.proc == callState && r.guest != "well" })()
+		begin := time.Now()
+		var wg sync.WaitGroup
+		for range 20 {
+			wg.Go(func() {
+				for time.Since(begin) < 10*time.Minute {
+					must.Error(t, p.powerOff(t.Context(), state("hangs")))
+					time.Sleep(5 * time.Second)
+				}
+			})
+		}
+		synctest.Wait()
+		must.Len(t, 2, d.got(stateOf("hangs")))
+		for time.Since(begin) < 5*time.Minute {
+			start := time.Now()
+			must.NoError(t, p.call(t.Context(), state("well")))
+			must.NoError(t, p.start(t.Context(), state("well")))
+			must.NoError(t, p.shutdown(t.Context(), "well", state("well")))
+			must.Zero(t, time.Since(start))
+			time.Sleep(7 * time.Second)
+		}
+		wg.Wait()
+	})
+}
+
+// The same storage can hold up starts, guests and power offs.
+func TestPool_AllThatHangsLeavesAPlace(t *testing.T) {
+	bubble(t, func(t *testing.T, p *pool, d *daemon) {
+		release := d.hang(func(r request) bool { return r.proc == callState && r.guest != "well" })
+		var wg sync.WaitGroup
+		for i := range 5 {
+			wg.Go(func() { p.start(t.Context(), state("starts")) })
+			wg.Go(func() { p.guest(t.Context(), virt.VMID(fmt.Sprint(i)), state("silent")) })
+			wg.Go(func() { p.powerOff(t.Context(), state("hangs")) })
+		}
+		synctest.Wait()
+		for _, name := range []string{"starts", "silent", "hangs"} {
+			must.Len(t, 2, d.got(stateOf(name)), must.Sprint(name))
+		}
+		start := time.Now()
+		must.NoError(t, p.call(t.Context(), state("well")))
+		must.Zero(t, time.Since(start))
 		release()
 		wg.Wait()
 	})
@@ -1055,7 +1105,7 @@ func TestShutdown_NotAskedIsNoTry(t *testing.T) {
 		must.ErrorIs(t, p.guest(t.Context(), "a", state("a")), errMaybeDone)
 		var wg sync.WaitGroup
 		for range poolSize {
-			wg.Go(func() { p.powerOff(t.Context(), state("b")) })
+			wg.Go(func() { p.do(t.Context(), limitPowerOff, false, state("b"), p.places) })
 		}
 		synctest.Wait()
 		must.ErrorIs(t, p.shutdown(t.Context(), "a", state("a")), errNotAsked)
