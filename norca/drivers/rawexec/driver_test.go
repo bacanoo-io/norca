@@ -250,26 +250,14 @@ func TestRawExecDriver_StartWaitRecoverWaitStop(t *testing.T) {
 	handle, _, err := harness.StartTask(task)
 	require.NoError(err)
 
-	ch, err := harness.WaitTask(context.Background(), task.ID)
-	require.NoError(err)
-
-	var waitDone bool
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		result := <-ch
-		require.Error(result.Err)
-		waitDone = true
-	}()
-
 	originalStatus, err := d.InspectTask(task.ID)
 	require.NoError(err)
 
+	// The question goes to the driver in the background, so the task is taken away before it
 	d.tasks.Delete(task.ID)
-
-	wg.Wait()
-	require.True(waitDone)
+	ch, err := harness.WaitTask(context.Background(), task.ID)
+	require.NoError(err)
+	require.Error(exitResult(t, ch).Err)
 	_, err = d.InspectTask(task.ID)
 	require.Equal(drivers.ErrTaskNotFound, err)
 
@@ -283,22 +271,25 @@ func TestRawExecDriver_StartWaitRecoverWaitStop(t *testing.T) {
 	ch, err = harness.WaitTask(context.Background(), task.ID)
 	require.NoError(err)
 
-	wg.Add(1)
-	waitDone = false
-	go func() {
-		defer wg.Done()
-		result := <-ch
-		require.NoError(result.Err)
-		require.NotZero(result.ExitCode)
-		require.Equal(9, result.Signal)
-		waitDone = true
-	}()
-
 	time.Sleep(300 * time.Millisecond)
 	require.NoError(d.StopTask(task.ID, 0, "SIGKILL"))
-	wg.Wait()
+	result := exitResult(t, ch)
+	require.NoError(result.Err)
+	require.NotZero(result.ExitCode)
+	require.Equal(9, result.Signal)
 	require.NoError(d.DestroyTask(task.ID, false))
-	require.True(waitDone)
+}
+
+// exitResult returns the answer to a WaitTask.
+func exitResult(t *testing.T, ch <-chan *drivers.ExitResult) *drivers.ExitResult {
+	t.Helper()
+	select {
+	case result := <-ch:
+		return result
+	case <-time.After(30 * time.Second):
+		t.Fatal("no answer of the driver")
+		return nil
+	}
 }
 
 func TestRawExecDriver_Start_Wait_AllocDir(t *testing.T) {

@@ -6,8 +6,9 @@ package mock
 
 import (
 	"context"
+	"io"
 	"os"
-	"sync"
+	"runtime"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/client/allocdir"
+	"github.com/bacanoo-io/norca/norca/client/lib/fifo"
 	"github.com/bacanoo-io/norca/norca/client/taskenv"
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/helper/testtask"
@@ -67,26 +69,14 @@ func TestMockDriver_StartWaitRecoverWaitStop(t *testing.T) {
 	handle, _, err := harness.StartTask(task)
 	must.NoError(t, err)
 
-	ch, err := harness.WaitTask(context.Background(), task.ID)
-	must.NoError(t, err)
-
-	var waitDone bool
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		result := <-ch
-		must.Error(t, result.Err)
-		waitDone = true
-	}()
-
 	originalStatus, err := d.InspectTask(task.ID)
 	must.NoError(t, err)
 
+	// The question goes to the driver in the background, so the task is taken away before it
 	d.tasks.Delete(task.ID)
-
-	wg.Wait()
-	must.True(t, waitDone)
+	ch, err := harness.WaitTask(context.Background(), task.ID)
+	must.NoError(t, err)
+	must.Error(t, exitResult(t, ch).Err)
 	_, err = d.InspectTask(task.ID)
 	must.Eq(t, drivers.ErrTaskNotFound, err)
 
@@ -112,21 +102,104 @@ func TestMockDriver_StartWaitRecoverWaitStop(t *testing.T) {
 	ch, err = harness.WaitTask(context.Background(), task.ID)
 	must.NoError(t, err)
 
-	wg.Add(1)
-	waitDone = false
-	go func() {
-		defer wg.Done()
-		result := <-ch
-		must.NoError(t, result.Err)
-		must.Zero(t, result.ExitCode)
-		waitDone = true
-	}()
-
 	time.Sleep(300 * time.Millisecond)
 	must.NoError(t, d.StopTask(task.ID, 0, "SIGKILL"))
-	wg.Wait()
+	result := exitResult(t, ch)
+	must.NoError(t, result.Err)
+	must.Zero(t, result.ExitCode)
 	must.NoError(t, d.DestroyTask(task.ID, false))
-	must.True(t, waitDone)
+}
+
+// exitResult returns the answer to a WaitTask.
+func exitResult(t *testing.T, ch <-chan *drivers.ExitResult) *drivers.ExitResult {
+	t.Helper()
+	select {
+	case result := <-ch:
+		return result
+	case <-time.After(30 * time.Second):
+		t.Fatal("no answer of the driver")
+		return nil
+	}
+}
+
+// A task with kill_after goes on for that time when it is stopped, also after the client has
+// restarted.
+func TestMockDriver_KillAfter(t *testing.T) {
+	ci.Parallel(t)
+	const killAfter = 300 * time.Millisecond
+	for _, tc := range []struct {
+		name      string
+		config    TaskConfig
+		recovered bool
+		least     time.Duration
+	}{
+		{name: "goes on", config: TaskConfig{Command: Command{RunFor: "1h"}, KillAfter: killAfter.String()}, least: killAfter},
+		{name: "recovered", config: TaskConfig{Command: Command{RunFor: "1h"}, KillAfter: killAfter.String()}, recovered: true, least: killAfter},
+		{name: "ends before", config: TaskConfig{Command: Command{RunFor: "100ms"}, KillAfter: "1h"}},
+		{name: "none", config: TaskConfig{Command: Command{RunFor: "1h"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ci.Parallel(t)
+			d := NewMockDriver(t.Context(), testlog.HCLogger(t)).(*Driver)
+			task := &drivers.TaskConfig{ID: "web", Name: "web"}
+			task.StdoutPath, task.StderrPath = discard(t), discard(t)
+			must.NoError(t, task.EncodeConcreteDriverConfig(&tc.config))
+			handle, _, err := d.StartTask(task)
+			must.NoError(t, err)
+			if tc.recovered {
+				first, _ := d.tasks.Get(task.ID)
+				defer first.kill()
+				d.tasks.Delete(task.ID)
+				handle = handle.Copy()
+				handle.Config.StdoutPath, handle.Config.StderrPath = discard(t), discard(t)
+				must.NoError(t, d.RecoverTask(handle))
+			}
+
+			ended, err := d.WaitTask(t.Context(), task.ID)
+			must.NoError(t, err)
+			stop := time.Now()
+			must.NoError(t, d.StopTask(task.ID, 0, ""))
+			must.NoError(t, exitResult(t, ended).Err)
+			must.GreaterEq(t, tc.least, time.Since(stop))
+		})
+	}
+}
+
+// discard returns the path of a log that nobody keeps.
+func discard(t *testing.T) string {
+	t.Helper()
+	if runtime.GOOS != "windows" {
+		return os.DevNull
+	}
+	path := "//./pipe/" + uuid.Generate()
+	open, err := fifo.CreateAndRead(path)
+	must.NoError(t, err)
+	go func() {
+		if r, err := open(); err == nil {
+			_, _ = io.Copy(io.Discard, r)
+			_ = r.Close()
+		}
+	}()
+	return path
+}
+
+// A time of the task that is none is an error at the start, and not a time of 0.
+func TestMockDriver_WrongTimes(t *testing.T) {
+	ci.Parallel(t)
+	for name, config := range map[string]*TaskConfig{
+		"run_for":           {Command: Command{RunFor: "soon"}},
+		"start_block_for":   {StartBlockFor: "soon"},
+		"plugin_exit_after": {PluginExitAfter: "soon"},
+		"kill_after":        {KillAfter: "soon"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := NewMockDriver(t.Context(), testlog.HCLogger(t))
+			task := &drivers.TaskConfig{ID: "web", Name: "web", StdoutPath: os.DevNull, StderrPath: os.DevNull}
+			must.NoError(t, task.EncodeConcreteDriverConfig(config))
+			_, _, err := d.StartTask(task)
+			must.ErrorContains(t, err, name+" soon not a valid duration")
+		})
+	}
 }
 
 func mkTestAllocDir(t *testing.T, h *dtestutil.DriverHarness, logger hclog.Logger, tc *drivers.TaskConfig) func() {

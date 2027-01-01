@@ -438,6 +438,10 @@ func parseDriverConfig(cfg *drivers.TaskConfig) (*TaskConfig, error) {
 		return nil, fmt.Errorf("plugin_exit_after %v not a valid duration: %v", driverConfig.PluginExitAfter, err)
 	}
 
+	if driverConfig.killAfterDuration, err = parseDuration(driverConfig.KillAfter); err != nil {
+		return nil, fmt.Errorf("kill_after %v not a valid duration: %v", driverConfig.KillAfter, err)
+	}
+
 	if err = driverConfig.parseDurations(); err != nil {
 		return nil, err
 	}

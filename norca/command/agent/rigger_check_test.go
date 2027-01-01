@@ -57,6 +57,15 @@ func TestHTTP_RiggerStackCheck(t *testing.T) {
 			return results
 		}
 
+		// The leader creates the global registry after its election. That
+		// changes the evaluation once, so a stack that was applied before
+		// is to be sent again.
+		must.Wait(t, wait.InitialSuccess(wait.ErrorFunc(func() error {
+			_, _, err := client.Rigger().Registry(api.RiggerGlobalRegistry, nil)
+
+			return err
+		}), wait.Timeout(30*time.Second), wait.Gap(50*time.Millisecond)))
+
 		// The kinds of Rigger are registered by the leader after its
 		// election.
 		req := &api.RiggerStackRequest{Files: pkg.Archive}
