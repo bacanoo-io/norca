@@ -148,6 +148,66 @@ func TestEvalBroker_KeepsOneThatIsNeeded(t *testing.T) {
 	}
 }
 
+// TestLeader_CancelsWhatTheStateHas: the evaluations that the broker does not need any more are
+// cancelled in the state. Those of the core scheduler are not there, and one that has ended keeps
+// how it ended. Neither holds up the others.
+func TestLeader_CancelsWhatTheStateHas(t *testing.T) {
+	ci.Parallel(t)
+	s, cleanup := TestServer(t, func(c *Config) {
+		c.NumSchedulers = 0
+		c.EvalReapCancelableInterval = time.Hour
+	})
+	t.Cleanup(cleanup)
+	testutil.WaitForLeader(t, s.RPC)
+	w := &waitServer{t: t, s: s}
+
+	// drop gives the broker three evaluations of a job. It works on the first one, and then
+	// one of the others is enough.
+	drop := func(evals []*structs.Evaluation) {
+		t.Helper()
+		for _, e := range evals {
+			s.evalBroker.Enqueue(e)
+		}
+		eval, token, err := s.evalBroker.Dequeue([]string{evals[0].Type}, 10*time.Second)
+		must.NoError(t, err)
+		must.Eq(t, evals[0].ID, eval.ID)
+		must.NoError(t, s.evalBroker.Ack(eval.ID, token))
+	}
+	var core, ordinary []*structs.Evaluation
+	for range 3 {
+		core = append(core, s.coreJobEval(structs.CoreJobEvalGC, 1))
+		eval := mock.Eval()
+		eval.JobID = "job"
+		w.apply(structs.EvalUpdateRequestType, &structs.EvalUpdateRequest{Evals: []*structs.Evaluation{eval}})
+		ordinary = append(ordinary, eval)
+	}
+	ended := mock.Eval()
+	ended.Status, ended.StatusDescription = structs.EvalStatusComplete, "the end"
+	w.apply(structs.EvalUpdateRequestType, &structs.EvalUpdateRequest{Evals: []*structs.Evaluation{ended}})
+	before := ended.Copy()
+	before.Status = structs.EvalStatusBlocked
+	s.evalBroker.l.Lock()
+	s.evalBroker.cancelable = append(s.evalBroker.cancelable, before)
+	s.evalBroker.l.Unlock()
+
+	drop(core)
+	drop(ordinary)
+	must.NoError(t, cancelCancelableEvals(s))
+	status := func(id string) string {
+		eval, err := s.State().EvalByID(nil, id)
+		must.NoError(t, err)
+		if eval == nil {
+			return "not there"
+		}
+		return eval.Status + " " + eval.StatusDescription
+	}
+	must.Eq(t, "canceled canceled after more recent eval was processed", status(ordinary[1].ID))
+	must.Eq(t, "complete the end", status(ended.ID))
+	for _, e := range core {
+		must.Eq(t, "not there", status(e.ID))
+	}
+}
+
 // TestLeader_ReapFailedEval_AfterPause: a pause of the broker does not end the work on the
 // evaluations that failed too often. Such a one holds up each later evaluation of its job.
 func TestLeader_ReapFailedEval_AfterPause(t *testing.T) {

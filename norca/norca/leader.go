@@ -1069,16 +1069,25 @@ func cancelCancelableEvals(srv *Server) error {
 	// We *can* send larger raft logs but rough benchmarks show that a smaller
 	// page size strikes a balance between throughput and time we block the FSM
 	// apply for other operations
-	cancelable := srv.evalBroker.Cancelable(cancelableEvalsBatchSize)
-	if len(cancelable) > 0 {
-		for i, eval := range cancelable {
-			eval = eval.Copy()
-			eval.Status = structs.EvalStatusCancelled
-			eval.StatusDescription = cancelDesc
-			eval.UpdateModifyTime()
-			cancelable[i] = eval
+	dropped := srv.evalBroker.Cancelable(cancelableEvalsBatchSize)
+	cancelable := make([]*structs.Evaluation, 0, len(dropped))
+	for _, eval := range dropped {
+		// The evaluations of the core scheduler are not in the state, which refuses them and
+		// all that come with them. One that has ended keeps how it ended.
+		stored, err := srv.fsm.State().EvalByID(nil, eval.ID)
+		if err != nil {
+			return err
 		}
-
+		if stored == nil || stored.TerminalStatus() {
+			continue
+		}
+		eval = stored.Copy()
+		eval.Status = structs.EvalStatusCancelled
+		eval.StatusDescription = cancelDesc
+		eval.UpdateModifyTime()
+		cancelable = append(cancelable, eval)
+	}
+	if len(cancelable) > 0 {
 		update := &structs.EvalUpdateRequest{
 			Evals:        cancelable,
 			WriteRequest: structs.WriteRequest{Region: srv.Region()},
