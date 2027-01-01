@@ -645,10 +645,11 @@ func (b *EvalBroker) Ack(evalID, token string) error {
 	// Check if there are any pending evaluations
 	if pending := b.pending[namespacedID]; len(pending) != 0 {
 
-		// Any pending evaluations with ModifyIndexes older than the just-ack'd
-		// evaluation are no longer useful, so it's safe to drop them.
+		// One further evaluation looks at the whole job again, with all that the
+		// state has by then. So the others are not needed beside it.
 		cancelable := pending.MarkForCancel()
 		for _, eval := range cancelable {
+			delete(b.evals, eval.ID)
 			delete(b.traceParents, eval.ID)
 		}
 		b.cancelable = append(b.cancelable, cancelable...)
@@ -1048,7 +1049,24 @@ func (p PendingEvaluations) Len() int {
 // Less is for the sorting interface. We flip the check
 // so that the "min" in the min-heap is the element with the
 // highest priority or highest modify index
+//
+// The first one is the only one that stays (MarkForCancel), so it has to be one that a new leader
+// takes up too. That is one that is pending: nobody ends it in the state while it waits here. One
+// that the tracker woke is still a blocked one there, which does not know of a change of the job
+// that came later. It can also have ended there by now, without a word to the broker. So it is
+// the last choice, whatever its priority is. Of two such ones the one that saw more of the state
+// is first, as in the tracker: when the state ends the blocked ones of a job, it ends all that
+// are there, so one that ended is always the older one.
 func (p PendingEvaluations) Less(i, j int) bool {
+	woken := p[i].Status == structs.EvalStatusBlocked
+	if woken != (p[j].Status == structs.EvalStatusBlocked) {
+		return !woken
+	}
+	if woken {
+		if a, b := latestEvalIndex(p[i]), latestEvalIndex(p[j]); a != b {
+			return a > b
+		}
+	}
 	if p[i].Priority != p[j].Priority {
 		return !(p[i].Priority < p[j].Priority)
 	}

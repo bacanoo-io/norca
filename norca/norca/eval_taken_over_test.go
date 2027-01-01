@@ -35,10 +35,14 @@ func newStepServer(t *testing.T) *stepServer {
 	t.Cleanup(cleanup)
 	testutil.WaitForLeader(t, s.RPC)
 	w := newWorker(s.shutdownCtx, s, getSchedulerWorkerPoolArgsFromConfigLocked(s.config).Copy())
+	return &stepServer{waitServer: &waitServer{t: t, s: s}, w: w, job: stepJob()}
+}
+
+func stepJob() *structs.Job {
 	job := mock.MinJob()
 	job.Priority = structs.JobDefaultPriority
 	job.TaskGroups[0].Tasks[0].Resources.CPU = 3000
-	return &stepServer{waitServer: &waitServer{t: t, s: s}, w: w, job: job}
+	return job
 }
 
 // scaled returns the job with another count.
@@ -102,9 +106,18 @@ func (p *stepServer) placed() int {
 
 // wokenAndCancelled returns the evaluation of work that waited for a node. A node came while
 // another evaluation of the job was with the worker, and that one placed everything. So the state
-// has cancelled the first one, and the worker has it now. meanwhile runs while the worker has the
-// other one, which does not see it.
-func (p *stepServer) wokenAndCancelled(meanwhile func()) (*structs.Evaluation, string) {
+// has cancelled the first one, and the worker has it now.
+func (p *stepServer) wokenAndCancelled() (*structs.Evaluation, string) {
+	p.t.Helper()
+	waiting := p.cancelWoken(func() {})
+	eval, token := p.take()
+	must.Eq(p.t, waiting, eval.ID)
+	return eval, token
+}
+
+// cancelWoken is wokenAndCancelled before the worker takes the cancelled one. It returns its ID.
+// meanwhile runs while the worker has the other one, which does not see it.
+func (p *stepServer) cancelWoken(meanwhile func()) string {
 	p.t.Helper()
 	testRegisterNode(p.t, p.s, mock.Node())
 	p.register(p.scaled(2))
@@ -123,10 +136,7 @@ func (p *stepServer) wokenAndCancelled(meanwhile func()) (*structs.Evaluation, s
 	must.NoError(p.t, p.w.invokeScheduler(snap, other, token))
 	must.NoError(p.t, p.s.evalBroker.Ack(other.ID, token))
 	must.Eq(p.t, structs.EvalStatusCancelled, p.status(waiting.ID))
-
-	eval, token := p.take()
-	must.Eq(p.t, waiting.ID, eval.ID)
-	return eval, token
+	return waiting.ID
 }
 
 // everythingFits lets nodes come for the count, and asserts that the work that waits is placed.
@@ -157,7 +167,7 @@ func TestWorker_CancelledEvalIsDone(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := newStepServer(t)
-			eval, token := p.wokenAndCancelled(func() {})
+			eval, token := p.wokenAndCancelled()
 			job := p.scaled(4)
 			change(job)
 			p.register(job)
@@ -178,40 +188,20 @@ func TestWorker_CancelledEvalIsDone(t *testing.T) {
 func TestWorker_CancelledEvalIsNeeded(t *testing.T) {
 	ci.Parallel(t)
 
-	t.Run("the next one comes late", func(t *testing.T) {
-		p := newStepServer(t)
-		eval, token := p.wokenAndCancelled(func() {})
-		p.apply(structs.JobRegisterRequestType, &structs.JobRegisterRequest{
-			Job: p.scaled(4), WriteRequest: structs.WriteRequest{Namespace: p.job.Namespace}})
-		must.ErrorContains(t, p.process(eval, token), "evaluation not blocked")
-		must.NoError(t, p.s.evalBroker.Nack(eval.ID, token))
+	p := newStepServer(t)
+	eval, token := p.wokenAndCancelled()
+	p.apply(structs.JobRegisterRequestType, &structs.JobRegisterRequest{
+		Job: p.scaled(4), WriteRequest: structs.WriteRequest{Namespace: p.job.Namespace}})
+	must.ErrorContains(t, p.process(eval, token), "evaluation not blocked")
+	must.NoError(t, p.s.evalBroker.Nack(eval.ID, token))
 
-		again, token := p.take()
-		must.Eq(t, eval.ID, again.ID)
-		p.register(p.scaled(4))
-		must.NoError(t, p.process(again, token))
-		must.NoError(t, p.s.evalBroker.Ack(again.ID, token))
-		p.next()
-		p.everythingFits(4)
-	})
-
-	// Of those that wait the broker keeps the one with the highest priority. The other one is
-	// still pending in the state then, but nobody works on it.
-	t.Run("the next one was dropped", func(t *testing.T) {
-		p := newStepServer(t)
-		var dropped string
-		eval, token := p.wokenAndCancelled(func() {
-			job := p.scaled(4)
-			job.Priority = p.job.Priority - 10
-			resp := &structs.JobRegisterResponse{}
-			must.NoError(t, p.s.RPC("Job.Register", &structs.JobRegisterRequest{Job: job,
-				WriteRequest: structs.WriteRequest{Region: "global", Namespace: job.Namespace}}, resp))
-			dropped = resp.EvalID
-		})
-		must.False(t, p.s.evalBroker.HasNext(p.job.Namespace, p.job.ID))
-		must.Eq(t, structs.EvalStatusPending, p.status(dropped))
-		must.ErrorContains(t, p.process(eval, token), "evaluation not blocked")
-	})
+	again, token := p.take()
+	must.Eq(t, eval.ID, again.ID)
+	p.register(p.scaled(4))
+	must.NoError(t, p.process(again, token))
+	must.NoError(t, p.s.evalBroker.Ack(again.ID, token))
+	p.next()
+	p.everythingFits(4)
 }
 
 // TestEvalEndpoint_TakenOver: only an evaluation that ended well or was cancelled is taken over, and
