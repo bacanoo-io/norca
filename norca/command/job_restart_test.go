@@ -816,8 +816,8 @@ func TestJobRestartCommand_Run_system_standingFailure(t *testing.T) {
 }
 
 // TestJobRestartCommand_Run_system_staticPort: the allocation that is stopped holds its
-// port until its task has ended. The evaluations before that find no place for the
-// replacement, which is no failure yet.
+// port until its task has ended. Its replacement is placed at once and starts after that,
+// and the command waits for it.
 func TestJobRestartCommand_Run_system_staticPort(t *testing.T) {
 	ci.Parallel(t)
 	srv, client, url := testServer(t, true, nil)
@@ -825,7 +825,7 @@ func TestJobRestartCommand_Run_system_staticPort(t *testing.T) {
 	waitForNodes(t, client)
 
 	group := api.NewTaskGroup("group", 1).
-		AddTask(api.NewTask("task", "mock_driver").SetConfig("run_for", "10m").SetConfig("kill_after", "2s"))
+		AddTask(api.NewTask("task", "mock_driver").SetConfig("run_for", "10m").SetConfig("kill_after", "1s"))
 	group.Networks = []*api.NetworkResource{{ReservedPorts: []api.Port{{Label: "web", Value: 21345}}}}
 	job := api.NewSystemJob("sys", "sys", "global", 50).AddDatacenter("dc1").AddTaskGroup(group)
 	_, _, err := client.Jobs().Register(job, nil)
@@ -848,7 +848,13 @@ func TestJobRestartCommand_Run_system_staticPort(t *testing.T) {
 	cmd := &JobRestartCommand{Meta: Meta{Ui: ui}}
 	code := cmd.Run([]string{"-address", url, "-yes", "-reschedule", "sys"})
 	must.Zero(t, code, must.Sprintf("stdout: %s\nstderr: %s", ui.OutputWriter.String(), ui.ErrorWriter.String()))
-	waitAllocsRescheduled(t, client, map[string]bool{stopped: true})
+	old := waitAllocsRescheduled(t, client, map[string]bool{stopped: true})[0]
+	next, _, err := client.Allocations().Info(old.NextAllocation, nil)
+	must.NoError(t, err)
+	must.Eq(t, api.AllocClientStatusRunning, next.ClientStatus)
+	must.Eq(t, api.AllocClientStatusComplete, old.ClientStatus)
+	must.False(t, next.TaskStates["task"].StartedAt.Before(old.TaskStates["task"].FinishedAt),
+		must.Sprint("the replacement started beside the stopped allocation"))
 }
 
 // TestJobRestartCommand_Run_neverReplaced: before the restart, or while the stopped
@@ -1040,6 +1046,7 @@ func TestJobRestartCommand_Run_largeBatch(t *testing.T) {
 	cmd := &JobRestartCommand{Meta: Meta{Ui: &cli.ConcurrentUi{Ui: ui}}}
 	code := cmd.Run([]string{"-address", url, "-yes", "-reschedule", "-batch-size", fmt.Sprint(count), "test"})
 	must.Zero(t, code, must.Sprint(ui.ErrorWriter.String()))
+	must.Eq(t, "", ui.ErrorWriter.String(), must.Sprint("the agent refused a connection"))
 }
 
 // TestJobRestartCommand_monitorSystemPlacement_laterEvaluation: an evaluation that is due

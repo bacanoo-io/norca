@@ -55,7 +55,11 @@ func TestAllocRunner_StoppedAllocHasNoHealth(t *testing.T) {
 	must.NoError(t, err)
 	go ar.Run()
 	defer destroy(ar)
-	WaitForClientState(t, ar, structs.AllocClientStatusRunning)
+	// A task that did not start yet ends at once
+	waitForCheck(t, "both tasks run", func() bool {
+		states := ar.AllocState().TaskStates
+		return len(states) == 2 && states["web"].State == structs.TaskStateRunning && states["slow"].State == structs.TaskStateRunning
+	})
 
 	stop := ar.Alloc().Copy()
 	stop.DesiredStatus = structs.AllocDesiredStatusStop
