@@ -539,7 +539,7 @@ func (s *Server) updateBusRoutes() {
 func (s *Server) busRevalidateLoop() {
 	ticker := time.NewTicker(busRevalidateInterval)
 	defer ticker.Stop()
-	var lastIndex uint64
+	var last busAuth
 	lastFull := time.Now()
 	for {
 		select {
@@ -547,11 +547,11 @@ func (s *Server) busRevalidateLoop() {
 			return
 		case <-ticker.C:
 		}
-		index := busAuthIndex(s.fsm.State())
-		if index == lastIndex && time.Since(lastFull) < busRevalidateFullInterval {
+		now := busAuthOf(s.fsm.State())
+		if now == last && time.Since(lastFull) < busRevalidateFullInterval {
 			continue
 		}
-		lastIndex, lastFull = index, time.Now()
+		last, lastFull = now, time.Now()
 		s.bus.Revalidate()
 		// Norca: the leader removes the change data capture consumers whose
 		// reader lost its right (cdc.go).
@@ -560,6 +560,15 @@ func (s *Server) busRevalidateLoop() {
 		}
 	}
 }
+
+// busAuth changes when something that the bus authentication depends on can have changed.
+// The index alone does not say it: a restored state can have the same one.
+type busAuth struct {
+	store *state.StateStore
+	index uint64
+}
+
+func busAuthOf(st *state.StateStore) busAuth { return busAuth{store: st, index: busAuthIndex(st)} }
 
 // busAuthIndex is the highest index of the tables the bus authentication
 // depends on. Allocations count for the workload identities: a connection

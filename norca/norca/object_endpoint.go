@@ -54,10 +54,13 @@ type objectRegistry struct {
 	schemas map[string]*compiledObjectSchema
 }
 
+// compiledObjectSchema is the schema of a kind as long as its text is the same. The
+// modify index of the kind does not say that: a restored state can have another
+// schema at the same one.
 type compiledObjectSchema struct {
-	modifyIndex uint64
-	schema      *objectschema.Schema
-	err         error
+	text   string
+	schema *objectschema.Schema
+	err    error
 }
 
 func newObjectRegistry() (*objectRegistry, error) {
@@ -94,13 +97,13 @@ func (r *objectRegistry) schema(kind *structs.ObjectKind) (*objectschema.Schema,
 	r.lock.Lock()
 	cached, ok := r.schemas[key]
 	r.lock.Unlock()
-	if ok && cached.modifyIndex == kind.ModifyIndex {
+	if ok && cached.text == kind.Schema {
 		return cached.schema, cached.err
 	}
 
 	schema, err := objectschema.Compile(kind.Group, kind.Kind, kind.Schema)
 	r.lock.Lock()
-	r.schemas[key] = &compiledObjectSchema{modifyIndex: kind.ModifyIndex, schema: schema, err: err}
+	r.schemas[key] = &compiledObjectSchema{text: kind.Schema, schema: schema, err: err}
 	r.lock.Unlock()
 	return schema, err
 }

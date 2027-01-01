@@ -1066,6 +1066,35 @@ func TestACLPolicyListHash(t *testing.T) {
 	assert.NotEqual(t, h4, h5)
 }
 
+// Another state can have another policy under the same name and index.
+func TestCompileACLObject_SameNameAndIndex(t *testing.T) {
+	ci.Parallel(t)
+	policy := func(access string) *ACLPolicy {
+		return &ACLPolicy{Name: "ops", Rules: fmt.Sprintf(`node { policy = %q }`, access), CreateIndex: 10, ModifyIndex: 20}
+	}
+	for name, prepare := range map[string]func(*ACLPolicy){
+		"with a hash":    func(p *ACLPolicy) { p.SetHash() },
+		"without a hash": func(*ACLPolicy) {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cache := NewACLCache[*acl.ACL](10)
+			compile := func(access string) *acl.ACL {
+				p := policy(access)
+				prepare(p)
+				aclObj, err := CompileACLObject(cache, []*ACLPolicy{p})
+				must.NoError(t, err)
+				return aclObj
+			}
+			before := compile("write")
+			must.True(t, before.AllowNodeWrite())
+			after := compile("read")
+			must.False(t, after.AllowNodeWrite())
+			must.True(t, after.AllowNodeRead())
+			must.True(t, before == compile("write"), must.Sprint("the same policy is not compiled again"))
+		})
+	}
+}
+
 func TestCompileACLObject(t *testing.T) {
 	ci.Parallel(t)
 

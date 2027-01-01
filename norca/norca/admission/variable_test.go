@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 
@@ -228,14 +229,15 @@ func TestSchemaCache(t *testing.T) {
 
 	c := NewSchemaCache()
 	items := map[string]string{"schema": `{"required": ["a"]}`}
-	s1, err := c.Schema("default", "crd-schema/g/k", 5, items)
+	s1, err := c.Schema("default", "crd-schema/g/k", items)
 	must.NoError(t, err)
-	s2, err := c.Schema("default", "crd-schema/g/k", 5, map[string]string{"schema": "ignored, cached"})
+	s2, err := c.Schema("default", "crd-schema/g/k", maps.Clone(items))
 	must.NoError(t, err)
 	must.True(t, s1 == s2)
 
-	// A new modify index recompiles.
-	_, err = c.Schema("default", "crd-schema/g/k", 6, map[string]string{"schema": "{"})
+	// Other items compile again, also at the modify index of before: another
+	// state can have them there.
+	_, err = c.Schema("default", "crd-schema/g/k", map[string]string{"schema": "{"})
 	must.Error(t, err)
 }
 

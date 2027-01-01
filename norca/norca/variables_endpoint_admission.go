@@ -307,7 +307,7 @@ func (va *variableAdmission) checkSchema() (error, error) {
 	if schemaVar == nil {
 		return nil, nil
 	}
-	schema, err := va.sv.srv.admission.schemas.Schema(va.namespace, schemaPath, schemaVar.ModifyIndex, schemaVar.Items)
+	schema, err := va.sv.srv.admission.schemas.Schema(va.namespace, schemaPath, schemaVar.Items)
 	if err != nil {
 		return fmt.Errorf("schema %q is invalid: %v", schemaPath, err), nil
 	}
