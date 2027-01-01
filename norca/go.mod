@@ -406,7 +406,7 @@ require (
 	kernel.org/pub/linux/libs/security/libcap/psx v1.2.70 // indirect
 )
 
-replace github.com/hashicorp/raft => github.com/bacanoo-io/raft v1.8.0-norca.2
+replace github.com/hashicorp/raft => github.com/bacanoo-io/raft v1.8.0-norca.3
 
 // The badger fork is v4.9.6 with the changes of its NORCA.md: a full disk gives an
 // error instead of the end of the process, and a sync reaches the disk on Windows. A
