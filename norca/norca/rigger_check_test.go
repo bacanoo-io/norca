@@ -76,6 +76,13 @@ func newCheckTest(t *testing.T) *checkTest {
 
 	r := newRegistryTestWith(t, func(c *Config) { c.ReleaseFromRendered = releaseFromRenderedJSON })
 
+	// Each registry is part of the evaluation, also the one that the leader creates.
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
+		obj, err := r.s.State().CustomObjectByName(nil, structs.RiggerObjectGroup, structs.RiggerRegistryKind, "", structs.RiggerGlobalRegistry)
+
+		return err == nil && obj != nil
+	}), wait.Timeout(30*time.Second), wait.Gap(20*time.Millisecond)), must.Sprint("the registry global is created"))
+
 	return &checkTest{t: t, r: r, files: pkg.Archive}
 }
 
