@@ -285,42 +285,119 @@ func TestUpdateMirror_OtherRuns(t *testing.T) {
 	t.Run("clones at the same time", func(t *testing.T) {
 		t.Parallel()
 
-		src, _, second := testRepo(t)
-		cache := t.TempDir()
-
-		const runs = 8
-
-		errs := make(chan error, runs)
-		mirror := New(cache).mirrorDir(src)
-
-		for range runs {
-			go func() {
-				// A fetcher of its own is a run of its own: no lock is shared.
-				_, err := New(cache).updateMirror(t.Context(), src, mirror, nil)
-				errs <- err
-			}()
-		}
-
-		for range runs {
-			if err := <-errs; err != nil {
-				t.Errorf("a clone beside another = %v", err)
-			}
-		}
-
-		r, err := git.PlainOpen(mirror)
-		if err != nil {
-			t.Fatalf("the mirror after the clones: %v", err)
-		}
-
-		if commit, err := headCommit(r); err != nil || commit != second {
-			t.Errorf("the mirror after the clones has the head %s, %v; want %s", commit, err, second)
-		}
-
-		entries, err := os.ReadDir(filepath.Dir(mirror))
-		if err != nil || len(entries) != 1 {
-			t.Errorf("the clones left %d entries in the cache beside the mirror, %v", len(entries), err)
-		}
+		clonesAtTheSameTime(t)
 	})
+}
+
+// clonesAtTheSameTime clones one repository with many runs at once.
+func clonesAtTheSameTime(t *testing.T) {
+	t.Helper()
+
+	src, _, second := testRepo(t)
+	cache := t.TempDir()
+
+	const runs = 8
+
+	errs := make(chan error, runs)
+	mirror := New(cache).mirrorDir(src)
+
+	for range runs {
+		go func() {
+			// A fetcher of its own is a run of its own: no lock is shared.
+			_, err := New(cache).updateMirror(t.Context(), src, mirror, nil)
+			errs <- err
+		}()
+	}
+
+	for range runs {
+		if err := <-errs; err != nil {
+			t.Errorf("a clone beside another = %v", err)
+		}
+	}
+
+	r, err := git.PlainOpen(mirror)
+	if err != nil {
+		t.Fatalf("the mirror after the clones: %v", err)
+	}
+
+	if commit, err := headCommit(r); err != nil || commit != second {
+		t.Errorf("the mirror after the clones has the head %s, %v; want %s", commit, err, second)
+	}
+
+	entries, err := os.ReadDir(filepath.Dir(mirror))
+	if err != nil || len(entries) != 1 {
+		t.Errorf("the clones left %d entries in the cache beside the mirror, %v", len(entries), err)
+	}
+}
+
+// setRefs points references of the repository in src to a commit.
+func setRefs(t *testing.T, src string, names []plumbing.ReferenceName, commit string) {
+	t.Helper()
+
+	r, err := git.PlainOpen(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, name := range names {
+		if err := r.Storer.SetReference(plumbing.NewHashReference(name, plumbing.NewHash(commit))); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A fetch leaves the references alone that the origin has as before: another
+// run reads them meanwhile. It moves those that moved, also to a commit that
+// does not follow, and removes those that are gone.
+func TestUpdateMirror_References(t *testing.T) {
+	t.Parallel()
+
+	src, first, second := testRepo(t)
+	f := New(t.TempDir())
+	dir := f.mirrorDir(src)
+
+	if _, err := f.updateMirror(t.Context(), src, dir, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	moved := []plumbing.ReferenceName{plumbing.NewBranchReferenceName("moved"), plumbing.NewTagReferenceName("new/moved")}
+	setRefs(t, src, moved, second)
+
+	if _, err := f.updateMirror(t.Context(), src, dir, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	same := filepath.Join(dir, "refs", "tags", filepath.FromSlash(webTag))
+	old := time.Now().Add(-time.Hour).Truncate(time.Second)
+
+	if err := os.Chtimes(same, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	setRefs(t, src, moved, first)
+
+	if err := os.Remove(filepath.Join(src, ".git", "refs", "tags", "web", "v1.1.0")); err != nil {
+		t.Fatal(err)
+	}
+
+	r, err := f.updateMirror(t.Context(), src, dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if info, err := os.Stat(same); err != nil || !info.ModTime().Equal(old) {
+		t.Errorf("the fetch wrote a tag that did not move: %v", err)
+	}
+
+	for _, name := range moved {
+		if ref, err := r.Storer.Reference(name); err != nil || ref.Hash().String() != first {
+			t.Errorf("%s in the mirror = %v, %v, want %s", name, ref, err, first)
+		}
+	}
+
+	if _, err := tagCommit(r, "web/v1.1.0"); !errors.Is(err, errNoTag) {
+		t.Errorf("a tag that the origin removed = %v, want none", err)
+	}
 }
 
 // The credentials of the host become the authentication of go-git: a

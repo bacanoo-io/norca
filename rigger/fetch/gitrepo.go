@@ -529,9 +529,12 @@ func fetchMirror(
 		return nil, err
 	}
 
+	// Without a plus in the refspec: go-git looks for what it prunes with the
+	// plus in the name, finds nothing at the origin, and removes each reference
+	// before it writes it again. Force does what the plus says.
 	err = r.FetchContext(ctx, &git.FetchOptions{
 		RemoteName:   "origin",
-		RefSpecs:     []config.RefSpec{"+refs/*:refs/*"},
+		RefSpecs:     []config.RefSpec{"refs/*:refs/*"},
 		Auth:         auth,
 		Prune:        true,
 		Force:        true,
