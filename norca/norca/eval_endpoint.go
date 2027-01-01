@@ -325,6 +325,18 @@ func (e *Eval) Update(args *structs.EvalUpdateRequest,
 		return err
 	}
 
+	// A worker writes one that stays blocked before it gives it back to the tracker. One that is
+	// not needed any more does not come back to life by that.
+	if eval.Status == structs.EvalStatusBlocked {
+		stored, err := e.srv.fsm.State().EvalByID(nil, eval.ID)
+		if err != nil {
+			return err
+		}
+		if e.takenOver(stored) {
+			return nil
+		}
+	}
+
 	// Update via Raft
 	_, index, err := e.srv.raftApply(structs.EvalUpdateRequestType, args)
 	if err != nil {
@@ -405,8 +417,28 @@ func (e *Eval) Create(args *structs.EvalUpdateRequest,
 	return nil
 }
 
+// takenOver reports whether an outstanding evaluation that cannot place everything has nothing
+// left to do (Norca): it ended in the state while it was at the broker, as another evaluation of
+// its job placed everything, and a further one of the job is next. That one looks at the whole job
+// again, and waits for what it cannot place.
+//
+// Without a further one the work would wait for nothing. The broker knows that, and the state does
+// not: one that the broker dropped is pending there for some time, and so is one that is for later.
+// None that is done already counts, as it is older: the broker gives out one of a job at a time.
+func (e *Eval) takenOver(stored *structs.Evaluation) bool {
+	if stored == nil || stored.Status != structs.EvalStatusComplete && stored.Status != structs.EvalStatusCancelled {
+		return false
+	}
+	if !e.srv.evalBroker.HasNext(stored.Namespace, stored.JobID) {
+		return false
+	}
+	e.logger.Debug("evaluation does not block again, as the next one of its job takes over",
+		"eval_id", stored.ID, "job_id", stored.JobID, "namespace", stored.Namespace, "status", stored.Status)
+	return true
+}
+
 // Reblock is used to reinsert an existing blocked evaluation into the blocked
-// evaluation tracker.
+// evaluation tracker. One that is not needed any more stays out of it.
 func (e *Eval) Reblock(args *structs.EvalUpdateRequest, reply *structs.GenericResponse) error {
 
 	authErr := e.srv.Authenticate(e.ctx, args)
@@ -449,6 +481,9 @@ func (e *Eval) Reblock(args *structs.EvalUpdateRequest, reply *structs.GenericRe
 	}
 	if out == nil {
 		return fmt.Errorf("evaluation does not exist")
+	}
+	if e.takenOver(out) {
+		return nil
 	}
 	if out.Status != structs.EvalStatusBlocked {
 		return fmt.Errorf("evaluation not blocked")

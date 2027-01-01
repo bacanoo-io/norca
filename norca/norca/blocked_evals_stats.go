@@ -55,10 +55,11 @@ func (b *BlockedStats) Unblock(eval *structs.Evaluation) {
 	b.BlockedResources.Subtract(generateResourceStats(eval))
 }
 
-// prune deletes any key zero metric values older than the cutoff.
+// prune deletes any key zero metric values that are not newer than the cutoff. One of the same time
+// counts as old (Norca): the steps of a clock can be long, so that a write has the time of the next one.
 func (b *BlockedStats) prune(cutoff time.Time) {
 	shouldPrune := func(s BlockedResourcesSummary) bool {
-		return s.Timestamp.Before(cutoff) && s.IsZero()
+		return !s.Timestamp.After(cutoff) && s.IsZero()
 	}
 
 	for k, v := range b.BlockedResources.ByJob {

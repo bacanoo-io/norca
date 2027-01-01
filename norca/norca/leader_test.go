@@ -583,6 +583,10 @@ func TestLeader_PeriodicDispatcher_Restore_Evals(t *testing.T) {
 			Namespace: job.Namespace,
 		},
 	}
+
+	// The dispatcher of the server is off from here on. So it launches nothing by itself, and
+	// nobody else uses it when the test puts its own one in.
+	s1.periodicDispatcher.SetEnabled(false)
 	_, _, err := s1.raftApply(structs.JobRegisterRequestType, req)
 	if err != nil {
 		t.Fatalf("err: %v", err)
@@ -599,9 +603,6 @@ func TestLeader_PeriodicDispatcher_Restore_Evals(t *testing.T) {
 	}
 
 	s1.periodicDispatcher.dispatcher = md
-
-	// Flush the periodic dispatcher, ensuring that no evals will be created.
-	s1.periodicDispatcher.SetEnabled(false)
 
 	// Sleep till after the job should have been launched.
 	time.Sleep(3 * time.Second)
@@ -655,6 +656,10 @@ func TestLeader_PeriodicDispatcher_No_Overlaps_No_Running_Job(t *testing.T) {
 			Namespace: job.Namespace,
 		},
 	}
+
+	// The dispatcher of the server is off from here on. So it launches nothing by itself, and
+	// nobody else uses it when the test puts its own one in.
+	s1.periodicDispatcher.SetEnabled(false)
 	_, _, err := s1.raftApply(structs.JobRegisterRequestType, req)
 	must.NoError(t, err)
 
@@ -668,9 +673,6 @@ func TestLeader_PeriodicDispatcher_No_Overlaps_No_Running_Job(t *testing.T) {
 	}
 
 	s1.periodicDispatcher.dispatcher = md
-
-	// Flush the periodic dispatcher, ensuring that no evals will be created.
-	s1.periodicDispatcher.SetEnabled(false)
 
 	// Sleep till after the job should have been launched.
 	time.Sleep(3 * time.Second)
@@ -719,6 +721,10 @@ func TestLeader_PeriodicDispatcher_No_Overlaps_Running_Job(t *testing.T) {
 			Namespace: job.Namespace,
 		},
 	}
+
+	// The dispatcher of the server is off from here on. So it launches nothing by itself, and
+	// nobody else uses it when the test puts its own one in.
+	s1.periodicDispatcher.SetEnabled(false)
 	_, _, err := s1.raftApply(structs.JobRegisterRequestType, req)
 	must.NoError(t, err)
 
@@ -732,9 +738,6 @@ func TestLeader_PeriodicDispatcher_No_Overlaps_Running_Job(t *testing.T) {
 	}
 
 	s1.periodicDispatcher.dispatcher = md
-
-	// Flush the periodic dispatcher, ensuring that no evals will be created.
-	s1.periodicDispatcher.SetEnabled(false)
 
 	// Sleep till after the job should have been launched.
 	time.Sleep(3 * time.Second)
@@ -1369,6 +1372,7 @@ func TestLeader_TransitionsUpdateConsistencyRead(t *testing.T) {
 	require.False(t, s1.isReadyForConsistentReads())
 
 	ch := make(chan struct{})
+	defer close(ch) // the loops of the leader end with it
 	require.Nil(t, s1.establishLeadership(ch, s1.raft.CurrentTerm()))
 	require.True(t, s1.isReadyForConsistentReads())
 }
@@ -1752,7 +1756,9 @@ func TestLeader_FillClusterLineage(t *testing.T) {
 	must.NoError(t, err)
 	must.Eq(t, "", meta.Lineage)
 
-	must.NoError(t, s1.establishLeadership(make(chan struct{}), s1.raft.CurrentTerm()))
+	ch := make(chan struct{})
+	defer close(ch) // the loops of the leader end with it
+	must.NoError(t, s1.establishLeadership(ch, s1.raft.CurrentTerm()))
 	meta, err = s1.State().ClusterMetadata(nil)
 	must.NoError(t, err)
 	must.True(t, helper.IsUUID(meta.Lineage))

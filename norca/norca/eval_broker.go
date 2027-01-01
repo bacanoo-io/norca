@@ -577,6 +577,14 @@ func (b *EvalBroker) Outstanding(evalID string) (string, bool) {
 	return unack.Token, true
 }
 
+// HasNext reports whether the broker gives out a further evaluation of the job as soon as the
+// outstanding one is acknowledged (Norca). One that waits for its time does not count.
+func (b *EvalBroker) HasNext(namespace, jobID string) bool {
+	b.l.RLock()
+	defer b.l.RUnlock()
+	return len(b.pending[structs.NewNamespacedID(jobID, namespace)]) > 0
+}
+
 // OutstandingReset resets the Nack timer for the EvalID if the
 // token matches and the eval is outstanding
 func (b *EvalBroker) OutstandingReset(evalID, token string) error {
