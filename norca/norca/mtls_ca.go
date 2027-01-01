@@ -153,8 +153,9 @@ func defaultMTLSTrustDomain(region string) string {
 // mtlsSplitRoots splits the roots of the state into the active root of the
 // region, its prepared root (structs.MTLSRoot.IsPrepared), the other roots of
 // the region and the roots of other regions; the leader deletes the last
-// ones. Of several prepared roots, the one prepared first is returned and the
-// others are in local.
+// ones. Of several prepared roots, the one that the state had first is
+// returned and the others are in local: their times come from clocks, which can
+// give two the same time or the later one the earlier time.
 func mtlsSplitRoots(region string, roots []*structs.MTLSRoot) (active, prepared *structs.MTLSRoot, local, foreign []*structs.MTLSRoot) {
 	for _, root := range roots {
 		switch {
@@ -164,7 +165,7 @@ func mtlsSplitRoots(region string, roots []*structs.MTLSRoot) (active, prepared 
 			active = root
 		case root.IsPrepared() && prepared == nil:
 			prepared = root
-		case root.IsPrepared() && root.PreparedAt.Before(prepared.PreparedAt):
+		case root.IsPrepared() && root.CreateIndex < prepared.CreateIndex:
 			local = append(local, prepared)
 			prepared = root
 		default:
