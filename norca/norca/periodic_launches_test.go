@@ -4,6 +4,7 @@
 package norca
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -110,7 +111,9 @@ func TestFSM_PeriodicJob_TimeZoneOfASnapshot(t *testing.T) {
 // must not launch one that missed none.
 func TestLeader_PeriodicDispatcher_Restore_NotMissed(t *testing.T) {
 	ci.Parallel(t)
-	const hourly, yearly = "0 * * * *", "0 0 1 1 *"
+	const hourly = "0 * * * *"
+	// Half a year away. With a fixed day the test fails in the hours after it.
+	yearly := fmt.Sprintf("0 0 1 %d *", (int(time.Now().UTC().Month())+5)%12+1)
 	register := func(s *Server, job *structs.Job) {
 		job.SubmitTime = time.Now().UnixNano()
 		_, _, err := s.raftApply(structs.JobRegisterRequestType, &structs.JobRegisterRequest{
