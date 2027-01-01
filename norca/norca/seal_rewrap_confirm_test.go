@@ -196,8 +196,7 @@ func TestSealRewrap_ConfirmLeaderChange(t *testing.T) {
 			old := c.leader()
 			resp := proposeRewrap(t, old, structs.SealTypeShares)
 			moveLeadership(t, old)
-			waitForSeal(t, "another leader", func() bool { return !old.IsLeader() && c.leader() != old })
-			c.waitStable()
+			c.waitAnotherLeader(old)
 			if tc.keyring != nil {
 				confirmRefused(t, c.leader(), resp.RewrapID, "run the rewrap again")
 				resp = proposeRewrap(t, c.leader(), structs.SealTypeShares)
@@ -221,7 +220,7 @@ func TestSealRewrap_LeaderChangeAfterConfirm(t *testing.T) {
 	restore := loseEntryAnswer(old, func() { moveLeadership(t, old) })
 	must.ErrorContains(t, confirmRewrap(old, resp.RewrapID), raft.ErrLeadershipLost.Error())
 	restore()
-	waitForSeal(t, "another leader", func() bool { return !old.IsLeader() && c.leader() != old })
+	c.waitAnotherLeader(old)
 	must.NoError(t, confirmCertain(t, c.leader(), resp.RewrapID))
 	c.waitStable()
 	finishRewrap(t, c, resp, true)
