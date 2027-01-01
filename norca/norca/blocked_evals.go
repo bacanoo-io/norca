@@ -59,6 +59,9 @@ type BlockedEvals struct {
 	// unblockCh is used to buffer unblocking of evaluations.
 	capacityChangeCh chan *capacityUpdate
 
+	// updates counts the changes that were put into capacityChangeCh (Norca).
+	updates uint64
+
 	// jobs is the map of blocked job and is used to ensure that only one
 	// blocked eval exists for each job. The value is the blocked evaluation ID.
 	jobs map[structs.NamespacedID]string
@@ -111,6 +114,7 @@ type BlockedEvals struct {
 
 // capacityUpdate stores unblock data.
 type capacityUpdate struct {
+	number        uint64 // its place in the order of the changes
 	computedClass string
 	allocEnded    bool // on a node of the class, which itself did not change
 	quotaChange   string
@@ -124,6 +128,9 @@ type wrappedEval struct {
 
 	// waits is what else the evaluation waits for (Norca, blocked_evals_wait.go)
 	waits []blockedWait
+
+	// updates is the number of the last change before the evaluation was blocked (Norca)
+	updates uint64
 }
 
 // NewBlockedEvals creates a new blocked eval tracker that will enqueue
@@ -254,9 +261,10 @@ func (b *BlockedEvals) processBlock(eval *structs.Evaluation, token string, conc
 
 	// Wrap the evaluation, capturing its token.
 	wrapped := wrappedEval{
-		eval:  eval,
-		token: token,
-		waits: waits,
+		eval:    eval,
+		token:   token,
+		waits:   waits,
+		updates: b.updates,
 	}
 	b.addWaits(eval.ID, waits)
 
@@ -507,11 +515,14 @@ func (b *BlockedEvals) Unblock(computedClass string, index uint64) {
 	// Capture chan in lock as Flush overwrites it
 	ch := b.capacityChangeCh
 	done := b.stopCh
+	b.updates++
+	number := b.updates
 	b.l.Unlock()
 
 	select {
 	case <-done:
 	case ch <- &capacityUpdate{
+		number:        number,
 		computedClass: computedClass,
 		index:         index,
 	}:
@@ -540,11 +551,14 @@ func (b *BlockedEvals) UnblockQuota(quota string, index uint64) {
 	b.quotaIndexes[quota] = index
 	ch := b.capacityChangeCh
 	done := b.stopCh
+	b.updates++
+	number := b.updates
 	b.l.Unlock()
 
 	select {
 	case <-done:
 	case ch <- &capacityUpdate{
+		number:      number,
 		quotaChange: quota,
 		index:       index,
 	}:
@@ -575,11 +589,14 @@ func (b *BlockedEvals) UnblockClassAndQuota(class, quota string, index uint64) {
 	// in Flush.
 	ch := b.capacityChangeCh
 	done := b.stopCh
+	b.updates++
+	number := b.updates
 	b.l.Unlock()
 
 	select {
 	case <-done:
 	case ch <- &capacityUpdate{
+		number:        number,
 		computedClass: class,
 		allocEnded:    true,
 		quotaChange:   quota,
@@ -641,14 +658,18 @@ func (b *BlockedEvals) watchCapacity(stopCh <-chan struct{}, changeCh <-chan *ca
 	}
 }
 
-// sawUpdate reports whether the scheduler had the change in its snapshot when it blocked the
-// evaluation. A snapshot with the index of the change can be from before its end.
-func sawUpdate(eval *structs.Evaluation, update *capacityUpdate) bool {
-	return eval.SnapshotIndex > update.index
+// sawUpdate reports whether the evaluation was blocked while the change waited in the channel,
+// by a scheduler that had the change in its snapshot. Then missedUnblock has made the same
+// comparison, and the evaluation stays blocked also when the channel is empty by then. A change
+// that came after the evaluation was blocked always counts, whatever its index is.
+//
+// A snapshot with the index of the change can be from before its end.
+func (w wrappedEval) sawUpdate(update *capacityUpdate) bool {
+	return update.number <= w.updates && w.eval.SnapshotIndex > update.index
 }
 
-// unblock enqueues the evaluations that the change can help. One that saw the change, as it was
-// blocked while the change waited in the channel, has nothing new to try.
+// unblock enqueues the evaluations that the change can help. One that saw the change has nothing
+// new to try.
 func (b *BlockedEvals) unblock(update *capacityUpdate) {
 	computedClass, quota, allocEnded := update.computedClass, update.quotaChange, update.allocEnded
 
@@ -674,7 +695,7 @@ func (b *BlockedEvals) unblock(update *capacityUpdate) {
 
 	if numEscaped != 0 && (computedClass != "" || quotaOnly) {
 		for _, wrapped := range b.escaped {
-			if sawUpdate(wrapped.eval, update) ||
+			if wrapped.sawUpdate(update) ||
 				quotaOnly && wrapped.eval.QuotaLimitReached != quota ||
 				allocEnded && onlyNodesHelp(wrapped.eval, computedClass) {
 				continue
@@ -690,7 +711,7 @@ func (b *BlockedEvals) unblock(update *capacityUpdate) {
 	// never saw a node with the given computed class and thus needs to be
 	// unblocked for correctness.
 	for _, wrapped := range b.captured {
-		if sawUpdate(wrapped.eval, update) {
+		if wrapped.sawUpdate(update) {
 			continue
 		}
 		// The quota it waits for has room now, on whatever node that was

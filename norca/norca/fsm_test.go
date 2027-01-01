@@ -542,7 +542,7 @@ func TestFSM_UpdateNodeDrain_Unblock(t *testing.T) {
 			eval := mock.BlockedEval()
 			eval.ClassEligibility = map[string]bool{node.ComputedClass: true}
 			eval.DeviceShortClasses = []string{node.ComputedClass}
-			eval.SnapshotIndex = 1 // that of makeLog
+			eval.SnapshotIndex = 1000
 			fsm.blockedEvals.Block(eval)
 			must.Eq(t, 1, fsm.blockedEvals.Stats().TotalBlocked)
 

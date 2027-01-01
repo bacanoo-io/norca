@@ -290,11 +290,9 @@ func TestQuota_Integration_BlockAndUnblock(t *testing.T) {
 	codec := rpcClient(t, s1)
 	testutil.WaitForLeader(t, s1.RPC)
 
-	// The indexes stay below those of Raft: a snapshot that is ahead of the raised quota
-	// would have it already.
 	state := s1.fsm.State()
 	for i := 0; i < 3; i++ {
-		must.NoError(t, state.UpsertNode(structs.MsgTypeTestSetup, uint64(1+i), mock.Node()))
+		must.NoError(t, state.UpsertNode(structs.MsgTypeTestSetup, uint64(100+i), mock.Node()))
 	}
 
 	// 3 allocations allowed
@@ -305,7 +303,7 @@ func TestQuota_Integration_BlockAndUnblock(t *testing.T) {
 
 	ns := mock.Namespace()
 	ns.Quota = q.Name
-	must.NoError(t, state.UpsertNamespaces(4, []*structs.Namespace{ns}))
+	must.NoError(t, state.UpsertNamespaces(200, []*structs.Namespace{ns}))
 
 	var jobs []*structs.Job
 	for i := 0; i < 2; i++ {
