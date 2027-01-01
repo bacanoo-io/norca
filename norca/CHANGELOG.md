@@ -416,6 +416,8 @@ BUG FIXES:
 
 * server: On a busy leader, a client whose heartbeat came in the moment in which the leader gave its node up could be told to go on until its next heartbeat, while its allocations were replaced. So for that time two of one allocation could run. A client that had just come back could also lose its node again at once. Now such a heartbeat is refused, as the others in that moment, and the client sends another one. That is mostly after a second or two, and after 15 to 30 seconds when it was the first one since the client started.
 
+* server: A client that registered in the moment in which the leader gave its node up, for example because an attribute changed, could make the node ready again in the state, while its allocations were replaced. Now a registration never changes the status of a node, and the next heartbeat brings it back.
+
 * scheduler: On a busy leader, blocked work was tried again for changes of nodes, allocations and quotas that its last try had seen already. Now it waits for a newer change.
 
 * ui: When a read after a change fails once, the lists of objects, of certificates and of installed packages and the page of an object keep what they show, with a line above it that says so. They try again by themselves, after about one second at first and later about every 30 seconds. Before, the list was empty or an error stood in its place until the next change.

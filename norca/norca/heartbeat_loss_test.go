@@ -242,3 +242,29 @@ func TestHeartbeat_RegisterInTheMomentOfTheLoss(t *testing.T) {
 		})
 	}
 }
+
+// A registration has the status that the leader read before it. When the leader gave the node up
+// meanwhile, or took it back, the status of the node in the state stays.
+func TestFSM_RegisterKeepsTheStatus(t *testing.T) {
+	ci.Parallel(t)
+	all := []string{structs.NodeStatusInit, structs.NodeStatusReady, structs.NodeStatusDown, structs.NodeStatusDisconnected}
+	for _, stored := range all {
+		for _, sent := range all {
+			t.Run(stored+" "+sent, func(t *testing.T) {
+				fsm := testFSM(t)
+				node := mock.Node()
+				node.Status = stored
+				fsmApply(t, fsm, structs.NodeRegisterRequestType, &structs.NodeRegisterRequest{Node: node}, 1)
+
+				again := node.Copy()
+				again.Status, again.Name = sent, "renamed"
+				fsmApply(t, fsm, structs.NodeRegisterRequestType, &structs.NodeRegisterRequest{Node: again}, 2)
+				got, err := fsm.State().NodeByID(nil, node.ID)
+				must.NoError(t, err)
+				must.Eq(t, stored, got.Status)
+				must.Eq(t, "renamed", got.Name)
+				must.Len(t, 1, got.Events) // that it was registered
+			})
+		}
+	}
+}
