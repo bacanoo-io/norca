@@ -2931,12 +2931,7 @@ func TestCoreScheduler_ExpiredACLTokenGC(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// Overwrite the timetable. The existing timetable has an entry due to the
-	// ACL bootstrapping which makes witnessing a new index at a timestamp in
-	// the past impossible.
-	tt := NewTimeTable(timeTableGranularity, timeTableLimit)
-	setTimeTable(tt, 20, time.Now().UTC().Add(-1*testServer.config.ACLTokenExpirationGCThreshold))
-	testServer.fsm.timetable = tt
+	setTimeTable(testServer.fsm.TimeTable(), 20, time.Now().UTC().Add(-1*testServer.config.ACLTokenExpirationGCThreshold))
 
 	// Generate the core scheduler.
 	snap, err := testServer.State().Snapshot()
