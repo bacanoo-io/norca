@@ -636,12 +636,22 @@ func (b *BlockedEvals) watchCapacity(stopCh <-chan struct{}, changeCh <-chan *ca
 		case <-stopCh:
 			return
 		case update := <-changeCh:
-			b.unblock(update.computedClass, update.quotaChange, update.allocEnded)
+			b.unblock(update)
 		}
 	}
 }
 
-func (b *BlockedEvals) unblock(computedClass, quota string, allocEnded bool) {
+// sawUpdate reports whether the scheduler had the change in its snapshot when it blocked the
+// evaluation. A snapshot with the index of the change can be from before its end.
+func sawUpdate(eval *structs.Evaluation, update *capacityUpdate) bool {
+	return eval.SnapshotIndex > update.index
+}
+
+// unblock enqueues the evaluations that the change can help. One that saw the change, as it was
+// blocked while the change waited in the channel, has nothing new to try.
+func (b *BlockedEvals) unblock(update *capacityUpdate) {
+	computedClass, quota, allocEnded := update.computedClass, update.quotaChange, update.allocEnded
+
 	b.l.Lock()
 	defer b.l.Unlock()
 
@@ -664,7 +674,8 @@ func (b *BlockedEvals) unblock(computedClass, quota string, allocEnded bool) {
 
 	if numEscaped != 0 && (computedClass != "" || quotaOnly) {
 		for _, wrapped := range b.escaped {
-			if quotaOnly && wrapped.eval.QuotaLimitReached != quota ||
+			if sawUpdate(wrapped.eval, update) ||
+				quotaOnly && wrapped.eval.QuotaLimitReached != quota ||
 				allocEnded && onlyNodesHelp(wrapped.eval, computedClass) {
 				continue
 			}
@@ -679,6 +690,9 @@ func (b *BlockedEvals) unblock(computedClass, quota string, allocEnded bool) {
 	// never saw a node with the given computed class and thus needs to be
 	// unblocked for correctness.
 	for _, wrapped := range b.captured {
+		if sawUpdate(wrapped.eval, update) {
+			continue
+		}
 		// The quota it waits for has room now, on whatever node that was
 		quotaFreed := quota != "" && wrapped.eval.QuotaLimitReached == quota
 		if quota != "" && !quotaFreed &&

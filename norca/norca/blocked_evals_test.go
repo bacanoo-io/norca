@@ -646,6 +646,48 @@ func TestBlockedEvals_Block_ImmediateUnblock_UnseenClass_Before(t *testing.T) {
 	require.Len(blockedStats.BlockedResources.ByJob, 1)
 }
 
+// A change reaches the tracker some time after it is written. An evaluation whose
+// scheduler saw the change sleeps on, and one that did not see it is woken.
+func TestBlockedEvals_Unblock_SeenChange(t *testing.T) {
+	ci.Parallel(t)
+
+	for name, tc := range map[string]struct {
+		prepare func(*structs.Evaluation)
+		change  func(*BlockedEvals)
+	}{
+		"class":   {func(*structs.Evaluation) {}, func(b *BlockedEvals) { b.Unblock("v1:123", 500) }},
+		"escaped": {func(e *structs.Evaluation) { e.EscapedComputedClass = true }, func(b *BlockedEvals) { b.Unblock("v1:123", 500) }},
+		"quota":   {func(e *structs.Evaluation) { e.QuotaLimitReached = "q" }, func(b *BlockedEvals) { b.UnblockQuota("q", 500) }},
+		"end of an allocation": {func(e *structs.Evaluation) { e.QuotaLimitReached = "q" },
+			func(b *BlockedEvals) { b.UnblockClassAndQuota("v1:123", "q", 500) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ci.Parallel(t)
+			blocked, broker := testBlockedEvals(t)
+
+			evals := map[uint64]*structs.Evaluation{}
+			for _, index := range []uint64{499, 500, 501} {
+				e := mock.BlockedEval()
+				e.SnapshotIndex = index
+				tc.prepare(e)
+				blocked.Block(e)
+				evals[index] = e
+			}
+			must.Eq(t, 3, blocked.Stats().TotalBlocked)
+			tc.change(blocked)
+
+			// One change wakes all that it wakes at once. A snapshot with the index of the
+			// change can be from before its end.
+			testutil.WaitForResult(func() (bool, error) {
+				ready := broker.Stats().TotalReady
+				return ready > 0, fmt.Errorf("%d evaluations are ready", ready)
+			}, func(err error) { must.NoError(t, err) })
+			must.Eq(t, []*structs.Evaluation{evals[501]}, blocked.Evals())
+			must.Eq(t, 2, broker.Stats().TotalReady)
+		})
+	}
+}
+
 // Test the block case in which the eval should be immediately unblocked since
 // it a class it is eligible for has been unblocked
 func TestBlockedEvals_Block_ImmediateUnblock_SeenClass(t *testing.T) {
