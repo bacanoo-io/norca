@@ -30,6 +30,20 @@ func testBlockedEvals(t testing.TB) (*BlockedEvals, *EvalBroker) {
 	return blocked, broker
 }
 
+// changesWorkedOff waits until the tracker has worked off all changes so far. It does that in
+// the background, and a change that still waits wakes what is blocked meanwhile. When the
+// tracker takes the next change, it is done with the ones before.
+func changesWorkedOff(t testing.TB, blocked *BlockedEvals) {
+	t.Helper()
+	blocked.UnblockQuota("nothing waits for this quota", 1000)
+	blocked.l.RLock()
+	changes := blocked.capacityChangeCh
+	blocked.l.RUnlock()
+	testutil.WaitForResult(func() (bool, error) {
+		return len(changes) == 0, fmt.Errorf("%d changes wait", len(changes))
+	}, func(err error) { t.Fatal(err) })
+}
+
 func TestBlockedEvals_Block_Disabled(t *testing.T) {
 	ci.Parallel(t)
 	require := require.New(t)
