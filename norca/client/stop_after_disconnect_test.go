@@ -126,7 +126,7 @@ func TestClient_StopAfterDisconnect(t *testing.T) {
 			replaced = time.Unix(0, a.CreateTime)
 			return a.ID != alloc.ID
 		})
-	}), wait.Timeout(time.Minute), wait.Gap(20*time.Millisecond)))
+	}), wait.Timeout(3*time.Minute), wait.Gap(20*time.Millisecond)))
 	must.True(t, ar.IsDestroyed(), must.Sprintf("two allocations run %v after the network went", replaced.Sub(cut)))
 	t.Logf("replaced %v after the network went", replaced.Sub(cut))
 }
@@ -266,6 +266,45 @@ func TestHeartbeatStop_BeforeTheReplacement(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// A process that was killed can need some seconds to end, and the client stops the sidecars only
+// after the other tasks, and those after the leader. In virtual time each step ends 15 seconds
+// after its kill_timeout, as long as the executor waits for it. Nothing runs beside the allocation
+// then, as nothing of heartbeat_grace is needed for that.
+func TestHeartbeatStop_KilledProcessesNeedTime(t *testing.T) {
+	const ttl, grace, stopAfter, kill, late = 20 * time.Second, time.Second, 30 * time.Second, 5 * time.Second, 15 * time.Second
+	leader := &structs.Task{Name: "leader", Leader: true, KillTimeout: kill}
+	other := &structs.Task{Name: "other", KillTimeout: kill}
+	sidecar := &structs.Task{Name: "sidecar", KillTimeout: kill,
+		Lifecycle: &structs.TaskLifecycleConfig{Hook: structs.TaskLifecycleHookPrestart, Sidecar: true}}
+	for _, tc := range []struct {
+		name  string
+		tasks []*structs.Task
+		steps time.Duration
+	}{
+		{"one task", []*structs.Task{other}, 1},
+		{"with a sidecar", []*structs.Task{other, sidecar}, 2},
+		{"with a leader and a sidecar", []*structs.Task{leader, other, sidecar}, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				alloc, down := stopAfterAlloc(stopAfter), make(chan struct{})
+				defer close(down)
+				alloc.Job.TaskGroups[0].Tasks = tc.tasks
+				h, stopped := stopWatch(t, state.NewMemDB(testlog.HCLogger(t)), alloc, down)
+				sent := time.Now()
+				h.heartbeatOk(heartbeat{sent: sent, ttl: ttl, grace: grace}) // the last one
+				gone := (<-stopped).Add(tc.steps * (kill + late))
+
+				alloc.ClientStatus = structs.AllocClientStatusLost
+				alloc.AllocStates = []*structs.AllocState{{Field: structs.AllocStateFieldClientStatus,
+					Value: structs.AllocClientStatusLost, Time: sent.Add(ttl + grace)}}
+				next := alloc.WaitClientStop()
+				must.False(t, gone.After(next), must.Sprintf("two allocations run for %v", gone.Sub(next)))
+			})
+		})
 	}
 }
 

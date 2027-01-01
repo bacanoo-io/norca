@@ -324,8 +324,9 @@ func sameTasks(old, now []*structs.Task) bool {
 
 // heldUntil returns until when no other allocation may take the place of a lost
 // one: its client may run it for the time of stop_after_client_disconnect, and
-// then has the kill timeout to end it. One that was stopped has its place until its client
-// reports the end, since a client that is cut off does not get the stop.
+// then has the kill timeout to end it, and 15 seconds for what it killed. One that was
+// stopped has its place until its client reports the end, since a client that is cut off
+// does not get the stop.
 func (c *Cluster) heldUntil(a *structs.Allocation) time.Time {
 	until, tg := c.heldByServers(a), groupOf(a.Job, a.TaskGroup)
 	if a.ClientStatus == "complete" || a.ClientStatus == "failed" || tg == nil || tg.MaxClientDisconnect != nil {
@@ -351,7 +352,7 @@ func (c *Cluster) heldByServers(a *structs.Allocation) time.Time {
 	for _, t := range tg.Tasks {
 		kill = max(kill, t.KillTimeout)
 	}
-	return lost.Add(*tg.StopAfterClientDisconnect + kill)
+	return lost.Add(*tg.StopAfterClientDisconnect + kill + 15*time.Second)
 }
 
 // Places checks the new allocations of one plan of a service or batch job. A group of a service

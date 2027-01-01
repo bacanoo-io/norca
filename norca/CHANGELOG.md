@@ -414,6 +414,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: The replacement of an allocation that was lost with `stop_after_client_disconnect` starts 15 seconds later for each step of the stop on the client: the leader, the other tasks and the sidecars. So it starts 15 to 45 seconds later. That is the time that a client gives a killed process for its end. Before, the servers counted only the times of the job, and with a busy host two allocations could run for some seconds. Jobs without `stop_after_client_disconnect` are replaced as before. A host that stands still for longer, or a process that waits for a dead disk, is still not covered.
+
 * server: On a busy leader, a client whose heartbeat came in the moment in which the leader gave its node up could be told to go on until its next heartbeat, while its allocations were replaced. So for that time two of one allocation could run. A client that had just come back could also lose its node again at once. Now such a heartbeat is refused, as the others in that moment, and the client sends another one. That is mostly after a second or two, and after 15 to 30 seconds when it was the first one since the client started.
 
 * server: A client that registered in the moment in which the leader gave its node up, for example because an attribute changed, could make the node ready again in the state, while its allocations were replaced. Now a registration never changes the status of a node, and the next heartbeat brings it back.

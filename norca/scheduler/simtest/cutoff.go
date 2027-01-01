@@ -123,6 +123,7 @@ func (s *Sim) pull() {
 		for _, t := range tg.Tasks {
 			times.kill = max(times.kill, t.KillTimeout)
 		}
+		times.kill += 15 * time.Second // a killed process may need that long for its end
 		s.cut.has[a.ID] = times
 		if a.ClientStop != nil {
 			up := a.Copy()

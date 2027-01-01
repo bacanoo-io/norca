@@ -376,8 +376,9 @@ func TestAllocation_Review_ExpiredTable(t *testing.T) {
 
 // job-specification/group: with stop_after_client_disconnect = 90s the client
 // waits 90 seconds and then gives the task its kill_timeout. The server
-// replaces the allocation when both are over: 90 + 15 = 105 s after it was
-// lost. The kill timeout is 5 s at least (the default), so 90 + 5 = 95 s.
+// replaces the allocation when both are over, and the 15 s that a killed process
+// has for its end: 90 + 15 + 15 = 120 s after it was lost. The kill timeout is
+// 5 s at least (the default), so 90 + 5 + 15 = 110 s.
 func TestAllocation_Review_ClientStopTable(t *testing.T) {
 	ci.Parallel(t)
 	lost := time.Now().Add(-time.Second).UTC()
@@ -385,10 +386,10 @@ func TestAllocation_Review_ClientStopTable(t *testing.T) {
 		kill []time.Duration
 		want time.Duration
 	}{
-		{kill: []time.Duration{0}, want: 95 * time.Second},
-		{kill: []time.Duration{5 * time.Second}, want: 95 * time.Second},
-		{kill: []time.Duration{6 * time.Second}, want: 96 * time.Second},
-		{kill: []time.Duration{15 * time.Second, 10 * time.Second}, want: 105 * time.Second},
+		{kill: []time.Duration{0}, want: 110 * time.Second},
+		{kill: []time.Duration{5 * time.Second}, want: 110 * time.Second},
+		{kill: []time.Duration{6 * time.Second}, want: 111 * time.Second},
+		{kill: []time.Duration{15 * time.Second, 10 * time.Second}, want: 120 * time.Second},
 	} {
 		a := reviewAlloc(nil, lost)
 		tg := a.Job.TaskGroups[0]
@@ -402,20 +403,25 @@ func TestAllocation_Review_ClientStopTable(t *testing.T) {
 	}
 
 	// The client waits the shutdown_delay of the group and those of the tasks too, and stops
-	// the leader first and the sidecars last.
+	// the leader first and the sidecars last. Each step has its own 15 s, and one without a
+	// task to stop has none.
 	const s = time.Second
 	sidecar := &TaskLifecycleConfig{Hook: TaskLifecycleHookPrestart, Sidecar: true}
+	poststop := &TaskLifecycleConfig{Hook: TaskLifecycleHookPoststop}
 	for name, c := range map[string]struct {
 		group time.Duration
 		tasks []*Task
 		want  time.Duration
 	}{
-		"group":         {20 * s, []*Task{{KillTimeout: 15 * s}}, 35 * s},
-		"short":         {2 * s, []*Task{{KillTimeout: 1 * s}}, 5 * s},
-		"same step":     {0, []*Task{{KillTimeout: 15 * s}, {ShutdownDelay: 12 * s, KillTimeout: 5 * s}}, 17 * s},
-		"with a leader": {0, []*Task{{KillTimeout: 15 * s, Leader: true}, {KillTimeout: 10 * s}}, 25 * s},
+		"group":                {20 * s, []*Task{{KillTimeout: 15 * s}}, 50 * s},
+		"short":                {2 * s, []*Task{{KillTimeout: 1 * s}}, 20 * s},
+		"same step":            {0, []*Task{{KillTimeout: 15 * s}, {ShutdownDelay: 12 * s, KillTimeout: 5 * s}}, 32 * s},
+		"with a leader":        {0, []*Task{{KillTimeout: 15 * s, Leader: true}, {KillTimeout: 10 * s}}, 55 * s},
+		"only a leader":        {0, []*Task{{KillTimeout: 15 * s, Leader: true}}, 30 * s},
+		"with a poststop task": {0, []*Task{{KillTimeout: 15 * s, Leader: true}, {KillTimeout: 5 * s, Lifecycle: poststop}}, 35 * s},
+		"all steps":            {0, []*Task{{KillTimeout: 5 * s, Leader: true}, {KillTimeout: 5 * s}, {KillTimeout: 5 * s, Lifecycle: sidecar}}, 60 * s},
 		"with a sidecar": {3 * s, []*Task{{ShutdownDelay: 4 * s, KillTimeout: 15 * s},
-			{ShutdownDelay: 5 * s, KillTimeout: 10 * s, Lifecycle: sidecar}}, 37 * s},
+			{ShutdownDelay: 5 * s, KillTimeout: 10 * s, Lifecycle: sidecar}}, 67 * s},
 	} {
 		a := reviewAlloc(nil, lost)
 		tg := a.Job.TaskGroups[0]
