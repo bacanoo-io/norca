@@ -130,9 +130,14 @@ func startMockOperatorOfJob(t *testing.T, et *engineTest, job, certJob string) *
 func (op *mockOperator) register(t *testing.T, s *Server) {
 	t.Helper()
 	store := s.fsm.State()
+	// The node of mock.Alloc. A new leader evaluates the jobs of allocations
+	// whose node is gone, and that would stop them.
+	node := mock.Node()
+	node.ID = op.alloc.NodeID
 	index, _ := store.LatestIndex()
-	must.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, index+1, []*structs.Allocation{op.alloc.Copy()}))
-	must.NoError(t, store.UpsertServiceRegistrations(structs.MsgTypeTestSetup, index+2, []*structs.ServiceRegistration{op.reg.Copy()}))
+	must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, index+1, node))
+	must.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, index+2, []*structs.Allocation{op.alloc.Copy()}))
+	must.NoError(t, store.UpsertServiceRegistrations(structs.MsgTypeTestSetup, index+3, []*structs.ServiceRegistration{op.reg.Copy()}))
 }
 
 // isRevoked reports whether the operator got the revocation of a reference.

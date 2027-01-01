@@ -417,6 +417,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* server: The allocations of a node that is down are replaced also if the leader ends in the moment in which it marks the node. Before, nobody evaluated their jobs, and they had no replacement until something else happened to the job. The same is true for a disconnected or removed node, and for system jobs on a node that becomes ready or eligible. Each new leader looks for such work once, so it also finds what an earlier one left.
+
 * server: A server cannot vote twice in one term of Raft any more, and an old leader writes no entry with the term of the new one. Before, a heartbeat of a new leader changed the term beside the main loop of Raft, and if it came at a bad moment, two servers could keep different states. It was very rare, and nothing noticed it. A cluster is safe from it when all of its servers have this version.
 
 * scheduler: A job no longer stays without an evaluation after a change of the leader in a rare case. Its work waited for a node, a node came, and another evaluation of the job placed everything first. So the evaluation that had waited was cancelled, but a leader still had it in its queue. Then the job was changed and got a lower priority: the leader kept the evaluation with the higher priority, which was the cancelled one, and dropped the one of the change. A new leader took up neither, and the job had too few allocations until its next change. Now the leader keeps the evaluation of the change, whatever the priorities are.
