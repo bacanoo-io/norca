@@ -118,6 +118,7 @@ BREAKING CHANGES:
 
 SECURITY:
 
+* server: The log line of a failed RPC request names the address of the other side (`remote_addr`). Before, it had the whole connection in it (`connection`), read while the connection worked.
 * server: After a restore of the state, each server and each client goes by what the restored state says, whatever they kept in memory before: the ACL policies of a token, the admission policies, the schemas of `crd-schema` Variables, and the schema, the rules, the migration and the limits of an object kind. The connections to the system bus are checked again at once.
 
 * rigger: More is kept out of the errors about an OCI registry. An error names the registry and the kind of what went wrong. It repeats neither a part of an answer nor an address that the registry leads to, and says only that the fault is at such an address. The error of a proxy says that it is the proxy, without the address of it.

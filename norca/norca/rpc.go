@@ -461,7 +461,7 @@ func (r *rpcHandler) handleNomadConn(ctx context.Context, conn net.Conn, server 
 
 		if err := rpcCodec.serve(server, r.logger); err != nil {
 			if err != io.EOF && !strings.Contains(err.Error(), "closed") {
-				r.logger.Error("RPC error", "error", err, "connection", conn)
+				r.logger.Error("RPC error", "error", err, "remote_addr", conn.RemoteAddr())
 				metrics.IncrCounter([]string{"server", "rpc", "request_error"}, 1)
 				r.srv.metricsCounters.countRPC(true)
 			}
@@ -481,7 +481,7 @@ func (r *rpcHandler) handleStreamingConn(conn net.Conn) {
 	decoder := codec.NewDecoder(conn, structs.MsgpackHandle)
 	if err := decoder.Decode(&header); err != nil {
 		if err != io.EOF && !strings.Contains(err.Error(), "closed") {
-			r.logger.Error("streaming RPC error", "error", err, "connection", conn)
+			r.logger.Error("streaming RPC error", "error", err, "remote_addr", conn.RemoteAddr())
 			metrics.IncrCounter([]string{"server", "streaming_rpc", "request_error"}, 1)
 		}
 
@@ -491,7 +491,7 @@ func (r *rpcHandler) handleStreamingConn(conn net.Conn) {
 	ack := structs.StreamingRpcAck{}
 	handler, err := r.srv.StreamingRpcHandler(header.Method)
 	if err != nil {
-		r.logger.Error("streaming RPC error", "error", err, "connection", conn)
+		r.logger.Error("streaming RPC error", "error", err, "remote_addr", conn.RemoteAddr())
 		metrics.IncrCounter([]string{"server", "streaming_rpc", "request_error"}, 1)
 		ack.Error = err.Error()
 	}
