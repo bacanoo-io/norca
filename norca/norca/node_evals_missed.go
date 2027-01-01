@@ -188,6 +188,9 @@ func evaluatedSince(snap *state.StateSnapshot, job *structs.Job, node *structs.N
 			return false
 		case eval.Status == structs.EvalStatusPending && eval.WaitUntil.IsZero():
 			return true
+		case eval.Status == structs.EvalStatusBlocked:
+			// A worker can create it after the change and from a state of before
+			return node != nil && eval.SnapshotIndex >= node.ModifyIndex
 		}
 		return node != nil && eval.CreateIndex > node.ModifyIndex && eval.WaitUntil.IsZero()
 	}), nil

@@ -142,6 +142,10 @@ func TestMissedNodeEvals(t *testing.T) {
 			eval: eval(nodeIndex+1, func(e *structs.Evaluation) { e.Status = structs.EvalStatusCancelled }), missed: true},
 		{name: "down, and one waits for a worker", node: func(n *structs.Node) { n.Status = structs.NodeStatusDown }, alloc: running,
 			eval: eval(nodeIndex-1, func(e *structs.Evaluation) { e.Status = structs.EvalStatusPending })},
+		{name: "down, and blocked since with a state of before", node: func(n *structs.Node) { n.Status = structs.NodeStatusDown }, alloc: running,
+			eval: eval(nodeIndex+1, func(e *structs.Evaluation) { e.Status, e.SnapshotIndex = structs.EvalStatusBlocked, nodeIndex-1 }), missed: true},
+		{name: "down, and blocked since with the state of the change", node: func(n *structs.Node) { n.Status = structs.NodeStatusDown }, alloc: running,
+			eval: eval(nodeIndex+1, func(e *structs.Evaluation) { e.Status, e.SnapshotIndex = structs.EvalStatusBlocked, nodeIndex })},
 		{name: "down, and one waits for a time", node: func(n *structs.Node) { n.Status = structs.NodeStatusDown }, alloc: running,
 			eval: eval(nodeIndex+1, func(e *structs.Evaluation) {
 				e.Status, e.WaitUntil = structs.EvalStatusPending, time.Now().Add(time.Hour)
