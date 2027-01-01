@@ -284,6 +284,35 @@ func TestMirror_PackedRefs(t *testing.T) {
 	}
 }
 
+// A part of the name of a branch can be as long as the name of a file, and the
+// file that is written beside it needs a name too.
+func TestMirrorFS_LongName(t *testing.T) {
+	t.Parallel()
+
+	fs := newMirrorFS(t.TempDir())
+	name := "refs/heads/" + strings.Repeat("n", 250)
+
+	f, err := fs.Create(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = f.Write([]byte(newRef))
+	if err := errors.Join(err, f.Close()); err != nil {
+		t.Fatal(err)
+	}
+
+	r, err := fs.Open(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close() //nolint:errcheck // read only
+
+	if data, err := io.ReadAll(r); err != nil || string(data) != newRef {
+		t.Errorf("the branch = %q, %v, want %q", data, err, newRef)
+	}
+}
+
 // Who opens a mirror while another run fetches it has a whole repository each
 // time. Another run is another fetcher: they share no lock.
 func TestUpdateMirror_BesideAReader(t *testing.T) {

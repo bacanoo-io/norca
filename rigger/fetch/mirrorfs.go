@@ -72,8 +72,9 @@ func (m *mirrorFS) OpenFile(name string, flag int, perm os.FileMode) (billy.File
 		return nil, err
 	}
 
-	// In the directory of the mirror, as a file in refs is a reference.
-	tmp, err := os.OpenFile(filepath.Join(m.dir, filepath.Base(name)+".tmp-"+rand.Text()), os.O_RDWR|os.O_CREATE|os.O_EXCL, perm)
+	// In the directory of the mirror, as a file in refs is a reference. Without
+	// the name of the file, which can be as long as a name can be.
+	tmp, err := os.OpenFile(filepath.Join(m.dir, "file.tmp-"+rand.Text()), os.O_RDWR|os.O_CREATE|os.O_EXCL, perm)
 	if err != nil {
 		return nil, err
 	}
