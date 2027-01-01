@@ -157,13 +157,21 @@ func TestClient_StopAfterDisconnect_Restart(t *testing.T) {
 	conf.PluginSingletonLoader = singleton.NewSingletonLoader(conf.Logger, conf.PluginLoader)
 	c2, err := NewClient(conf, c1.consulCatalog, nil, c1.consulService, nil)
 	must.NoError(t, err)
+	started := time.Now()
 	defer func() { _ = c2.Shutdown() }()
 	ar, err := c2.getAllocRunner(alloc.ID)
 	must.NoError(t, err)
-	must.False(t, ar.IsDestroyed(), must.Sprint("stopped before the time"))
 	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(ar.IsDestroyed), wait.Timeout(40*time.Second), wait.Gap(20*time.Millisecond)))
-	over := time.Since(due.Add(stopAfter))
-	must.Between(t, -time.Second, over, 3*time.Second, must.Sprintf("the client stopped the allocation %v after the time", over))
+	events := ar.AllocState().TaskStates["web"].Events
+	kill := slices.IndexFunc(events, func(e *structs.TaskEvent) bool { return e.Type == structs.TaskKilling })
+	must.NonNegative(t, kill, must.Sprint("the client did not stop the task"))
+	killed, limit := time.Unix(0, events[kill].Time), due.Add(stopAfter)
+	must.False(t, killed.Before(limit.Add(-time.Second)), must.Sprintf("the client stopped the allocation %v before the time", limit.Sub(killed)))
+	// A client can need longer than the rest of the time to start
+	if started.After(limit) {
+		limit = started
+	}
+	must.Less(t, 3*time.Second, killed.Sub(limit), must.Sprint("the client stopped the allocation too late"))
 }
 
 // stopWatch runs the watch of a client with one allocation, until down is
