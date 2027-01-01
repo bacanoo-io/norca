@@ -12,8 +12,6 @@ import (
 	"path/filepath"
 	"time"
 
-	git "github.com/go-git/go-git/v5"
-
 	"github.com/bacanoo-io/norca/rigger/index"
 	"github.com/bacanoo-io/norca/rigger/source"
 )
@@ -146,7 +144,7 @@ func (f *Fetcher) indexFS(ctx context.Context, global string) (fs.FS, string, er
 			return nil, "", err
 		}
 
-		cached, openErr := git.PlainOpen(f.mirrorDir(global))
+		cached, openErr := openMirror(f.mirrorDir(global))
 		if openErr != nil {
 			return nil, "", err
 		}

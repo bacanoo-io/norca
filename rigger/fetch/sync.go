@@ -241,7 +241,7 @@ func (f *Fetcher) openCached(ctx context.Context, repository string) (_ *git.Rep
 		return nil, nil, err
 	}
 
-	r, err := git.PlainOpen(dir)
+	r, err := openMirror(dir)
 	if err != nil {
 		unlock()
 
@@ -350,7 +350,7 @@ func (f *Fetcher) fetchUnless(ctx context.Context, repository string, has func(*
 	}
 	defer unlock()
 
-	if r, err := git.PlainOpen(dir); err == nil && has(r) {
+	if r, err := openMirror(dir); err == nil && has(r) {
 		return r, nil
 	}
 
@@ -416,7 +416,7 @@ func (f *Fetcher) repoWith(ctx context.Context, repository, commit string) (*git
 			return nil, err
 		}
 
-		if mirror, err := git.PlainOpen(f.mirrorDir(repository)); err == nil {
+		if mirror, err := openMirror(f.mirrorDir(repository)); err == nil {
 			r = mirror
 		}
 	}
