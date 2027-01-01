@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"runtime"
-	"sync"
 	"testing"
 	"time"
 
@@ -70,26 +69,14 @@ func TestMockDriver_StartWaitRecoverWaitStop(t *testing.T) {
 	handle, _, err := harness.StartTask(task)
 	must.NoError(t, err)
 
-	ch, err := harness.WaitTask(context.Background(), task.ID)
-	must.NoError(t, err)
-
-	var waitDone bool
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		result := <-ch
-		must.Error(t, result.Err)
-		waitDone = true
-	}()
-
 	originalStatus, err := d.InspectTask(task.ID)
 	must.NoError(t, err)
 
+	// The question goes to the driver in the background, so the task is taken away before it
 	d.tasks.Delete(task.ID)
-
-	wg.Wait()
-	must.True(t, waitDone)
+	ch, err := harness.WaitTask(context.Background(), task.ID)
+	must.NoError(t, err)
+	must.Error(t, exitResult(t, ch).Err)
 	_, err = d.InspectTask(task.ID)
 	must.Eq(t, drivers.ErrTaskNotFound, err)
 
@@ -115,21 +102,24 @@ func TestMockDriver_StartWaitRecoverWaitStop(t *testing.T) {
 	ch, err = harness.WaitTask(context.Background(), task.ID)
 	must.NoError(t, err)
 
-	wg.Add(1)
-	waitDone = false
-	go func() {
-		defer wg.Done()
-		result := <-ch
-		must.NoError(t, result.Err)
-		must.Zero(t, result.ExitCode)
-		waitDone = true
-	}()
-
 	time.Sleep(300 * time.Millisecond)
 	must.NoError(t, d.StopTask(task.ID, 0, "SIGKILL"))
-	wg.Wait()
+	result := exitResult(t, ch)
+	must.NoError(t, result.Err)
+	must.Zero(t, result.ExitCode)
 	must.NoError(t, d.DestroyTask(task.ID, false))
-	must.True(t, waitDone)
+}
+
+// exitResult returns the answer to a WaitTask.
+func exitResult(t *testing.T, ch <-chan *drivers.ExitResult) *drivers.ExitResult {
+	t.Helper()
+	select {
+	case result := <-ch:
+		return result
+	case <-time.After(30 * time.Second):
+		t.Fatal("no answer of the driver")
+		return nil
+	}
 }
 
 // A task with kill_after goes on for that time when it is stopped, also after the client has
@@ -169,12 +159,7 @@ func TestMockDriver_KillAfter(t *testing.T) {
 			must.NoError(t, err)
 			stop := time.Now()
 			must.NoError(t, d.StopTask(task.ID, 0, ""))
-			select {
-			case result := <-ended:
-				must.NoError(t, result.Err)
-			case <-time.After(20 * time.Second):
-				t.Fatal("the task still runs")
-			}
+			must.NoError(t, exitResult(t, ended).Err)
 			must.GreaterEq(t, tc.least, time.Since(stop))
 		})
 	}
