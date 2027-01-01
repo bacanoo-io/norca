@@ -50,9 +50,9 @@ func TestReplacements_WhilePoststopRuns(t *testing.T) {
 	}
 }
 
-// g[0] was lost, and its client may run it for one minute and the kill timeout. The scheduler
-// takes that time as over when no more than its window is left: a replacement that comes
-// then is right, and one that comes earlier is a fault.
+// g[0] was lost, and its client may run it for one minute, the kill timeout and the 15 seconds
+// for the end of a killed process. The scheduler takes that time as over when no more than its
+// window is left: a replacement that comes then is right, and one that comes earlier is a fault.
 func TestReplacements_LostWithinTheWindow(t *testing.T) {
 	ci.Parallel(t)
 	for name, c := range map[string]struct {
@@ -69,7 +69,7 @@ func TestReplacements_LostWithinTheWindow(t *testing.T) {
 			lost := time.Now().Add(-time.Hour)
 			next := w.alloc(w.n1, 0)
 			next.ID, next.PreviousAllocation = uuid.Generate(), w.a0.ID
-			next.CreateTime = lost.Add(time.Minute + 5*time.Second - c.left).UnixNano()
+			next.CreateTime = lost.Add(time.Minute + 5*time.Second + 15*time.Second - c.left).UnixNano()
 			w.a0.ClientStatus, w.a0.DesiredStatus, w.a0.NextAllocation = "lost", "stop", next.ID
 			w.Lost = map[string]check.Moment{w.a0.ID: {Time: lost}}
 			w.Allocs = append(w.Allocs, next)
