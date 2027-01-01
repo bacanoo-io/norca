@@ -444,6 +444,9 @@ func (s *Server) establishLeadership(stopCh chan struct{}, raftTerm uint64) erro
 	// Reap any failed evaluations
 	go s.reapFailedEvaluations(stopCh)
 
+	// Evaluate what the last leader did not after a change of a node.
+	go s.createMissedNodeEvals(stopCh)
+
 	// Ask the CSI plugins for the capacity of their storage (Norca).
 	go s.csiCapacityLoop(stopCh)
 

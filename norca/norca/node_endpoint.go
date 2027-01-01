@@ -2142,8 +2142,8 @@ func (n *Node) createNodeEvals(node *structs.Node, nodeIndex uint64) ([]string, 
 	}
 
 	// Commit this evaluation via Raft
-	// XXX: There is a risk of partial failure where the node update succeeds
-	// but that the EvalUpdate does not.
+	// The change of the node is an entry before this one. If the leader ends
+	// between them, the next one makes the evaluations (createMissedNodeEvals).
 	_, evalIndex, err := n.srv.raftApply(structs.EvalUpdateRequestType, update)
 	if err != nil {
 		return nil, 0, err
@@ -2172,9 +2172,7 @@ func (n *Node) nodeEvals(snap *state.StateSnapshot, node *structs.Node) ([]*stru
 		}
 		for jobI := sysJobsIter.Next(); jobI != nil; jobI = sysJobsIter.Next() {
 			job := jobI.(*structs.Job)
-			// A finished sysbatch job does not start again for a node, and of a
-			// periodic or parameterized one only the instances run.
-			if job.Finished() || job.IsPeriodic() || job.IsParameterized() {
+			if !runsOnNodes(job) {
 				continue
 			}
 			// Avoid creating evals for jobs that don't run in this datacenter or
@@ -2195,7 +2193,6 @@ func (n *Node) nodeEvals(snap *state.StateSnapshot, node *structs.Node) ([]*stru
 	// Create an eval for each JobID affected
 	var evals []*structs.Evaluation
 	jobIDs := map[structs.NamespacedID]struct{}{}
-	now := time.Now().UTC().UnixNano()
 
 	for _, alloc := range allocs {
 		// Deduplicate on JobID
@@ -2204,21 +2201,7 @@ func (n *Node) nodeEvals(snap *state.StateSnapshot, node *structs.Node) ([]*stru
 		}
 		jobIDs[alloc.JobNamespacedID()] = struct{}{}
 
-		// Create a new eval
-		eval := &structs.Evaluation{
-			ID:          uuid.Generate(),
-			Namespace:   alloc.Namespace,
-			Priority:    alloc.Job.Priority,
-			Type:        alloc.Job.Type,
-			TriggeredBy: structs.EvalTriggerNodeUpdate,
-			JobID:       alloc.JobID,
-			NodeID:      nodeID,
-			Status:      structs.EvalStatusPending,
-			CreateTime:  now,
-			ModifyTime:  now,
-		}
-
-		evals = append(evals, eval)
+		evals = append(evals, newNodeEval(alloc.Job, nodeID))
 	}
 
 	// Create an evaluation for each system and sysbatch job.
@@ -2228,24 +2211,34 @@ func (n *Node) nodeEvals(snap *state.StateSnapshot, node *structs.Node) ([]*stru
 			continue
 		}
 		jobIDs[job.NamespacedID()] = struct{}{}
-
-		// Create a new eval
-		eval := &structs.Evaluation{
-			ID:          uuid.Generate(),
-			Namespace:   job.Namespace,
-			Priority:    job.Priority,
-			Type:        job.Type,
-			TriggeredBy: structs.EvalTriggerNodeUpdate,
-			JobID:       job.ID,
-			NodeID:      nodeID,
-			Status:      structs.EvalStatusPending,
-			CreateTime:  now,
-			ModifyTime:  now,
-		}
-		evals = append(evals, eval)
+		evals = append(evals, newNodeEval(job, nodeID))
 	}
 
 	return evals, nil
+}
+
+// runsOnNodes reports whether a system or sysbatch job runs on the nodes itself.
+// A finished sysbatch job does not start again for a node, and of a periodic or
+// parameterized one only the instances run.
+func runsOnNodes(job *structs.Job) bool {
+	return !job.Finished() && !job.IsPeriodic() && !job.IsParameterized()
+}
+
+// newNodeEval returns the evaluation of a job after a change of a node.
+func newNodeEval(job *structs.Job, nodeID string) *structs.Evaluation {
+	now := time.Now().UTC().UnixNano()
+	return &structs.Evaluation{
+		ID:          uuid.Generate(),
+		Namespace:   job.Namespace,
+		Priority:    job.Priority,
+		Type:        job.Type,
+		TriggeredBy: structs.EvalTriggerNodeUpdate,
+		JobID:       job.ID,
+		NodeID:      nodeID,
+		Status:      structs.EvalStatusPending,
+		CreateTime:  now,
+		ModifyTime:  now,
+	}
 }
 
 // DeriveVaultToken is used by the clients to request wrapped Vault tokens for
