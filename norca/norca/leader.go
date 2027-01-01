@@ -928,7 +928,9 @@ func (s *Server) reapFailedEvaluations(stopCh chan struct{}) {
 			// Scan for a failed evaluation
 			eval, token, err := s.evalBroker.Dequeue([]string{failedQueue}, time.Second)
 			if err != nil {
-				return
+				// The operator has paused the broker, or the leadership ends
+				s.evalBroker.enabledNotifier.WaitForChange(time.Second)
+				continue
 			}
 			if eval == nil {
 				continue

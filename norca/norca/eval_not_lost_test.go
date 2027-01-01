@@ -147,3 +147,69 @@ func TestEvalBroker_KeepsOneThatIsNeeded(t *testing.T) {
 		})
 	}
 }
+
+// TestLeader_ReapFailedEval_AfterPause: a pause of the broker does not end the work on the
+// evaluations that failed too often. Such a one holds up each later evaluation of its job.
+func TestLeader_ReapFailedEval_AfterPause(t *testing.T) {
+	ci.Parallel(t)
+	for name, before := range map[string]bool{"paused later": false, "paused before it leads": true} {
+		t.Run(name, func(t *testing.T) {
+			s, cleanup := TestServer(t, func(c *Config) {
+				c.NumSchedulers = 0
+				c.EvalDeliveryLimit = 1
+				c.DefaultSchedulerConfig.PauseEvalBroker = before
+			})
+			t.Cleanup(cleanup)
+			testutil.WaitForLeader(t, s.RPC)
+			w := &waitServer{t: t, s: s}
+			w.pauseBroker(true)
+			time.Sleep(1500 * time.Millisecond) // the leader looks at least once in a second
+			w.pauseBroker(false)
+
+			job := mock.MinJob()
+			w.register(job)
+			eval, token, err := s.evalBroker.Dequeue([]string{job.Type}, 10*time.Second)
+			must.NoError(t, err)
+			must.NotNil(t, eval)
+			must.NoError(t, s.evalBroker.Nack(eval.ID, token))
+			must.Wait(t, wait.InitialSuccess(
+				wait.BoolFunc(func() bool {
+					got, err := s.State().EvalByID(nil, eval.ID)
+					must.NoError(t, err)
+					return got.Status == structs.EvalStatusFailed
+				}),
+				wait.Timeout(10*time.Second), wait.Gap(10*time.Millisecond)))
+		})
+	}
+}
+
+// TestLeader_ReapFailedEval_EndsWithTheLeadership: the loop ends when the leadership does, also
+// if the broker is paused.
+func TestLeader_ReapFailedEval_EndsWithTheLeadership(t *testing.T) {
+	ci.Parallel(t)
+	for name, paused := range map[string]bool{"goes on": false, "paused": true} {
+		t.Run(name, func(t *testing.T) {
+			s, cleanup := TestServer(t, func(c *Config) { c.NumSchedulers = 0 })
+			t.Cleanup(cleanup)
+			testutil.WaitForLeader(t, s.RPC)
+			(&waitServer{t: t, s: s}).pauseBroker(paused)
+
+			stop, ended := make(chan struct{}), make(chan struct{})
+			go func() {
+				defer close(ended)
+				s.reapFailedEvaluations(stop)
+			}()
+			select {
+			case <-ended:
+				t.Fatal("the loop ended before the leadership")
+			case <-time.After(100 * time.Millisecond):
+			}
+			close(stop)
+			select {
+			case <-ended:
+			case <-time.After(20 * time.Second):
+				t.Fatal("the loop goes on after the leadership")
+			}
+		})
+	}
+}
