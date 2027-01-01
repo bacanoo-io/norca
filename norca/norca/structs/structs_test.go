@@ -6003,7 +6003,7 @@ func TestAllocation_WaitClientStop(t *testing.T) {
 			status:                 AllocClientStatusLost,
 			stop:                   2 * time.Second,
 			expectedShould:         true,
-			expectedRescheduleTime: now.Add((2 + 5) * time.Second),
+			expectedRescheduleTime: now.Add((2 + 5 + 15) * time.Second),
 		},
 	}
 	for _, tc := range testCases {

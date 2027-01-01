@@ -538,7 +538,7 @@ func TestReconciler_Review_UnknownAtGateIsReplaced(t *testing.T) {
 }
 
 // stop_after_client_disconnect = 90s and a kill timeout of 5 s: the client
-// may run the allocation for 95 s after it is lost, so for that time no other
+// may run the allocation for 110 s after it is lost, so for that time no other
 // one is placed, whatever evaluation runs. 10 s after the loss another node
 // changes and the job is evaluated.
 func TestReconciler_Review_StopAfterDisconnectHoldsForAllEvals(t *testing.T) {
@@ -584,7 +584,7 @@ func TestReconciler_Review_LostHoldsOnePlace(t *testing.T) {
 	r = rvCase{job: job, now: now, allocs: allocs, nodes: rvNodes(structs.NodeStatusDown, allocs[3])}.run(t)
 	must.Eq(t, want, rvPlaced(r))
 
-	r = rvCase{job: job, now: now.Add(90 * time.Second), allocs: allocs, nodes: rvNodes(structs.NodeStatusDown, allocs[3])}.run(t)
+	r = rvCase{job: job, now: now.Add(100 * time.Second), allocs: allocs, nodes: rvNodes(structs.NodeStatusDown, allocs[3])}.run(t)
 	must.Eq(t, append([]int{3}, want...), rvPlaced(r))
 }
 
@@ -696,7 +696,7 @@ func TestReconciler_Review_LostCanaryHoldsItsPlace(t *testing.T) {
 	must.Len(t, 0, r.place)
 	must.Len(t, 0, r.desiredFollowupEvals["web"])
 
-	r = run(now.Add(100 * time.Second))
+	r = run(now.Add(115 * time.Second))
 	must.Len(t, 1, r.place)
 	must.True(t, r.place[0].canary)
 }
@@ -1369,7 +1369,7 @@ func TestServiceSched_Review_StopAfterDisconnectNewFollowup(t *testing.T) {
 	must.NoError(t, err)
 	must.Eq(t, followup.ID, stored.FollowupEvalID)
 	must.Eq(t, structs.AllocClientStatusLost, stored.ClientStatus)
-	must.True(t, followup.WaitUntil.Equal(lost.AllocStates[0].Time.Add(95*time.Second)))
+	must.True(t, followup.WaitUntil.Equal(lost.AllocStates[0].Time.Add(110*time.Second)))
 	must.NoError(t, h.State.UpsertEvals(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Evaluation{followup}))
 
 	replProcess(t, h, job, structs.EvalTriggerNodeUpdate)

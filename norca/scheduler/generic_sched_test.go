@@ -3669,7 +3669,12 @@ func TestServiceSched_StopAfterClientDisconnect(t *testing.T) {
 		},
 		{
 			stop:        1 * time.Second,
-			when:        time.Now().UTC().Add(-10 * time.Second),
+			when:        time.Now().UTC().Add(-10 * time.Second), // the killed task can still be there
+			rescheduled: false,
+		},
+		{
+			stop:        1 * time.Second,
+			when:        time.Now().UTC().Add(-30 * time.Second),
 			rescheduled: true,
 		},
 		{

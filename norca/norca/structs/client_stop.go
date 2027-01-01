@@ -5,6 +5,12 @@ package structs
 
 import "time"
 
+// clientStopReserve is how long a client may take for each step of a stop after the kill_timeout
+// of its tasks: the executor waits that long for the end of a process that it killed. Without
+// it, only heartbeat_grace is left for the work of the client, and that is for the network. A host
+// that stands still for longer, or a process that waits for a dead disk, is not covered.
+const clientStopReserve = 15 * time.Second
+
 // ClientStopTimes are the times with which a client stops an allocation by itself when it is cut
 // off from the servers.
 type ClientStopTimes struct {
@@ -22,7 +28,7 @@ func (a *Allocation) clientStopTimes() (ClientStopTimes, bool) {
 	if tg == nil || tg.StopAfterClientDisconnect == nil || *tg.StopAfterClientDisconnect == 0 {
 		return ClientStopTimes{}, false
 	}
-	return ClientStopTimes{After: *tg.StopAfterClientDisconnect, Stop: max(DefaultKillTimeout, tg.stopTime())}, true
+	return ClientStopTimes{After: *tg.StopAfterClientDisconnect, Stop: tg.stopTime()}, true
 }
 
 // longer returns the longer one of each of the times. Those of o count when it is not nil.
