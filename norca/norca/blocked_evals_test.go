@@ -23,6 +23,10 @@ func testBlockedEvals(t testing.TB) (*BlockedEvals, *EvalBroker) {
 	broker.SetEnabled(true)
 	blocked := NewBlockedEvals(broker, testlog.HCLogger(t))
 	blocked.SetEnabled(true)
+	t.Cleanup(func() {
+		blocked.SetEnabled(false)
+		broker.SetEnabled(false)
+	})
 	return blocked, broker
 }
 
