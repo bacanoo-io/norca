@@ -6,6 +6,7 @@ package fetch
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -282,19 +283,26 @@ func TestUpdateMirror_OtherRuns(t *testing.T) {
 		}
 	})
 
-	t.Run("clones at the same time", func(t *testing.T) {
-		t.Parallel()
+	for _, locks := range []bool{true, false} {
+		t.Run(fmt.Sprintf("clones at the same time, with a lock: %v", locks), func(t *testing.T) {
+			t.Parallel()
 
-		clonesAtTheSameTime(t)
-	})
+			clonesAtTheSameTime(t, locks)
+		})
+	}
 }
 
-// clonesAtTheSameTime clones one repository with many runs at once.
-func clonesAtTheSameTime(t *testing.T) {
+// clonesAtTheSameTime clones one repository with many runs at once; locks is
+// false for a file system without locks.
+func clonesAtTheSameTime(t *testing.T, locks bool) {
 	t.Helper()
 
 	src, _, second := testRepo(t)
 	cache := t.TempDir()
+
+	if !locks {
+		write(t, filepath.Join(cache, "locks"), "no directory")
+	}
 
 	const runs = 8
 
@@ -327,6 +335,91 @@ func clonesAtTheSameTime(t *testing.T) {
 	entries, err := os.ReadDir(filepath.Dir(mirror))
 	if err != nil || len(entries) != 1 {
 		t.Errorf("the clones left %d entries in the cache beside the mirror, %v", len(entries), err)
+	}
+}
+
+// Runs that fetch one mirror at the same time take turns: each of them ends
+// with what the origin has, also when the references move.
+func TestUpdateMirror_FetchesAtTheSameTime(t *testing.T) {
+	t.Parallel()
+
+	src, _, _ := testRepo(t)
+	cache := t.TempDir()
+	mirror := New(cache).mirrorDir(src)
+
+	if _, err := New(cache).updateMirror(t.Context(), src, mirror, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, version := range []string{"1.2.0", "1.3.0"} {
+		head := commitTo(t, src, version, webTag+"-"+version)
+
+		const runs = 6
+
+		errs := make(chan error, runs)
+
+		for range runs {
+			go func() {
+				r, err := New(cache).updateMirror(t.Context(), src, mirror, nil)
+				if err == nil {
+					var got string
+					if got, err = headCommit(r); err == nil && got != head {
+						err = errors.New("the head is " + got + ", want " + head)
+					}
+				}
+
+				errs <- err
+			}()
+		}
+
+		for range runs {
+			if err := <-errs; err != nil {
+				t.Errorf("a fetch of %s beside others = %v", version, err)
+			}
+		}
+	}
+}
+
+// A run waits for another one that fetches the same mirror, for as long as its
+// context. Where no lock can be made it goes on without one.
+func TestUpdateMirror_Lock(t *testing.T) {
+	t.Parallel()
+
+	src, _, _ := testRepo(t)
+	f := New(t.TempDir())
+	mirror := f.mirrorDir(src)
+
+	release, err := New(f.cache).lockMirror(t.Context(), mirror)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+
+	if _, err := f.updateMirror(ctx, src, mirror, nil); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "another run") {
+		t.Errorf("updateMirror() while another run fetches = %v, want that it waited until its context ended", err)
+	}
+
+	if _, err := os.Stat(mirror); err == nil {
+		t.Error("the run made the mirror without the lock")
+	}
+
+	if _, err := f.updateMirror(t.Context(), noNetwork, f.mirrorDir(noNetwork), nil); err == nil || errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("updateMirror() of another repository = %v, want its own error", err)
+	}
+
+	release()
+
+	if _, err := f.updateMirror(t.Context(), src, mirror, nil); err != nil {
+		t.Errorf("updateMirror() after the other run = %v", err)
+	}
+
+	other := New(t.TempDir())
+	write(t, filepath.Join(other.cache, "locks"), "a file")
+
+	if _, err := other.updateMirror(t.Context(), src, other.mirrorDir(src), nil); err != nil {
+		t.Errorf("updateMirror() where no lock can be made = %v", err)
 	}
 }
 

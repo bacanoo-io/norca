@@ -335,14 +335,21 @@ func (f *Fetcher) setUpdated(dir string) {
 
 // updateMirror fetches the mirror in dir, or clones it when there is none.
 // The lock of the fetcher is of one run: another run of the program may
-// use the same cache, so a clone is made in a directory of its own and
-// renamed into place when it is complete, and a fetch writes each file so
-// (mirrorFS). A clone that fails removes only what it wrote, and of two clones
-// at once the first is kept.
+// use the same cache, so the runs that write a mirror take turns
+// (lockMirror), and those that read it, without a lock, have whole files: a
+// clone is made in a directory of its own and renamed into place when it is
+// complete, and a fetch writes each file so (mirrorFS). A clone that fails
+// removes only what it wrote.
 //
 // What one clone or fetch writes is bounded by Limits.MirrorBytes; the
 // repository returned is opened again without the bound, for reading.
 func (f *Fetcher) updateMirror(ctx context.Context, url, dir string, auth transport.AuthMethod) (*git.Repository, error) {
+	unlock, err := f.lockMirror(ctx, dir)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
