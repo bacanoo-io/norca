@@ -414,6 +414,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* rigger: A run that reads a git repository in the cache while another one fetches it never reads a file that is half written, also after a fetch that was killed. Before, such a run could end with an error that the directory in the cache `is in the way and is no repository`.
+
 * rigger: A fetch of a git repository that the cache has leaves the tags and branches alone that did not change. Before, each fetch removed all of them from the cache for a moment and wrote them again. Another run of `rigger` with the same cache could find no version of a module in that moment, and after a fetch that was killed in that moment the versions were missing until the next fetch.
 
 * ui: When a read after a change fails once, the lists of objects, of certificates and of installed packages and the page of an object keep what they show, with a line above it that says so. They try again by themselves, after about one second at first and later about every 30 seconds. Before, the list was empty or an error stood in its place until the next change.

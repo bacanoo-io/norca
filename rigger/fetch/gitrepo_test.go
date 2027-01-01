@@ -330,6 +330,27 @@ func clonesAtTheSameTime(t *testing.T) {
 	}
 }
 
+// fileAt returns a function that says whether the name is still of the file that
+// it is of now.
+func fileAt(t *testing.T, name string) func() bool {
+	t.Helper()
+
+	before, err := os.Stat(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// On Windows a FileInfo reads what tells files apart when it is first
+	// compared: now, while the name is still of this file.
+	os.SameFile(before, before)
+
+	return func() bool {
+		after, err := os.Stat(name)
+
+		return err == nil && os.SameFile(before, after)
+	}
+}
+
 // setRefs points references of the repository in src to a commit.
 func setRefs(t *testing.T, src string, names []plumbing.ReferenceName, commit string) {
 	t.Helper()
@@ -374,6 +395,7 @@ func TestUpdateMirror_References(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	writtenInPlace := fileAt(t, filepath.Join(dir, filepath.FromSlash(moved[0].String())))
 	setRefs(t, src, moved, first)
 
 	if err := os.Remove(filepath.Join(src, ".git", "refs", "tags", "web", "v1.1.0")); err != nil {
@@ -387,6 +409,10 @@ func TestUpdateMirror_References(t *testing.T) {
 
 	if info, err := os.Stat(same); err != nil || !info.ModTime().Equal(old) {
 		t.Errorf("the fetch wrote a tag that did not move: %v", err)
+	}
+
+	if writtenInPlace() {
+		t.Error("the fetch wrote the branch that moved in place")
 	}
 
 	for _, name := range moved {
