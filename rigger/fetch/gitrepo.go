@@ -386,18 +386,40 @@ func (f *Fetcher) updateMirror(ctx context.Context, url, dir string, auth transp
 		return nil, fmt.Errorf("git clone %s: %w", source.Redact(url), err)
 	}
 
-	if err := os.Rename(tmp, dir); err != nil {
-		_ = os.RemoveAll(tmp)
-
-		// Another run cloned it meanwhile: its mirror is the mirror.
-		if r, openErr := openMirror(dir); openErr == nil {
-			return r, nil
-		}
-
+	if err := placeMirror(tmp, dir); err != nil {
 		return nil, fmt.Errorf("the mirror of %s: %s is in the way and is no repository (remove it): %w", source.Redact(url), dir, err)
 	}
 
 	return openMirror(dir)
+}
+
+// placeMirror renames a new clone to the directory of the mirror. What is there
+// and can't be opened, as a mirror whose HEAD is empty after a power cut, is
+// only a copy of the origin and makes room.
+func placeMirror(clone, dir string) error {
+	err := os.Rename(clone, dir)
+	if err == nil {
+		return nil
+	}
+
+	// Another run cloned it meanwhile: its mirror is the mirror.
+	if _, openErr := openMirror(dir); openErr == nil {
+		_ = os.RemoveAll(clone)
+
+		return nil
+	}
+
+	// A name that removeStale knows, should this run be killed now.
+	broken := clone + "-broken"
+
+	if os.Rename(dir, broken) == nil {
+		err = os.Rename(clone, dir)
+		_ = os.RemoveAll(broken)
+	}
+
+	_ = os.RemoveAll(clone)
+
+	return err
 }
 
 // peel returns the commit a tag or a commit hash names.

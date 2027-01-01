@@ -367,6 +367,37 @@ func TestMirrorFS_DirectoryInUse(t *testing.T) {
 	}
 }
 
+// A mirror that can't be opened, as after a power cut that left HEAD empty, is
+// only a copy: the next run clones it again.
+func TestUpdateMirror_Broken(t *testing.T) {
+	t.Parallel()
+
+	src, _, second := testRepo(t)
+	f := New(t.TempDir())
+	dir := f.mirrorDir(src)
+
+	if _, err := f.updateMirror(t.Context(), src, dir, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	write(t, filepath.Join(dir, "HEAD"), "")
+
+	if _, err := openMirror(dir); err == nil {
+		t.Fatal("a mirror with an empty HEAD can be opened")
+	}
+
+	r, err := f.updateMirror(t.Context(), src, dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if head, err := headCommit(r); err != nil || head != second {
+		t.Errorf("the head of the repaired mirror = %s, %v, want %s", head, err, second)
+	}
+
+	checkEntries(t, filepath.Dir(dir), 1)
+}
+
 // Who opens a mirror while another run fetches it has a whole repository each
 // time. Another run is another fetcher: they share no lock.
 func TestUpdateMirror_BesideAReader(t *testing.T) {
