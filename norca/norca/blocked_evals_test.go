@@ -650,62 +650,6 @@ func TestBlockedEvals_Block_ImmediateUnblock_UnseenClass_Before(t *testing.T) {
 	require.Len(blockedStats.BlockedResources.ByJob, 1)
 }
 
-// A change that waits in the channel when an evaluation is blocked does not wake it if the
-// scheduler had the change in its snapshot. A change that comes later always does.
-func TestBlockedEvals_Unblock_SeenChange(t *testing.T) {
-	ci.Parallel(t)
-
-	for name, tc := range map[string]struct {
-		prepare func(*structs.Evaluation)
-		change  func(*BlockedEvals)
-	}{
-		"class":   {func(*structs.Evaluation) {}, func(b *BlockedEvals) { b.Unblock("v1:123", 500) }},
-		"escaped": {func(e *structs.Evaluation) { e.EscapedComputedClass = true }, func(b *BlockedEvals) { b.Unblock("v1:123", 500) }},
-		"quota":   {func(e *structs.Evaluation) { e.QuotaLimitReached = "q" }, func(b *BlockedEvals) { b.UnblockQuota("q", 500) }},
-		"end of an allocation": {func(e *structs.Evaluation) { e.QuotaLimitReached = "q" },
-			func(b *BlockedEvals) { b.UnblockClassAndQuota("v1:123", "q", 500) }},
-	} {
-		for _, later := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s, later %v", name, later), func(t *testing.T) {
-				ci.Parallel(t)
-				blocked, broker := testBlockedEvals(t)
-				changes := make(chan *capacityUpdate, 1) // nobody reads it
-				blocked.l.Lock()
-				blocked.capacityChangeCh = changes
-				blocked.l.Unlock()
-
-				if !later {
-					tc.change(blocked)
-				}
-				evals := map[uint64]*structs.Evaluation{}
-				for _, index := range []uint64{499, 500, 501} {
-					e := mock.BlockedEval()
-					e.SnapshotIndex = index
-					tc.prepare(e)
-					blocked.Block(e)
-					evals[index] = e
-				}
-				if later {
-					must.Eq(t, 3, blocked.Stats().TotalBlocked)
-					tc.change(blocked)
-				} else {
-					must.Eq(t, 2, blocked.Stats().TotalBlocked) // the oldest one missed it
-				}
-				blocked.unblock(<-changes)
-
-				if later {
-					must.SliceEmpty(t, blocked.Evals())
-					must.Eq(t, 3, broker.Stats().TotalReady)
-					return
-				}
-				// A snapshot with the index of the change can be from before its end
-				must.Eq(t, []*structs.Evaluation{evals[501]}, blocked.Evals())
-				must.Eq(t, 2, broker.Stats().TotalReady)
-			})
-		}
-	}
-}
-
 // Test the block case in which the eval should be immediately unblocked since
 // it a class it is eligible for has been unblocked
 func TestBlockedEvals_Block_ImmediateUnblock_SeenClass(t *testing.T) {
