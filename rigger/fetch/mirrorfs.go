@@ -63,6 +63,8 @@ func (m *mirrorFS) OpenFile(name string, flag int, perm os.FileMode) (billy.File
 		return &mirrorFile{plainFile: f, name: name}, nil
 	}
 
+	removeEmpty(m.path(name))
+
 	old, err := m.open(name)
 
 	switch {
@@ -94,6 +96,24 @@ func (m *mirrorFS) OpenFile(name string, flag int, perm os.FileMode) (billy.File
 	}
 
 	return f, nil
+}
+
+// removeEmpty removes the directory at path if it has no file, also in its
+// directories. go-git leaves the directory of a branch a/b that is gone, and a
+// branch a has no place then.
+func removeEmpty(path string) {
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return // no directory, as nearly always
+	}
+
+	for _, e := range entries {
+		if e.IsDir() {
+			removeEmpty(filepath.Join(path, e.Name()))
+		}
+	}
+
+	_ = os.Remove(path) // only when it is empty now
 }
 
 // open opens a file for reading so that it can be replaced meanwhile.

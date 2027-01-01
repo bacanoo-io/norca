@@ -313,6 +313,60 @@ func TestMirrorFS_LongName(t *testing.T) {
 	}
 }
 
+// A branch takes the name that was the directory of others: git removes the
+// empty directory, and go-git leaves it.
+func TestUpdateMirror_BranchForADirectory(t *testing.T) {
+	t.Parallel()
+
+	src, first, _ := testRepo(t)
+	f := New(t.TempDir())
+	dir := f.mirrorDir(src)
+	heads := filepath.Join(src, ".git", "refs", "heads")
+
+	setRefs(t, src, []plumbing.ReferenceName{"refs/heads/a/b/c", "refs/heads/a/d"}, first)
+
+	if _, err := f.updateMirror(t.Context(), src, dir, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.RemoveAll(filepath.Join(heads, "a")); err != nil {
+		t.Fatal(err)
+	}
+
+	setRefs(t, src, []plumbing.ReferenceName{"refs/heads/a"}, first)
+
+	r, err := f.updateMirror(t.Context(), src, dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if ref, err := r.Storer.Reference("refs/heads/a"); err != nil || ref.Hash().String() != first {
+		t.Errorf("the branch = %v, %v, want %s", ref, err, first)
+	}
+}
+
+// A directory with a file in it stays: that file is a reference.
+func TestMirrorFS_DirectoryInUse(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	branch := filepath.Join(dir, "refs", "heads", "a", "b")
+
+	write(t, branch, oldRef)
+
+	if f, err := newMirrorFS(dir).Create("refs/heads/a"); err == nil {
+		_, err = f.Write([]byte(newRef))
+
+		if err = errors.Join(err, f.Close()); err == nil {
+			t.Error("a file took the place of a directory with a reference")
+		}
+	}
+
+	if got := content(t, branch); got != oldRef {
+		t.Errorf("the reference in the directory = %q, want it as it was", got)
+	}
+}
+
 // Who opens a mirror while another run fetches it has a whole repository each
 // time. Another run is another fetcher: they share no lock.
 func TestUpdateMirror_BesideAReader(t *testing.T) {
