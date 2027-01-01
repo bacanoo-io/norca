@@ -310,6 +310,38 @@ func TestBlockedResourcesStats_Subtract(t *testing.T) {
 	require.Equal(t, 383, result.ByClassInDC[node2].MemoryMB)
 }
 
+// What blocked evaluations asked for stays for a while as a zero after the last of them is gone, so that
+// the metrics show it. A cleanup takes only what is zero and old enough, also if it was written in
+// the same step of the clock as the cutoff.
+func TestBlockedStats_Prune(t *testing.T) {
+	ci.Parallel(t)
+	cutoff := time.Now()
+	for name, tc := range map[string]struct {
+		at    time.Time
+		cpu   int
+		stays bool
+	}{
+		"older":                  {cutoff.Add(-time.Nanosecond), 0, false},
+		"the same time":          {cutoff, 0, false},
+		"newer":                  {cutoff.Add(time.Nanosecond), 0, true},
+		"written at the cleanup": {cutoff.Add(pruneThreshold), 0, true},
+		"older, and still asks":  {cutoff.Add(-time.Hour), 1, true},
+		"the same, still asks":   {cutoff, 1, true},
+	} {
+		stats := NewBlockedStats()
+		summary := BlockedResourcesSummary{Timestamp: tc.at, CPU: tc.cpu}
+		stats.BlockedResources.ByJob[structs.NewNamespacedID("job", "default")] = summary
+		stats.BlockedResources.ByClassInDC[classInDC{dc: "dc1", class: "class"}] = summary
+		stats.prune(cutoff)
+		n := 0
+		if tc.stays {
+			n = 1
+		}
+		must.MapLen(t, n, stats.BlockedResources.ByJob, must.Sprint(name))
+		must.MapLen(t, n, stats.BlockedResources.ByClassInDC, must.Sprint(name))
+	}
+}
+
 // To block and to unblock an evaluation costs the same however many jobs wait, and
 // the stats handed out before do not change with it. No ci.Parallel: AllocsPerRun
 // counts the allocations of the whole process.
