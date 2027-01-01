@@ -105,7 +105,20 @@ func TestMigrationEngine_ForKind(t *testing.T) {
 	must.NoError(t, err)
 	p2, err := e.ForKind(kind)
 	must.NoError(t, err)
-	must.True(t, p1 == p2, must.Sprint("cached per modify index"))
+	must.True(t, p1 == p2, must.Sprint("cached for the same migration"))
+
+	// Another state can have another migration, or version, at the same index.
+	other := *kind
+	other.Version = 3
+	p4, err := e.ForKind(&other)
+	must.NoError(t, err)
+	must.Eq(t, uint64(3), p4.toVersion)
+	other.Migration = &structs.ObjectKindMigration{Spec: `{"a": `}
+	_, err = e.ForKind(&other)
+	must.Error(t, err)
+	p1, err = e.ForKind(kind)
+	must.NoError(t, err)
+
 	e.Forget(kind.KindRef())
 	p3, err := e.ForKind(kind)
 	must.NoError(t, err)

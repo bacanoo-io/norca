@@ -40,8 +40,8 @@ const (
 )
 
 // ObjectRuleEngine compiles and evaluates the CEL rules of object kinds.
-// Compiled programs are cached per kind and modify index. It is safe for
-// concurrent use.
+// Compiled programs are cached per kind, as long as its rules are the same. It
+// is safe for concurrent use.
 type ObjectRuleEngine struct {
 	// rules compiles the expressions in the object environment, with the
 	// same output type check and cost limits as the admission policies.
@@ -185,7 +185,11 @@ func (e *ObjectRuleEngine) CompileRules(kind *structs.ObjectKind) error {
 
 func (e *ObjectRuleEngine) compile(kind *structs.ObjectKind) ([]cel.Program, error) {
 	// The kind's rules have the shape of an admission policy's rules.
-	return e.rules.compile(&structs.AdmissionPolicy{Rules: objectRulesAsPolicyRules(kind.Rules)})
+	return e.compileRules(objectRulesAsPolicyRules(kind.Rules))
+}
+
+func (e *ObjectRuleEngine) compileRules(rules []*structs.AdmissionPolicyRule) ([]cel.Program, error) {
+	return e.rules.compile(&structs.AdmissionPolicy{Rules: rules})
 }
 
 func objectRulesAsPolicyRules(rules []*structs.ObjectKindRule) []*structs.AdmissionPolicyRule {
@@ -201,18 +205,18 @@ func objectRulesAsPolicyRules(rules []*structs.ObjectKindRule) []*structs.Admiss
 // programs returns the cached programs of the kind, compiling them if the
 // kind changed since they were cached.
 func (e *ObjectRuleEngine) programs(kind *structs.ObjectKind) ([]cel.Program, error) {
-	key := kind.KindRef()
+	key, rules := kind.KindRef(), objectRulesAsPolicyRules(kind.Rules)
 	e.lock.Lock()
 	cached, ok := e.cache[key]
 	e.lock.Unlock()
-	if ok && cached.modifyIndex == kind.ModifyIndex && kind.ModifyIndex != 0 {
+	if ok && cached.isOf(rules) {
 		return cached.programs, cached.err
 	}
 
-	programs, err := e.compile(kind)
+	programs, err := e.compileRules(rules)
 	if kind.ModifyIndex != 0 {
 		e.lock.Lock()
-		e.cache[key] = &compiledPolicy{modifyIndex: kind.ModifyIndex, programs: programs, err: err}
+		e.cache[key] = &compiledPolicy{rules: rules, programs: programs, err: err}
 		e.lock.Unlock()
 	}
 	return programs, err

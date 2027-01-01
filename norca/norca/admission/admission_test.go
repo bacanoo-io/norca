@@ -217,12 +217,20 @@ func TestPolicyEngine_Evaluate(t *testing.T) {
 	must.StrContains(t, v[0].Message, "failed to evaluate")
 	must.Eq(t, "warn", v[0].Action)
 
-	// the compiled program is cached per modify index
+	// the compiled program is cached for its rules
 	p := testPolicy("p4", "deny", `true`)
 	must.Len(t, 0, e.Evaluate(context.Background(), []*structs.AdmissionPolicy{p}, jobVal, req))
 	p2 := testPolicy("p4", "deny", `false`)
 	p2.ModifyIndex = 11
 	must.Len(t, 1, e.Evaluate(context.Background(), []*structs.AdmissionPolicy{p2}, jobVal, req))
+
+	// another state can have other rules under the same name and index
+	p3 := testPolicy("p4", "deny", `true`)
+	p3.ModifyIndex = p2.ModifyIndex
+	must.Len(t, 0, e.Evaluate(context.Background(), []*structs.AdmissionPolicy{p3}, jobVal, req))
+	p3 = testPolicy("p4", "deny", `true`, `false`)
+	p3.ModifyIndex = p2.ModifyIndex
+	must.Len(t, 1, e.Evaluate(context.Background(), []*structs.AdmissionPolicy{p3}, jobVal, req))
 
 	e.Prune(map[string]struct{}{"p4": {}})
 	e.lock.Lock()

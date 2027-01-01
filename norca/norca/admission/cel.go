@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -97,16 +98,25 @@ func failureReason(err error) string {
 	return "an operation failed on a value"
 }
 
-// compiledPolicy caches the programs of a policy at a given modify index.
+// compiledPolicy caches the programs of the rules of a policy.
 type compiledPolicy struct {
-	modifyIndex uint64
-	programs    []cel.Program
-	err         error
+	rules    []*structs.AdmissionPolicyRule
+	programs []cel.Program
+	err      error
+}
+
+// isOf reports whether the programs are those of the rules. The modify index of
+// a policy does not say it: a restored state can have other rules at the same
+// one.
+func (c *compiledPolicy) isOf(rules []*structs.AdmissionPolicyRule) bool {
+	return slices.EqualFunc(c.rules, rules, func(a, b *structs.AdmissionPolicyRule) bool {
+		return a == b || a != nil && b != nil && a.Expression == b.Expression
+	})
 }
 
 // PolicyEngine compiles and evaluates CEL admission policies. Compiled
-// programs are cached per policy and modify index. It is safe for
-// concurrent use.
+// programs are cached per policy, as long as its rules are the same. It is
+// safe for concurrent use.
 type PolicyEngine struct {
 	env *celEnv
 
@@ -177,16 +187,16 @@ func (e *PolicyEngine) programs(policy *structs.AdmissionPolicy) ([]cel.Program,
 	e.lock.Lock()
 	cached, ok := e.cache[policy.Name]
 	e.lock.Unlock()
-	if ok && cached.modifyIndex == policy.ModifyIndex && policy.ModifyIndex != 0 {
+	if ok && cached.isOf(policy.Rules) {
 		return cached.programs, cached.err
 	}
 
 	programs, err := e.compile(policy)
 	e.lock.Lock()
 	e.cache[policy.Name] = &compiledPolicy{
-		modifyIndex: policy.ModifyIndex,
-		programs:    programs,
-		err:         err,
+		rules:    policy.Rules,
+		programs: programs,
+		err:      err,
 	}
 	e.lock.Unlock()
 	return programs, err

@@ -71,12 +71,12 @@ type cachedObjectWebhook struct {
 	client *admission.Webhook
 }
 
-// objectKindLimiter holds the token buckets of a kind, for its limits at a
-// modify index.
+// objectKindLimiter holds the token buckets of a kind, as long as it has these
+// limits.
 type objectKindLimiter struct {
-	modifyIndex uint64
-	all         *rate.Limiter
-	identities  map[string]*identityLimiter
+	limits     structs.ObjectKindLimits
+	all        *rate.Limiter
+	identities map[string]*identityLimiter
 }
 
 type identityLimiter struct {
@@ -158,8 +158,8 @@ func (e *objectEcosystem) allowWrite(kind *structs.ObjectKind, identity string) 
 
 	e.lock.Lock()
 	kl, ok := e.limiters[ref]
-	if !ok || kl.modifyIndex != kind.ModifyIndex {
-		kl = &objectKindLimiter{modifyIndex: kind.ModifyIndex, identities: map[string]*identityLimiter{}}
+	if !ok || kl.limits != *l {
+		kl = &objectKindLimiter{limits: *l, identities: map[string]*identityLimiter{}}
 		if l.WriteRate > 0 {
 			kl.all = rate.NewLimiter(rate.Limit(l.WriteRate), max(1, l.WriteBurst))
 		}

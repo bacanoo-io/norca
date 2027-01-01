@@ -512,7 +512,9 @@ func AllocSuffix(name string) string {
 	return suffix
 }
 
-// ACLPolicyListHash returns a consistent hash for a set of policies.
+// ACLPolicyListHash returns a consistent hash for a set of policies. What the
+// policies say is part of it: a restored state can have another policy under the
+// same name and index.
 func ACLPolicyListHash(policies []*ACLPolicy) string {
 	cacheKeyHash, err := blake2b.New256(nil)
 	if err != nil {
@@ -521,6 +523,12 @@ func ACLPolicyListHash(policies []*ACLPolicy) string {
 	for _, policy := range policies {
 		_, _ = cacheKeyHash.Write([]byte(policy.Name))
 		_ = binary.Write(cacheKeyHash, binary.BigEndian, policy.ModifyIndex)
+		content := policy.Hash
+		if len(content) == 0 {
+			sum := blake2b.Sum256([]byte(policy.Rules))
+			content = sum[:]
+		}
+		_, _ = cacheKeyHash.Write(content)
 	}
 	cacheKey := string(cacheKeyHash.Sum(nil))
 	return cacheKey

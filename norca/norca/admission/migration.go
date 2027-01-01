@@ -40,8 +40,8 @@ const (
 )
 
 // MigrationEngine compiles and evaluates migration expressions. Compiled
-// programs are cached per kind and modify index. It is safe for concurrent
-// use.
+// programs are cached per kind, as long as its migration and version are the
+// same. It is safe for concurrent use.
 type MigrationEngine struct {
 	env *celEnv
 
@@ -50,9 +50,10 @@ type MigrationEngine struct {
 }
 
 type compiledMigration struct {
-	modifyIndex uint64
-	prepared    *PreparedMigration
-	err         error
+	migration structs.ObjectKindMigration
+	toVersion uint64
+	prepared  *PreparedMigration
+	err       error
 }
 
 // NewMigrationEngine returns a new migration engine.
@@ -207,20 +208,25 @@ func (e *MigrationEngine) Prepare(m *structs.ObjectKindMigration, toVersion uint
 	return p, nil
 }
 
-// ForKind returns the compiled migration of a stored kind, cached per
-// modify index.
+// ForKind returns the compiled migration of a stored kind, which is cached. The
+// modify index of the kind does not say whether it is still the right one: a
+// restored state can have another migration at the same one.
 func (e *MigrationEngine) ForKind(kind *structs.ObjectKind) (*PreparedMigration, error) {
 	key := kind.KindRef()
+	var migration structs.ObjectKindMigration // without one it is the same as an empty one
+	if kind.Migration != nil {
+		migration = *kind.Migration
+	}
 	e.lock.Lock()
 	cached, ok := e.cache[key]
 	e.lock.Unlock()
-	if ok && cached.modifyIndex == kind.ModifyIndex && kind.ModifyIndex != 0 {
+	if ok && cached.migration == migration && cached.toVersion == kind.SchemaVersion() {
 		return cached.prepared, cached.err
 	}
 	p, err := e.Prepare(kind.Migration, kind.SchemaVersion())
 	if kind.ModifyIndex != 0 {
 		e.lock.Lock()
-		e.cache[key] = &compiledMigration{modifyIndex: kind.ModifyIndex, prepared: p, err: err}
+		e.cache[key] = &compiledMigration{migration: migration, toVersion: kind.SchemaVersion(), prepared: p, err: err}
 		e.lock.Unlock()
 	}
 	return p, err

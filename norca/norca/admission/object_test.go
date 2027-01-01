@@ -63,6 +63,20 @@ func TestObjectRules_OldSelf(t *testing.T) {
 	must.StrContains(t, v[0].Message, "failed to evaluate")
 }
 
+// Another state can have a kind with other rules at the same index.
+func TestObjectRules_SameIndex(t *testing.T) {
+	ci.Parallel(t)
+	engine, err := NewObjectRuleEngine()
+	must.NoError(t, err)
+	violations := func(rule string) int {
+		kind := &structs.ObjectKind{Group: "g.example.com", Kind: "K", ModifyIndex: 10, Rules: []*structs.ObjectKindRule{{Expression: rule}}}
+		return len(engine.Evaluate(context.Background(), kind, objectValue(t, map[string]any{"replicas": 3}), nil, map[string]any{"operation": "create"}))
+	}
+	must.Zero(t, violations("self.spec.replicas < 5"))
+	must.One(t, violations("self.spec.replicas < 2"))
+	must.Zero(t, violations("self.spec.replicas < 5"))
+}
+
 // Rules see the integers of an object with all their digits.
 func TestObjectRules_Numbers(t *testing.T) {
 	ci.Parallel(t)

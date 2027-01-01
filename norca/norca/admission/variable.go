@@ -166,13 +166,13 @@ func (s *VariableSchema) Validate(items map[string]string) error {
 }
 
 type cachedSchema struct {
-	modifyIndex uint64
-	schema      *VariableSchema
-	err         error
+	items  map[string]string
+	schema *VariableSchema
+	err    error
 }
 
-// SchemaCache caches compiled crd-schema Variables per namespace, path and
-// modify index. It is safe for concurrent use.
+// SchemaCache caches compiled crd-schema Variables per namespace and path, as
+// long as their items are the same. It is safe for concurrent use.
 type SchemaCache struct {
 	lock  sync.Mutex
 	cache map[string]*cachedSchema
@@ -184,14 +184,14 @@ func NewSchemaCache() *SchemaCache {
 }
 
 // Schema returns the compiled schema of the crd-schema Variable, compiling it
-// if it is not cached at the given modify index.
-func (c *SchemaCache) Schema(namespace, path string, modifyIndex uint64, items map[string]string) (*VariableSchema, error) {
+// if it is not cached for the given items.
+func (c *SchemaCache) Schema(namespace, path string, items map[string]string) (*VariableSchema, error) {
 	key := namespace + "\x00" + path
 
 	c.lock.Lock()
 	cached, ok := c.cache[key]
 	c.lock.Unlock()
-	if ok && cached.modifyIndex == modifyIndex && modifyIndex != 0 {
+	if ok && maps.Equal(cached.items, items) {
 		return cached.schema, cached.err
 	}
 
@@ -200,7 +200,7 @@ func (c *SchemaCache) Schema(namespace, path string, modifyIndex uint64, items m
 	if len(c.cache) >= maxCachedSchemas {
 		clear(c.cache)
 	}
-	c.cache[key] = &cachedSchema{modifyIndex: modifyIndex, schema: schema, err: err}
+	c.cache[key] = &cachedSchema{items: maps.Clone(items), schema: schema, err: err}
 	c.lock.Unlock()
 	return schema, err
 }
