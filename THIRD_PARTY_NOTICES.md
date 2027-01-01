@@ -183,7 +183,7 @@ The list covers the Go modules linked into the binaries on every release platfor
 | [github.com/hashicorp/mdns](#go-github-com-hashicorp-mdns-v1-0-7) | v1.0.7 | MIT | norca |
 | [github.com/hashicorp/memberlist](#go-github-com-hashicorp-memberlist-v0-7-0) | v0.7.0 | MPL-2.0 | norca |
 | [github.com/hashicorp/net-rpc-msgpackrpc](#go-github-com-hashicorp-net-rpc-msgpackrpc-v0-0-0-20151116020338-a14192a58a69) | v0.0.0-20151116020338-a14192a58a69 | MIT | norca |
-| [github.com/hashicorp/raft](#go-github-com-hashicorp-raft-v1-8-0) | v1.8.0 (replaced by github.com/bacanoo-io/raft v1.8.0-norca.3) | MPL-2.0 | norca |
+| [github.com/hashicorp/raft](#go-github-com-hashicorp-raft-v1-8-0) | v1.8.0 (replaced by github.com/bacanoo-io/raft v1.8.0-norca.3.1) | MPL-2.0 | norca |
 | [github.com/hashicorp/raft-autopilot](#go-github-com-hashicorp-raft-autopilot-v0-1-6) | v0.1.6 | MPL-2.0 | norca |
 | [github.com/hashicorp/raft-boltdb/v2](#go-github-com-hashicorp-raft-boltdb-v2-v2-2-2) | v2.2.2 | MPL-2.0 | norca |
 | [github.com/hashicorp/serf](#go-github-com-hashicorp-serf-v0-11-0) | v0.11.0 | MPL-2.0 | norca |
@@ -2774,7 +2774,7 @@ This Source Code Form is subject to the terms of the Mozilla Public License, v. 
 
 <a id="go-github-com-hashicorp-raft-v1-8-0"></a>
 
-### github.com/hashicorp/raft v1.8.0 (replaced by github.com/bacanoo-io/raft v1.8.0-norca.3)
+### github.com/hashicorp/raft v1.8.0 (replaced by github.com/bacanoo-io/raft v1.8.0-norca.3.1)
 
 - License: MPL-2.0
 - Used in: norca

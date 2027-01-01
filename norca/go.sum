@@ -772,8 +772,8 @@ github.com/bacanoo-io/go-cty v1.20.0 h1:AJ6Dy8xpxTMU3YnXloceXPiMbXkhhO7o+mD0gfCY
 github.com/bacanoo-io/go-cty v1.20.0/go.mod h1:12W89jGn3JCOIQi7infWr9m80rOkb5RNYJqXMZcN4c8=
 github.com/bacanoo-io/hcl/v2 v2.25.1-norca.1 h1:QBy8PbeqVWcJpWCtn1w7NWFh1t7iRH5xox5+2OSB8KM=
 github.com/bacanoo-io/hcl/v2 v2.25.1-norca.1/go.mod h1:vR+FKETxoZAmRlHgFfKmuqivj+C4Izm/c66XkmZ3r7M=
-github.com/bacanoo-io/raft v1.8.0-norca.3 h1:z+kT9h9BEA6WEURY28/xRq/gfmJebTrHU4j8hZiqqM4=
-github.com/bacanoo-io/raft v1.8.0-norca.3/go.mod h1:YQd3so1e5xe92ThtwpzP0YPDBxfBhAoFZQbaZ6jpIfQ=
+github.com/bacanoo-io/raft v1.8.0-norca.3.1 h1:sybMdFIrFQfw8MBq6USNAHgg2pq/z6VVBAjCQ/7FEoE=
+github.com/bacanoo-io/raft v1.8.0-norca.3.1/go.mod h1:YQd3so1e5xe92ThtwpzP0YPDBxfBhAoFZQbaZ6jpIfQ=
 github.com/beorn7/perks v0.0.0-20180321164747-3a771d992973/go.mod h1:Dwedo/Wpr24TaqPxmxbtue+5NUziq4I4S80YR8gNf3Q=
 github.com/beorn7/perks v1.0.0/go.mod h1:KWe93zE9D1o94FZ5RNwFwVgaQK1VOXiVxmqh+CedLV8=
 github.com/beorn7/perks v1.0.1 h1:VlbKKnNfV8bJzeqoa4cOKqO6bYr3WgKZxO8Z16+hsOM=
