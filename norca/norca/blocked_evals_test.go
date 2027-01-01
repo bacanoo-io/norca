@@ -631,10 +631,16 @@ func TestBlockedEvals_Block_ImmediateUnblock_UnseenClass_Before(t *testing.T) {
 	ci.Parallel(t)
 	require := require.New(t)
 
-	blocked, _ := testBlockedEvals(t)
+	blocked, broker := testBlockedEvals(t)
 
-	// Do an unblock prior to blocking
+	// Do an unblock prior to blocking, and work it off here. The tracker does that in
+	// the background, and a change that still waits there wakes the eval, whatever its
+	// index is.
+	blocked.l.Lock()
+	blocked.capacityChangeCh = make(chan *capacityUpdate, 1) // nobody reads it
+	blocked.l.Unlock()
 	blocked.Unblock("v1:123", 500)
+	blocked.unblock("v1:123", "", false)
 
 	// Create a blocked eval that is eligible on a specific node class and add
 	// it to the blocked tracker.
@@ -643,11 +649,12 @@ func TestBlockedEvals_Block_ImmediateUnblock_UnseenClass_Before(t *testing.T) {
 	e.SnapshotIndex = 900
 	blocked.Block(e)
 
-	// Verify block caused the eval to be immediately unblocked
+	// Verify block did not cause the eval to be immediately unblocked
 	blockedStats := blocked.Stats()
 	require.Equal(1, blockedStats.TotalBlocked)
 	require.Equal(0, blockedStats.TotalEscaped)
 	require.Len(blockedStats.BlockedResources.ByJob, 1)
+	require.Zero(broker.Stats().TotalReady)
 }
 
 // Test the block case in which the eval should be immediately unblocked since
