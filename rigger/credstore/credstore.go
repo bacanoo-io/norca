@@ -16,6 +16,7 @@
 package credstore
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,8 +26,10 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/bacanoo-io/norca/rigger/internal/atomicfile"
+	"github.com/bacanoo-io/norca/rigger/internal/filelock"
 )
 
 // Kind is the kind of a source: what the variables of the environment are
@@ -188,6 +191,11 @@ func (s *Store) Logout(address string) (bool, error) {
 	return had, err
 }
 
+// lockWait is how long a change of the file waits for another process
+// that changes it: a login is a read, a change and a rename, well under
+// a second.
+const lockWait = 30 * time.Second
+
 // change writes the file as fn changes it, by a rename: a reader sees the
 // old file or the new one. The read, the change and the rename hold the
 // lock of the file, so that two processes (two rigger login at once) do not
@@ -200,9 +208,15 @@ func (s *Store) change(fn func(*file) bool) error {
 		return err
 	}
 
-	release, err := lock(s.path)
+	ctx, cancel := context.WithTimeout(context.Background(), lockWait)
+	defer cancel()
+
+	// A file beside it: the rename replaces the file itself.
+	name := s.path + ".lock"
+
+	release, err := filelock.Lock(ctx, name)
 	if err != nil {
-		return err
+		return fmt.Errorf("the lock of the credentials file %s: %w", name, err)
 	}
 
 	defer release()
