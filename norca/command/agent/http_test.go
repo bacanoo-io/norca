@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1362,6 +1363,10 @@ func TestHTTPServer_Limits_OK(t *testing.T) {
 	assertLimit := func(t *testing.T, addr string, limit int, useTLS bool) {
 		var err error
 
+		// closing is set before the test closes its connections: an end that a reader
+		// gets before that comes from the server.
+		var closing atomic.Bool
+
 		// Create limit connections
 		conns := make([]net.Conn, limit)
 		errCh := make(chan error, limit)
@@ -1375,6 +1380,10 @@ func TestHTTPServer_Limits_OK(t *testing.T) {
 				n, err := conns[i].Read(buf)
 				if n > 0 {
 					errCh <- fmt.Errorf("n > 0: %d", n)
+					return
+				}
+				if !closing.Load() {
+					errCh <- fmt.Errorf("the server ended a connection below the limit: %v", err)
 					return
 				}
 				errCh <- err
@@ -1405,13 +1414,19 @@ func TestHTTPServer_Limits_OK(t *testing.T) {
 		require.Len(t, errCh, 0)
 
 		// Cleanup
+		closing.Store(true)
 		for _, conn := range conns {
 			require.NoError(t, conn.Close())
 		}
 
 		for range conns {
 			err := <-errCh
-			require.Contains(t, err.Error(), "use of closed network connection")
+			// With TLS, Close tells the server first and closes the network connection
+			// after that. The server can answer with its own end in between.
+			if useTLS && err == io.EOF {
+				continue
+			}
+			require.ErrorIs(t, err, net.ErrClosed)
 		}
 	}
 
