@@ -22,18 +22,29 @@ var bridgeFilterPriority = nftables.ChainPriorityRef(-200)
 
 // forwardTable returns the table with the chain that decides the traffic of the
 // VM.
-func forwardTable(rs *Ruleset) *nftables.Table {
-	if rs.Forward == ForwardBridged {
-		return bridgeTable
+func forwardTable(rs *Ruleset) *nftables.Table { return allocTables.forward(rs) }
+
+// vmForwardChain returns the chain that decides the traffic of the VM.
+func vmForwardChain(table *nftables.Table) *nftables.Chain {
+	priority, policy := nftables.ChainPriorityFilter, nftables.ChainPolicyDrop
+	if table.Family == nftables.TableFamilyBridge {
+		priority = bridgeFilterPriority
 	}
-	return inetTable
+	return &nftables.Chain{
+		Name:     vmForwardChainName,
+		Table:    table,
+		Type:     nftables.ChainTypeFilter,
+		Hooknum:  nftables.ChainHookForward,
+		Priority: priority,
+		Policy:   &policy,
+	}
 }
 
 // addForward adds the rules for the traffic of a VM, which the network namespace
-// forwards from and to the interface of the allocation. inetTable has its chains
+// forwards from and to the interface of the allocation. An inet table has its chains
 // already.
-func addForward(conn *nftables.Conn, allocInterface string, rs *Ruleset) error {
-	table, bridged := forwardTable(rs), rs.Forward == ForwardBridged
+func addForward(conn *nftables.Conn, table *nftables.Table, allocInterface string, rs *Ruleset) error {
+	bridged := rs.Forward == ForwardBridged
 	if bridged {
 		conn.AddTable(table)
 	}
@@ -64,18 +75,7 @@ func addForward(conn *nftables.Conn, allocInterface string, rs *Ruleset) error {
 		addExprs(conn, chain, &expr.Verdict{Kind: expr.VerdictAccept})
 	}
 
-	priority, policy := nftables.ChainPriorityFilter, nftables.ChainPolicyDrop
-	if bridged {
-		priority = bridgeFilterPriority
-	}
-	forward := conn.AddChain(&nftables.Chain{
-		Name:     vmForwardChainName,
-		Table:    table,
-		Type:     nftables.ChainTypeFilter,
-		Hooknum:  nftables.ChainHookForward,
-		Priority: priority,
-		Policy:   &policy,
-	})
+	forward := conn.AddChain(vmForwardChain(table))
 	if bridged {
 		// Connection tracking does not follow these, so the rules would drop
 		// them. The second one announces where a MAC is now, after a move.

@@ -85,8 +85,9 @@ func openNetNS(nsPath string) (*nftables.Conn, func(), error) {
 }
 
 // Apply replaces the rules of the allocation with rs, in its network
-// namespace and in the one of the node, each in one transaction. An empty rule
-// set removes them, which restores the unrestricted behavior.
+// namespace and in the one of the node. In each of them the old rules or the new
+// ones hold at each moment. An empty rule set removes them, which restores the
+// unrestricted behavior.
 func (f *Firewall) Apply(alloc Alloc, rs *Ruleset) error {
 	if !rs.Empty() && rs.Forward != ForwardNone && alloc.AllocInterface == "" {
 		return errors.New("the interface of the allocation is not known, and the rules of its VM need it")
@@ -132,8 +133,8 @@ func (f *Firewall) Applied(alloc Alloc, rs *Ruleset) (bool, error) {
 	return f.nodeApplied(alloc)
 }
 
-// applyNetNS atomically replaces the rule set of the network namespace of the
-// allocation.
+// applyNetNS replaces the rule set of the network namespace of the allocation. At each
+// moment the old one or the new one holds.
 func applyNetNS(alloc Alloc, rs *Ruleset) error {
 	conn, release, err := openNetNS(alloc.NSPath)
 	if err != nil {
@@ -141,47 +142,39 @@ func applyNetNS(alloc Alloc, rs *Ruleset) error {
 	}
 	defer release()
 
-	tables := []*nftables.Table{inetTable}
-	switch {
-	case rs.Empty():
+	if rs.Empty() {
 		// Most allocations have none. Looking is faster than a transaction.
-		found, err := conn.ListTables()
-		if err != nil {
-			return fmt.Errorf("failed to list the nftables tables: %w", err)
+		for _, tables := range []ruleTables{allocTables, meanwhileTables} {
+			found, err := findTables(conn, tables)
+			if err != nil {
+				return err
+			}
+			for _, table := range found {
+				removeTable(conn, table)
+			}
 		}
-		tables = slices.DeleteFunc([]*nftables.Table{inetTable, bridgeTable}, func(t *nftables.Table) bool {
-			return !slices.ContainsFunc(found, func(f *nftables.Table) bool { return f.Name == t.Name && f.Family == t.Family })
-		})
-		if len(tables) == 0 {
-			return nil
+		if err := conn.Flush(); err != nil {
+			return fmt.Errorf("failed to remove the nftables rules: %w", err)
 		}
-	case rs.Forward == ForwardBridged:
-		tables = append(tables, bridgeTable)
+		return nil
 	}
 
-	for _, table := range tables {
-		// Adding an existing table is a no-op, so the delete always succeeds;
-		// the whole batch is one transaction.
-		conn.AddTable(table)
-		conn.DelTable(table)
-	}
-	if !rs.Empty() {
-		conn.AddTable(inetTable)
+	err = replaceRules(conn, hookedChains(rs), func(tables ruleTables) error {
+		conn.AddTable(tables.inet)
 		for _, chain := range []*Chain{rs.Ingress, rs.Egress} {
 			if chain != nil {
-				addCounters(conn, inetTable, "", chain.Direction, rs.Counters)
-				if err := addChain(conn, inetTable, chain); err != nil {
+				addCounters(conn, tables.inet, "", chain.Direction, rs.Counters)
+				if err := addChain(conn, tables.inet, chain); err != nil {
 					return err
 				}
 			}
 		}
 		if rs.Forward != ForwardNone {
-			if err := addForward(conn, alloc.AllocInterface, rs); err != nil {
-				return err
-			}
+			return addForward(conn, tables.forward(rs), alloc.AllocInterface, rs)
 		}
-	}
-	if err := conn.Flush(); err != nil {
+		return nil
+	})
+	if err != nil {
 		return fmt.Errorf("failed to program nftables rules: %w", err)
 	}
 	return nil
@@ -246,20 +239,28 @@ func addCounters(conn *nftables.Conn, table *nftables.Table, prefix, direction s
 	}
 }
 
-func addChain(conn *nftables.Conn, table *nftables.Table, c *Chain) error {
-	hook, ifnameKey := nftables.ChainHookInput, expr.MetaKeyIIFNAME
-	if c.Direction == structs.NetworkPolicyDirectionEgress {
-		hook, ifnameKey = nftables.ChainHookOutput, expr.MetaKeyOIFNAME
+// baseChain returns the chain with the hook of a direction.
+func baseChain(table *nftables.Table, direction string) *nftables.Chain {
+	hook, policy := nftables.ChainHookInput, nftables.ChainPolicyAccept
+	if direction == structs.NetworkPolicyDirectionEgress {
+		hook = nftables.ChainHookOutput
 	}
-	policy := nftables.ChainPolicyAccept
-	base := conn.AddChain(&nftables.Chain{
-		Name:     baseChainName(c.Direction),
+	return &nftables.Chain{
+		Name:     baseChainName(direction),
 		Table:    table,
 		Type:     nftables.ChainTypeFilter,
 		Hooknum:  hook,
 		Priority: nftables.ChainPriorityFilter,
 		Policy:   &policy,
-	})
+	}
+}
+
+func addChain(conn *nftables.Conn, table *nftables.Table, c *Chain) error {
+	ifnameKey := expr.MetaKeyIIFNAME
+	if c.Direction == structs.NetworkPolicyDirectionEgress {
+		ifnameKey = expr.MetaKeyOIFNAME
+	}
+	base := conn.AddChain(baseChain(table, c.Direction))
 
 	// Loopback traffic.
 	addExprs(conn, base,

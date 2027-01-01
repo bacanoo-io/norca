@@ -37,10 +37,11 @@ func nodeMaps() []*nftables.Set {
 
 // nodeEntries is what the table of the node holds of some allocations.
 type nodeEntries struct {
+	tableContent
 	elements [][]nftables.SetElement // of nodeMaps
-	chains   []*nftables.Chain
-	sets     []*nftables.Set
-	counters []nftables.Obj
+
+	// hooked are the chains with a hook. They belong to all allocations.
+	hooked []*nftables.Chain
 }
 
 func (e *nodeEntries) empty() bool {
@@ -81,9 +82,6 @@ func readNodeEntries(conn *nftables.Conn, alloc Alloc) (*nodeEntries, error) {
 			}
 			return false
 		})
-		for i := range elements {
-			elements[i] = nftables.SetElement{Key: elements[i].Key}
-		}
 		entries.elements = append(entries.elements, elements)
 	}
 
@@ -91,7 +89,10 @@ func readNodeEntries(conn *nftables.Conn, alloc Alloc) (*nodeEntries, error) {
 		return slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(name, p) })
 	}
 	for _, c := range chains {
-		if owned(c.Name) {
+		switch {
+		case c.Hooknum != nil:
+			entries.hooked = append(entries.hooked, c)
+		case owned(c.Name):
 			entries.chains = append(entries.chains, c)
 		}
 	}
@@ -116,44 +117,66 @@ func readNodeEntries(conn *nftables.Conn, alloc Alloc) (*nodeEntries, error) {
 	return entries, nil
 }
 
+// verdictChain returns the name of the chain that the verdict of an element of nodeMaps
+// jumps to. It is the end of the verdict.
+func verdictChain(verdict []byte) string {
+	_, name, ok := strings.Cut(string(verdict), nodeAllocPrefix)
+	if !ok {
+		return ""
+	}
+	name, _, _ = strings.Cut(name, "\x00")
+	return nodeAllocPrefix + name
+}
+
 // verdictPrefix returns the prefix of the names of the allocation that the
 // verdict of an element of nodeMaps jumps to.
 func verdictPrefix(verdict []byte) string {
-	_, name, _ := strings.Cut(string(verdict), nodeAllocPrefix)
-	id, _, ok := strings.Cut(name, "_")
+	id, _, ok := strings.Cut(strings.TrimPrefix(verdictChain(verdict), nodeAllocPrefix), "_")
 	if !ok {
 		return ""
 	}
 	return nodePrefix(id)
 }
 
-// remove removes the entries. The rules go first: they refer to the other
-// chains, to the sets and to the counters.
-func (e *nodeEntries) remove(conn *nftables.Conn) error {
-	for i, m := range nodeMaps() {
-		if i < len(e.elements) && len(e.elements[i]) > 0 {
-			if err := conn.SetDeleteElements(m, e.elements[i]); err != nil {
-				return err
+// split takes the elements out that lead from one of the addresses to the chain: those
+// stay. It returns the addresses that have none.
+func (e *nodeEntries) split(chain string, addrs []netip.Addr) (missing []netip.Addr) {
+	missing = slices.Clone(addrs)
+	for i := range e.elements {
+		e.elements[i] = slices.DeleteFunc(e.elements[i], func(el nftables.SetElement) bool {
+			addr, _ := netip.AddrFromSlice(el.Key)
+			if verdictChain(el.Val) != chain || !slices.Contains(addrs, addr) {
+				return false
 			}
+			missing = slices.DeleteFunc(missing, func(a netip.Addr) bool { return a == addr })
+			return true
+		})
+	}
+	return missing
+}
+
+// remove removes the entries, but for the chain that is named: that one is only without
+// rules after it.
+func (e *nodeEntries) remove(conn *nftables.Conn, stays string) error {
+	for i, m := range nodeMaps() {
+		if i >= len(e.elements) || len(e.elements[i]) == 0 {
+			continue
+		}
+		keys := make([]nftables.SetElement, 0, len(e.elements[i]))
+		for _, el := range e.elements[i] {
+			keys = append(keys, nftables.SetElement{Key: el.Key})
+		}
+		if err := conn.SetDeleteElements(m, keys); err != nil {
+			return err
 		}
 	}
-	for _, c := range e.chains {
-		conn.FlushChain(c)
-	}
-	for _, c := range e.chains {
-		conn.DelChain(c)
-	}
-	for _, s := range e.sets {
-		conn.DelSet(s)
-	}
-	for _, c := range e.counters {
-		conn.DeleteObject(c)
-	}
+	e.tableContent.remove(conn, func(c *nftables.Chain) bool { return c.Name == stays })
 	return nil
 }
 
 // applyNode replaces the ingress rules of the allocation in the network
-// namespace of the node; nil removes them.
+// namespace of the node; nil removes them. At each moment the old ones or the new
+// ones hold.
 //
 // Connections that the node forwards to an allocation are decided there, and
 // not only in the namespace of the allocation: on their way they may be
@@ -180,17 +203,24 @@ func (f *Firewall) applyNode(alloc Alloc, ingress *Chain, counters []*Counter) e
 	}
 
 	if ingress != nil {
-		if err := addNodeTable(conn); err != nil {
+		if err := old.moveNodeChain(conn); err != nil {
+			return fmt.Errorf("failed to replace the nftables chain of the node: %w", err)
+		}
+		if err := addNodeTable(conn, nodeChain(nodeChainName)); err != nil {
 			return err
 		}
 	}
-	if err := old.remove(conn); err != nil {
+	prefix, first, missing := nodePrefix(alloc.ID), "", []netip.Addr(nil)
+	if ingress != nil {
+		first = prefix + baseChainName(ingress.Direction)
+		missing = old.split(first, alloc.Addrs)
+	}
+	if err := old.remove(conn, first); err != nil {
 		return err
 	}
 	if ingress != nil {
-		prefix := nodePrefix(alloc.ID)
 		addCounters(conn, nodeTable, prefix, ingress.Direction, counters)
-		chain := conn.AddChain(&nftables.Chain{Table: nodeTable, Name: prefix + baseChainName(ingress.Direction)})
+		chain := conn.AddChain(&nftables.Chain{Table: nodeTable, Name: first})
 		// The allocation itself, through a host port that it publishes.
 		for _, addr := range alloc.Addrs {
 			conn.AddRule(&nftables.Rule{Table: nodeTable, Chain: chain, Exprs: append(
@@ -202,7 +232,7 @@ func (f *Firewall) applyNode(alloc Alloc, ingress *Chain, counters []*Counter) e
 		}
 		for i, m := range nodeMaps() {
 			var elements []nftables.SetElement
-			for _, addr := range alloc.Addrs {
+			for _, addr := range missing {
 				if addr.Is6() == (i == 1) {
 					elements = append(elements, nftables.SetElement{
 						Key:         addr.AsSlice(),
@@ -224,20 +254,60 @@ func (f *Firewall) applyNode(alloc Alloc, ingress *Chain, counters []*Counter) e
 	return nil
 }
 
-// addNodeTable adds the table of the node and the chain that finds the rules
-// of an allocation by the destination. Where they exist, they stay as they
-// are.
-func addNodeTable(conn *nftables.Conn) error {
-	conn.AddTable(nodeTable)
+// nodeChain returns the chain that sees what the node forwards.
+func nodeChain(name string) *nftables.Chain {
 	policy := nftables.ChainPolicyAccept
-	forward := conn.AddChain(&nftables.Chain{
-		Name:     nodeChainName,
+	return &nftables.Chain{
+		Name:     name,
 		Table:    nodeTable,
 		Type:     nftables.ChainTypeFilter,
 		Hooknum:  nftables.ChainHookForward,
 		Priority: nftables.ChainPriorityFilter,
 		Policy:   &policy,
-	})
+	}
+}
+
+// moveNodeChain replaces the chain of the node if the one that is there has another
+// place in the hook, which the kernel does not change. A second chain with the same
+// rules holds meanwhile. So all allocations keep their rules, and nothing else that
+// the node forwards is dropped.
+func (e *nodeEntries) moveNodeChain(conn *nftables.Conn) error {
+	const meanwhile = nodeChainName + "_meanwhile"
+	moved, left := false, false
+	for _, c := range e.hooked {
+		moved = moved || c.Name == nodeChainName && !sameHook(c, nodeChain(nodeChainName))
+		left = left || c.Name == meanwhile
+	}
+	if moved {
+		if err := addNodeTable(conn, nodeChain(meanwhile)); err != nil {
+			return err
+		}
+		if err := conn.Flush(); err != nil {
+			return err
+		}
+		conn.FlushChain(nodeChain(nodeChainName))
+		conn.DelChain(nodeChain(nodeChainName))
+		if err := addNodeTable(conn, nodeChain(nodeChainName)); err != nil {
+			return err
+		}
+		if err := conn.Flush(); err != nil {
+			return err
+		}
+	}
+	if moved || left {
+		conn.FlushChain(nodeChain(meanwhile))
+		conn.DelChain(nodeChain(meanwhile))
+		return conn.Flush()
+	}
+	return nil
+}
+
+// addNodeTable adds the table of the node and a chain that finds the rules
+// of an allocation by the destination. Where they exist, they stay as they
+// are.
+func addNodeTable(conn *nftables.Conn, forward *nftables.Chain) error {
+	conn.AddTable(nodeTable)
+	conn.AddChain(forward)
 	conn.FlushChain(forward)
 	for i, m := range nodeMaps() {
 		m.ID = setIDs.Add(1)
