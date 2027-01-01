@@ -3,12 +3,12 @@
 
 //go:build !unix && !windows
 
-package credstore
+package filelock
 
 import "os"
 
 // lockFile is no lock where the platform has none the program uses: the
-// lock of the process (Store.mu) is all there is.
+// lock of the process (the callers have one) is all there is.
 func lockFile(*os.File) error { return nil }
 
 func unlockFile(*os.File) error { return nil }

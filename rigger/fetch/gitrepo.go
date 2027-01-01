@@ -271,7 +271,7 @@ func (f *Fetcher) openRepo(ctx context.Context, repo string) (*git.Repository, e
 	defer unlock()
 
 	if f.isUpdated(dir) {
-		return git.PlainOpen(dir)
+		return openMirror(dir)
 	}
 
 	auth, err := f.auth(ctx, repo, url)
@@ -335,13 +335,21 @@ func (f *Fetcher) setUpdated(dir string) {
 
 // updateMirror fetches the mirror in dir, or clones it when there is none.
 // The lock of the fetcher is of one run: another run of the program may
-// use the same cache, so a clone is made in a directory of its own and
-// renamed into place when it is complete. A clone that fails removes only
-// what it wrote, and of two clones at once the first is kept.
+// use the same cache, so the runs that write a mirror take turns
+// (lockMirror), and those that read it, without a lock, have whole files: a
+// clone is made in a directory of its own and renamed into place when it is
+// complete, and a fetch writes each file so (mirrorFS). A clone that fails
+// removes only what it wrote.
 //
 // What one clone or fetch writes is bounded by Limits.MirrorBytes; the
 // repository returned is opened again without the bound, for reading.
 func (f *Fetcher) updateMirror(ctx context.Context, url, dir string, auth transport.AuthMethod) (*git.Repository, error) {
+	unlock, err := f.lockMirror(ctx, dir)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -351,7 +359,7 @@ func (f *Fetcher) updateMirror(ctx context.Context, url, dir string, auth transp
 	proxyOpts, endProxy := sshProxy(ctx, url)
 	defer endProxy()
 
-	if _, err := git.PlainOpen(dir); err == nil {
+	if _, err := openMirror(dir); err == nil {
 		return fetchMirror(ctx, url, dir, auth, proxyOpts, budget)
 	}
 
@@ -378,18 +386,40 @@ func (f *Fetcher) updateMirror(ctx context.Context, url, dir string, auth transp
 		return nil, fmt.Errorf("git clone %s: %w", source.Redact(url), err)
 	}
 
-	if err := os.Rename(tmp, dir); err != nil {
-		_ = os.RemoveAll(tmp)
-
-		// Another run cloned it meanwhile: its mirror is the mirror.
-		if r, openErr := git.PlainOpen(dir); openErr == nil {
-			return r, nil
-		}
-
+	if err := placeMirror(tmp, dir); err != nil {
 		return nil, fmt.Errorf("the mirror of %s: %s is in the way and is no repository (remove it): %w", source.Redact(url), dir, err)
 	}
 
-	return git.PlainOpen(dir)
+	return openMirror(dir)
+}
+
+// placeMirror renames a new clone to the directory of the mirror. What is there
+// and can't be opened, as a mirror whose HEAD is empty after a power cut, is
+// only a copy of the origin and makes room.
+func placeMirror(clone, dir string) error {
+	err := os.Rename(clone, dir)
+	if err == nil {
+		return nil
+	}
+
+	// Another run cloned it meanwhile: its mirror is the mirror.
+	if _, openErr := openMirror(dir); openErr == nil {
+		_ = os.RemoveAll(clone)
+
+		return nil
+	}
+
+	// A name that removeStale knows, should this run be killed now.
+	broken := clone + "-broken"
+
+	if os.Rename(dir, broken) == nil {
+		err = os.Rename(clone, dir)
+		_ = os.RemoveAll(broken)
+	}
+
+	_ = os.RemoveAll(clone)
+
+	return err
 }
 
 // peel returns the commit a tag or a commit hash names.
@@ -486,7 +516,8 @@ func tagCommit(r *git.Repository, name string) (string, error) {
 // HEAD. A mirror takes HEAD at its clone only, and a registry is read at
 // HEAD (headCommit): without this a renamed default branch would be read at
 // the old branch while it is kept, and not at all once it is deleted. An
-// origin that advertises no HEAD leaves it as it is.
+// origin that advertises no HEAD leaves it as it is, and so does one that
+// did not move it.
 func followHead(ctx context.Context, r *git.Repository, auth transport.AuthMethod, proxyOpts transport.ProxyOptions) error {
 	origin, err := r.Remote("origin")
 	if err != nil {
@@ -501,6 +532,10 @@ func followHead(ctx context.Context, r *git.Repository, auth transport.AuthMetho
 	for _, ref := range refs {
 		if ref.Name() != plumbing.HEAD {
 			continue
+		}
+
+		if now, err := r.Storer.Reference(plumbing.HEAD); err == nil && now.Strings() == ref.Strings() {
+			return nil
 		}
 
 		switch ref.Type() {
@@ -524,14 +559,20 @@ func fetchMirror(
 	proxyOpts transport.ProxyOptions,
 	budget *mirrorBudget,
 ) (*git.Repository, error) {
+	// What a run that was killed had not finished.
+	removeStale(dir, time.Now())
+
 	r, err := boundedRepo(dir, budget)
 	if err != nil {
 		return nil, err
 	}
 
+	// Without a plus in the refspec: go-git looks for what it prunes with the
+	// plus in the name, finds nothing at the origin, and removes each reference
+	// before it writes it again. Force does what the plus says.
 	err = r.FetchContext(ctx, &git.FetchOptions{
 		RemoteName:   "origin",
-		RefSpecs:     []config.RefSpec{"+refs/*:refs/*"},
+		RefSpecs:     []config.RefSpec{"refs/*:refs/*"},
 		Auth:         auth,
 		Prune:        true,
 		Force:        true,
@@ -549,7 +590,7 @@ func fetchMirror(
 		return nil, fmt.Errorf("git fetch %s: %w", source.Redact(url), err)
 	}
 
-	m, err := git.PlainOpen(dir)
+	m, err := openMirror(dir)
 	if err != nil {
 		return nil, err
 	}

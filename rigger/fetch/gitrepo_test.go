@@ -6,6 +6,7 @@ package fetch
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -282,45 +283,240 @@ func TestUpdateMirror_OtherRuns(t *testing.T) {
 		}
 	})
 
-	t.Run("clones at the same time", func(t *testing.T) {
-		t.Parallel()
+	for _, locks := range []bool{true, false} {
+		t.Run(fmt.Sprintf("clones at the same time, with a lock: %v", locks), func(t *testing.T) {
+			t.Parallel()
 
-		src, _, second := testRepo(t)
-		cache := t.TempDir()
+			clonesAtTheSameTime(t, locks)
+		})
+	}
+}
 
-		const runs = 8
+// clonesAtTheSameTime clones one repository with many runs at once; locks is
+// false for a file system without locks.
+func clonesAtTheSameTime(t *testing.T, locks bool) {
+	t.Helper()
+
+	src, _, second := testRepo(t)
+	cache := t.TempDir()
+
+	if !locks {
+		write(t, filepath.Join(cache, "locks"), "no directory")
+	}
+
+	const runs = 8
+
+	errs := make(chan error, runs)
+	mirror := New(cache).mirrorDir(src)
+
+	for range runs {
+		go func() {
+			// A fetcher of its own is a run of its own: no lock is shared.
+			_, err := New(cache).updateMirror(t.Context(), src, mirror, nil)
+			errs <- err
+		}()
+	}
+
+	for range runs {
+		if err := <-errs; err != nil {
+			t.Errorf("a clone beside another = %v", err)
+		}
+	}
+
+	r, err := git.PlainOpen(mirror)
+	if err != nil {
+		t.Fatalf("the mirror after the clones: %v", err)
+	}
+
+	if commit, err := headCommit(r); err != nil || commit != second {
+		t.Errorf("the mirror after the clones has the head %s, %v; want %s", commit, err, second)
+	}
+
+	entries, err := os.ReadDir(filepath.Dir(mirror))
+	if err != nil || len(entries) != 1 {
+		t.Errorf("the clones left %d entries in the cache beside the mirror, %v", len(entries), err)
+	}
+}
+
+// Runs that fetch one mirror at the same time take turns: each of them ends
+// with what the origin has, also when the references move.
+func TestUpdateMirror_FetchesAtTheSameTime(t *testing.T) {
+	t.Parallel()
+
+	src, _, _ := testRepo(t)
+	cache := t.TempDir()
+	mirror := New(cache).mirrorDir(src)
+
+	if _, err := New(cache).updateMirror(t.Context(), src, mirror, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, version := range []string{"1.2.0", "1.3.0"} {
+		head := commitTo(t, src, version, webTag+"-"+version)
+
+		const runs = 6
 
 		errs := make(chan error, runs)
-		mirror := New(cache).mirrorDir(src)
 
 		for range runs {
 			go func() {
-				// A fetcher of its own is a run of its own: no lock is shared.
-				_, err := New(cache).updateMirror(t.Context(), src, mirror, nil)
+				r, err := New(cache).updateMirror(t.Context(), src, mirror, nil)
+				if err == nil {
+					var got string
+					if got, err = headCommit(r); err == nil && got != head {
+						err = errors.New("the head is " + got + ", want " + head)
+					}
+				}
+
 				errs <- err
 			}()
 		}
 
 		for range runs {
 			if err := <-errs; err != nil {
-				t.Errorf("a clone beside another = %v", err)
+				t.Errorf("a fetch of %s beside others = %v", version, err)
 			}
 		}
+	}
+}
 
-		r, err := git.PlainOpen(mirror)
-		if err != nil {
-			t.Fatalf("the mirror after the clones: %v", err)
-		}
+// A run waits for another one that fetches the same mirror, for as long as its
+// context. Where no lock can be made it goes on without one.
+func TestUpdateMirror_Lock(t *testing.T) {
+	t.Parallel()
 
-		if commit, err := headCommit(r); err != nil || commit != second {
-			t.Errorf("the mirror after the clones has the head %s, %v; want %s", commit, err, second)
-		}
+	src, _, _ := testRepo(t)
+	f := New(t.TempDir())
+	mirror := f.mirrorDir(src)
 
-		entries, err := os.ReadDir(filepath.Dir(mirror))
-		if err != nil || len(entries) != 1 {
-			t.Errorf("the clones left %d entries in the cache beside the mirror, %v", len(entries), err)
+	release, err := New(f.cache).lockMirror(t.Context(), mirror)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+
+	if _, err := f.updateMirror(ctx, src, mirror, nil); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "another run") {
+		t.Errorf("updateMirror() while another run fetches = %v, want that it waited until its context ended", err)
+	}
+
+	if _, err := os.Stat(mirror); err == nil {
+		t.Error("the run made the mirror without the lock")
+	}
+
+	if _, err := f.updateMirror(t.Context(), noNetwork, f.mirrorDir(noNetwork), nil); err == nil || errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("updateMirror() of another repository = %v, want its own error", err)
+	}
+
+	release()
+
+	if _, err := f.updateMirror(t.Context(), src, mirror, nil); err != nil {
+		t.Errorf("updateMirror() after the other run = %v", err)
+	}
+
+	other := New(t.TempDir())
+	write(t, filepath.Join(other.cache, "locks"), "a file")
+
+	if _, err := other.updateMirror(t.Context(), src, other.mirrorDir(src), nil); err != nil {
+		t.Errorf("updateMirror() where no lock can be made = %v", err)
+	}
+}
+
+// fileAt returns a function that says whether the name is still of the file that
+// it is of now.
+func fileAt(t *testing.T, name string) func() bool {
+	t.Helper()
+
+	before, err := os.Stat(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// On Windows a FileInfo reads what tells files apart when it is first
+	// compared: now, while the name is still of this file.
+	os.SameFile(before, before)
+
+	return func() bool {
+		after, err := os.Stat(name)
+
+		return err == nil && os.SameFile(before, after)
+	}
+}
+
+// setRefs points references of the repository in src to a commit.
+func setRefs(t *testing.T, src string, names []plumbing.ReferenceName, commit string) {
+	t.Helper()
+
+	r, err := git.PlainOpen(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, name := range names {
+		if err := r.Storer.SetReference(plumbing.NewHashReference(name, plumbing.NewHash(commit))); err != nil {
+			t.Fatal(err)
 		}
-	})
+	}
+}
+
+// A fetch leaves the references alone that the origin has as before: another
+// run reads them meanwhile. It moves those that moved, also to a commit that
+// does not follow, and removes those that are gone.
+func TestUpdateMirror_References(t *testing.T) {
+	t.Parallel()
+
+	src, first, second := testRepo(t)
+	f := New(t.TempDir())
+	dir := f.mirrorDir(src)
+
+	if _, err := f.updateMirror(t.Context(), src, dir, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	moved := []plumbing.ReferenceName{plumbing.NewBranchReferenceName("moved"), plumbing.NewTagReferenceName("new/moved")}
+	setRefs(t, src, moved, second)
+
+	if _, err := f.updateMirror(t.Context(), src, dir, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	same := filepath.Join(dir, "refs", "tags", filepath.FromSlash(webTag))
+	old := time.Now().Add(-time.Hour).Truncate(time.Second)
+
+	if err := os.Chtimes(same, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	writtenInPlace := fileAt(t, filepath.Join(dir, filepath.FromSlash(moved[0].String())))
+	setRefs(t, src, moved, first)
+
+	if err := os.Remove(filepath.Join(src, ".git", "refs", "tags", "web", "v1.1.0")); err != nil {
+		t.Fatal(err)
+	}
+
+	r, err := f.updateMirror(t.Context(), src, dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if info, err := os.Stat(same); err != nil || !info.ModTime().Equal(old) {
+		t.Errorf("the fetch wrote a tag that did not move: %v", err)
+	}
+
+	if writtenInPlace() {
+		t.Error("the fetch wrote the branch that moved in place")
+	}
+
+	for _, name := range moved {
+		if ref, err := r.Storer.Reference(name); err != nil || ref.Hash().String() != first {
+			t.Errorf("%s in the mirror = %v, %v, want %s", name, ref, err, first)
+		}
+	}
+
+	if _, err := tagCommit(r, "web/v1.1.0"); !errors.Is(err, errNoTag) {
+		t.Errorf("a tag that the origin removed = %v, want none", err)
+	}
 }
 
 // The credentials of the host become the authentication of go-git: a

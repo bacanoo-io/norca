@@ -3,7 +3,7 @@
 
 //go:build unix
 
-package credstore
+package filelock
 
 import (
 	"errors"

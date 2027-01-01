@@ -90,21 +90,22 @@ func (b *mirrorBudget) wasExceeded() bool {
 	return b.exceeded
 }
 
-// boundedStorage is the storage of the bare repository in dir, its writes
+// boundedStorage is the storage of the bare repository in files, its writes
 // counted against budget.
-func boundedStorage(dir string, budget *mirrorBudget) *filesystem.Storage {
-	return filesystem.NewStorage(&boundedFS{Filesystem: osfs.New(dir), budget: budget}, cache.NewObjectLRUDefault())
+func boundedStorage(files billy.Filesystem, budget *mirrorBudget) *filesystem.Storage {
+	return filesystem.NewStorage(&boundedFS{Filesystem: files, budget: budget}, cache.NewObjectLRUDefault())
 }
 
-// boundedRepo opens the bare repository in dir with boundedStorage.
+// boundedRepo is openMirror with boundedStorage.
 func boundedRepo(dir string, budget *mirrorBudget) (*git.Repository, error) {
-	return git.Open(boundedStorage(dir, budget), nil)
+	return git.Open(boundedStorage(newMirrorFS(dir), budget), nil)
 }
 
 // cloneMirror clones into the empty directory dir, as git.PlainCloneContext
-// does for a bare repository, with the writes counted against budget.
+// does for a bare repository, with the writes counted against budget. Nobody
+// else knows dir, so the files are written in place.
 func cloneMirror(ctx context.Context, dir string, budget *mirrorBudget, o *git.CloneOptions) error {
-	_, err := git.CloneContext(ctx, boundedStorage(dir, budget), nil, o)
+	_, err := git.CloneContext(ctx, boundedStorage(osfs.New(dir), budget), nil, o)
 
 	return err
 }
@@ -176,6 +177,10 @@ type boundedFile struct {
 
 func (f *boundedFile) Write(p []byte) (int, error) {
 	if err := f.budget.write(len(p)); err != nil {
+		if whole, ok := f.File.(*wholeFile); ok {
+			whole.discard()
+		}
+
 		return 0, err
 	}
 
