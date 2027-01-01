@@ -205,7 +205,7 @@ func (h *nodeHeartbeater) resetHeartbeatTimerOfLeaderLocked(id string) (time.Dur
 // When the node is being marked in this moment, it waits for the end of that. It returns an error
 // if the node was given up, also when that was after the caller read the state. With a new time
 // the node would go on with its allocations for that time, while they are replaced. The client
-// tries again after a second or two, and is taken back then as a node that was down (Norca).
+// sends another heartbeat soon, and is taken back then as a node that was down (Norca).
 func (h *nodeHeartbeater) heartbeat(id string) (time.Duration, error) {
 	for {
 		h.heartbeatTimersLock.Lock()

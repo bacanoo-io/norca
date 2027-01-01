@@ -414,7 +414,7 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
-* server: On a busy leader, a client whose heartbeat came in the moment in which the leader gave its node up could be told to go on until its next heartbeat, while its allocations were replaced. So for that time two of one allocation could run. A client that had just come back could also lose its node again at once. Now such a heartbeat is refused, as the others in that moment, and the client sends another one after a second or two.
+* server: On a busy leader, a client whose heartbeat came in the moment in which the leader gave its node up could be told to go on until its next heartbeat, while its allocations were replaced. So for that time two of one allocation could run. A client that had just come back could also lose its node again at once. Now such a heartbeat is refused, as the others in that moment, and the client sends another one. That is mostly after a second or two, and after 15 to 30 seconds when it was the first one since the client started.
 
 * scheduler: On a busy leader, blocked work was tried again for changes of nodes, allocations and quotas that its last try had seen already. Now it waits for a newer change.
 

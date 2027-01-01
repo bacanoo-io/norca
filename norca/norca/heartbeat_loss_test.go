@@ -14,6 +14,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/testutil"
 	"github.com/shoenig/test/must"
+	"github.com/shoenig/test/wait"
 )
 
 // A heartbeat that read the state before the leader gave the node up, and goes on after that,
@@ -140,4 +141,104 @@ func TestHeartbeat_InTheMomentOfTheLoss(t *testing.T) {
 	t.Logf("%d heartbeats answered, %d refused, %d answered for a node that was given up", sum(answered), sum(refused), sum(broken))
 	must.Positive(t, sum(answered))
 	must.Zero(t, sum(broken))
+}
+
+// A node that was given up can register: an agent that starts sends no heartbeat before that.
+// The registration keeps the status, the drain and the eligibility, and only a node that was not
+// given up gets a time. The heartbeat after it brings the node back.
+func TestHeartbeat_RegisterAfterTheLoss(t *testing.T) {
+	ci.Parallel(t)
+	s1, cleanup := TestServer(t, nil)
+	defer cleanup()
+	testutil.WaitForLeader(t, s1.RPC)
+
+	index := uint64(1000)
+	for _, tc := range []struct {
+		status, next string
+		given        bool
+	}{
+		{structs.NodeStatusInit, structs.NodeStatusReady, true},
+		{structs.NodeStatusReady, structs.NodeStatusReady, true},
+		{structs.NodeStatusDown, structs.NodeStatusReady, false},
+		{structs.NodeStatusDisconnected, structs.NodeStatusInit, false},
+	} {
+		for _, kind := range []string{"eligible", "ineligible", "drain"} {
+			t.Run(tc.status+" "+kind, func(t *testing.T) {
+				node := mock.Node()
+				node.Status = tc.status
+				switch kind {
+				case "ineligible":
+					node.SchedulingEligibility = structs.NodeSchedulingIneligible
+				case "drain":
+					node.DrainStrategy = &structs.DrainStrategy{DrainSpec: structs.DrainSpec{Deadline: time.Hour}}
+					node.SchedulingEligibility = structs.NodeSchedulingIneligible
+				}
+				index++
+				must.NoError(t, s1.State().UpsertNode(structs.MsgTypeTestSetup, index, node))
+				write := structs.WriteRequest{Region: "global", AuthToken: node.SecretID}
+
+				sent := node.Copy()
+				sent.Status, sent.DrainStrategy, sent.SchedulingEligibility = structs.NodeStatusInit, nil, ""
+				var resp structs.NodeUpdateResponse
+				must.NoError(t, s1.RPC("Node.Register", &structs.NodeRegisterRequest{Node: sent, WriteRequest: write}, &resp))
+				must.Eq(t, tc.given, resp.HeartbeatTTL > 0)
+				got, err := s1.State().NodeByID(nil, node.ID)
+				must.NoError(t, err)
+				must.Eq(t, tc.status, got.Status)
+				must.Eq(t, node.SchedulingEligibility, got.SchedulingEligibility)
+				// Without an allocation the drain can have ended already
+				must.Eq(t, kind == "drain", got.DrainStrategy != nil || got.LastDrain != nil)
+
+				resp = structs.NodeUpdateResponse{}
+				must.NoError(t, s1.RPC("Node.UpdateStatus", &structs.NodeUpdateStatusRequest{
+					NodeID: node.ID, Status: structs.NodeStatusReady, WriteRequest: write}, &resp))
+				must.Positive(t, resp.HeartbeatTTL)
+				got, err = s1.State().NodeByID(nil, node.ID)
+				must.NoError(t, err)
+				must.Eq(t, tc.next, got.Status)
+				must.Eq(t, node.SchedulingEligibility, got.SchedulingEligibility)
+			})
+		}
+	}
+}
+
+// A registration waits while the leader gives the node up, and is answered without a time. The
+// client sends its heartbeat then, and does not wait for its next try to register.
+func TestHeartbeat_RegisterInTheMomentOfTheLoss(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, status := range []string{structs.NodeStatusDown, structs.NodeStatusDisconnected} {
+		t.Run(status, func(t *testing.T) {
+			ci.Parallel(t)
+			s1, cleanup := TestServer(t, nil)
+			defer cleanup()
+			testutil.WaitForLeader(t, s1.RPC)
+
+			node := mock.Node()
+			node.Status = structs.NodeStatusReady
+			must.NoError(t, s1.State().UpsertNode(structs.MsgTypeTestSetup, 1000, node))
+			s1.heartbeatTimersLock.Lock()
+			s1.beginLossLocked(node.ID)
+			s1.heartbeatTimersLock.Unlock()
+
+			var resp structs.NodeUpdateResponse
+			registered := make(chan error, 1)
+			go func() {
+				registered <- s1.RPC("Node.Register", &structs.NodeRegisterRequest{Node: node.Copy(),
+					WriteRequest: structs.WriteRequest{Region: "global", AuthToken: node.SecretID}}, &resp)
+			}()
+			must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
+				got, err := s1.State().NodeByID(nil, node.ID)
+				return err == nil && got.ModifyIndex != 1000
+			}), wait.Timeout(time.Minute), wait.Gap(time.Millisecond)))
+
+			must.NoError(t, s1.RPC("Node.UpdateStatus", &structs.NodeUpdateStatusRequest{NodeID: node.ID, Status: status,
+				WriteRequest: structs.WriteRequest{Region: "global", AuthToken: s1.getLeaderAcl()}}, &structs.NodeUpdateResponse{}))
+			s1.heartbeatTimersLock.Lock()
+			s1.endLossLocked(node.ID)
+			s1.heartbeatTimersLock.Unlock()
+			must.NoError(t, <-registered)
+			must.Zero(t, resp.HeartbeatTTL)
+		})
+	}
 }

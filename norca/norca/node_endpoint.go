@@ -281,16 +281,17 @@ func (n *Node) Register(args *structs.NodeRegisterRequest, reply *structs.NodeUp
 		reply.EvalCreateIndex = evalIndex
 	}
 
-	// Check if we need to setup a heartbeat. A full mark made a down node
-	// initializing (Norca): it needs one too, or it would stay initializing
-	// without a TTL if the client never sent another heartbeat.
-	if fullMark || !args.Node.TerminalStatus() {
-		ttl, err := n.srv.heartbeat(args.Node.ID)
-		if err != nil {
-			n.logger.Error("heartbeat reset failed", "error", err)
-			return err
-		}
+	// Start the time of the next heartbeat (Norca). A node that was given up, before this request
+	// or since it was read, is registered without one: only a heartbeat brings it back, and its
+	// client sends none before a registration that worked. A full mark made it initializing, and
+	// then it has a time too, or it would stay so if the client never sent another heartbeat.
+	ttl, err := n.srv.heartbeat(args.Node.ID)
+	switch {
+	case err == nil:
 		reply.HeartbeatTTL, reply.HeartbeatGrace = ttl, n.srv.config.HeartbeatGrace
+	case !errors.Is(err, errHeartbeatTooLate):
+		n.logger.Error("heartbeat reset failed", "error", err)
+		return err
 	}
 
 	// Set the reply index
