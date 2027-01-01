@@ -235,13 +235,13 @@ func TestSealRewrap_LostAnswerLeaderChange(t *testing.T) {
 			}
 			old := c.leader()
 			loseRewrapAnswer(t, old, structs.SealTypeShares, func() { moveLeadership(t, old) })
-			waitForSeal(t, "another leader", func() bool { return !old.IsLeader() && c.leader() != old })
+			c.waitAnotherLeader(old)
 			for _, s := range c.servers {
 				waitForSeal(t, "the entry on "+s.config.NodeName, func() bool { cfg, _ := s.State().SealConfig(nil); return cfg != nil })
 			}
 			sealsStay(t, c.leader())
 
-			resp := sealRewrap(t, c.leader(), structs.SealTypeShares)
+			resp := c.rewrapToShares()
 			finishRewrap(t, c, resp, tc.keyring != nil)
 
 			c.waitStable()
@@ -267,6 +267,38 @@ func moveLeadership(t *testing.T, s *Server) {
 		}
 		return !s.IsLeader()
 	})
+}
+
+// waitAnotherLeader waits until all servers follow another leader than old, which has given the
+// leadership away. It can win the election after that, and gives it away again then.
+func (c *sealTestCluster) waitAnotherLeader(old *Server) {
+	c.t.Helper()
+	waitLong(c.t, "another leader", func() bool {
+		moveLeadership(c.t, old)
+		c.waitStable()
+		return c.leader() != old
+	})
+}
+
+// rewrapToShares runs a rewrap to shares until it has begun and is confirmed. When the leader
+// changes meanwhile, the answer is that the rewrap is to be run again.
+func (c *sealTestCluster) rewrapToShares() (resp *structs.KeyringRewrapResponse) {
+	c.t.Helper()
+	waitForSeal(c.t, "a confirmed rewrap", func() bool {
+		resp = &structs.KeyringRewrapResponse{}
+		leader := c.leader()
+		err := leader.RPC("Keyring.Rewrap", &structs.KeyringRewrapRequest{
+			To: structs.SealTypeShares, WriteRequest: structs.WriteRequest{Region: leader.Region()},
+		}, resp)
+		if err == nil {
+			err = confirmCertain(c.t, leader, resp.RewrapID)
+		}
+		if err != nil {
+			c.t.Logf("the rewrap is run again: %v", err)
+		}
+		return err == nil
+	})
+	return resp
 }
 
 // finishRewrap waits until every server of a cluster has finished a rewrap to shares. The servers

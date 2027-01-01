@@ -145,6 +145,23 @@ func TestMTLSCA_PrepareKeepsActiveSigning(t *testing.T) {
 	must.Eq(t, 2, count)
 }
 
+// Of two prepared roots the one stays that the region had first, also when the clock gave
+// both the same time, or the second one an earlier time.
+func TestMTLSCA_FirstPreparedStays(t *testing.T) {
+	ci.Parallel(t)
+	now := time.Now().UTC()
+	for _, later := range []time.Duration{-time.Second, 0, time.Second} {
+		first := &structs.MTLSRoot{ID: "first", Region: "global", PreparedAt: now, CreateIndex: 10, ModifyIndex: 30}
+		second := &structs.MTLSRoot{ID: "second", Region: "global", PreparedAt: now.Add(later), CreateIndex: 20, ModifyIndex: 20}
+		for _, roots := range [][]*structs.MTLSRoot{{first, second}, {second, first}} {
+			_, prepared, local, _ := mtlsSplitRoots("global", roots)
+			must.Eq(t, "first", prepared.ID, must.Sprintf("the time of the second one is %v later", later))
+			must.Len(t, 1, local)
+			must.Eq(t, "second", local[0].ID)
+		}
+	}
+}
+
 func TestMTLSCA_ActivateRetiresOld(t *testing.T) {
 	ci.Parallel(t)
 	srv, first := newMTLSCATestServer(t, nil)

@@ -95,6 +95,7 @@ func TestBlockedEvals_WokenAfterRefusedPlan(t *testing.T) {
 					fill = append(fill, a)
 				}
 				w.apply(structs.JobRegisterRequestType, &structs.JobRegisterRequest{Job: job})
+				changesWorkedOff(t, s.blockedEvals) // those of the nodes
 
 				snap, err := s.State().Snapshot()
 				must.NoError(t, err)
@@ -180,6 +181,7 @@ func TestBlockedEvals_SystemOutOfTries(t *testing.T) {
 	w := &waitServer{t: t, s: s}
 	node := mock.Node()
 	w.apply(structs.NodeRegisterRequestType, &structs.NodeRegisterRequest{Node: node})
+	changesWorkedOff(t, s.blockedEvals)
 	job := mock.SystemJob()
 	w.register(job)
 

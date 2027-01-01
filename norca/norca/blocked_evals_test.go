@@ -23,7 +23,25 @@ func testBlockedEvals(t testing.TB) (*BlockedEvals, *EvalBroker) {
 	broker.SetEnabled(true)
 	blocked := NewBlockedEvals(broker, testlog.HCLogger(t))
 	blocked.SetEnabled(true)
+	t.Cleanup(func() {
+		blocked.SetEnabled(false)
+		broker.SetEnabled(false)
+	})
 	return blocked, broker
+}
+
+// changesWorkedOff waits until the tracker has worked off all changes so far. It does that in
+// the background, and a change that still waits wakes what is blocked meanwhile. When the
+// tracker takes the next change, it is done with the ones before.
+func changesWorkedOff(t testing.TB, blocked *BlockedEvals) {
+	t.Helper()
+	blocked.UnblockQuota("nothing waits for this quota", 1000)
+	blocked.l.RLock()
+	changes := blocked.capacityChangeCh
+	blocked.l.RUnlock()
+	testutil.WaitForResult(func() (bool, error) {
+		return len(changes) == 0, fmt.Errorf("%d changes wait", len(changes))
+	}, func(err error) { t.Fatal(err) })
 }
 
 func TestBlockedEvals_Block_Disabled(t *testing.T) {
@@ -627,10 +645,16 @@ func TestBlockedEvals_Block_ImmediateUnblock_UnseenClass_Before(t *testing.T) {
 	ci.Parallel(t)
 	require := require.New(t)
 
-	blocked, _ := testBlockedEvals(t)
+	blocked, broker := testBlockedEvals(t)
 
-	// Do an unblock prior to blocking
+	// Do an unblock prior to blocking, and work it off here. The tracker does that in
+	// the background, and a change that still waits there wakes the eval, whatever its
+	// index is.
+	blocked.l.Lock()
+	blocked.capacityChangeCh = make(chan *capacityUpdate, 1) // nobody reads it
+	blocked.l.Unlock()
 	blocked.Unblock("v1:123", 500)
+	blocked.unblock("v1:123", "", false)
 
 	// Create a blocked eval that is eligible on a specific node class and add
 	// it to the blocked tracker.
@@ -639,11 +663,12 @@ func TestBlockedEvals_Block_ImmediateUnblock_UnseenClass_Before(t *testing.T) {
 	e.SnapshotIndex = 900
 	blocked.Block(e)
 
-	// Verify block caused the eval to be immediately unblocked
+	// Verify block did not cause the eval to be immediately unblocked
 	blockedStats := blocked.Stats()
 	require.Equal(1, blockedStats.TotalBlocked)
 	require.Equal(0, blockedStats.TotalEscaped)
 	require.Len(blockedStats.BlockedResources.ByJob, 1)
+	require.Zero(broker.Stats().TotalReady)
 }
 
 // Test the block case in which the eval should be immediately unblocked since

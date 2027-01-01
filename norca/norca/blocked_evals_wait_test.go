@@ -747,8 +747,8 @@ func TestBlockedEvals_SeparatedAsTheRule(t *testing.T) {
 			return out
 		}
 		matches, extra := 0, 0
+		blocked, broker := testBlockedEvals(t)
 		for range 10000 {
-			blocked, _ := testBlockedEvals(t)
 			rules := map[*structs.Evaluation]*structs.AllocAffinity{}
 			for i := range 5 {
 				rule := &structs.AllocAffinity{Selector: meta(2), Namespace: pick("", "ns", "other"), Scope: "${meta.rack}", Required: true}
@@ -778,7 +778,10 @@ func TestBlockedEvals_SeparatedAsTheRule(t *testing.T) {
 				}
 				must.False(t, selects && !isWoken, must.Sprintf("%s in %s was not woken by %v %v", rule, eval.Namespace, alloc.Job.Meta, alloc.Job.TaskGroups[0].Meta))
 			}
-			blocked.Flush()
+			for _, set := range []func(bool){blocked.SetEnabled, broker.SetEnabled} {
+				set(false) // forgets what it has
+				set(true)
+			}
 			must.MapEmpty(t, blocked.separateRules)
 		}
 		must.Greater(t, 500, matches)

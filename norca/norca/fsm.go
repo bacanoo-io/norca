@@ -540,6 +540,17 @@ func (n *nomadFSM) applyUpsertNode(reqType structs.MessageType, buf []byte, inde
 	// Handle upgrade paths
 	req.Node.Canonicalize()
 
+	// A registration does not change the status of a node. The leader read the one in the request
+	// before this entry, and can have given the node up since, or taken it back (Norca).
+	existing, err := n.state.NodeByID(nil, req.Node.ID)
+	if err != nil {
+		n.logger.Error("looking up the registered node failed", "error", err)
+		return err
+	}
+	if existing != nil && existing.Status != "" {
+		req.Node.Status = existing.Status
+	}
+
 	// Upsert node, with its node pool if it doesn't exist yet.
 	opts := []state.NodeUpsertOption{state.NodeUpsertWithNodePool}
 	if req.ResyncCompleted {
