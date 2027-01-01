@@ -12161,24 +12161,29 @@ func (a *Allocation) WaitClientStop() time.Time {
 // the order in which it does so (Norca): the shutdown_delay of the group, the
 // leader task, the sidecars last and the other tasks before them. The tasks of
 // one step stop at the same time, each after its shutdown_delay and its
-// kill_timeout.
+// kill_timeout. A step that has tasks to stop takes clientStopReserve more.
 func (tg *TaskGroup) stopTime() time.Duration {
-	var leader, others, sidecars time.Duration
+	const leader, others, sidecars = 0, 1, 2
+	var steps, reserves [3]time.Duration
 	for _, t := range tg.Tasks {
-		step := &others
+		step := others
 		switch {
 		case t.Leader:
-			step = &leader
+			step = leader
 		case t.Lifecycle != nil && t.Lifecycle.Sidecar:
-			step = &sidecars
+			step = sidecars
 		}
-		*step = max(*step, t.ShutdownDelay+t.KillTimeout)
+		steps[step] = max(steps[step], t.ShutdownDelay+t.KillTimeout)
+		// The client does not stop a poststop task: it runs after the others have ended
+		if t.Leader || !t.IsPoststop() {
+			reserves[step] = clientStopReserve
+		}
 	}
-	total := leader + others + sidecars
+	total := steps[leader] + steps[others] + steps[sidecars]
 	if tg.ShutdownDelay != nil {
 		total += *tg.ShutdownDelay
 	}
-	return total
+	return max(DefaultKillTimeout, total) + reserves[leader] + reserves[others] + reserves[sidecars]
 }
 
 // WasLost returns whether the allocation holds the time at which it was lost

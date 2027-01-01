@@ -97,7 +97,7 @@ func all(changes ...func(*structs.TaskGroup)) func(*structs.TaskGroup) {
 func TestStateStore_StopAfterClientDisconnect_ChangedInPlace(t *testing.T) {
 	ci.Parallel(t)
 	removed := func(tg *structs.TaskGroup) { tg.StopAfterClientDisconnect = nil }
-	const kill = structs.DefaultKillTimeout
+	const kill = structs.DefaultKillTimeout + 15*time.Second // with the time that a killed process has
 	cases := []struct {
 		name    string
 		first   func(*structs.TaskGroup)
@@ -115,9 +115,9 @@ func TestStateStore_StopAfterClientDisconnect_ChangedInPlace(t *testing.T) {
 			time.Minute + kill, 20*time.Second + kill},
 		{"removed and added", stopAfter(time.Minute), []func(*structs.TaskGroup){removed, stopAfter(time.Second)}, time.Minute + kill, time.Second + kill},
 		{"shorter times of the task", all(stopAfter(time.Second), killTimes(10*time.Second, 20*time.Second)), []func(*structs.TaskGroup){killTimes(0, time.Second)},
-			31 * time.Second, time.Second + kill},
+			46 * time.Second, time.Second + kill},
 		{"one shorter, one longer", all(stopAfter(time.Minute), killTimes(0, 10*time.Second)), []func(*structs.TaskGroup){all(stopAfter(time.Second), killTimes(0, 30*time.Second))},
-			90 * time.Second, 31 * time.Second},
+			105 * time.Second, 46 * time.Second},
 		// The user says that two may run
 		{"max_client_disconnect instead", stopAfter(time.Minute), []func(*structs.TaskGroup){all(removed, func(tg *structs.TaskGroup) { tg.MaxClientDisconnect = pointer.Of(time.Hour) })}, 0, 0},
 	}
@@ -154,12 +154,12 @@ func TestStateStore_StopAfterClientDisconnect_OldPlan(t *testing.T) {
 	stale := old.Copy()
 	stale.Job = before.Job
 	c.write(stale) // made before the change
-	must.Eq(t, 65*time.Second, c.waits())
+	must.Eq(t, 80*time.Second, c.waits())
 
 	stale = c.alloc().Copy()
 	c.report(structs.AllocClientStatusRunning, stale.AllocModifyIndex)
 	c.write(stale) // made before the client had it
-	must.Eq(t, 6*time.Second, c.waits())
+	must.Eq(t, 21*time.Second, c.waits())
 }
 
 // The servers have found the allocation lost, or stopped it. The client is back for a moment, and says
@@ -173,5 +173,5 @@ func TestStateStore_StopAfterClientDisconnect_LostSince(t *testing.T) {
 	lost.DesiredStatus, lost.ClientStatus = structs.AllocDesiredStatusStop, structs.AllocClientStatusLost
 	c.write(lost)
 	c.report(structs.AllocClientStatusRunning, has)
-	must.Eq(t, 65*time.Second, c.waits())
+	must.Eq(t, 80*time.Second, c.waits())
 }

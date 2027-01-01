@@ -61,7 +61,7 @@ func TestClient_StopAfterDisconnect_ShorterInPlace(t *testing.T) {
 
 			// Once the client has said so, the servers wait for the new time only
 			must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
-				return time.Until(state().WaitClientStop()) < stopAfter
+				return time.Until(state().WaitClientStop()) < stopAfter+15*time.Second
 			}), wait.Timeout(20*time.Second), wait.Gap(20*time.Millisecond)))
 			must.Eq(t, time.Second, c.heartbeatStop.stopAfter(alloc.ID))
 			net.cut.Store(true)
